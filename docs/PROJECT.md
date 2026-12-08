@@ -1,0 +1,478 @@
+# wagudesk — project documentation
+
+State: 2026-12-08, branch `feat/step3-site` (`main` = up to step 2).
+Repo: `github.com/wagudesk/wagudesk` (private). Companion docs:
+[plan.md](plan.md) (steps, findings log), [deploy.md](deploy.md) (server
+procedure).
+
+## Contents
+
+1. [What and why](#1-what-and-why)
+2. [Architecture](#2-architecture)
+3. [Repository layout](#3-repository-layout)
+4. [The customer stack](#4-the-customer-stack)
+5. [Networking](#5-networking)
+6. [Authentication and identity](#6-authentication-and-identity)
+7. [Secrets](#7-secrets)
+8. [The control plane: `wgd`](#8-the-control-plane-wgd)
+9. [The customer workspace](#9-the-customer-workspace)
+10. [The site theme (Hugo "atelier")](#10-the-site-theme-hugo-atelier)
+11. [mcp-site](#11-mcp-site)
+12. [IronClaw: what we learned](#12-ironclaw-what-we-learned)
+13. [Tests](#13-tests)
+14. [Runbooks](#14-runbooks)
+15. [First customer: La Goutte d'Or](#15-first-customer-la-goutte-dor)
+16. [Status, known issues, next steps](#16-status-known-issues-next-steps)
+17. [Decision log](#17-decision-log)
+
+---
+
+## 1. What and why
+
+Small companies (a few users each, isolated from each other) get a chat
+assistant that runs their web presence: "add this ring to my shop", a live
+preview of the change, publication after a yes; later mail, accounting,
+DNS.
+
+- **Agent**: [IronClaw](https://github.com/nearai/ironclaw) 1.4.1 (Rust, NEAR
+  AI; "Reborn" architecture), its WebUI as the chat interface.
+- **LLM**: Infomaniak, OpenAI-compatible
+  (`https://api.infomaniak.com/2/ai/112876/openai/v1`, model
+  `Qwen/Qwen3.8-27B-FP8`).
+- **Customer capabilities** come from our own **MCP servers** (Rust), which
+  hold the company's credentials and expose narrow tools. IronClaw never
+  sees a customer credential.
+- **Customer data** (site sources, settings, encrypted secrets) lives in one
+  private git repo per customer: every change is a commit (history, audit,
+  revert).
+
+## 2. Architecture
+
+```
+                         Internet (prod: *.desk.wagu.lu -> 179.237.71.173)
+                                     │
+        ┌────────────────────────────┴─────────────────────────────┐
+        │ wagudesk-edge (Caddy, host network, 80/443, Let's Encrypt) │  prod only
+        │   <id>.desk.wagu.lu      -> gateway  172.30.<n>.10:80       │
+        │   mcp-<id>.desk.wagu.lu  -> mcp-site 172.30.<n>.11:8000     │
+        └───────────┬───────────────────────────────┬──────────────┘
+   local: edge (host network, 127.0.0.1:<port>) ─┐  │
+                    ▼                             ▼  │
+  ┌─ stack wagudesk-<id> (network 172.30.<n>.0/24) ──┼──────────────────┐
+  │ gateway (Caddy + replace-response) .10           │                  │
+  │   basic auth -> user's IronClaw token            │                  │
+  │   /__wgd/boot.js -> gateway key wgk_…            │                  │
+  │        │                                         ▼                  │
+  │        ▼                              mcp-site (Rust, rmcp) .11     │
+  │ ironclaw (1.4.1, hosted-single-tenant) .12 ──https (public)──┘      │
+  │        │  LLM ──► Infomaniak                    │ /workspace (ws)   │
+  │        ▼                                        ▼                   │
+  │ postgres (pgvector, TLS, stack CA)   customer workspace clone       │
+  │ pki (one-shot: CA + certs)                                          │
+  └─────────────────────────────────────────────────────────────────────┘
+
+  control plane `wgd` (operator machine): GitHub org wagudesk, gopass,
+  docker compose (local) / ssh + rsync (server)
+```
+
+One IronClaw **instance per customer**: IronClaw 1.4.1 has no tenant
+isolation inside an instance (see §12).
+
+## 3. Repository layout
+
+| Path | What |
+|---|---|
+| `wagudesk.toml` | control plane config (GitHub org, LLM, ports, gopass prefix, public domain, deploy target). No secrets: gopass paths only |
+| `flake.nix` | devShell: Rust, Hugo, sops, age, gh, git, jq, curl, psql, rsync, openssh, docker-compose |
+| `cp/` | `wgd`, the control plane CLI (Rust): `main.rs` commands, `remote.rs` server/SSH/edge, `ironclaw.rs` IronClaw API client, `gh.rs` GitHub API, `util.rs` processes/gopass/files |
+| `mcp/site/` | `mcp-site` MCP server (Rust, rmcp 3.12) + Dockerfile (musl build; runtime alpine + git + Hugo 0.170) |
+| `stack/compose.yml` | one customer's stack |
+| `stack/ironclaw/` | IronClaw image (static musl release, sha256-pinned) + entrypoint (config.toml, onboard, serve) |
+| `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
+| `stack/gateway/` | login gateway: Caddyfile, Dockerfile (xcaddy + replace-response), `default/users.caddy` (no users) |
+| `stack/edge/Caddyfile` | local entry 127.0.0.1:$PORT -> gateway |
+| `stack/edge-prod/compose.yml` | the server's shared public edge |
+| `template/workspace/` | customer workspace template (pushed to `wagudesk/workspace-template`) |
+| `tests/` | integration tests (shell, run in throwaway containers on a stack network) |
+| `tools/` | `secrets-export.sh`, `secrets-import.sh` |
+| `docs/` | this file, plan.md, deploy.md |
+| `.data/` (gitignored) | local state: `customers/<id>/` (ws clone, customer.env, gateway/, mcp/, `deployed` marker), `staging/`, `template-sync/` |
+
+GitHub org `wagudesk` (all private): `wagudesk` (this repo),
+`workspace-template` (template repo), `ws-<customer>` (one per customer).
+
+## 4. The customer stack
+
+`stack/compose.yml`, project `wagudesk-<id>`, env from
+`.data/customers/<id>/customer.env` (+ `LLM_API_KEY`: from gopass locally,
+`secrets.env` on the server). All long-running services `restart:
+unless-stopped`.
+
+| Service | Image / build | Role | Address |
+|---|---|---|---|
+| `pki` | alpine 3.20 | one-shot: CA, `postgres` and `mcp-site` certs, `bundle.pem` (system roots + CA) in volume `pki`; CA key deleted after signing | — |
+| `postgres` | `pgvector/pgvector:pg16` | IronClaw storage, TLS with the stack CA cert | stack network |
+| `ironclaw` | `stack/ironclaw` | the agent + WebUI (`serve :3000`) | `.12` |
+| `mcp-site` | `mcp/site` | site tools, bearer per user | `.11:8000` |
+| `gateway` | `stack/gateway` | login, token injection, WebUI boot script | `.10:80` |
+| `edge` | `caddy:2-alpine`, host network | local entry `127.0.0.1:$PORT` | host |
+
+Volumes: `pg`, `home` (IronClaw home: config, webui token, workspace),
+`pki`. Bind mounts: workspace clone (`/workspace` in mcp-site), gateway dir
+(`/etc/caddy/customer`), MCP users dir (`/etc/wgd`). Directories, not files,
+are mounted where wgd replaces files atomically.
+
+### IronClaw container (`stack/ironclaw/`)
+
+- Upstream release `ironclaw-x86_64-unknown-linux-musl.tar.gz` 1.4.1,
+  `ADD --checksum=sha256:c27454b8…6ffdb`; alpine + tini; user `ironclaw`
+  (uid 1000).
+- `entrypoint.sh`, first start only (no `.onboard-completed.json`): writes
+  `config.toml` — profile `hosted-single-tenant`, `[storage]` postgres
+  (`url_env`, `secret_master_key_env`), `[llm.default]` `openai_compatible`
+  with `base_url`, `model`, `api_key_env = "LLM_API_KEY"` (IronClaw refuses
+  raw secret values in config) — then `ironclaw onboard --no-service`.
+- Every start: `IRONCLAW_REBORN_WORKSPACE_ROOT=$HOME/workspace` (the default
+  is the cwd and must not overlap `<cwd>/skills`), `ironclaw serve --host
+  0.0.0.0 --port 3000`.
+- Required env (compose): `IRONCLAW_REBORN_PROFILE`,
+  `IRONCLAW_REBORN_POSTGRES_URL` (`sslmode=require`),
+  `IRONCLAW_REBORN_SECRET_MASTER_KEY`, `IRONCLAW_REBORN_WEBUI_TOKEN`
+  (operator token), `IRONCLAW_REBORN_POSTGRES_RESOURCE_GOVERNOR_SINGLETON=true`,
+  `SSL_CERT_FILE=/pki/bundle.pem`, `LLM_*`.
+- Never run a second `ironclaw` process (`run`, `repl`) on the same
+  database: the resource governor is a singleton.
+
+## 5. Networking
+
+- Customer `n` (1-based, order of creation): port `3100+n`, network
+  `172.30.<n>.0/24`, gateway `.10`, mcp-site `.11`, ironclaw `.12`. `wgd`
+  writes these into `customer.env` (`PORT`, `SUBNET`, `GATEWAY_IP`,
+  `MCP_IP`, `IRONCLAW_IP`).
+- **No Docker port publishing.** Under WSL2 `networkingMode=mirrored`, ports
+  published by Docker (127.0.0.1 or 0.0.0.0) are unreachable from Windows
+  (127.0.0.1 ones even from WSL); plain host sockets and container bridge
+  IPs work. Hence edges in `network_mode: host` proxying to fixed container
+  addresses. Same design works on a normal Linux server.
+- Local: `http://127.0.0.1:<port>` (edge -> gateway). Preview of a site
+  (manual for now): a Caddy file-server container + a host-network edge on
+  127.0.0.1:8080.
+- Server: `wagudesk-edge` on 80/443 for all customers (Caddyfile generated by
+  `wgd deploy` from the customers marked `deployed`).
+- IronClaw reaches `mcp-site` through the **public** name (§12): from its
+  container to the server's public IP, back in through the edge (hairpin;
+  works when the public IP is on the server's interface).
+- Operator access to IronClaw's API: the container address (local, via
+  `docker inspect`) or an SSH tunnel to `IRONCLAW_IP:3000` (server).
+
+## 6. Authentication and identity
+
+### Users -> WebUI (gateway)
+
+IronClaw has no per-user passwords (only SSO Google/GitHub or API tokens).
+The gateway (Caddy) provides logins:
+
+1. Pages and assets: HTTP **basic auth** (bcrypt, from `users.caddy`); the
+   gateway puts the user's **IronClaw API token** in `Authorization`
+   towards IronClaw.
+2. The WebUI only shows itself with a token in `sessionStorage`
+   (`ironclaw_token`) and then sends it as `Bearer` on its API calls,
+   which replaces the browser's basic auth. The gateway injects
+   `<script src="/__wgd/boot.js">` in the page (`replace-response`;
+   IronClaw's CSP allows `script-src 'self'`, not inline). `boot.js`
+   (basic-auth protected) stores the user's **gateway key** `wgk_…`.
+3. API calls with `Bearer wgk_…` are swapped by the gateway for the user's
+   IronClaw token. IronClaw tokens never reach the browser.
+
+`users.caddy` (generated by `wgd sync-users`, 0600, not in git) defines two
+snippets: `wgd_auth` (basic auth) and `wgd_maps` (login -> token, login ->
+key, `Bearer key` -> token). Access log on; Caddy redacts `Authorization`
+and `Cookie`.
+
+Roles (IronClaw): `owner`, `admin`, `member`; `member` gets 403 on
+`/admin/*`. Threads are per user. Display name shows "IronClaw / Gateway
+session" (cosmetic).
+
+### IronClaw -> mcp-site
+
+Bearer per user, `wmcp_…` (gopass `wagudesk/<id>/mcp/<login>`), submitted in
+each user's IronClaw as the hosted MCP credential. `mcp-site` only stores
+SHA-256 + login/email/role (`mcp/users.json`, re-read on every request, fail
+closed). The tools get the **caller** (login, role).
+
+### Operator -> IronClaw
+
+`IRONCLAW_REBORN_WEBUI_TOKEN` (env-bearer, "single operator"), used by `wgd`
+for the admin API.
+
+## 7. Secrets
+
+### gopass (operator machine)
+
+| Path | Content |
+|---|---|
+| `westixy/github-wagudesk` | fine-grained PAT, org `wagudesk`, all repos: Administration RW, Contents RW, Metadata R (expires 2027-12-09) |
+| `westixy/infomaniak-ai` | Infomaniak AI API key |
+| `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, IronClaw master key, operator token, LLM settings, port, network |
+| `wagudesk/<id>/age` | the workspace's age key (multi-line) |
+| `wagudesk/<id>/users/<email>` | the user's IronClaw API token (per instance: replaced by the server's after `sync-users --remote`) |
+| `wagudesk/<id>/login/<login>` | gateway password |
+| `wagudesk/<id>/gwkey/<login>` | gateway key `wgk_…` |
+| `wagudesk/<id>/mcp/<login>` | mcp-site bearer `wmcp_…` (after `connect-mcp`) |
+
+Rules: secrets go to children by environment or stdin, never argv, never
+printed. **`gopass cat` with a non-terminal stdin WRITES stdin into the
+secret**: every gopass read uses stdin `/dev/null` (`util::Cmd::null_stdin`,
+`tools/secrets-export.sh`). Multi-line secrets are read with `gopass cat`
+(`gopass show -o` returns the first line only).
+
+### Files
+
+- `.data/customers/<id>/customer.env` (0600): stack config; on the server
+  plus `secrets.env` (0600, `LLM_API_KEY`).
+- `gateway/users.caddy` (0600): bcrypt hashes, IronClaw tokens, gateway keys.
+- `mcp/users.json`: SHA-256 of bearers only.
+- Workspace `secrets.sops.yaml`: sops + age (recipient in `.sops.yaml`):
+  site deploy (SFTP/FTP), mail, DNS token, Dolibarr key. Shape in
+  `secrets.example.yaml`. Edit: `SOPS_AGE_KEY="$(gopass cat
+  wagudesk/<id>/age </dev/null)" sops secrets.sops.yaml`.
+
+### Moving secrets to another machine
+
+`tools/secrets-export.sh <file.json.gpg>` (gpg symmetric AES256; passphrase
+asked, or `WGD_EXPORT_PASSPHRASE`) exports `wagudesk/**` and the `westixy/*`
+entries named in `wagudesk.toml`; `tools/secrets-import.sh <file>` writes
+them into the other machine's gopass (`gopass insert -f`, overwrites).
+
+## 8. The control plane: `wgd`
+
+Build: `cargo build --release --manifest-path cp/Cargo.toml` (in `nix
+develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
+(`wagudesk.toml`), or `--root`.
+
+| Command | What it does |
+|---|---|
+| `publish-template` | force-pushes `template/workspace` to `<org>/workspace-template` (creates it, private, marked template) |
+| `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass), placeholders `{{WGD_*}}`, `secrets.sops.yaml`, push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
+| `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
+| `backup-env <id>` | save the portable part of customer.env to gopass |
+| `up <id>` / `down <id>` | local stack (`docker compose up -d --build`, waits for IronClaw) |
+| `status` | local stacks: port, IronClaw health, services, deployed marker |
+| `set-password <id> <login> [--generate]` | gateway password (stdin or 24 random chars) to gopass |
+| `sync-users <id> [--remote]` | users of `customer.toml` -> IronClaw (create, role update; tokens to gopass); regenerate `users.caddy`; reload the gateway (local compose exec, or rsync + ssh) |
+| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (bearer), install, submit the bearer |
+| `deploy <id>` | refuses gateway passwords < 16 chars; rsync `stack/`, `mcp/`, ws, gateway, mcp to `<dir>`; customer.env + secrets.env over ssh stdin; `compose up -d --build` on the server; marks `deployed`; regenerates and reloads the edge |
+| `pull <id>` | `git pull --ff-only` in the workspace clone |
+
+Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
+the token in a URL.
+
+## 9. The customer workspace
+
+Template `template/workspace/`, one repo per customer (`ws-<id>`):
+
+| Path | What |
+|---|---|
+| `customer.toml` | `[customer]` id, name, `sso_domain`; `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` site/mail/compta/dns |
+| `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
+| `mail.toml`, `dns.toml`, `dolibarr/` | module settings (stubs for now) |
+| `skills/` | customer-specific skills (`<name>/SKILL.md`) |
+| `.sops.yaml`, `secrets.sops.yaml`, `secrets.example.yaml` | encrypted secrets |
+| `.gitignore` | Hugo build artefacts |
+
+## 10. The site theme (Hugo "atelier")
+
+`template/workspace/sites/main/`, Hugo ≥ 0.146 layout system (`layouts/`
+`baseof.html`, `home.html`, `section.html`, `page.html`,
+`creations/page.html`, `_partials/`).
+
+- **Content model**: home front matter (`hero_*`, `features`, `highlights`,
+  `closing`), collections `content/creations/<c>/_index.md` (`cover`,
+  `weight`, `lead`), pieces `<slug>.md` (`price` CHF number, `image`,
+  `images`, `materials`, `sold_out`, `unique_piece`, `weight`), pages
+  (`image`, `lead`, `gallery`, `cta`). Settings in `hugo.toml` `[params]`
+  (tagline, contact, `shop_url`, `promises`) and `[params.theme]` (colour and
+  font tokens).
+- **Design**: quiet luxury: ivory/sand/ink, gold accent from the brand,
+  Cormorant Garamond + Jost **self-hosted** (`static/fonts`, OFL; no Google
+  Fonts — GDPR), full-screen hero, collection tiles, product grid with Swiss
+  prices (`CHF 2’990.–`), sticky product info, reassurance strip, dark
+  footer, reveal-on-scroll, mobile menu, `prefers-reduced-motion`.
+
+## 11. mcp-site
+
+`mcp/site/src/main.rs`: rmcp 3.12 Streamable HTTP server on axum.
+
+- `LISTEN` (default `0.0.0.0:8000`); optional `TLS_CERT`/`TLS_KEY`
+  (rustls/ring) — unused now, TLS is the edge's.
+- `PUBLIC_HOSTS`: accepted `Host` values (DNS-rebinding protection of rmcp),
+  plus local names.
+- `/mcp` behind the bearer middleware (`MCP_USERS_FILE`); `/health` open.
+- Tools: `whoami` (caller + request headers, `authorization`/`cookie`
+  redacted). Site tools: to do (§16).
+
+## 12. IronClaw: what we learned
+
+- **Profiles**: `local-dev` (default), `local-dev-yolo`,
+  `hosted-single-tenant`, `hosted-single-tenant-volume`,
+  `…-volume-sandboxed`, `…-sandboxed-railway`, `production`,
+  `migration-dry-run`. Only `local-dev*` and `hosted-single-tenant*` are
+  wired end-to-end; tenant/agent/project scopes "land with epic #3036":
+  **no isolation between companies in one instance**.
+- **Postgres**: TLS required and verified (cleartext rejected, even
+  `sslmode=require` verifies the cert in the filesystem backend).
+- **WebChat v2 API** (`/api/webchat/v2`), found in the binary and probed:
+  - `POST /admin/users {role, email, display_name}` → `{user, api_token}`;
+    `GET /admin/users`; `PUT /admin/users/{id}/role`; per-user secrets
+    `PUT /admin/users/{id}/secrets/{handle}`; `thread-scrape` (admin can
+    read users' threads; feature off by default).
+  - `GET /session` → `user_id`, `features`, `session_channel_extension_id`
+    (`web-app`).
+  - `POST /threads {client_action_id}`; `POST /channels/web-app/messages
+    {client_action_id, thread_id, content}`; `GET /threads/{id}/timeline`
+    (`messages[kind=assistant,status=finalized]`).
+  - Projects: `POST /projects`, `POST /projects/{id}/members {user_id, role:
+    owner|editor|viewer}` (works, but `features.reborn_projects: false`
+    hides them in the WebUI).
+  - Extensions: `POST /extensions/register-hosted-mcp {desired_id,
+    desired_name, endpoint, auth_selection: {kind: auto|no_auth|bearer|oauth}}`
+    → `POST /extensions/install {package_ref: {kind: extension, id}}` →
+    `POST /extensions/{id}/setup {client_action_id, action:
+    select_auth|submit, payload}` (bearer: `{secrets: {hosted_mcp_account}}`).
+  - Settings: `GET /settings/tools` (`agent.auto_approve_tools: true` by
+    default; per-capability `ask_each_time`/`always_allow`).
+- **Hosted MCP**: endpoint must be **https, default port**; egress policy
+  `deny_private_ip_ranges: true` **hard-coded**
+  (`ironclaw_extension_host/src/mcp.rs`), checked on the resolved IP
+  (`ironclaw_network/src/resolver.rs`); denied: RFC1918, loopback,
+  link-local, documentation, multicast, `0/8`, CGNAT `100.64/10`. No config
+  override (it is SSRF protection: users and the agent itself can register
+  hosted MCP servers).
+- WebUI: token in `sessionStorage` `ironclaw_token`; CSP `script-src 'self'
+  'nonce-…'`; `X-Frame-Options: DENY`.
+- Skills: `<name>/SKILL.md` (YAML front matter); `~/.ironclaw/skills/`,
+  `<workspace>/skills/`; API `/skills`, `/skills/install`.
+
+## 13. Tests
+
+| Test | Command | Checks | Last result |
+|---|---|---|---|
+| Multi-user (step 1) | `tests/run.sh tests/step1-multiuser.sh <customer>` | admin API users, per-user tokens, thread isolation, roles, shared projects, LLM, one chat turn (creates throwaway `@boite-x.test` users) | 19/19 |
+| Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` | 401s, boot.js and gateway key, identities, roles, isolation, chat | 17/17 |
+| MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
+
+Tests run in throwaway alpine containers on the stack network; secrets come
+from gopass/customer.env through the environment. Headless Chrome checks:
+`zenika/alpine-chrome` (URLs with credentials break `fetch()`: use a small
+proxy adding basic auth, like a browser).
+
+## 14. Runbooks
+
+### Local development
+
+```sh
+nix develop
+cargo build --release --manifest-path cp/Cargo.toml && alias wgd=$PWD/cp/target/release/wgd
+wgd up lagouttedor && wgd status
+# browser: http://127.0.0.1:3101
+```
+
+### New customer
+
+```sh
+wgd new-customer <id> --name "<Name>" --domain <email-domain>
+# edit .data/customers/<id>/ws/customer.toml ([[users]]), commit, push
+wgd set-password <id> <login> --generate      # per user
+wgd up <id> && wgd sync-users <id>
+```
+
+### Server deployment
+
+See [deploy.md](deploy.md): `deploy`, `sync-users --remote`,
+`connect-mcp --remote`.
+
+### Another machine
+
+```sh
+# old machine
+WGD_EXPORT_PASSPHRASE=… tools/secrets-export.sh ~/wagudesk-secrets.json.gpg
+# new machine
+tools/secrets-import.sh wagudesk-secrets.json.gpg && rm wagudesk-secrets.json.gpg
+git clone https://github.com/wagudesk/wagudesk && cd wagudesk && git switch feat/step3-site
+nix develop; cargo build --release --manifest-path cp/Cargo.toml
+cp/target/release/wgd restore lagouttedor
+```
+
+### gopass incident recovery
+
+The store is a git repo (`~/.local/share/gopass/stores/root`); every write
+is a commit. To restore entries: find the last good commit (`git log`),
+`git checkout <commit> -- <paths>.gpg`, commit.
+
+## 15. First customer: La Goutte d'Or
+
+Prospect: jewellers Aline and Dana, Préverenges (lagouttedor.ch, PrestaShop
+by webromand.ch). Customer id `lagouttedor`, repo `wagudesk/ws-lagouttedor`.
+
+- **Redesign proposal** (`sites/main`): their texts (lightly corrected), 18
+  pieces with current prices (12 diamond rings, gold ring, necklace, 3
+  earrings; the 13th diamond ring is on their page 2, missing), pages
+  Alliances, L'atelier, Contact, Taille de bague. Images hotlinked from
+  their site (`large_default` 800×800, `img/cms/…`), logo made transparent
+  (`static/images/logo.png`). "Boutique en ligne" links to their current
+  shop.
+- To confirm with them: the address (3 different ones on their site), email
+  `info@lagouttedor.ch` (decoded from an obfuscated link), new copy (hero
+  text, closing block).
+- Users: `aline@lagouttedor.ch` (admin, login `aline`), `dana@…` (member,
+  `dana`); local test passwords `aline`/`dana` (refused by `deploy`:
+  generate strong ones).
+- Local: stack on `127.0.0.1:3101`, preview `127.0.0.1:8080` (manual).
+
+## 16. Status, known issues, next steps
+
+Done: step 1 (IronClaw multi-user go/no-go), step 2 (control plane,
+template, login gateway, host edge), step 3 groundwork (mcp-site with
+bearer, hosted MCP flow, production path).
+
+Not tested yet (written without server access): `wgd deploy`, `--remote`,
+`connect-mcp` activation, the public edge, hairpin to the public IP.
+
+Next (step 3, site):
+
+- mcp-site tools: `site_overview`, `site_read`, `proposal_start`,
+  `piece_upsert`, `page_edit`, `proposal_preview` (Hugo build -> public
+  unguessable preview URL), `proposal_publish` (admin only, approval:
+  merge, push, live site), `proposal_discard`. One git worktree per
+  proposal.
+- Preview and live site served by the edge (`preview-<id>.<domain>/<random>/`,
+  `www-<id>.<domain>`); server push access to `ws-<id>` (deploy key).
+- Skill `site-editor`; tool approvals: `agent.auto_approve_tools=false`,
+  publish/discard `ask_each_time`.
+- Then: mail (IMAP/SMTP), compta (Dolibarr), DNS (dry-run, Infomaniak or
+  Cloudflare), real hosting deploy (SFTP).
+
+Known issues:
+
+- `features.reborn_projects: false` (shared projects hidden in the WebUI);
+  `global_auto_approve: true` / `agent.auto_approve_tools: true`.
+- WebUI display name "IronClaw / Gateway session".
+- `rustls::crypto::ring::default_provider` deprecated (kept: no aws-lc build
+  deps in the alpine builder).
+- Customer numbering = count of local customer dirs: create customers on one
+  machine (or `restore`) to keep ports/networks stable.
+- Qwen3.8-27B tool-calling reliability: to measure on the site tools.
+
+## 17. Decision log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-08 | IronClaw without nixontab, one instance per customer | multi-user works in one instance; no tenant isolation |
+| 2026-12-08 | MCP servers in Rust (rmcp), sites in Hugo, workspaces as private GitHub repos, sops + age | user choices |
+| 2026-12-08 | Infomaniak OpenAI-compatible LLM | user's provider |
+| 2026-12-08 | Caddy (not nginx) for gateway, edges, previews | user preference |
+| 2026-12-08 | Login through a Caddy gateway (basic auth + gateway keys) | IronClaw has no passwords; tokens stay server-side |
+| 2026-12-08 | Host-network edges, no Docker port publishing | WSL2 mirrored networking |
+| 2026-12-08 | Previews: public unguessable link; publish: local live site first; only the admin publishes | user choices |
+| 2026-12-08 | Production on quizz-vps, `*.desk.wagu.lu`, mcp-site through the public edge with a bearer per user | IronClaw denies private IPs for hosted MCP (hard-coded) |
+| 2026-12-08 | Self-hosted fonts | GDPR (Google Fonts) |

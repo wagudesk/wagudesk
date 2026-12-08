@@ -29,6 +29,12 @@ publish after a yes).
 | `skills/` | skills shared by all customers (`SKILL.md`) |
 | `docs/` | plan, findings, decisions |
 
+## Documentation
+
+- [docs/PROJECT.md](docs/PROJECT.md): the whole project (architecture,
+  stack, auth, secrets, `wgd`, IronClaw findings, tests, runbooks, status).
+- [docs/plan.md](docs/plan.md): steps and findings log.
+
 ## Deploy / continue elsewhere
 
 See [docs/deploy.md](docs/deploy.md).
