@@ -5,7 +5,11 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY src ./src
-RUN cargo build --release
+# BuildKit caches (registry, target/) survive between builds: a deploy
+# recompiles mcp-site only, not every dependency (minutes on the VPS).
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release && cp target/release/mcp-site /mcp-site
 
 FROM alpine:3.20
 ARG HUGO_VERSION=0.170.0
@@ -17,7 +21,7 @@ RUN apk add --no-cache git openssh-client ca-certificates tini \
  && mkdir -p /etc/mcp-site \
  # GitHub's published host key (api.github.com/meta), pinned: no TOFU.
  && echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >/etc/mcp-site/known_hosts
-COPY --from=build /src/target/release/mcp-site /usr/local/bin/mcp-site
+COPY --from=build /mcp-site /usr/local/bin/mcp-site
 # Hugo settings applied over every site build (security lock, see the file).
 COPY hugo-lock.toml /etc/mcp-site/hugo-lock.toml
 USER site
