@@ -448,7 +448,7 @@ fn restore(ctx: &Ctx, id: &str) -> Result<()> {
     if ctx.env_file(id).exists() {
         bail!("customer {id} already exists here ({})", ctx.env_file(id).display());
     }
-    let portable = gopass_get(&ctx.secret(id, "stack-env")).context("no stack-env in gopass (wgd backup-env on the original machine)")?;
+    let portable = util::gopass_get_full(&ctx.secret(id, "stack-env")).context("no stack-env in gopass (wgd backup-env on the original machine)")?;
     fs::create_dir_all(ctx.cdir(id))?;
     let ws = ctx.ws(id);
     if !ws.exists() {
