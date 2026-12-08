@@ -1,0 +1,7 @@
+# DNS zones the DNS MCP server may change. Token: secrets.sops.yaml
+# (dns.api_token), scoped to these zones only at the provider.
+# provider = "infomaniak"   # infomaniak | cloudflare
+# [[zones]]
+# name = "{{WGD_SSO_DOMAIN}}"
+# # Records the assistant may touch (others are read-only to it).
+# allowed = ["www", "@", "preview"]

@@ -1,0 +1,64 @@
+{{ define "main" }}
+<section class="hero">
+  {{ with .Params.hero_image }}<img class="hero-img" src="{{ . }}" alt="" fetchpriority="high">{{ end }}
+  <div class="hero-veil"></div>
+  <div class="wrap hero-in">
+    {{ with .Params.hero_eyebrow }}<p class="eyebrow light">{{ . }}</p>{{ end }}
+    <h1>{{ .Params.hero_title | default site.Params.tagline | default site.Title | markdownify }}</h1>
+    {{ with .Params.hero_text }}<p class="hero-text">{{ . }}</p>{{ end }}
+    <div class="actions">
+      {{ range .Params.hero_ctas }}<a class="btn {{ .style | default "" }}" href="{{ .link }}">{{ .text }}</a>{{ end }}
+    </div>
+  </div>
+</section>
+
+{{ with .Content }}
+<section class="intro wrap narrow reveal">{{ . }}</section>
+{{ end }}
+
+{{ with site.GetPage "/creations" }}
+<section class="collections wrap">
+  <header class="section-head reveal">
+    <p class="eyebrow">{{ .Params.eyebrow | default "Les créations" }}</p>
+    <h2>{{ .Title }}</h2>
+    {{ with .Params.lead }}<p class="lead">{{ . }}</p>{{ end }}
+  </header>
+  <div class="tiles">
+    {{ range .Sections.ByWeight }}
+    <a class="tile reveal" href="{{ .RelPermalink }}">
+      {{ with .Params.cover }}<img src="{{ . }}" alt="" loading="lazy">{{ end }}
+      <span class="tile-label"><span>{{ .Title }}</span><small>{{ len .RegularPages }} pièce{{ if gt (len .RegularPages) 1 }}s{{ end }}</small></span>
+    </a>
+    {{ end }}
+  </div>
+</section>
+{{ end }}
+
+{{ range $i, $f := .Params.features }}
+<section class="feature wrap {{ if modBool $i 2 }}{{ else }}flip{{ end }}">
+  {{ with $f.image }}<figure class="feature-img reveal"><img src="{{ . }}" alt="" loading="lazy"></figure>{{ end }}
+  <div class="feature-text reveal">
+    {{ with $f.eyebrow }}<p class="eyebrow">{{ . }}</p>{{ end }}
+    <h2>{{ $f.title }}</h2>
+    {{ with $f.text }}<p>{{ . }}</p>{{ end }}
+    {{ with $f.link }}<a class="link-arrow" href="{{ . }}">{{ $f.cta | default "Découvrir" }}</a>{{ end }}
+  </div>
+</section>
+{{ end }}
+
+{{ with .Params.highlights }}
+<section class="highlights">
+  <div class="wrap highlights-in">
+    {{ range . }}<div class="reveal"><h3>{{ .title }}</h3><p>{{ .text }}</p></div>{{ end }}
+  </div>
+</section>
+{{ end }}
+
+{{ with .Params.closing }}
+<section class="closing wrap narrow reveal">
+  <h2>{{ .title }}</h2>
+  {{ with .text }}<p class="lead">{{ . }}</p>{{ end }}
+  {{ with .cta }}<a class="btn" href="{{ .link }}">{{ .text }}</a>{{ end }}
+</section>
+{{ end }}
+{{ end }}

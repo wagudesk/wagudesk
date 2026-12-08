@@ -1,0 +1,11 @@
+{{- /* A piece in a grid */ -}}
+<a class="card reveal" href="{{ .RelPermalink }}">
+  <figure class="card-img">
+    {{ with .Params.image }}<img src="{{ . }}" alt="{{ $.Title }}" loading="lazy" width="800" height="800">{{ end }}
+    {{ if .Params.sold_out }}<span class="badge">Vendue</span>{{ else if .Params.unique_piece }}<span class="badge">Pièce unique</span>{{ end }}
+  </figure>
+  <div class="card-body">
+    <h3>{{ .Title }}</h3>
+    {{ partial "price.html" . }}
+  </div>
+</a>

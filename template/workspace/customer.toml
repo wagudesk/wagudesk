@@ -1,0 +1,21 @@
+# wagudesk customer. Read by the control plane (`wgd sync-users`) and the
+# MCP servers. No secrets here: they are in secrets.sops.yaml.
+
+[customer]
+id = "{{WGD_CUSTOMER_ID}}"
+name = "{{WGD_CUSTOMER_NAME}}"
+# Only users of this email domain may sign in (SSO restriction).
+sso_domain = "{{WGD_SSO_DOMAIN}}"
+
+# Users of the assistant. role: admin (manages users, publishes) | member.
+# [[users]]
+# email = "prenom@{{WGD_SSO_DOMAIN}}"
+# name = "Prénom"
+# role = "admin"
+# login = "prenom"   # gateway login (default: before the @); password: wgd set-password
+
+[modules]
+site = true      # sites/<name>/ (Hugo), preview + publish
+mail = false     # mail.toml
+compta = false   # dolibarr/
+dns = false      # dns.toml

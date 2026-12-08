@@ -1,0 +1,30 @@
+{{ define "main" }}
+<article class="piece wrap">
+  <div class="piece-media">
+    {{ with .Params.image }}<figure><img src="{{ . }}" alt="{{ $.Title }}" width="800" height="800" fetchpriority="high"></figure>{{ end }}
+    {{ range .Params.images }}<figure><img src="{{ . }}" alt="{{ $.Title }}" loading="lazy"></figure>{{ end }}
+  </div>
+  <div class="piece-info">
+    <p class="eyebrow"><a href="{{ .Parent.RelPermalink }}">{{ .Parent.Title }}</a></p>
+    <h1>{{ .Title }}</h1>
+    <p class="piece-price">{{ partial "price.html" . }}</p>
+    {{ with .Params.materials }}<p class="muted">{{ . }}</p>{{ end }}
+    <div class="prose">{{ .Content }}</div>
+    <div class="actions">
+      {{ if not .Params.sold_out }}
+        {{ with .Params.shop_url | default site.Params.shop_url }}<a class="btn" href="{{ . }}">Acheter en ligne</a>{{ end }}
+      {{ end }}
+      {{ with site.GetPage "/contact" }}<a class="btn ghost" href="{{ .RelPermalink }}?piece={{ $.Title | urlquery }}">{{ if $.Params.sold_out }}Une pièce similaire ?{{ else }}Poser une question{{ end }}</a>{{ end }}
+    </div>
+    {{ with site.Params.promises }}<ul class="piece-promises">{{ range . }}<li>{{ . }}</li>{{ end }}</ul>{{ end }}
+  </div>
+</article>
+
+{{ $others := where (.Parent.RegularPages.ByWeight) "Permalink" "ne" .Permalink }}
+{{ with first 4 $others }}
+<section class="wrap related">
+  <h2>Dans la même collection</h2>
+  <div class="grid">{{ range . }}{{ partial "card.html" . }}{{ end }}</div>
+</section>
+{{ end }}
+{{ end }}

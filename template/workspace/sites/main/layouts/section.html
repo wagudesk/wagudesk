@@ -1,0 +1,25 @@
+{{ define "main" }}
+<header class="page-head wrap narrow">
+  {{ with .Parent }}{{ if not .IsHome }}<p class="eyebrow"><a href="{{ .RelPermalink }}">{{ .Title }}</a></p>{{ end }}{{ end }}
+  <h1>{{ .Title }}</h1>
+  {{ with .Params.lead }}<p class="lead">{{ . }}</p>{{ end }}
+</header>
+{{ with .Content }}<div class="prose wrap narrow">{{ . }}</div>{{ end }}
+
+{{ with .Sections.ByWeight }}
+<div class="wrap tiles">
+  {{ range . }}
+  <a class="tile reveal" href="{{ .RelPermalink }}">
+    {{ with .Params.cover }}<img src="{{ . }}" alt="" loading="lazy">{{ end }}
+    <span class="tile-label"><span>{{ .Title }}</span><small>{{ len .RegularPages }} pièce{{ if gt (len .RegularPages) 1 }}s{{ end }}</small></span>
+  </a>
+  {{ end }}
+</div>
+{{ end }}
+
+{{ with .RegularPages.ByWeight }}
+<div class="wrap grid">
+  {{ range . }}{{ partial "card.html" . }}{{ end }}
+</div>
+{{ end }}
+{{ end }}

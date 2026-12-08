@@ -1,0 +1,7 @@
+{{- /* Swiss price: CHF 2’990.– ; ctx = a piece page */ -}}
+{{- if .Params.sold_out -}}<span class="price sold">Pièce vendue</span>
+{{- else if .Params.price -}}
+  {{- $n := lang.FormatNumberCustom 0 .Params.price "- . ’" -}}
+  <span class="price">{{ site.Params.currency | default "CHF" }} {{ $n }}.–</span>
+{{- else -}}<span class="price">Sur demande</span>
+{{- end -}}

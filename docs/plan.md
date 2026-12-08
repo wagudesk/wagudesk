@@ -78,3 +78,36 @@ Deployment gotchas (all in `stack/`):
   token) is for step 2.
 - Never run a second `ironclaw` process (`run`, `repl`) on the same
   database: the resource governor is a singleton.
+
+### Step 2 (2026-12-08) — control plane, template, login
+
+`wgd` (Rust, `cp/`) + `template/workspace` → GitHub org `wagudesk`
+(`workspace-template`, `ws-lagouttedor`). `tests/run-gateway.sh lagouttedor
+aline dana`: 17/17; WebUI checked in headless Chrome for both users.
+
+- **Fine-grained PAT** for the org needs repository permissions
+  *Administration: write* (create repos) **and** *Contents: write* (push).
+- **User login without SSO: the Caddy gateway** (`stack/gateway/`), the
+  stack's only published port. Basic auth (bcrypt) → the user's IronClaw
+  token in `Authorization`. The WebUI shows itself only with a token in
+  `sessionStorage` (`ironclaw_token`) and then sends it as a Bearer on API
+  calls, which replaces the browser's basic auth: the gateway injects a
+  same-origin `/__wgd/boot.js` (its CSP allows `script-src 'self'`, not
+  inline) that stores the user's **gateway key** `wgk_…`, swapped for the
+  real token by the gateway. IronClaw tokens never reach the browser. Needs
+  Caddy with `replace-response` (xcaddy, `stack/gateway/Dockerfile`).
+- Secrets in gopass under `wagudesk/<customer>/`: `age`, `users/<email>`
+  (IronClaw token), `login/<login>` (password), `gwkey/<login>`.
+- Testing gotcha: headless Chrome with `http://user:pw@host/` cannot
+  `fetch()` (URLs with credentials are rejected by the Fetch spec); a tiny
+  proxy adding basic auth like a browser does is used instead.
+- **No Docker port publishing**: under WSL2 `networkingMode=mirrored`,
+  ports published by Docker (127.0.0.1 or 0.0.0.0) are unreachable from
+  Windows, and 127.0.0.1 ones even from the WSL host; plain host sockets and
+  container bridge IPs work. Each stack gets a fixed subnet
+  (`172.30.<n>.0/24`, gateway at `.10`) and an `edge` Caddy in
+  `network_mode: host` listening on `127.0.0.1:$PORT` → gateway.
+- Cosmetic: the WebUI shows "IronClaw / Gateway session" instead of the
+  user's display name.
+- Still open: `features.reborn_projects` (shared projects hidden in the
+  WebUI), `global_auto_approve: true`.

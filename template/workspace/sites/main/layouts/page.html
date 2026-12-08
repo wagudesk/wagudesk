@@ -1,0 +1,17 @@
+{{ define "main" }}
+<article class="page">
+  <header class="page-head wrap narrow">
+    {{ with .Params.eyebrow }}<p class="eyebrow">{{ . }}</p>{{ end }}
+    <h1>{{ .Title }}</h1>
+    {{ with .Params.lead }}<p class="lead">{{ . }}</p>{{ end }}
+  </header>
+  {{ with .Params.image }}<figure class="page-img wrap"><img src="{{ . }}" alt="" fetchpriority="high"></figure>{{ end }}
+  <div class="prose wrap narrow">{{ .Content }}</div>
+  {{ with .Params.gallery }}
+  <div class="wrap gallery">{{ range . }}<figure class="reveal"><img src="{{ . }}" alt="" loading="lazy"></figure>{{ end }}</div>
+  {{ end }}
+  {{ with .Params.cta }}
+  <div class="wrap narrow page-cta reveal"><a class="btn" href="{{ .link }}">{{ .text }}</a></div>
+  {{ end }}
+</article>
+{{ end }}
