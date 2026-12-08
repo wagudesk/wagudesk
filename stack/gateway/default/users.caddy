@@ -1,2 +1,6 @@
 # No users yet: `wgd sync-users <customer>` writes the real file.
-respond "wagudesk: no users yet (wgd sync-users)" 503
+(wgd_auth) {
+	respond "wagudesk: no users yet (wgd sync-users)" 503
+}
+(wgd_maps) {
+}

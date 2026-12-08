@@ -94,7 +94,7 @@ pub fn run_out(c: Cmd) -> Result<String> {
 }
 
 pub fn gopass_get(path: &str) -> Result<String> {
-    let s = run_out(Cmd::new("gopass").args(["show", "-o", path]))
+    let s = run_out(Cmd::new("gopass").args(["show", "-o", path]).quiet_stderr())
         .with_context(|| format!("gopass show {path}"))?;
     Ok(s.trim_end_matches('\n').to_string())
 }

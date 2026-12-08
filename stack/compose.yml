@@ -56,7 +56,7 @@ services:
 
   # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
   gateway:
-    image: caddy:2-alpine
+    build: ./gateway
     depends_on: [ironclaw]
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
