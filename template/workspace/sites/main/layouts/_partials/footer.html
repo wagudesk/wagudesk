@@ -1,0 +1,33 @@
+{{ with site.Params.promises }}
+<section class="promises" aria-label="Nos engagements">
+  <div class="wrap promises-in">
+    {{ range . }}<p><span class="dot" aria-hidden="true"></span>{{ . }}</p>{{ end }}
+  </div>
+</section>
+{{ end }}
+<footer class="site-footer">
+  <div class="wrap footer-in">
+    <div>
+      <p class="footer-brand">{{ site.Title }}</p>
+      {{ with site.Params.tagline }}<p class="muted">{{ . }}</p>{{ end }}
+    </div>
+    <div>
+      <p class="eyebrow">Atelier</p>
+      {{ with site.Params.address }}<p>{{ . }}</p>{{ end }}
+      {{ with site.Params.location }}<p>{{ . }}</p>{{ end }}
+      {{ with site.Params.hours }}<p class="muted">{{ . }}</p>{{ end }}
+    </div>
+    <div>
+      <p class="eyebrow">Contact</p>
+      {{ with site.Params.email }}<p><a href="mailto:{{ . }}">{{ . }}</a></p>{{ end }}
+      {{ with site.Params.phone }}<p><a href="tel:{{ replace . " " "" }}">{{ . }}</a></p>{{ end }}
+      {{ with site.Params.instagram }}<p><a href="{{ . }}" rel="noopener">Instagram</a></p>{{ end }}
+    </div>
+    <nav aria-label="Pied de page">
+      <p class="eyebrow">Maison</p>
+      {{ range site.Menus.main }}<p><a href="{{ .URL }}">{{ .Name }}</a></p>{{ end }}
+      {{ range site.Menus.footer }}<p><a href="{{ .URL }}">{{ .Name }}</a></p>{{ end }}
+    </nav>
+  </div>
+  <div class="wrap footer-legal"><p>© {{ now.Year }} {{ site.Title }}</p></div>
+</footer>

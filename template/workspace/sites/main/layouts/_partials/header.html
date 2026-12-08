@@ -1,0 +1,16 @@
+<a class="skip" href="#contenu">Aller au contenu</a>
+<header class="site-header">
+  <div class="wrap header-in">
+    <a class="brand" href="{{ "/" | relURL }}" aria-label="{{ site.Title }} — accueil">
+      {{ with site.Params.logo }}<img src="{{ . }}" alt="{{ site.Title }}">{{ else }}<span>{{ site.Title }}</span>{{ end }}
+    </a>
+    <button class="nav-toggle" aria-expanded="false" aria-controls="nav"><span></span><span></span><span class="sr">Menu</span></button>
+    <nav id="nav" class="nav" aria-label="Navigation principale">
+      {{ $cur := . }}
+      {{ range site.Menus.main }}
+        <a href="{{ .URL }}"{{ if or ($cur.IsMenuCurrent "main" .) ($cur.HasMenuCurrent "main" .) }} aria-current="page"{{ end }}>{{ .Name }}</a>
+      {{ end }}
+      {{ with site.Params.shop_url }}<a class="nav-shop" href="{{ . }}">Boutique en ligne</a>{{ end }}
+    </nav>
+  </div>
+</header>

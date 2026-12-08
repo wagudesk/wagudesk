@@ -1,0 +1,45 @@
+baseURL = "/"
+locale = "fr-CH"
+defaultContentLanguage = "fr"
+title = "{{WGD_CUSTOMER_NAME}}"
+enableRobotsTXT = true
+disableKinds = ["taxonomy", "term", "rss"]
+
+[params]
+tagline = ""
+description = ""
+# Logo: absolute URL or /images/<file>. Empty: the name, in the display font.
+logo = ""
+email = ""
+phone = ""
+location = ""
+address = ""
+hours = ""
+instagram = ""
+shop_url = ""
+currency = "CHF"
+# Reassurance strip in the footer of every page (list of strings).
+promises = []
+
+# Theme tokens (assets/css/main.css reads them).
+[params.theme]
+ink = "#1f1c19"
+muted = "#6f665c"
+paper = "#fbf8f3"
+sand = "#f1ebe1"
+line = "#e4dacb"
+accent = "#c1a067"
+accent_deep = "#8f7340"
+font_display = "Cormorant Garamond"
+font_body = "Jost"
+
+[[menus.main]]
+name = "Créations"
+pageRef = "/creations"
+weight = 10
+
+[markup.goldmark.renderer]
+unsafe = false
+
+[imaging.jpeg]
+quality = 82

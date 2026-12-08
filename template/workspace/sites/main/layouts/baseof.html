@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="{{ site.Language.Locale | default "fr" }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ if .IsHome }}{{ site.Title }}{{ with site.Params.tagline }} — {{ . }}{{ end }}{{ else }}{{ .Title }} — {{ site.Title }}{{ end }}</title>
+  <meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ with .Params.lead }}{{ . }}{{ else }}{{ site.Params.description }}{{ end }}{{ end }}">
+  {{ with .Params.image | default .Params.hero_image | default .Params.cover }}<meta property="og:image" content="{{ . | absURL }}">{{ end }}
+  <meta property="og:title" content="{{ .Title | default site.Title }}">
+  {{ $t := site.Params.theme }}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family={{ replace $t.font_display " " "+" }}:ital,wght@0,400;0,500;0,600;1,400&family={{ replace $t.font_body " " "+" }}:wght@300;400;500&display=swap">
+  <style>:root{--ink:{{ $t.ink | safeCSS }};--muted:{{ $t.muted | safeCSS }};--paper:{{ $t.paper | safeCSS }};--sand:{{ $t.sand | safeCSS }};--line:{{ $t.line | safeCSS }};--accent:{{ $t.accent | safeCSS }};--accent-deep:{{ $t.accent_deep | safeCSS }};--f-display:"{{ $t.font_display | safeCSS }}",Georgia,serif;--f-body:"{{ $t.font_body | safeCSS }}",system-ui,sans-serif}</style>
+  {{ $css := resources.Get "css/main.css" | minify | fingerprint }}
+  <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
+</head>
+<body class="{{ if .IsHome }}is-home{{ end }}">
+  {{ partial "header.html" . }}
+  <main id="contenu">{{ block "main" . }}{{ end }}</main>
+  {{ partial "footer.html" . }}
+  <script>
+    // Header: solid once the page scrolls; reveal-on-scroll for sections.
+    const h=document.querySelector('.site-header');const s=()=>h.classList.toggle('scrolled',scrollY>24);s();addEventListener('scroll',s,{passive:true});
+    const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{rootMargin:'0px 0px -8% 0px'});
+    document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
+    const b=document.querySelector('.nav-toggle');b&&b.addEventListener('click',()=>{const o=document.body.classList.toggle('nav-open');b.setAttribute('aria-expanded',o)});
+  </script>
+</body>
+</html>

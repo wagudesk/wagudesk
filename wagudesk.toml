@@ -1,0 +1,23 @@
+# wagudesk control plane configuration (read by `wgd`). No secrets here:
+# only gopass paths, read at use and passed to children through the
+# environment, never on a command line.
+
+[github]
+org = "wagudesk"
+template_repo = "workspace-template"
+repo_prefix = "ws-"
+token_gopass = "westixy/github-wagudesk"
+
+[llm]
+base_url = "https://api.infomaniak.com/2/ai/112876/openai/v1"
+model = "Qwen/Qwen3.8-27B-FP8"
+api_key_gopass = "westixy/infomaniak-ai"
+
+[stack]
+# Customer N gets port base_port + N on 127.0.0.1.
+base_port = 3100
+
+[gopass]
+# Per customer: <prefix>/<id>/age (workspace age key),
+# <prefix>/<id>/users/<email> (IronClaw API token).
+prefix = "wagudesk"

@@ -1,0 +1,19 @@
+[package]
+name = "wgd"
+version = "0.1.0"
+edition = "2021"
+description = "wagudesk control plane: customer workspaces, stacks and users"
+
+[[bin]]
+name = "wgd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", features = ["json"] }
+rand = "0.8"
+hex = "0.4"

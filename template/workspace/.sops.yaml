@@ -1,0 +1,6 @@
+# secrets.sops.yaml is encrypted for this workspace's age key (private part
+# in the operator's gopass, `wagudesk/{{WGD_CUSTOMER_ID}}/age`; the MCP
+# servers get it at start).
+creation_rules:
+  - path_regex: secrets\.sops\.yaml$
+    age: "{{WGD_AGE_RECIPIENT}}"
