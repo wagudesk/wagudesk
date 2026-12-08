@@ -1,6 +1,6 @@
 # wagudesk — project documentation
 
-State: 2026-12-08, branch `feat/step3-site` (`main` = up to step 2).
+State: 2026-12-08, `main` (steps 1–2 done, step 3 groundwork merged).
 Repo: `github.com/wagudesk/wagudesk` (private). Companion docs:
 [plan.md](plan.md) (steps, findings log), [deploy.md](deploy.md) (server
 procedure).
@@ -398,7 +398,7 @@ See [deploy.md](deploy.md): `deploy`, `sync-users --remote`,
 WGD_EXPORT_PASSPHRASE=… tools/secrets-export.sh ~/wagudesk-secrets.json.gpg
 # new machine
 tools/secrets-import.sh wagudesk-secrets.json.gpg && rm wagudesk-secrets.json.gpg
-git clone https://github.com/wagudesk/wagudesk && cd wagudesk && git switch feat/step3-site
+git clone https://github.com/wagudesk/wagudesk && cd wagudesk
 nix develop; cargo build --release --manifest-path cp/Cargo.toml
 cp/target/release/wgd restore lagouttedor
 ```
