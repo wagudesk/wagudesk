@@ -23,7 +23,8 @@ base_port = 3100
 prefix = "wagudesk"
 
 [public]
-# Customer <id>: https://<id>.<domain> (WebUI), https://mcp-<id>.<domain>/mcp.
+# Customer <id>: https://<id>.<domain> (site), https://chat-<id>.<domain>
+# (WebUI), https://mcp-<id>.<domain>/mcp.
 # DNS: *.desk.wagu.lu A 179.237.71.173.
 domain = "desk.wagu.lu"
 
@@ -33,3 +34,8 @@ ssh = "quizz-vps"
 dir = "/opt/wagudesk"
 # Let's Encrypt account email (optional).
 acme_email = ""
+# quizz-vps already runs a Caddy on 80/443 (other sites): it imports
+# <dir>/edge/Caddyfile and wgd reloads it, instead of the wagudesk-edge
+# container. Leave host_caddy empty to use the container.
+host_caddy = "/etc/caddy/Caddyfile"
+caddy_bin = "/home/debian/.nix-profile/bin/caddy"
