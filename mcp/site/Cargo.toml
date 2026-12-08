@@ -1,0 +1,21 @@
+[package]
+name = "mcp-site"
+version = "0.1.0"
+edition = "2021"
+description = "wagudesk MCP server: edit, preview and publish a customer's Hugo site"
+
+[dependencies]
+rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+anyhow = "1"
+sha2 = "0.10"
+hex = "0.4"
+http = "1"
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

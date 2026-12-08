@@ -37,6 +37,14 @@ impl Api {
         }
         Ok(Api { base: format!("http://127.0.0.1:{port}"), token })
     }
+    /// An explicit base URL (e.g. an SSH tunnel to a deployed stack).
+    pub fn at(base: &str, token: String) -> Self {
+        Api { base: base.to_string(), token }
+    }
+    /// The same instance, as another user (their IronClaw API token).
+    pub fn with_token(&self, token: String) -> Self {
+        Api { base: self.base.clone(), token }
+    }
     fn url(&self, p: &str) -> String {
         format!("{}/api/webchat/v2{p}", self.base)
     }
@@ -103,5 +111,45 @@ impl Api {
             bail!("set role {user_id}: {c} {}", b.chars().take(200).collect::<String>());
         }
         Ok(())
+    }
+
+    fn client_action_id() -> String {
+        crate::util::random_hex(16)
+    }
+    /// Register a hosted MCP server for the calling user (bearer auth).
+    pub fn register_hosted_mcp(&self, id: &str, name: &str, endpoint: &str) -> Result<()> {
+        let (c, b) = self.send(
+            "POST",
+            "/extensions/register-hosted-mcp",
+            Some(json!({"desired_id": id, "desired_name": name, "endpoint": endpoint, "auth_selection": {"kind": "bearer"}})),
+        )?;
+        if !(200..300).contains(&c) {
+            bail!("{c} {}", b.chars().take(200).collect::<String>());
+        }
+        Ok(())
+    }
+    pub fn install_extension(&self, id: &str) -> Result<()> {
+        let (c, b) = self.send(
+            "POST",
+            "/extensions/install",
+            Some(json!({"package_ref": {"kind": "extension", "id": id}, "client_action_id": Self::client_action_id()})),
+        )?;
+        if !(200..300).contains(&c) {
+            bail!("install {id}: {c} {}", b.chars().take(200).collect::<String>());
+        }
+        Ok(())
+    }
+    /// -> the extension's phase after the action (e.g. "active", "setup_needed").
+    pub fn extension_setup(&self, id: &str, action: &str, payload: Value) -> Result<String> {
+        let (c, b) = self.send(
+            "POST",
+            &format!("/extensions/{id}/setup"),
+            Some(json!({"client_action_id": Self::client_action_id(), "action": action, "payload": payload})),
+        )?;
+        if !(200..300).contains(&c) {
+            bail!("{c} {}", b.chars().take(200).collect::<String>());
+        }
+        let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
+        Ok(v["phase"].as_str().unwrap_or("?").to_string())
     }
 }

@@ -13,11 +13,12 @@ pub struct Cmd {
     inner: Command,
     stdin: Option<String>,
     quiet_stderr: bool,
+    null_stdin: bool,
 }
 
 impl Cmd {
     pub fn new(program: &str) -> Self {
-        Cmd { inner: Command::new(program), stdin: None, quiet_stderr: false }
+        Cmd { inner: Command::new(program), stdin: None, quiet_stderr: false, null_stdin: false }
     }
     pub fn arg(mut self, a: impl AsRef<OsStr>) -> Self {
         self.inner.arg(a);
@@ -41,6 +42,12 @@ impl Cmd {
     }
     pub fn stdin(mut self, s: &str) -> Self {
         self.stdin = Some(s.to_string());
+        self
+    }
+    /// stdin from /dev/null instead of inherited (gopass reads: `gopass cat`
+    /// with a non-terminal stdin WRITES it into the secret).
+    pub fn null_stdin(mut self) -> Self {
+        self.null_stdin = true;
         self
     }
     pub fn quiet_stderr(mut self) -> Self {
@@ -68,7 +75,13 @@ impl Cmd {
     }
     fn spawn(mut self, capture: bool) -> Result<(std::process::ExitStatus, String)> {
         let what = self.describe();
-        self.inner.stdin(if self.stdin.is_some() { Stdio::piped() } else { Stdio::inherit() });
+        self.inner.stdin(if self.stdin.is_some() {
+            Stdio::piped()
+        } else if self.null_stdin {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        });
         self.inner.stdout(if capture { Stdio::piped() } else { Stdio::inherit() });
         if self.quiet_stderr {
             self.inner.stderr(Stdio::null());
@@ -93,8 +106,15 @@ pub fn run_out(c: Cmd) -> Result<String> {
     c.spawn(true).map(|(_, o)| o)
 }
 
+/// A whole secret, every line (`gopass cat`): for multi-line values such as
+/// an age key or `stack-env` (`gopass show -o` only gives the first line).
+pub fn gopass_get_full(path: &str) -> Result<String> {
+    run_out(Cmd::new("gopass").args(["cat", path]).null_stdin().quiet_stderr()).with_context(|| format!("gopass cat {path}"))
+}
+
+/// The first line of a secret (`gopass show -o`): single-line values only.
 pub fn gopass_get(path: &str) -> Result<String> {
-    let s = run_out(Cmd::new("gopass").args(["show", "-o", path]).quiet_stderr())
+    let s = run_out(Cmd::new("gopass").args(["show", "-o", path]).null_stdin().quiet_stderr())
         .with_context(|| format!("gopass show {path}"))?;
     Ok(s.trim_end_matches('\n').to_string())
 }
@@ -110,6 +130,14 @@ pub fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     rand::rngs::OsRng.fill_bytes(&mut b);
     hex::encode(b)
+}
+
+/// A random password from a URL-safe alphabet (no ambiguous quoting).
+pub fn random_password(len: usize) -> String {
+    use rand::Rng;
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_";
+    let mut r = rand::rngs::OsRng;
+    (0..len).map(|_| A[r.gen_range(0..A.len())] as char).collect()
 }
 
 pub fn write_private(path: &Path, content: &str) -> Result<()> {

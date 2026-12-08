@@ -21,3 +21,15 @@ base_port = 3100
 # Per customer: <prefix>/<id>/age (workspace age key),
 # <prefix>/<id>/users/<email> (IronClaw API token).
 prefix = "wagudesk"
+
+[public]
+# Customer <id>: https://<id>.<domain> (WebUI), https://mcp-<id>.<domain>/mcp.
+# DNS: *.desk.wagu.lu A 179.237.71.173.
+domain = "desk.wagu.lu"
+
+[deploy]
+# A Host of ~/.ssh/config (user in the docker group; rsync on the server).
+ssh = "quizz-vps"
+dir = "/opt/wagudesk"
+# Let's Encrypt account email (optional).
+acme_email = ""

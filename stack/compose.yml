@@ -1,9 +1,15 @@
-# One customer's stack: IronClaw + Postgres (TLS) + the login gateway.
-# Driven by `wgd up|down <customer>` (env: .data/customers/<id>/customer.env).
+# One customer's stack: IronClaw + Postgres (TLS) + mcp-site + the login
+# gateway + a local edge. Driven by `wgd up|down <customer>` locally and
+# `wgd deploy <customer>` on the server (env: customer.env [+ secrets.env]).
+# Fixed addresses on the stack network: gateway .10, mcp-site .11,
+# ironclaw .12 (targets of the edges and of wgd's SSH tunnel).
 name: wagudesk-${CUSTOMER:-demo}
 
+x-restart: &restart
+  restart: unless-stopped
+
 services:
-  # Once: private CA + Postgres server cert in the `pki` volume (pki/init.sh).
+  # Once: private CA + server certs in the `pki` volume (pki/init.sh).
   pki:
     image: alpine:3.20
     command: ["/init.sh"]
@@ -12,18 +18,19 @@ services:
       - pki:/pki
 
   postgres:
+    <<: *restart
     image: pgvector/pgvector:pg16
     depends_on:
       pki: { condition: service_completed_successfully }
     environment:
       POSTGRES_DB: ironclaw
       POSTGRES_USER: ironclaw
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in customer.env}
     # IronClaw refuses cleartext Postgres and verifies the server cert.
     command: >-
       postgres -c ssl=on
-      -c ssl_cert_file=/pki/server.crt
-      -c ssl_key_file=/pki/server.key
+      -c ssl_cert_file=/pki/postgres.crt
+      -c ssl_key_file=/pki/postgres.key
     volumes:
       - pg:/var/lib/postgresql/data
       - pki:/pki:ro
@@ -33,29 +40,54 @@ services:
       retries: 20
 
   ironclaw:
+    <<: *restart
     build: ./ironclaw
     depends_on:
       postgres: { condition: service_healthy }
     environment:
       IRONCLAW_REBORN_PROFILE: ${IRONCLAW_PROFILE:-hosted-single-tenant}
       IRONCLAW_REBORN_POSTGRES_URL: postgres://ironclaw:${POSTGRES_PASSWORD}@postgres:5432/ironclaw?sslmode=require
-      IRONCLAW_REBORN_SECRET_MASTER_KEY: ${IRONCLAW_MASTER_KEY:?set in .env}
-      IRONCLAW_REBORN_WEBUI_TOKEN: ${IRONCLAW_WEBUI_TOKEN:?set in .env}
+      IRONCLAW_REBORN_SECRET_MASTER_KEY: ${IRONCLAW_MASTER_KEY:?set in customer.env}
+      IRONCLAW_REBORN_WEBUI_TOKEN: ${IRONCLAW_WEBUI_TOKEN:?set in customer.env}
       # The only process on this customer's database (single-writer home).
       IRONCLAW_REBORN_POSTGRES_RESOURCE_GOVERNOR_SINGLETON: "true"
       # System roots + the stack's CA (Postgres cert).
       SSL_CERT_FILE: /pki/bundle.pem
-      LLM_BASE_URL: ${LLM_BASE_URL:?set in .env}
-      LLM_MODEL: ${LLM_MODEL:?set in .env}
-      LLM_API_KEY: ${LLM_API_KEY:?set in .env}
+      LLM_BASE_URL: ${LLM_BASE_URL:?set in customer.env}
+      LLM_MODEL: ${LLM_MODEL:?set in customer.env}
+      LLM_API_KEY: ${LLM_API_KEY:?from gopass (local) or secrets.env (server)}
     volumes:
       - home:/home/ironclaw
       - pki:/pki:ro
     # Not published: users go through the gateway, the operator (wgd) uses
-    # the container's address on the stack network.
+    # this fixed address (directly, or through an SSH tunnel).
+    networks:
+      default:
+        ipv4_address: ${IRONCLAW_IP:-172.30.0.12}
+
+  # The customer's site: edit (git branch per proposal), preview, publish.
+  # IronClaw only calls hosted MCP servers on public IPs over https: it
+  # reaches this one through the public edge (https://mcp-<id>.<domain>/mcp,
+  # Let's Encrypt), which proxies here in plain HTTP. Bearer per user
+  # (users.json from `wgd connect-mcp`, SHA-256 only).
+  mcp-site:
+    <<: *restart
+    build: ../mcp/site
+    environment:
+      RUST_LOG: info
+      LISTEN: 0.0.0.0:8000
+      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
+      MCP_USERS_FILE: /etc/wgd/users.json
+    volumes:
+      - ${WORKSPACE_DIR:?}:/workspace
+      - ${MCP_DIR:?}:/etc/wgd:ro
+    networks:
+      default:
+        ipv4_address: ${MCP_IP:-172.30.0.11}
 
   # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
   gateway:
+    <<: *restart
     build: ./gateway
     depends_on: [ironclaw]
     volumes:
@@ -65,9 +97,11 @@ services:
       default:
         ipv4_address: ${GATEWAY_IP:-172.30.0.10}
 
-  # Host entry: 127.0.0.1:$PORT -> gateway (edge/Caddyfile). No Docker port
-  # publishing (unreachable under WSL2 mirrored networking).
+  # Local entry: 127.0.0.1:$PORT -> gateway (edge/Caddyfile). No Docker port
+  # publishing (unreachable under WSL2 mirrored networking). On the server,
+  # the public entry is the shared edge (edge-prod/).
   edge:
+    <<: *restart
     image: caddy:2-alpine
     network_mode: host
     depends_on: [gateway]

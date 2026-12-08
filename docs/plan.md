@@ -111,3 +111,28 @@ aline dana`: 17/17; WebUI checked in headless Chrome for both users.
   user's display name.
 - Still open: `features.reborn_projects` (shared projects hidden in the
   WebUI), `global_auto_approve: true`.
+
+### Step 3 (in progress, 2026-12-08) — hosted MCP
+
+- `mcp/site`: rmcp 3.12 Streamable HTTP server (probe tool `whoami`),
+  TLS (rustls/ring) on :443 with a cert from the stack CA
+  (`stack/pki/init.sh` now issues `postgres` and `mcp-site`).
+- Registering a hosted MCP (per user): `POST /extensions/register-hosted-mcp
+  {desired_id, desired_name, endpoint, auth_selection: {kind: no_auth|bearer|oauth|auto}}`
+  → `POST /extensions/install {package_ref: {kind: extension, id}}` →
+  `POST /extensions/{id}/setup {client_action_id, action: select_auth|submit, payload}`.
+- Endpoint must be **https on the default port**.
+- **Blocker**: activation fails with `hosted MCP catalog preparation failed:
+  policy_denied` for `https://mcp-site/mcp` (private IP on the stack
+  network): IronClaw's egress policy denies private IP ranges for hosted MCP.
+  No config key found (`ironclaw config list`, env vars in the binary) to
+  allow a trusted internal target. Confirmed in the source (v1.4.1): hard-coded
+  (see docs/deploy.md). Decision: a public server (quizz-vps, `*.desk.wagu.lu`).
+- `mcp-site` behind the public edge (Let's Encrypt) in plain HTTP inside the
+  stack; **bearer per user** (`wgd connect-mcp`: token in gopass, SHA-256 in
+  `mcp/users.json`, re-read per request) → the tools know the caller (login,
+  role): "only the admin publishes" becomes possible.
+  `tests/run-mcp-auth.sh lagouttedor`: 6/6.
+- `wgd deploy | restore | backup-env | connect-mcp | sync-users --remote |
+  set-password --generate` (docs/deploy.md). Strong passwords enforced for a
+  deployed stack (>= 16 chars).

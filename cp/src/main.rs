@@ -3,11 +3,15 @@
 //! One customer = one private workspace repo (`<org>/ws-<id>`, generated from
 //! `<org>/workspace-template`) + one IronClaw stack (`wagudesk-<id>`).
 //! Local state lives in `.data/customers/<id>/` (gitignored): the workspace
-//! clone and `customer.env` (stack secrets, 0600). Long-lived secrets live in
-//! gopass and reach child processes through the environment only.
+//! clone, `customer.env` (stack config, 0600), the gateway logins and the MCP
+//! users. Long-lived secrets live in gopass (`<prefix>/<id>/…`), including
+//! the portable part of `customer.env` (`stack-env`), so another machine can
+//! `wgd restore` a customer. Secrets reach child processes through the
+//! environment or stdin only.
 
 mod gh;
 mod ironclaw;
+mod remote;
 mod util;
 
 use anyhow::{bail, Context, Result};
@@ -41,17 +45,43 @@ enum Command {
         #[arg(long)]
         domain: String,
     },
-    /// Start a customer's stack and wait for IronClaw.
+    /// Rebuild a customer's local state on this machine (workspace clone,
+    /// customer.env from gopass `stack-env`).
+    Restore { id: String },
+    /// Save the portable part of customer.env to gopass (`stack-env`).
+    BackupEnv { id: String },
+    /// Start a customer's stack locally and wait for IronClaw.
     Up { id: String },
-    /// Stop a customer's stack (volumes kept).
+    /// Stop a customer's local stack (volumes kept).
     Down { id: String },
-    /// State of every customer's stack.
+    /// State of every local customer stack.
     Status,
-    /// Create the users of the workspace's customer.toml in IronClaw and
-    /// regenerate the gateway logins (basic auth -> the user's token).
-    SyncUsers { id: String },
-    /// Set a user's gateway password (read from stdin; stored in gopass).
-    SetPassword { id: String, login: String },
+    /// Create the users of customer.toml in IronClaw and regenerate the
+    /// gateway logins (basic auth -> the user's token).
+    SyncUsers {
+        id: String,
+        /// Against the deployed stack (SSH tunnel) instead of the local one.
+        #[arg(long)]
+        remote: bool,
+    },
+    /// Set a user's gateway password (stdin, or --generate); stored in gopass.
+    SetPassword {
+        id: String,
+        login: String,
+        /// Generate a strong random password (shown nowhere: gopass show).
+        #[arg(long)]
+        generate: bool,
+    },
+    /// Give each user a bearer for the site MCP server and register the
+    /// server in each user's IronClaw (https://mcp-<id>.<public domain>/mcp).
+    ConnectMcp {
+        id: String,
+        #[arg(long)]
+        remote: bool,
+    },
+    /// Deploy a customer's stack to the server ([deploy] in wagudesk.toml)
+    /// and refresh the public edge (Caddy, Let's Encrypt).
+    Deploy { id: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
 }
@@ -62,6 +92,8 @@ pub struct Config {
     pub llm: LlmCfg,
     pub stack: StackCfg,
     pub gopass: GopassCfg,
+    pub public: PublicCfg,
+    pub deploy: DeployCfg,
 }
 #[derive(Deserialize)]
 pub struct GithubCfg {
@@ -84,38 +116,56 @@ pub struct StackCfg {
 pub struct GopassCfg {
     pub prefix: String,
 }
+#[derive(Deserialize)]
+pub struct PublicCfg {
+    /// Customer <id> is served at <id>.<domain>, its MCP at mcp-<id>.<domain>.
+    pub domain: String,
+}
+#[derive(Deserialize)]
+pub struct DeployCfg {
+    /// SSH destination (a Host of ~/.ssh/config).
+    pub ssh: String,
+    /// Base directory on the server.
+    pub dir: String,
+    /// Let's Encrypt account email (optional).
+    #[serde(default)]
+    pub acme_email: String,
+}
 
 /// The workspace's customer.toml.
 #[derive(Deserialize)]
-struct CustomerFile {
-    customer: CustomerInfo,
+pub struct CustomerFile {
+    pub customer: CustomerInfo,
     #[serde(default)]
-    users: Vec<UserEntry>,
+    pub users: Vec<UserEntry>,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
-struct CustomerInfo {
-    id: String,
-    name: String,
-    sso_domain: String,
+pub struct CustomerInfo {
+    pub id: String,
+    pub name: String,
+    pub sso_domain: String,
 }
 #[derive(Deserialize)]
-struct UserEntry {
-    email: String,
-    name: String,
+pub struct UserEntry {
+    pub email: String,
+    pub name: String,
     #[serde(default = "default_role")]
-    role: String,
+    pub role: String,
     /// Gateway login (default: the email's local part).
-    login: Option<String>,
+    pub login: Option<String>,
 }
 impl UserEntry {
-    fn login(&self) -> String {
+    pub fn login(&self) -> String {
         self.login.clone().unwrap_or_else(|| self.email.split('@').next().unwrap_or_default().to_string())
     }
 }
 fn default_role() -> String {
     "member".into()
 }
+
+/// Minimum gateway password length for a deployed (public) stack.
+pub const MIN_PUBLIC_PASSWORD: usize = 16;
 
 pub struct Ctx {
     root: PathBuf,
@@ -138,6 +188,9 @@ impl Ctx {
     fn gateway_dir(&self, id: &str) -> PathBuf {
         self.cdir(id).join("gateway")
     }
+    fn mcp_dir(&self, id: &str) -> PathBuf {
+        self.cdir(id).join("mcp")
+    }
     fn secret(&self, id: &str, rest: &str) -> String {
         format!("{}/{id}/{rest}", self.cfg.gopass.prefix)
     }
@@ -150,7 +203,10 @@ impl Ctx {
     fn project(id: &str) -> String {
         format!("wagudesk-{id}")
     }
-    /// docker compose for a customer's stack; LLM key from gopass, via env.
+    fn mcp_endpoint(&self, id: &str) -> String {
+        format!("https://mcp-{id}.{}/mcp", self.cfg.public.domain)
+    }
+    /// docker compose for a customer's local stack; LLM key from gopass, via env.
     fn compose(&self, id: &str, with_llm_key: bool) -> Result<Cmd> {
         let env = self.env_file(id);
         if !env.exists() {
@@ -172,6 +228,40 @@ impl Ctx {
         let token = read_env_var(&self.env_file(id), "IRONCLAW_WEBUI_TOKEN")?;
         ironclaw::Api::locate(&format!("{}-ironclaw-1", Self::project(id)), &port, token)
     }
+    /// The operator API of the local stack, or of the deployed one through an
+    /// SSH tunnel (kept open while the returned guard lives).
+    fn api_for(&self, id: &str, remote: bool) -> Result<(ironclaw::Api, Option<remote::Tunnel>)> {
+        if !remote {
+            return Ok((self.api(id)?, None));
+        }
+        let ip = read_env_var(&self.env_file(id), "IRONCLAW_IP")?;
+        let token = read_env_var(&self.env_file(id), "IRONCLAW_WEBUI_TOKEN")?;
+        let t = remote::Tunnel::open(&self.cfg.deploy.ssh, &ip, 3000)?;
+        Ok((ironclaw::Api::at(&t.base(), token), Some(t)))
+    }
+    fn customer_file(&self, id: &str) -> Result<CustomerFile> {
+        let file = self.ws(id).join("customer.toml");
+        let cf: CustomerFile =
+            toml::from_str(&fs::read_to_string(&file)?).with_context(|| format!("parse {}", file.display()))?;
+        if cf.customer.id != id {
+            bail!("{} is for customer {:?}, not {id:?}", file.display(), cf.customer.id);
+        }
+        Ok(cf)
+    }
+    /// customer.env = the portable part (gopass `stack-env`) + this machine's paths.
+    fn env_with_dirs(&self, portable: &str, ws: &str, gw: &str, mcp: &str) -> String {
+        let mut s = portable.trim_end().to_string();
+        s.push_str(&format!("\nWORKSPACE_DIR={ws}\nGATEWAY_DIR={gw}\nMCP_DIR={mcp}\n"));
+        s
+    }
+}
+
+/// Lines of customer.env that do not depend on the machine.
+fn portable_env(full: &str) -> String {
+    full.lines()
+        .filter(|l| !l.starts_with("WORKSPACE_DIR=") && !l.starts_with("GATEWAY_DIR=") && !l.starts_with("MCP_DIR="))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 fn find_root(arg: Option<PathBuf>) -> Result<PathBuf> {
@@ -189,7 +279,7 @@ fn find_root(arg: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
-fn read_env_var(file: &Path, key: &str) -> Result<String> {
+pub fn read_env_var(file: &Path, key: &str) -> Result<String> {
     let s = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
     s.lines()
         .find_map(|l| l.strip_prefix(&format!("{key}=")).map(str::to_string))
@@ -216,11 +306,15 @@ fn main() -> Result<()> {
     match cli.cmd {
         Command::PublishTemplate => publish_template(&ctx),
         Command::NewCustomer { id, name, domain } => new_customer(&ctx, &id, &name, &domain),
+        Command::Restore { id } => restore(&ctx, &id),
+        Command::BackupEnv { id } => backup_env(&ctx, &id),
         Command::Up { id } => up(&ctx, &id),
         Command::Down { id } => run(ctx.compose(&id, false)?.args(["down"])),
         Command::Status => status(&ctx),
-        Command::SyncUsers { id } => sync_users(&ctx, &id),
-        Command::SetPassword { id, login } => set_password(&ctx, &id, &login),
+        Command::SyncUsers { id, remote } => sync_users(&ctx, &id, remote),
+        Command::SetPassword { id, login, generate } => set_password(&ctx, &id, &login, generate),
+        Command::ConnectMcp { id, remote } => connect_mcp(&ctx, &id, remote),
+        Command::Deploy { id } => remote::deploy(&ctx, &id),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
@@ -277,7 +371,7 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
         .find_map(|l| l.strip_prefix("# public key: "))
         .context("age-keygen: no public key")?
         .to_string();
-    let key_path = format!("{}/{id}/age", ctx.cfg.gopass.prefix);
+    let key_path = ctx.secret(id, "age");
     gopass_put(&key_path, &key)?;
     println!("age key in gopass {key_path} (recipient {recipient})");
 
@@ -299,30 +393,85 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     run(git(&["commit", "-q", "-m", &format!("Customer {id}: {name}")]))?;
     run(git(&["push", "-q", "origin", "HEAD"]).gh_auth(&gh))?;
 
-    // 5. Gateway (no users until sync-users) and stack config.
-    let gw = ctx.gateway_dir(id);
-    fs::create_dir_all(&gw)?;
-    fs::copy(ctx.root.join("stack/gateway/default/users.caddy"), gw.join("users.caddy"))?;
-    let n = fs::read_dir(ctx.customers())?.filter(|e| e.as_ref().map(|e| e.path().join("customer.env").exists()).unwrap_or(false)).count();
-    let port = ctx.cfg.stack.base_port + 1 + n as u16;
-    // Customer n: network 172.30.<n>.0/24, gateway at .10 (the edge's target).
+    // 5. Stack config: customer n gets port base+n and network 172.30.<n>.0/24
+    //    (gateway .10, mcp-site .11, ironclaw .12). Portable part to gopass.
+    let n = fs::read_dir(ctx.customers())?
+        .filter(|e| e.as_ref().map(|e| e.path().join("customer.env").exists()).unwrap_or(false))
+        .count();
     let net = 1 + n;
     if net > 254 {
         bail!("no network left for customer #{net}");
     }
-    let env = format!(
-        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\nLLM_BASE_URL={}\nLLM_MODEL={}\nWORKSPACE_DIR={}\nGATEWAY_DIR={}\nSUBNET=172.30.{net}.0/24\nGATEWAY_IP=172.30.{net}.10\n",
+    let port = ctx.cfg.stack.base_port + net as u16;
+    let portable = format!(
+        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\n\
+         LLM_BASE_URL={}\nLLM_MODEL={}\nSUBNET=172.30.{net}.0/24\nGATEWAY_IP=172.30.{net}.10\n\
+         MCP_IP=172.30.{net}.11\nIRONCLAW_IP=172.30.{net}.12\nPUBLIC_DOMAIN={}\n",
         random_hex(24),
         random_hex(32),
         random_hex(32),
         ctx.cfg.llm.base_url,
         ctx.cfg.llm.model,
-        ws.display(),
-        gw.display(),
+        ctx.cfg.public.domain,
+    );
+    gopass_put(&ctx.secret(id, "stack-env"), &portable)?;
+    init_local_dirs(ctx, id)?;
+    let env = ctx.env_with_dirs(
+        &portable,
+        &ws.display().to_string(),
+        &ctx.gateway_dir(id).display().to_string(),
+        &ctx.mcp_dir(id).display().to_string(),
     );
     util::write_private(&ctx.env_file(id), &env)?;
-    println!("stack config {} (port 127.0.0.1:{port})", ctx.env_file(id).display());
+    println!("stack config {} (port 127.0.0.1:{port}), portable part in gopass {}", ctx.env_file(id).display(), ctx.secret(id, "stack-env"));
     println!("next: wgd up {id} && wgd sync-users {id}");
+    Ok(())
+}
+
+/// Gateway (no users until sync-users) and MCP users (none until connect-mcp).
+fn init_local_dirs(ctx: &Ctx, id: &str) -> Result<()> {
+    let gw = ctx.gateway_dir(id);
+    fs::create_dir_all(&gw)?;
+    if !gw.join("users.caddy").exists() {
+        fs::copy(ctx.root.join("stack/gateway/default/users.caddy"), gw.join("users.caddy"))?;
+    }
+    let mcp = ctx.mcp_dir(id);
+    fs::create_dir_all(&mcp)?;
+    if !mcp.join("users.json").exists() {
+        fs::write(mcp.join("users.json"), "[]\n")?;
+    }
+    Ok(())
+}
+
+fn restore(ctx: &Ctx, id: &str) -> Result<()> {
+    valid_id(id)?;
+    if ctx.env_file(id).exists() {
+        bail!("customer {id} already exists here ({})", ctx.env_file(id).display());
+    }
+    let portable = util::gopass_get_full(&ctx.secret(id, "stack-env")).context("no stack-env in gopass (wgd backup-env on the original machine)")?;
+    fs::create_dir_all(ctx.cdir(id))?;
+    let ws = ctx.ws(id);
+    if !ws.exists() {
+        let gh = ctx.gh()?;
+        run(Cmd::new("git").args(["clone", "-q", &gh.remote(&ctx.repo_name(id))]).arg(&ws).gh_auth(&gh))?;
+    }
+    init_local_dirs(ctx, id)?;
+    let env = ctx.env_with_dirs(
+        &portable,
+        &ws.display().to_string(),
+        &ctx.gateway_dir(id).display().to_string(),
+        &ctx.mcp_dir(id).display().to_string(),
+    );
+    util::write_private(&ctx.env_file(id), &env)?;
+    println!("restored {id} in {}; logins: wgd sync-users {id} [--remote]; MCP: wgd connect-mcp {id} [--remote]", ctx.cdir(id).display());
+    Ok(())
+}
+
+fn backup_env(ctx: &Ctx, id: &str) -> Result<()> {
+    let full = fs::read_to_string(ctx.env_file(id))?;
+    let path = ctx.secret(id, "stack-env");
+    gopass_put(&path, &portable_env(&full))?;
+    println!("portable customer.env of {id} saved to gopass {path}");
     Ok(())
 }
 
@@ -352,18 +501,15 @@ fn status(ctx: &Ctx) -> Result<()> {
             .unwrap_or_default();
         let svc = ps.split_whitespace().collect::<Vec<_>>().join(" ");
         let health = ctx.api(&id).map(|a| a.health()).unwrap_or_else(|e| format!("{e}"));
-        println!("{id:<16} :{port:<5} {health:<12} {svc}");
+        let deployed = if ctx.cdir(&id).join("deployed").exists() { " (deployed)" } else { "" };
+        println!("{id:<16} :{port:<5} {health:<12} {svc}{deployed}");
     }
     Ok(())
 }
 
-fn sync_users(ctx: &Ctx, id: &str) -> Result<()> {
-    let file = ctx.ws(id).join("customer.toml");
-    let cf: CustomerFile = toml::from_str(&fs::read_to_string(&file)?).with_context(|| format!("parse {}", file.display()))?;
-    if cf.customer.id != id {
-        bail!("{} is for customer {:?}, not {id:?}", file.display(), cf.customer.id);
-    }
-    let api = ctx.api(id)?;
+fn sync_users(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
+    let cf = ctx.customer_file(id)?;
+    let (api, _tunnel) = ctx.api_for(id, remote_stack)?;
     let existing = api.list_users()?;
     for u in &cf.users {
         if !u.email.ends_with(&format!("@{}", cf.customer.sso_domain)) {
@@ -391,30 +537,43 @@ fn sync_users(ctx: &Ctx, id: &str) -> Result<()> {
             }
         }
     }
-    let n = render_gateway(ctx, id, &cf.users)?;
-    run(ctx.compose(id, false)?.args(["exec", "-T", "gateway", "caddy", "reload", "--config", "/etc/caddy/Caddyfile"]))?;
+    let n = render_gateway(ctx, id, &cf.users, remote_stack)?;
+    if remote_stack {
+        remote::push_gateway(ctx, id)?;
+    } else {
+        run(ctx.compose(id, false)?.args(["exec", "-T", "gateway", "caddy", "reload", "--config", "/etc/caddy/Caddyfile"]))?;
+    }
     println!("  gateway: {n} login(s), reloaded");
     Ok(())
 }
 
-fn set_password(ctx: &Ctx, id: &str, login: &str) -> Result<()> {
-    let mut pw = String::new();
-    std::io::stdin().read_line(&mut pw)?;
-    let pw = pw.trim_end_matches(['\n', '\r']);
+fn set_password(ctx: &Ctx, id: &str, login: &str, generate: bool) -> Result<()> {
+    let pw = if generate {
+        // 24 chars from 18 random bytes, URL-safe alphabet.
+        util::random_password(24)
+    } else {
+        let mut pw = String::new();
+        std::io::stdin().read_line(&mut pw)?;
+        pw.trim_end_matches(['\n', '\r']).to_string()
+    };
     if pw.is_empty() {
-        bail!("empty password (pass it on stdin)");
+        bail!("empty password (pass it on stdin, or --generate)");
     }
     let path = ctx.secret(id, &format!("login/{login}"));
-    gopass_put(&path, pw)?;
-    println!("password for {login} in gopass {path}; run `wgd sync-users {id}` to apply");
+    gopass_put(&path, &pw)?;
+    if pw.len() < MIN_PUBLIC_PASSWORD {
+        println!("warning: shorter than {MIN_PUBLIC_PASSWORD} chars: refused for a deployed stack");
+    }
+    println!("password for {login} in gopass {path} (gopass show -c {path}); apply: wgd sync-users {id} [--remote]");
     Ok(())
 }
 
 /// users.caddy for the gateway (stack/gateway/Caddyfile): basic auth
 /// (bcrypt), login -> IronClaw token, login -> gateway key, key -> token.
-/// Only users with both a password and a token in gopass get in. Gateway
-/// keys (`wgk_…`, what the browser holds) are created once, kept in gopass.
-fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry]) -> Result<usize> {
+/// Only users with both a password and a token in gopass get in; for a
+/// deployed stack, only passwords of at least MIN_PUBLIC_PASSWORD chars.
+/// Gateway keys (`wgk_…`, what the browser holds) are created once, in gopass.
+fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Result<usize> {
     let (mut auth, mut tok, mut key, mut key_tok) = (String::new(), String::new(), String::new(), String::new());
     let mut n = 0;
     for u in users {
@@ -430,6 +589,10 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry]) -> Result<usize> {
             println!("  gateway: skip {login} (no password or no token in gopass)");
             continue;
         };
+        if public && pw.len() < MIN_PUBLIC_PASSWORD {
+            println!("  gateway: skip {login} (password < {MIN_PUBLIC_PASSWORD} chars on a public stack: wgd set-password {id} {login} --generate)");
+            continue;
+        }
         let key_path = ctx.secret(id, &format!("gwkey/{login}"));
         let gk = match gopass_get(&key_path) {
             Ok(k) if k.starts_with("wgk_") => k,
@@ -466,7 +629,60 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry]) -> Result<usize> {
              }}\n"
         )
     };
+    fs::create_dir_all(ctx.gateway_dir(id))?;
     let file = ctx.gateway_dir(id).join("users.caddy");
     util::write_private_replace(&file, &body)?;
     Ok(n)
+}
+
+/// One bearer per user for mcp-site (gopass `mcp/<login>`); the server only
+/// gets their SHA-256 (mcp/users.json, with login and role: who is calling).
+/// Then, as each user, register https://mcp-<id>.<domain>/mcp in IronClaw
+/// with that bearer. IronClaw only calls hosted MCP servers on public IPs
+/// (https, default port): this works against a deployed stack.
+fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let cf = ctx.customer_file(id)?;
+    let (api, _tunnel) = ctx.api_for(id, remote_stack)?;
+    let endpoint = ctx.mcp_endpoint(id);
+    let mut records = Vec::new();
+    let mut users = Vec::new();
+    for u in &cf.users {
+        let login = u.login();
+        let Ok(itoken) = gopass_get(&ctx.secret(id, &format!("users/{}", u.email))) else {
+            println!("  skip {login} (no IronClaw token: wgd sync-users {id})");
+            continue;
+        };
+        let path = ctx.secret(id, &format!("mcp/{login}"));
+        let bearer = match gopass_get(&path) {
+            Ok(b) if b.starts_with("wmcp_") => b,
+            _ => {
+                let b = format!("wmcp_{}", random_hex(32));
+                gopass_put(&path, &b)?;
+                b
+            }
+        };
+        let sha = hex::encode(Sha256::digest(bearer.as_bytes()));
+        records.push(serde_json::json!({"sha256": sha, "login": login, "email": u.email, "role": u.role}));
+        users.push((login, itoken, bearer));
+    }
+    init_local_dirs(ctx, id)?;
+    fs::write(ctx.mcp_dir(id).join("users.json"), serde_json::to_string_pretty(&records)? + "\n")?;
+    if remote_stack {
+        remote::push_mcp_users(ctx, id)?;
+    }
+    println!("  mcp-site: {} user(s) in {}", records.len(), ctx.mcp_dir(id).join("users.json").display());
+    for (login, itoken, bearer) in users {
+        let as_user = api.with_token(itoken);
+        match as_user.register_hosted_mcp("site", "Site", &endpoint) {
+            Ok(()) => println!("  {login}: registered {endpoint}"),
+            Err(e) => println!("  {login}: register: {e} (continuing: may already exist)"),
+        }
+        as_user.install_extension("mcp-site")?;
+        match as_user.extension_setup("mcp-site", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
+            Ok(phase) => println!("  {login}: bearer submitted, phase {phase}"),
+            Err(e) => println!("  {login}: setup: {e}"),
+        }
+    }
+    Ok(())
 }
