@@ -1,0 +1,5 @@
+.env
+*.age.key
+target/
+result*
+.data/
