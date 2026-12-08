@@ -60,6 +60,7 @@ wgd set-password lagouttedor dana --generate
 wgd deploy lagouttedor                   # rsync, compose up --build, edge
 wgd sync-users lagouttedor --remote      # users in the server's IronClaw (SSH tunnel), gateway logins
 wgd connect-mcp lagouttedor --remote     # bearer per user, MCP registered per user
+wgd persona lagouttedor --remote         # the assistant's personality (Wagu)
 ```
 
 Then open `https://lagouttedor.desk.wagu.lu` (login: `aline`,

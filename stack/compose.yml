@@ -59,6 +59,8 @@ services:
     volumes:
       - home:/home/ironclaw
       - pki:/pki:ro
+      # The assistant's persona (SYSTEM.md from `wgd persona`).
+      - ${PERSONA_DIR:?}:/etc/wgd/persona:ro
     # Not published: users go through the gateway, the operator (wgd) uses
     # this fixed address (directly, or through an SSH tunnel).
     networks:
