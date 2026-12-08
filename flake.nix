@@ -1,5 +1,5 @@
 {
-  description = "clawdesk: IronClaw per customer, custom MCP servers, workspace template";
+  description = "wagudesk: IronClaw per customer, custom MCP servers, workspace template";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

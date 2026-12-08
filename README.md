@@ -1,4 +1,4 @@
-# clawdesk
+# wagudesk
 
 PoC: give small companies (several users each, isolated from each other) a chat
 assistant — [IronClaw](https://github.com/nearai/ironclaw) — that manages their
@@ -25,7 +25,7 @@ publish after a yes).
 | `cp/` | control plane CLI: `new-customer`, `up`/`down`/`status`, `add-user` |
 | `mcp/` | custom MCP servers (Rust workspace): `site`, `mail`, `compta`, `dns`, `common` |
 | `stack/` | per-customer stack: IronClaw image, compose template |
-| `template/workspace/` | the customer workspace repo template |
+| `template/workspace/` | the customer workspace repo template (private repos `ws-<customer>` in the GitHub org `wagudesk`) |
 | `skills/` | skills shared by all customers (`SKILL.md`) |
 | `docs/` | plan, findings, decisions |
 
