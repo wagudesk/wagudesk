@@ -89,8 +89,8 @@ enum Command {
     /// Deploy a customer's stack and site to the server ([deploy] in
     /// wagudesk.toml) and refresh the public edge (Caddy, Let's Encrypt).
     Deploy { id: String },
-    /// Build the customer's main site (Hugo, sites/main of the workspace)
-    /// and publish it at https://<id>.<public domain>.
+    /// On the server: update the workspace from GitHub and rebuild the live
+    /// site (https://<id>.<public domain>) from its main branch.
     Site { id: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
@@ -251,6 +251,12 @@ impl Ctx {
         // IronClaw get a placeholder instead of the real key.
         let key = if with_llm_key { gopass_get(&self.cfg.llm.api_key_gopass)? } else { "unused".into() };
         c = c.env("LLM_API_KEY", key);
+        // Site editor dirs (mcp-site), also for customer.env files written
+        // before they existed.
+        let d = self.cdir(id);
+        for (k, sub) in [("WWW_DIR", "www"), ("WORK_DIR", "work"), ("GIT_KEY_DIR", "git")] {
+            c = c.env(k, d.join(sub));
+        }
         Ok(c)
     }
     fn api(&self, id: &str) -> Result<ironclaw::Api> {
@@ -283,16 +289,21 @@ impl Ctx {
     fn env_with_dirs(&self, portable: &str, dir: &str) -> String {
         let mut s = portable.trim_end().to_string();
         s.push_str(&format!(
-            "\nWORKSPACE_DIR={dir}/ws\nGATEWAY_DIR={dir}/gateway\nMCP_DIR={dir}/mcp\nPERSONA_DIR={dir}/persona\n"
+            "\nWORKSPACE_DIR={dir}/ws\nGATEWAY_DIR={dir}/gateway\nMCP_DIR={dir}/mcp\nPERSONA_DIR={dir}/persona\n\
+             WWW_DIR={dir}/www\nWORK_DIR={dir}/work\nGIT_KEY_DIR={dir}/git\n"
         ));
         s
     }
 }
 
+/// customer.env lines that are paths on the machine (env_with_dirs).
+const LOCAL_DIRS: [&str; 7] =
+    ["WORKSPACE_DIR=", "GATEWAY_DIR=", "MCP_DIR=", "PERSONA_DIR=", "WWW_DIR=", "WORK_DIR=", "GIT_KEY_DIR="];
+
 /// Lines of customer.env that do not depend on the machine.
 fn portable_env(full: &str) -> String {
     full.lines()
-        .filter(|l| !["WORKSPACE_DIR=", "GATEWAY_DIR=", "MCP_DIR=", "PERSONA_DIR="].iter().any(|k| l.starts_with(k)))
+        .filter(|l| !LOCAL_DIRS.iter().any(|k| l.starts_with(k)))
         .map(|l| format!("{l}\n"))
         .collect()
 }
@@ -464,6 +475,9 @@ fn init_local_dirs(ctx: &Ctx, id: &str) -> Result<()> {
     fs::create_dir_all(&gw)?;
     if !gw.join("users.caddy").exists() {
         fs::copy(ctx.root.join("stack/gateway/default/users.caddy"), gw.join("users.caddy"))?;
+    }
+    for sub in ["www", "work", "git"] {
+        fs::create_dir_all(ctx.cdir(id).join(sub))?;
     }
     fs::create_dir_all(ctx.persona_dir(id))?;
     let mcp = ctx.mcp_dir(id);

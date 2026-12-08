@@ -2,10 +2,14 @@
 //!
 //! Layout on the server (`<dir>`):
 //!   app/                 stack/ and mcp/ of this repo (build contexts)
-//!   customers/<id>/      ws/ (workspace clone), gateway/, mcp/,
+//!   customers/<id>/      ws/ (workspace: git clone of ws-<id>, managed by
+//!                        mcp-site: never rsynced over), gateway/, mcp/,
+//!                        persona/, www/ (live/current, preview/<token>),
+//!                        work/ (proposals), git/deploy_key (0600),
 //!                        customer.env (0600), secrets.env (0600: LLM key)
-//!   www/<id>/            the customer's main site (Hugo build), static
-//!   edge/Caddyfile       public edge (Let's Encrypt): <id>.<domain> -> www/<id>,
+//!   edge/Caddyfile       public edge (Let's Encrypt):
+//!                        <id>.<domain> -> www/live/current (the site),
+//!                        preview-<id>.<domain> -> www/preview/<token>,
 //!                        chat-<id>.<domain> -> gateway (WebUI),
 //!                        mcp-<id>.<domain> -> mcp-site
 //! Secrets travel over SSH stdin, never on a command line.
@@ -13,10 +17,11 @@
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::util::{gopass_get, run, Cmd};
+use crate::util::{gopass_get, gopass_get_full, gopass_put, run, Cmd};
 use crate::{read_env_var, Ctx, MIN_PUBLIC_PASSWORD};
 
 fn ssh(ctx: &Ctx, script: &str) -> Cmd {
@@ -50,6 +55,43 @@ fn compose_remote(ctx: &Ctx, id: &str, args: &str) -> String {
     )
 }
 
+/// The customer's deploy key (write access to ws-<id> only): from gopass,
+/// or generated and registered on GitHub the first time.
+fn deploy_key(ctx: &Ctx, id: &str) -> Result<String> {
+    let path = ctx.secret(id, "deploy-key");
+    if let Ok(k) = gopass_get_full(&path) {
+        if k.contains("PRIVATE KEY") {
+            return Ok(format!("{}\n", k.trim_end()));
+        }
+    }
+    let repo = ctx.repo_name(id);
+    println!("  new deploy key for {}/{repo} (write)", ctx.cfg.github.org);
+    // ssh-keygen writes files: a private 0700 directory, removed right after.
+    let tmp = ctx.cdir(id).join(".keygen");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))?;
+    let result = (|| -> Result<String> {
+        let f = tmp.join("k");
+        run(Cmd::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", &format!("wagudesk mcp-site {id}"), "-f"])
+            .arg(&f))?;
+        let private = fs::read_to_string(&f)?;
+        let public = fs::read_to_string(tmp.join("k.pub"))?;
+        ctx.gh()?
+            .add_deploy_key(&repo, &format!("wagudesk mcp-site ({id})"), &public)
+            .context("register the deploy key on GitHub (the token needs Administration: write on the repo)")?;
+        gopass_put(&path, &private)?;
+        Ok(private)
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    result
+}
+
+fn mcp_exec(id: &str, args: &str) -> String {
+    format!("docker exec wagudesk-{id}-mcp-site-1 mcp-site {args}")
+}
+
 pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     let cf = ctx.customer_file(id)?;
     // A public stack: refuse weak gateway passwords before anything moves.
@@ -64,31 +106,37 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     let d = &ctx.cfg.deploy.dir;
     let rc = remote_cdir(ctx, id);
     println!("[1/6] directories on {}:{d}", ctx.cfg.deploy.ssh);
-    run(ssh(ctx, &format!("mkdir -p '{d}/app' '{rc}' '{d}/edge' '{d}/www' && docker compose version >/dev/null")))
-        .context("ssh/docker compose on the server")?;
+    run(ssh(
+        ctx,
+        &format!(
+            "mkdir -p '{d}/app' '{d}/edge' '{rc}/ws' '{rc}/www' '{rc}/work' '{rc}/git' && chmod 700 '{rc}/git' \
+             && docker compose version >/dev/null"
+        ),
+    ))
+    .context("ssh/docker compose on the server")?;
 
     println!("[2/6] app (stack/, mcp/) and customer files");
     rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &[])?;
     rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])?;
-    rsync(ctx, &format!("{}/", ctx.ws(id).display()), &format!("customers/{id}/ws/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &[])?;
 
-    println!("[3/6] customer.env and secrets.env (0600, over ssh stdin)");
+    println!("[3/6] customer.env, secrets.env, deploy key (0600, over ssh stdin)");
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
     let env = ctx.env_with_dirs(&portable, &rc);
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     let key = gopass_get(&ctx.cfg.llm.api_key_gopass)?;
     put_private(ctx, &format!("customers/{id}/secrets.env"), &format!("LLM_API_KEY={key}\n"))?;
+    put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
 
     println!("[4/6] stack up (build on the server)");
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
     run(ssh(ctx, &compose_remote(ctx, id, "up -d --build --quiet-pull --scale edge=0")))?;
     fs::write(ctx.cdir(id).join("deployed"), "")?;
 
-    println!("[5/6] site");
-    build_and_rsync_site(ctx, id)?;
+    println!("[5/6] workspace (git, GitHub) and live site");
+    publish_main(ctx, id)?;
 
     println!("[6/6] public edge");
     push_edge(ctx)?;
@@ -98,8 +146,15 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         ctx.chat_url(id),
         ctx.mcp_endpoint(id)
     );
-    println!("next: wgd sync-users {id} --remote && wgd connect-mcp {id} --remote");
+    println!("next (first deployment): wgd sync-users {id} --remote && wgd connect-mcp {id} --remote");
     Ok(())
+}
+
+/// On the server, inside mcp-site: the workspace up to date with GitHub
+/// (pushes publications not saved yet), then main built as the live site.
+fn publish_main(ctx: &Ctx, id: &str) -> Result<()> {
+    let remote = ctx.gh()?.ssh_remote(&ctx.repo_name(id));
+    run(ssh(ctx, &format!("{} && {}", mcp_exec(id, &format!("sync '{remote}'")), mcp_exec(id, "build-live"))))
 }
 
 /// Caddyfile for every deployed customer (marker .data/customers/<id>/deployed).
@@ -125,9 +180,31 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let env = ctx.env_file(&id);
         let gw = read_env_var(&env, "GATEWAY_IP")?;
         let mcp = read_env_var(&env, "MCP_IP")?;
-        let www = format!("{}/www/{id}", ctx.cfg.deploy.dir);
+        let www = format!("{}/www", remote_cdir(ctx, &id));
+        // Previews: /<token>/ (the link mcp-site gives) stores the token in a
+        // cookie and redirects to /; then the build of that token is served
+        // at the root, with the same links as the live site. Only 32 hex
+        // digits are accepted (no path tricks); unknown token: 404.
         s.push_str(&format!(
-            "\n{id}.{dom} {{\n\troot * {www}\n\tencode gzip\n\tfile_server\n}}\n\
+            "\n{id}.{dom} {{\n\troot * {www}/live/current\n\tencode gzip\n\tfile_server\n}}\n\
+             \npreview-{id}.{dom} {{\n\
+             \theader X-Robots-Tag \"noindex, nofollow\"\n\
+             \t@enter path_regexp tok ^/([0-9a-f]{{32}})/?$\n\
+             \thandle @enter {{\n\
+             \t\theader Set-Cookie \"wgd_preview={{re.tok.1}}; Path=/; Secure; HttpOnly; SameSite=Lax\"\n\
+             \t\tredir * / 302\n\
+             \t}}\n\
+             \t@token header_regexp tok Cookie wgd_preview=([0-9a-f]{{32}})\n\
+             \thandle @token {{\n\
+             \t\theader Cache-Control \"no-store\"\n\
+             \t\troot * {www}/preview/{{re.tok.1}}\n\
+             \t\tencode gzip\n\
+             \t\tfile_server\n\
+             \t}}\n\
+             \thandle {{\n\
+             \t\trespond \"Aperçu introuvable : ouvrez le lien d'aperçu donné par l'assistant.\" 404\n\
+             \t}}\n\
+             }}\n\
              \nchat-{id}.{dom} {{\n\treverse_proxy {gw}:80\n}}\n\
              \nmcp-{id}.{dom} {{\n\treverse_proxy {mcp}:8000\n}}\n"
         ));
@@ -159,37 +236,23 @@ fn push_edge(ctx: &Ctx) -> Result<()> {
     run(ssh(
         ctx,
         &format!(
-            "chmod 644 '{d}/edge/Caddyfile' && cd '{d}/app' && EDGE_DIR='{d}/edge' WWW_DIR='{d}/www' docker compose -f stack/edge-prod/compose.yml up -d --quiet-pull \
+            "chmod 644 '{d}/edge/Caddyfile' && cd '{d}/app' && EDGE_DIR='{d}/edge' CUSTOMERS_DIR='{d}/customers' docker compose -f stack/edge-prod/compose.yml up -d --quiet-pull \
              && docker exec wagudesk-edge-caddy-1 caddy reload --config /etc/caddy/Caddyfile"
         ),
     ))
 }
 
-/// Hugo build of the workspace's sites/main into .data/customers/<id>/site,
-/// then rsync to <dir>/www/<id> (atomic enough for a static site: rsync
-/// writes each file through a temp name).
-fn build_and_rsync_site(ctx: &Ctx, id: &str) -> Result<()> {
-    let src = ctx.ws(id).join("sites/main");
-    let out = ctx.cdir(id).join("site");
-    run(Cmd::new("hugo")
-        .arg("--source")
-        .arg(&src)
-        .arg("--destination")
-        .arg(&out)
-        .args(["--baseURL", &ctx.site_url(id), "--minify", "--cleanDestinationDir", "--quiet"]))
-    .context("hugo build (sites/main)")?;
-    rsync(ctx, &format!("{}/", out.display()), &format!("www/{id}/"), &["--chmod=D755,F644"])
-}
-
-/// `wgd site <id>`: rebuild and publish the main site only.
+/// `wgd site <id>`: pull the workspace from GitHub on the server (changes
+/// pushed by hand) and rebuild the live site.
 pub fn push_site(ctx: &Ctx, id: &str) -> Result<()> {
     if !ctx.cdir(id).join("deployed").exists() {
         bail!("{id} is not deployed; run `wgd deploy {id}` first");
     }
-    build_and_rsync_site(ctx, id)?;
+    publish_main(ctx, id)?;
     println!("site published: {}", ctx.site_url(id));
     Ok(())
 }
+
 
 pub fn push_gateway(ctx: &Ctx, id: &str) -> Result<()> {
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;

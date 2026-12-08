@@ -4,7 +4,14 @@
 //! SHA-256 of the token must be in MCP_USERS_FILE (written by `wgd
 //! connect-mcp`: [{sha256, login, email, role}], re-read on each request).
 //! The matching user is the caller of the tools (who edits, who may publish).
-//! Tools: whoami (diagnostic) so far; site tools come next.
+//! Tools: the site editor (see repo.rs: proposals, previews, publication)
+//! and whoami (diagnostic).
+//!
+//! CLI (used by `wgd` through docker exec): `mcp-site sync <git remote>`
+//! (clone / fast-forward the workspace with the deploy key),
+//! `mcp-site build-live` (build main into a new live release).
+
+mod repo;
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Extension},
@@ -23,6 +30,8 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use rmcp::handler::server::wrapper::Parameters;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -80,10 +89,229 @@ struct Site {
     tool_router: ToolRouter<Self>,
 }
 
+/// One git/hugo operation at a time (worktrees, merges, builds).
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn caller(parts: &http::request::Parts) -> Result<Caller, String> {
+    parts.extensions.get::<Caller>().cloned().ok_or_else(|| "unauthenticated caller".to_string())
+}
+
+/// Run a blocking site operation under the lock; errors become tool errors
+/// (is_error) with the whole cause chain, for the model to act on.
+fn op<T>(f: impl FnOnce(&repo::Cfg) -> anyhow::Result<T>) -> Result<T, String> {
+    tokio::task::block_in_place(|| {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        f(&repo::Cfg::from_env()).map_err(|e| format!("{e:#}"))
+    })
+}
+
+fn who(c: &Caller) -> repo::Who {
+    repo::Who { login: c.login.clone(), email: c.email.clone() }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OverviewArgs {
+    /// Show the site as in this open proposal instead of the live site.
+    #[serde(default)]
+    proposal: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadArgs {
+    /// Page path as listed by site_overview (e.g. "a-propos.md",
+    /// "creations/collier/josephine.md", "creations/collier" for the
+    /// collection page), or "hugo.toml" for the site settings.
+    path: String,
+    /// Read it as in this open proposal (default: the live site).
+    #[serde(default)]
+    proposal: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct StartArgs {
+    /// Short title of the change, in the customer's words
+    /// (e.g. "Nouveau prix pour Louise").
+    title: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProposalArgs {
+    /// Proposal id, as returned by proposal_start.
+    proposal: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct EditArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// Page path as listed by site_overview (e.g. "a-propos.md").
+    path: String,
+    /// Front matter fields to set, e.g. {"title": "…", "lead": "…"}; a null
+    /// value removes the field. Other fields are kept.
+    #[serde(default)]
+    set: Option<serde_json::Value>,
+    /// Front matter fields to remove.
+    #[serde(default)]
+    unset: Vec<String>,
+    /// New Markdown body (the text under the front matter), replacing the
+    /// old one entirely; omit to keep it.
+    #[serde(default)]
+    body: Option<String>,
+    /// Create the page if it does not exist (then `title` is required).
+    #[serde(default)]
+    create: bool,
+    /// One line saying what changed and why (history), in French.
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PieceArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// Collection folder under creations/ (e.g. "bague-en-or"), as listed
+    /// by site_overview.
+    collection: String,
+    /// File name of the piece, lowercase with dashes (e.g. "louise"); an
+    /// existing one is updated, a new one is created.
+    slug: String,
+    /// Fields to set: title, price (CHF, number), image (URL),
+    /// images (list of URLs), materials, sold_out (bool), unique_piece
+    /// (bool), weight (order in the collection); null removes a field.
+    #[serde(default)]
+    set: Option<serde_json::Value>,
+    /// Description text (Markdown), replacing the old one; omit to keep it.
+    #[serde(default)]
+    body: Option<String>,
+    /// One line saying what changed (history), in French.
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DeleteArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// Page path as listed by site_overview.
+    path: String,
+}
+
 #[tool_router]
 impl Site {
     fn new() -> Self {
         Self { tool_router: Self::tool_router() }
+    }
+
+    #[tool(description = "Map of the customer's website: every page and product with its path, title, price and status, plus the open change proposals. Start here before reading or changing anything.")]
+    async fn site_overview(&self, Parameters(a): Parameters<OverviewArgs>) -> Result<String, String> {
+        op(|c| repo::overview(c, a.proposal.as_deref()))
+    }
+
+    #[tool(description = "Read one page of the website (front matter + text) exactly as stored, or the site settings (hugo.toml).")]
+    async fn site_read(&self, Parameters(a): Parameters<ReadArgs>) -> Result<String, String> {
+        op(|c| repo::read(c, a.proposal.as_deref(), &a.path))
+    }
+
+    #[tool(description = "Start a change proposal: a private draft of the website where page_edit / piece_upsert / page_delete apply. Nothing is visible to visitors until it is published. Returns the proposal id.")]
+    async fn proposal_start(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<StartArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::start(cfg, &who(&c), &a.title))
+    }
+
+    #[tool(description = "Change a page in a proposal: set or remove front matter fields and/or replace its text. Each call is saved in the proposal's history. Read the page first (site_read) to know its fields.")]
+    async fn page_edit(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<EditArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let set = repo::object(a.set, "set").map_err(|e| e.to_string())?;
+        op(|cfg| {
+            repo::edit(
+                cfg,
+                &who(&c),
+                &a.proposal,
+                repo::Edit { path: a.path, set, unset: a.unset, body: a.body, summary: a.summary, create: a.create },
+            )
+        })
+    }
+
+    #[tool(description = "Add or update a product (piece of jewellery) in a collection, in a proposal: price, photos, materials, sold out, description.")]
+    async fn piece_upsert(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<PieceArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let set = repo::object(a.set, "set").map_err(|e| e.to_string())?;
+        let col = a.collection.trim().trim_start_matches("creations/").trim_matches('/').to_string();
+        let slug = a.slug.trim().trim_end_matches(".md").to_string();
+        if col.is_empty() || col.contains('/') || slug.is_empty() || !slug.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-') {
+            return Err("collection: one folder name (e.g. \"collier\"); slug: lowercase letters, digits and dashes (e.g. \"louise\")".into());
+        }
+        if let Some(p) = set.get("price") {
+            if !(p.is_number() || p.is_null()) {
+                return Err("price must be a number in CHF, without currency (e.g. 640)".into());
+            }
+        }
+        op(|cfg| {
+            if !repo::collection_exists(cfg, &a.proposal, &col)? {
+                anyhow::bail!("no collection `creations/{col}`; see site_overview (or create its _index.md with page_edit, create: true)");
+            }
+            repo::edit(
+                cfg,
+                &who(&c),
+                &a.proposal,
+                repo::Edit {
+                    path: format!("creations/{col}/{slug}.md"),
+                    set,
+                    unset: Vec::new(),
+                    body: a.body,
+                    summary: a.summary,
+                    create: true,
+                },
+            )
+        })
+    }
+
+    #[tool(description = "Delete a page or product in a proposal (to hide a sold piece without deleting it, prefer piece_upsert with sold_out: true).")]
+    async fn page_delete(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<DeleteArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::delete(cfg, &who(&c), &a.proposal, &a.path))
+    }
+
+    #[tool(description = "Build a preview of a proposal and return its link (a private, unguessable address) with the list of changes. Show the link to the user before any publication.")]
+    async fn proposal_preview(&self, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
+        op(|cfg| repo::preview(cfg, &a.proposal))
+    }
+
+    #[tool(description = "Publish a proposal on the live website. Admins only, and only after the user explicitly said yes to the preview.")]
+    async fn proposal_publish(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<ProposalArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        if c.role != "admin" && c.role != "owner" {
+            return Err(format!(
+                "{} is not an admin: only an admin can publish. Keep the proposal and its preview link for an admin to approve.",
+                c.login
+            ));
+        }
+        op(|cfg| repo::publish(cfg, &who(&c), &a.proposal))
+    }
+
+    #[tool(description = "Abandon a proposal: its draft and preview are deleted; the live website is unchanged.")]
+    async fn proposal_discard(&self, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
+        op(|cfg| repo::discard(cfg, &a.proposal))
     }
 
     #[tool(description = "Diagnostic: who is calling (login, role) and what the assistant platform sends.")]
@@ -120,6 +348,21 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
+    // Operator commands (wgd, through docker exec).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("sync") => {
+            let remote = args.get(1).ok_or_else(|| anyhow::anyhow!("usage: mcp-site sync <git remote>"))?;
+            println!("workspace: {}", repo::sync(&repo::Cfg::from_env(), remote)?);
+            return Ok(());
+        }
+        Some("build-live") => {
+            println!("live site built: {}", repo::build_live(&repo::Cfg::from_env())?);
+            return Ok(());
+        }
+        Some(other) => anyhow::bail!("unknown command `{other}` (sync <remote>, build-live, or none to serve)"),
+        None => {}
+    }
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let mut config = StreamableHttpServerConfig::default();
     // Host header: the public name through the edge (PUBLIC_HOSTS, comma

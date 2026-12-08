@@ -47,7 +47,8 @@ impl Github {
     fn expect(&self, method: &str, path: &str, body: Option<Value>, ok: &[u16]) -> Result<Value> {
         let (code, v) = self.send(method, path, body)?;
         if !ok.contains(&code) {
-            bail!("GitHub {method} {path}: {code} {}", v.get("message").and_then(Value::as_str).unwrap_or(""));
+            let detail = v.get("errors").map(|e| format!(" {e}")).unwrap_or_default();
+            bail!("GitHub {method} {path}: {code} {}{detail}", v.get("message").and_then(Value::as_str).unwrap_or(""));
         }
         Ok(v)
     }
@@ -88,5 +89,23 @@ impl Github {
             std::thread::sleep(Duration::from_secs(2));
         }
         bail!("{}/{repo}: still empty after 60 s", self.org)
+    }
+}
+
+impl Github {
+    /// SSH URL of a repo of the org (deploy keys work over SSH only).
+    pub fn ssh_remote(&self, repo: &str) -> String {
+        format!("git@github.com:{}/{repo}.git", self.org)
+    }
+    /// Add a deploy key with write access to one repo (the token needs the
+    /// repo's Administration: write permission).
+    pub fn add_deploy_key(&self, repo: &str, title: &str, public_key: &str) -> Result<()> {
+        self.expect(
+            "POST",
+            &format!("/repos/{}/{repo}/keys", self.org),
+            Some(json!({"title": title, "key": public_key.trim(), "read_only": false})),
+            &[201],
+        )?;
+        Ok(())
     }
 }

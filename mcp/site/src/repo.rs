@@ -1,0 +1,690 @@
+//! The customer's site: workspace git clone, proposals (one branch + one git
+//! worktree each), Hugo builds (previews, live releases).
+//!
+//! Layout (container paths, all from the environment):
+//!   WORKSPACE  /workspace          clone of ws-<id>, branch main = what is live
+//!   WORK_DIR   /work               proposals/<id>/ (worktrees), proposals.json,
+//!                                  hugo-cache/
+//!   WWW_DIR    /www                live/r-<time>/ + live/current -> r-<time>
+//!                                  (served at SITE_URL), preview/<token>/
+//!                                  (PREVIEW_URL<token>/ sets a cookie; the
+//!                                  edge then serves that build at PREVIEW_URL)
+//!   GIT_KEY    /etc/wgd-git/deploy_key   deploy key of ws-<id> (write); absent
+//!                                  locally: no fetch/push, local commits only.
+//!
+//! Every edit is a commit on the proposal's branch, authored by the caller;
+//! publishing merges it into main (no fast-forward: one merge = one
+//! publication), pushes, builds a new live release and switches `current`.
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+use serde_yaml::{Mapping, Value as Yaml};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The site inside the workspace.
+const SITE: &str = "sites/main";
+/// Live releases kept besides the current one (rollback by hand).
+const KEEP_RELEASES: usize = 3;
+
+pub struct Cfg {
+    pub ws: PathBuf,
+    pub work: PathBuf,
+    pub www: PathBuf,
+    pub git_key: PathBuf,
+    pub known_hosts: String,
+    pub site_url: String,
+    pub preview_url: String,
+}
+
+fn env_or(k: &str, d: &str) -> String {
+    std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_string())
+}
+
+fn with_slash(mut s: String) -> String {
+    if !s.ends_with('/') {
+        s.push('/');
+    }
+    s
+}
+
+impl Cfg {
+    pub fn from_env() -> Cfg {
+        Cfg {
+            ws: env_or("WORKSPACE", "/workspace").into(),
+            work: env_or("WORK_DIR", "/work").into(),
+            www: env_or("WWW_DIR", "/www").into(),
+            git_key: env_or("GIT_KEY", "/etc/wgd-git/deploy_key").into(),
+            known_hosts: env_or("GIT_KNOWN_HOSTS", "/etc/mcp-site/known_hosts"),
+            site_url: with_slash(env_or("SITE_URL", "http://localhost/")),
+            preview_url: with_slash(env_or("PREVIEW_URL", "http://localhost/preview/")),
+        }
+    }
+    fn has_key(&self) -> bool {
+        self.git_key.is_file()
+    }
+    fn proposals_file(&self) -> PathBuf {
+        self.work.join("proposals.json")
+    }
+    fn worktree(&self, id: &str) -> PathBuf {
+        self.work.join("proposals").join(id)
+    }
+}
+
+/// Who acts: the authenticated caller (commit author).
+pub struct Who {
+    pub login: String,
+    pub email: String,
+}
+
+// ---------------------------------------------------------------- git, hugo
+
+fn git_cmd(cfg: &Cfg, dir: &Path, who: Option<&Who>) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir);
+    if let Some(w) = who {
+        c.args(["-c", &format!("user.name={}", w.login), "-c", &format!("user.email={}", w.email)]);
+        c.env("GIT_COMMITTER_NAME", "Wagu (wagudesk)").env("GIT_COMMITTER_EMAIL", "wagu@wagudesk.invalid");
+    }
+    c.env("GIT_TERMINAL_PROMPT", "0");
+    if cfg.has_key() {
+        c.env(
+            "GIT_SSH_COMMAND",
+            format!(
+                "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}",
+                cfg.git_key.display(),
+                cfg.known_hosts
+            ),
+        );
+    }
+    c
+}
+
+fn output(mut c: Command, what: &str) -> Result<String> {
+    let out = c.output().with_context(|| format!("{what}: cannot run"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let so = String::from_utf8_lossy(&out.stdout);
+        bail!("{what} failed: {}{}", err.trim(), if so.trim().is_empty() { String::new() } else { format!(" / {}", so.trim()) });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+fn git(cfg: &Cfg, dir: &Path, args: &[&str]) -> Result<String> {
+    let mut c = git_cmd(cfg, dir, None);
+    c.args(args);
+    output(c, &format!("git {}", args.first().unwrap_or(&"")))
+}
+
+fn git_as(cfg: &Cfg, dir: &Path, who: &Who, args: &[&str]) -> Result<String> {
+    let mut c = git_cmd(cfg, dir, Some(who));
+    c.args(args);
+    output(c, &format!("git {}", args.first().unwrap_or(&"")))
+}
+
+fn hugo(cfg: &Cfg, source: &Path, dest: &Path, base_url: &str) -> Result<()> {
+    let mut c = Command::new("hugo");
+    c.arg("--source")
+        .arg(source)
+        .arg("--destination")
+        .arg(dest)
+        .args(["--baseURL", base_url, "--minify", "--cleanDestinationDir", "--quiet", "--noBuildLock"])
+        .arg("--cacheDir")
+        .arg(cfg.work.join("hugo-cache"));
+    output(c, "hugo build").map(|_| ())
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    use std::io::Read;
+    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom");
+    hex::encode(b)
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// main up to date with GitHub (when there is a key): fast-forward only.
+fn sync_main(cfg: &Cfg) -> Result<()> {
+    if !cfg.has_key() {
+        return Ok(());
+    }
+    git(cfg, &cfg.ws, &["fetch", "--quiet", "origin", "main"])?;
+    git(cfg, &cfg.ws, &["merge", "--ff-only", "--quiet", "origin/main"])
+        .map(|_| ())
+        .context("main has diverged from GitHub (wagudesk/ws-<id>): the operator must reconcile it")
+}
+
+// --------------------------------------------------------------- proposals
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Proposal {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub created: u64,
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+fn load(cfg: &Cfg) -> Result<BTreeMap<String, Proposal>> {
+    match fs::read_to_string(cfg.proposals_file()) {
+        Ok(s) => Ok(serde_json::from_str(&s).context("proposals.json")?),
+        Err(_) => Ok(BTreeMap::new()),
+    }
+}
+
+fn save(cfg: &Cfg, all: &BTreeMap<String, Proposal>) -> Result<()> {
+    fs::create_dir_all(&cfg.work)?;
+    let tmp = cfg.proposals_file().with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(all)?)?;
+    fs::rename(tmp, cfg.proposals_file())?;
+    Ok(())
+}
+
+fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.to_lowercase().chars() {
+        let c = match ch {
+            'à' | 'â' | 'ä' | 'á' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' => 'i',
+            'ô' | 'ö' | 'ó' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        };
+        if c == '-' && (out.is_empty() || out.ends_with('-')) {
+            continue;
+        }
+        out.push(c);
+    }
+    let out = out.trim_end_matches('-');
+    out.chars().take(40).collect::<String>().trim_end_matches('-').to_string()
+}
+
+fn get(cfg: &Cfg, id: &str) -> Result<Proposal> {
+    let all = load(cfg)?;
+    match all.get(id.trim()) {
+        Some(p) => Ok(p.clone()),
+        None if all.is_empty() => bail!("unknown proposal `{id}`: none is open; start one with proposal_start"),
+        None => bail!(
+            "unknown proposal `{id}`; open proposals: {}",
+            all.keys().cloned().collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+pub fn start(cfg: &Cfg, who: &Who, title: &str) -> Result<String> {
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("title is required (what the change is about, e.g. \"Prix de la bague Louise\")");
+    }
+    sync_main(cfg)?;
+    let base = slugify(title);
+    let id = format!("{}-{}", if base.is_empty() { "modif" } else { &base }, random_hex(2));
+    let dir = cfg.worktree(&id);
+    fs::create_dir_all(cfg.work.join("proposals"))?;
+    git(cfg, &cfg.ws, &["worktree", "add", "--quiet", "-b", &format!("wagu/{id}"), &dir.to_string_lossy(), "main"])?;
+    let mut all = load(cfg)?;
+    all.insert(id.clone(), Proposal { id: id.clone(), title: title.into(), author: who.login.clone(), created: now(), preview: None });
+    save(cfg, &all)?;
+    Ok(format!(
+        "proposal `{id}` started (\"{title}\"). Make the changes with page_edit / piece_upsert / page_delete \
+         (proposal: \"{id}\"), then proposal_preview to get a preview link."
+    ))
+}
+
+pub fn discard(cfg: &Cfg, id: &str) -> Result<String> {
+    let p = get(cfg, id)?;
+    remove(cfg, &p)?;
+    Ok(format!("proposal `{}` discarded; nothing was published.", p.id))
+}
+
+fn remove(cfg: &Cfg, p: &Proposal) -> Result<()> {
+    let dir = cfg.worktree(&p.id);
+    if dir.exists() {
+        git(cfg, &cfg.ws, &["worktree", "remove", "--force", &dir.to_string_lossy()])?;
+    }
+    let _ = git(cfg, &cfg.ws, &["worktree", "prune"]);
+    let _ = git(cfg, &cfg.ws, &["branch", "-D", "--quiet", &format!("wagu/{}", p.id)]);
+    if let Some(t) = &p.preview {
+        let _ = fs::remove_dir_all(cfg.www.join("preview").join(t));
+    }
+    let mut all = load(cfg)?;
+    all.remove(&p.id);
+    save(cfg, &all)
+}
+
+pub fn list(cfg: &Cfg) -> Result<Vec<Proposal>> {
+    Ok(load(cfg)?.into_values().collect())
+}
+
+// ----------------------------------------------------------------- content
+
+/// A path inside the site, given as "a-propos", "content/a-propos.md",
+/// "creations/collier" (a section: its _index.md)... Never outside content/
+/// (except hugo.toml for reading).
+fn resolve(site: &Path, rel: &str, allow_settings: bool) -> Result<String> {
+    let mut r = rel.trim().trim_start_matches('/').replace('\\', "/");
+    if allow_settings && (r == "hugo.toml" || r == "settings") {
+        return Ok("hugo.toml".into());
+    }
+    if r.is_empty() || r == "content" || r == "content/" || r == "home" || r == "accueil" {
+        return Ok("content/_index.md".into());
+    }
+    if !r.starts_with("content/") {
+        r = format!("content/{r}");
+    }
+    let p = Path::new(&r);
+    if p.components().any(|c| !matches!(c, Component::Normal(_))) {
+        bail!("invalid path `{rel}`");
+    }
+    let r = r.trim_end_matches('/').to_string();
+    if r.ends_with(".md") {
+        return Ok(r);
+    }
+    if site.join(&r).is_dir() {
+        return Ok(format!("{r}/_index.md"));
+    }
+    Ok(format!("{r}.md"))
+}
+
+fn split_front(text: &str) -> Result<(Mapping, String)> {
+    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+        return Ok((Mapping::new(), text.to_string()));
+    };
+    let (yaml, body) = match rest.find("\n---") {
+        Some(i) => {
+            let after = &rest[i + 4..];
+            let body = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')).unwrap_or(after);
+            (&rest[..i + 1], body)
+        }
+        None => bail!("front matter not closed by ---"),
+    };
+    let map: Mapping = if yaml.trim().is_empty() { Mapping::new() } else { serde_yaml::from_str(yaml).context("front matter (YAML)")? };
+    Ok((map, body.to_string()))
+}
+
+fn join_front(map: &Mapping, body: &str) -> Result<String> {
+    let mut s = String::from("---\n");
+    if !map.is_empty() {
+        s.push_str(&serde_yaml::to_string(map)?);
+    }
+    s.push_str("---\n");
+    let body = body.trim_start_matches('\n');
+    if !body.trim().is_empty() {
+        s.push_str(body);
+        if !body.ends_with('\n') {
+            s.push('\n');
+        }
+    }
+    Ok(s)
+}
+
+fn root(cfg: &Cfg, proposal: Option<&str>) -> Result<PathBuf> {
+    match proposal.map(str::trim).filter(|p| !p.is_empty()) {
+        // Only ids from proposals.json reach a path (never the raw input).
+        Some(id) => Ok(cfg.worktree(&get(cfg, id)?.id)),
+        None => Ok(cfg.ws.clone()),
+    }
+}
+
+pub fn read(cfg: &Cfg, proposal: Option<&str>, path: &str) -> Result<String> {
+    let site = root(cfg, proposal)?.join(SITE);
+    let rel = resolve(&site, path, true)?;
+    fs::read_to_string(site.join(&rel)).map_err(|_| anyhow!("no file `{rel}` in the site (see site_overview for the paths)"))
+}
+
+fn scalar(v: Option<&Yaml>) -> Option<String> {
+    match v? {
+        Yaml::String(s) => Some(s.clone()),
+        Yaml::Number(n) => Some(n.to_string()),
+        Yaml::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+pub fn overview(cfg: &Cfg, proposal: Option<&str>) -> Result<String> {
+    let base = root(cfg, proposal)?;
+    let site = base.join(SITE);
+    let mut out = String::new();
+    match proposal.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(id) => out.push_str(&format!("Site as in proposal `{id}` (not published).\n")),
+        None => out.push_str(&format!("Live site: {}\n", cfg.site_url)),
+    }
+    out.push_str("Pages (path — title [details]); read one with site_read:\n");
+    walk(&site.join("content"), &site, 0, &mut out)?;
+    let props = list(cfg)?;
+    if props.is_empty() {
+        out.push_str("\nOpen proposals: none.\n");
+    } else {
+        out.push_str("\nOpen proposals:\n");
+        for p in props {
+            let prev = p.preview.map(|t| format!(", preview {}{t}/", cfg.preview_url)).unwrap_or_default();
+            out.push_str(&format!("- {} — \"{}\" by {}{prev}\n", p.id, p.title, p.author));
+        }
+    }
+    out.push_str("\nSite settings (name, contact, menu, colours): hugo.toml (site_read path \"hugo.toml\"; read-only for now).\n");
+    Ok(out)
+}
+
+fn walk(dir: &Path, site: &Path, depth: usize, out: &mut String) -> Result<()> {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let p = e.path();
+        if p.is_dir() {
+            dirs.push(p);
+        } else if p.extension().is_some_and(|x| x == "md") {
+            files.push(p);
+        }
+    }
+    let info = |p: &Path| -> (i64, String) {
+        let text = fs::read_to_string(p).unwrap_or_default();
+        let (fm, _) = split_front(&text).unwrap_or_default();
+        let weight = fm.get("weight").and_then(Yaml::as_i64).unwrap_or(0);
+        let mut d = scalar(fm.get("title")).unwrap_or_else(|| "(no title)".into());
+        let mut extra = Vec::new();
+        if let Some(pr) = scalar(fm.get("price")) {
+            extra.push(format!("CHF {pr}"));
+        }
+        if fm.get("sold_out").and_then(Yaml::as_bool) == Some(true) {
+            extra.push("sold out".into());
+        }
+        if fm.get("unique_piece").and_then(Yaml::as_bool) == Some(true) {
+            extra.push("unique piece".into());
+        }
+        if fm.get("draft").and_then(Yaml::as_bool) == Some(true) {
+            extra.push("draft, hidden".into());
+        }
+        if !extra.is_empty() {
+            d.push_str(&format!(" [{}]", extra.join(", ")));
+        }
+        (weight, d)
+    };
+    let pad = "  ".repeat(depth);
+    let rel = |p: &Path| p.strip_prefix(site.join("content")).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+    // The section's own page first, then pages by weight, then subsections.
+    if let Some(i) = files.iter().position(|p| p.file_name().is_some_and(|n| n == "_index.md")) {
+        let p = files.remove(i);
+        let (_, d) = info(&p);
+        out.push_str(&format!("{pad}- {} — {d}\n", rel(&p)));
+    }
+    let mut pages: Vec<_> = files.iter().map(|p| (info(p), p)).collect();
+    pages.sort_by(|a, b| a.0 .0.cmp(&b.0 .0).then(a.1.cmp(b.1)));
+    let inner = if depth == 0 { pad.clone() } else { "  ".repeat(depth + 1) };
+    for ((_, d), p) in pages {
+        out.push_str(&format!("{inner}- {} — {d}\n", rel(p)));
+    }
+    dirs.sort();
+    for d in dirs {
+        walk(&d, site, depth + 1, out)?;
+    }
+    Ok(())
+}
+
+fn to_yaml(v: &Json) -> Result<Yaml> {
+    // Whole numbers stay integers (prices are plain CHF numbers).
+    if let Some(f) = v.as_f64() {
+        if v.is_f64() && f.fract() == 0.0 && f.abs() < 1e15 {
+            return Ok(Yaml::Number((f as i64).into()));
+        }
+    }
+    Ok(serde_yaml::to_value(v)?)
+}
+
+/// `set` may arrive as an object or as a JSON string holding one.
+pub fn object(v: Option<Json>, name: &str) -> Result<serde_json::Map<String, Json>> {
+    match v {
+        None | Some(Json::Null) => Ok(Default::default()),
+        Some(Json::Object(m)) => Ok(m),
+        Some(Json::String(s)) if s.trim().is_empty() => Ok(Default::default()),
+        Some(Json::String(s)) => match serde_json::from_str::<Json>(&s) {
+            Ok(Json::Object(m)) => Ok(m),
+            _ => bail!("`{name}` must be an object of front matter fields, e.g. {{\"price\": 640}}"),
+        },
+        Some(_) => bail!("`{name}` must be an object of front matter fields, e.g. {{\"price\": 640}}"),
+    }
+}
+
+pub struct Edit {
+    pub path: String,
+    pub set: serde_json::Map<String, Json>,
+    pub unset: Vec<String>,
+    pub body: Option<String>,
+    pub summary: Option<String>,
+    /// Create the page when missing (piece_upsert, or page_edit with create).
+    pub create: bool,
+}
+
+pub fn edit(cfg: &Cfg, who: &Who, id: &str, e: Edit) -> Result<String> {
+    let p = get(cfg, id)?;
+    let wt = cfg.worktree(&p.id);
+    let site = wt.join(SITE);
+    let rel = resolve(&site, &e.path, false)?;
+    let file = site.join(&rel);
+    let existed = file.exists();
+    if !existed && !e.create {
+        bail!("no page `{rel}`; pass create: true to add a new page (see site_overview for existing paths)");
+    }
+    let (mut fm, mut body) = if existed { split_front(&fs::read_to_string(&file)?)? } else { (Mapping::new(), String::new()) };
+    for (k, v) in &e.set {
+        if v.is_null() {
+            fm.remove(k.as_str());
+        } else {
+            fm.insert(Yaml::String(k.clone()), to_yaml(v)?);
+        }
+    }
+    for k in &e.unset {
+        fm.remove(k.as_str());
+    }
+    if let Some(b) = e.body {
+        body = b;
+    }
+    if !existed && scalar(fm.get("title")).is_none() {
+        bail!("a new page needs a title (set: {{\"title\": \"...\"}})");
+    }
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let text = join_front(&fm, &body)?;
+    fs::write(&file, &text)?;
+    let path_in_ws = format!("{SITE}/{rel}");
+    git(cfg, &wt, &["add", "--", &path_in_ws])?;
+    if git(cfg, &wt, &["diff", "--cached", "--quiet"]).is_ok() {
+        return Ok(format!("no change: `{rel}` already had these values."));
+    }
+    let msg = e
+        .summary
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{} {rel}", if existed { "Edit" } else { "Add" }));
+    git_as(cfg, &wt, who, &["commit", "--quiet", "-m", &msg])?;
+    let shown = if text.len() > 2500 {
+        let mut cut = 2500;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        format!("{}\n[… {} more bytes]", &text[..cut], text.len() - cut)
+    } else {
+        text
+    };
+    Ok(format!(
+        "{} `{rel}` in proposal `{}`. The file now reads:\n{shown}\nNot visible yet: proposal_preview shows it.",
+        if existed { "edited" } else { "created" },
+        p.id
+    ))
+}
+
+pub fn delete(cfg: &Cfg, who: &Who, id: &str, path: &str) -> Result<String> {
+    let p = get(cfg, id)?;
+    let wt = cfg.worktree(&p.id);
+    let site = wt.join(SITE);
+    let rel = resolve(&site, path, false)?;
+    if rel == "content/_index.md" {
+        bail!("the home page cannot be deleted");
+    }
+    if !site.join(&rel).exists() {
+        bail!("no page `{rel}`");
+    }
+    if rel.ends_with("/_index.md") {
+        let dir = site.join(rel.trim_end_matches("/_index.md"));
+        let others = fs::read_dir(&dir)?.filter_map(|e| e.ok()).filter(|e| e.file_name() != "_index.md").count();
+        if others > 0 {
+            bail!("`{rel}` is a section with {others} page(s) in it: delete or move them first");
+        }
+    }
+    git(cfg, &wt, &["rm", "--quiet", "--", &format!("{SITE}/{rel}")])?;
+    git_as(cfg, &wt, who, &["commit", "--quiet", "-m", &format!("Delete {rel}")])?;
+    Ok(format!("deleted `{rel}` in proposal `{}`. Not visible yet: proposal_preview shows it.", p.id))
+}
+
+/// Files changed by the proposal compared with main.
+fn changes(cfg: &Cfg, id: &str) -> Result<String> {
+    let s = git(cfg, &cfg.ws, &["diff", "--name-status", &format!("main...wagu/{id}")])?;
+    Ok(s.lines()
+        .map(|l| {
+            let mut it = l.splitn(2, '\t');
+            let k = match it.next().unwrap_or("") {
+                "A" => "added",
+                "D" => "deleted",
+                _ => "changed",
+            };
+            format!("- {k}: {}", it.next().unwrap_or("").trim_start_matches(&format!("{SITE}/")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+pub fn preview(cfg: &Cfg, id: &str) -> Result<String> {
+    let mut p = get(cfg, id)?;
+    let changed = changes(cfg, &p.id)?;
+    if changed.is_empty() {
+        bail!("proposal `{}` has no change yet: edit pages first", p.id);
+    }
+    let token = p.preview.clone().unwrap_or_else(|| random_hex(16));
+    // Built for the preview host's root (links identical to the live site);
+    // the edge maps <host>/<token>/ to a cookie, then serves that build.
+    let url = format!("{}{token}/", cfg.preview_url);
+    hugo(cfg, &cfg.worktree(&p.id).join(SITE), &cfg.www.join("preview").join(&token), &cfg.preview_url)?;
+    if p.preview.is_none() {
+        p.preview = Some(token);
+        let mut all = load(cfg)?;
+        all.insert(p.id.clone(), p.clone());
+        save(cfg, &all)?;
+    }
+    Ok(format!(
+        "preview of `{}` (\"{}\"): {url}\nChanges compared with the live site:\n{changed}\n\
+         Share the link; publish only after an explicit yes (proposal_publish, admins only).",
+        p.id, p.title
+    ))
+}
+
+pub fn publish(cfg: &Cfg, who: &Who, id: &str) -> Result<String> {
+    let p = get(cfg, id)?;
+    let changed = changes(cfg, &p.id)?;
+    if changed.is_empty() {
+        bail!("proposal `{}` has no change: nothing to publish", p.id);
+    }
+    let dirty = git(cfg, &cfg.ws, &["status", "--porcelain", "--untracked-files=no"])?;
+    if !dirty.is_empty() {
+        bail!("the workspace has uncommitted changes: the operator must clean it before publishing");
+    }
+    sync_main(cfg)?;
+    let msg = format!("Publish: {} (proposal {}, by {}, approved by {})", p.title, p.id, p.author, who.login);
+    if let Err(e) = git_as(cfg, &cfg.ws, who, &["merge", "--no-ff", "--quiet", "-m", &msg, &format!("wagu/{}", p.id)]) {
+        let _ = git(cfg, &cfg.ws, &["merge", "--abort"]);
+        bail!("cannot merge `{}` into the live site (conflict with a newer publication?): {e}. Discard it and start again.", p.id);
+    }
+    let commit = git(cfg, &cfg.ws, &["rev-parse", "--short", "HEAD"])?;
+    let push = if cfg.has_key() {
+        match git(cfg, &cfg.ws, &["push", "--quiet", "origin", "HEAD:main"]) {
+            Ok(_) => "saved to GitHub".to_string(),
+            Err(e) => {
+                tracing::warn!("push after publish failed: {e:#}");
+                "NOT saved to GitHub (push failed; the next publication retries)".to_string()
+            }
+        }
+    } else {
+        "local only (no deploy key)".to_string()
+    };
+    let live = build_live(cfg)?;
+    remove(cfg, &p)?;
+    Ok(format!("published `{}` (\"{}\") at {live} — commit {commit}, {push}.\nChanged:\n{changed}", p.id, p.title))
+}
+
+/// Build main into a new release and switch `current` to it (atomic rename
+/// of a symlink); keep a few older releases.
+pub fn build_live(cfg: &Cfg) -> Result<String> {
+    let live = cfg.www.join("live");
+    fs::create_dir_all(&live)?;
+    let name = format!("r-{}-{}", now(), random_hex(2));
+    let dest = live.join(&name);
+    if let Err(e) = hugo(cfg, &cfg.ws.join(SITE), &dest, &cfg.site_url) {
+        let _ = fs::remove_dir_all(&dest);
+        return Err(e);
+    }
+    let tmp = live.join("current.tmp");
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(&name, &tmp)?;
+    fs::rename(&tmp, live.join("current"))?;
+    let mut releases: Vec<String> = fs::read_dir(&live)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("r-") && *n != name)
+        .collect();
+    releases.sort();
+    let drop = releases.len().saturating_sub(KEEP_RELEASES);
+    for old in &releases[..drop] {
+        let _ = fs::remove_dir_all(live.join(old));
+    }
+    Ok(cfg.site_url.clone())
+}
+
+/// `mcp-site sync <remote>`: make /workspace a clone of <remote> (ssh, deploy
+/// key) on main, fast-forwarded; push local publications not on GitHub yet.
+pub fn sync(cfg: &Cfg, remote: &str) -> Result<String> {
+    if !cfg.has_key() {
+        bail!("no deploy key at {}", cfg.git_key.display());
+    }
+    fs::create_dir_all(&cfg.ws)?;
+    if !cfg.ws.join(".git").exists() {
+        if fs::read_dir(&cfg.ws)?.next().is_some() {
+            bail!("{} is not empty and not a git clone", cfg.ws.display());
+        }
+        git(cfg, &cfg.ws, &["clone", "--quiet", remote, "."])?;
+        return Ok("cloned".into());
+    }
+    git(cfg, &cfg.ws, &["remote", "set-url", "origin", remote])?;
+    git(cfg, &cfg.ws, &["fetch", "--quiet", "origin", "main"])?;
+    let _ = git(cfg, &cfg.ws, &["worktree", "prune"]);
+    let head = git(cfg, &cfg.ws, &["rev-parse", "HEAD"])?;
+    let remote_head = git(cfg, &cfg.ws, &["rev-parse", "origin/main"])?;
+    if head == remote_head {
+        return Ok("up to date".into());
+    }
+    if git(cfg, &cfg.ws, &["merge-base", "--is-ancestor", "HEAD", "origin/main"]).is_ok() {
+        git(cfg, &cfg.ws, &["merge", "--ff-only", "--quiet", "origin/main"])?;
+        return Ok("fast-forwarded from GitHub".into());
+    }
+    if git(cfg, &cfg.ws, &["merge-base", "--is-ancestor", "origin/main", "HEAD"]).is_ok() {
+        git(cfg, &cfg.ws, &["push", "--quiet", "origin", "HEAD:main"])?;
+        return Ok("pushed local publications to GitHub".into());
+    }
+    bail!("the server's main and GitHub's main have diverged: reconcile by hand")
+}
+
+pub fn collection_exists(cfg: &Cfg, id: &str, col: &str) -> Result<bool> {
+    let p = get(cfg, id)?;
+    if col.is_empty() || col.contains('/') || col.starts_with('.') {
+        return Ok(false);
+    }
+    Ok(cfg.worktree(&p.id).join(SITE).join("content/creations").join(col).join("_index.md").is_file())
+}

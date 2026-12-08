@@ -80,9 +80,19 @@ services:
       LISTEN: 0.0.0.0:8000
       PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
+      # Site editor: live site and preview addresses (the public edge).
+      SITE_URL: https://${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
+      PREVIEW_URL: https://preview-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
     volumes:
+      # The workspace clone (main = live), managed by mcp-site on the server.
       - ${WORKSPACE_DIR:?}:/workspace
       - ${MCP_DIR:?}:/etc/wgd:ro
+      # Builds served by the edge: live/current, preview/<token>.
+      - ${WWW_DIR:?}:/www
+      # Proposals (git worktrees), their index, Hugo cache.
+      - ${WORK_DIR:?}:/work
+      # Deploy key of ws-<id> (absent locally: no fetch/push).
+      - ${GIT_KEY_DIR:?}:/etc/wgd-git:ro
     networks:
       default:
         ipv4_address: ${MCP_IP:-172.30.0.11}

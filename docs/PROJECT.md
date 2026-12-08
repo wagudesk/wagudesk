@@ -54,7 +54,8 @@ DNS.
                                      │
         ┌────────────────────────────┴─────────────────────────────┐
         │ public edge: host Caddy, 80/443, Let's Encrypt, prod only│
-        │   <id>.desk.wagu.lu      -> <dir>/www/<id> (static site) │
+        │   <id>.desk.wagu.lu      -> www/live/current (the site)  │
+        │   preview-<id>.…         -> www/preview/<token> (cookie) │
         │   chat-<id>.desk.wagu.lu -> gateway  172.30.<n>.10:80    │
         │   mcp-<id>.desk.wagu.lu  -> mcp-site 172.30.<n>.11:8000  │
         └───────────┬───────────────────────────────┬──────────────┘
@@ -164,8 +165,9 @@ are mounted where wgd replaces files atomically.
   which imports that file (`[deploy] host_caddy`); `wgd` validates then
   reloads it. Without `host_caddy`: the `wagudesk-edge` container. No
   local edge on the server (`--scale edge=0`).
-- Public names: `<id>.<domain>` the customer's main site (static, Hugo
-  build in `<dir>/www/<id>`), `chat-<id>.<domain>` the WebUI (gateway),
+- Public names: `<id>.<domain>` the customer's main site (static, built by
+  mcp-site into `customers/<id>/www/live/current`), `preview-<id>.<domain>`
+  the previews (§11), `chat-<id>.<domain>` the WebUI (gateway),
   `mcp-<id>.<domain>` mcp-site.
 - IronClaw reaches `mcp-site` through the **public** name (§12): from its
   container to the server's public IP, back in through the edge (hairpin;
@@ -261,10 +263,10 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `set-password <id> <login> [--generate]` | gateway password (stdin or 24 random chars) to gopass |
 | `sync-users <id> [--remote]` | users of `customer.toml` -> IronClaw (create, role update; tokens to gopass); regenerate `users.caddy`; reload the gateway (local compose exec, or rsync + ssh) |
 | `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (bearer), install, submit the bearer |
-| `deploy <id>` | refuses gateway passwords < 16 chars; rsync `stack/`, `mcp/`, ws, gateway, mcp to `<dir>`; customer.env + secrets.env over ssh stdin; `compose up -d --build` on the server (no local edge); marks `deployed`; Hugo build of `sites/main` rsynced to `<dir>/www/<id>`; regenerates and reloads the edge |
+| `deploy <id>` | refuses gateway passwords < 16 chars; rsync `stack/`, `mcp/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server it is mcp-site's git clone); customer.env, secrets.env and the deploy key (created and registered on GitHub the first time) over ssh stdin; `compose up -d --build` on the server (no local edge); marks `deployed`; `mcp-site sync` + `build-live` in the container; regenerates and reloads the edge |
 | `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
-| `site <id>` | rebuild the main site (Hugo, `--baseURL https://<id>.<domain>/`) and rsync it to the server |
-| `pull <id>` | `git pull --ff-only` in the workspace clone |
+| `site <id>` | on the server: `mcp-site sync` (workspace from GitHub, e.g. after a change pushed by hand) and `build-live` |
+| `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
 the token in a URL.
@@ -312,7 +314,54 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
   plus local names.
 - `/mcp` behind the bearer middleware (`MCP_USERS_FILE`); `/health` open.
 - Tools: `whoami` (caller + request headers, `authorization`/`cookie`
-  redacted). Site tools: to do (§16).
+  redacted) and the site editor below.
+
+### Site editor (`mcp/site/src/repo.rs`)
+
+The workspace on the server (`/workspace`) is a git clone of `ws-<id>`:
+**`main` is what is live**. A change is a **proposal**: branch
+`wagu/<id>`, git worktree `/work/proposals/<id>`, index
+`/work/proposals.json` (title, author, preview token). Every edit is a
+commit authored by the caller (login, email), committer "Wagu (wagudesk)";
+publishing is a `--no-ff` merge "Publish: … (by <author>, approved by
+<admin>)", so the git history is the audit log. One operation at a time (a
+global lock).
+
+| Tool | What |
+|---|---|
+| `site_overview [proposal]` | every page/product: path, title, price, sold out; open proposals |
+| `site_read path [proposal]` | a page as stored (front matter + body), or `hugo.toml` |
+| `proposal_start title` | new branch + worktree from `main` (after a fast-forward from GitHub) |
+| `page_edit proposal path [set] [unset] [body] [create] [summary]` | merge front matter fields (`null` removes), replace the body; `set` also accepted as a JSON string |
+| `piece_upsert proposal collection slug [set] [body] [summary]` | a product in `creations/<collection>/`; `price` must be a number (CHF); whole floats stored as integers |
+| `page_delete proposal path` | not the home page, not a section that still has pages |
+| `proposal_preview proposal` | Hugo build to `/www/preview/<token>/` (token: 128 random bits, kept for the proposal), returns `https://preview-<id>.<domain>/<token>/` and the changed files |
+| `proposal_publish proposal` | admin/owner only; fast-forward from GitHub, merge, push (deploy key), build a live release, remove the proposal and its preview |
+| `proposal_discard proposal` | remove worktree, branch, preview |
+
+Paths are given as listed by `site_overview` (`a-propos.md`,
+`creations/collier`, ...), always resolved inside `content/` (no `..`).
+Errors are tool results with `isError`, worded for the model to act on.
+
+- **Live releases**: `/www/live/r-<time>-<rand>/` + symlink `current`
+  (switched by an atomic rename); 3 older releases kept (rollback: point
+  `current` at one by hand).
+- **Previews**: built for the root of `preview-<id>.<domain>`, so links are
+  identical to the live site (content links like `/alliances/` would escape
+  a sub-path). The edge maps `/<token>/` (exactly 32 hex digits) to a
+  cookie `wgd_preview` and redirects to `/`; requests with that cookie are
+  served from `www/preview/<token>`; `noindex`, `no-store`. One preview per
+  browser at a time (opening another link switches).
+- **GitHub**: the deploy key of `ws-<id>` (write, that repo only; gopass
+  `wagudesk/<id>/deploy-key`, created and registered by `wgd deploy`; on the
+  server `customers/<id>/git/deploy_key`, 0600, mounted at `/etc/wgd-git`).
+  GitHub's host key is pinned in the image. Without a key (local stack):
+  commits stay local, the tools say so.
+- **CLI for `wgd`** (`docker exec … mcp-site`): `sync <ssh remote>` (clone
+  or set origin, fast-forward from GitHub, or push publications not saved
+  yet; refuses diverged histories) and `build-live`.
+- Test: `tests/site-tools.sh <workspace clone>` (binary + a throwaway copy,
+  admin and member over MCP, 28 checks, no stack needed).
 
 ## 11b. The assistant's persona (Wagu)
 
@@ -472,17 +521,13 @@ the host Caddy edge, the static main site.
 
 Next (step 3, site):
 
-- mcp-site tools: `site_overview`, `site_read`, `proposal_start`,
-  `piece_upsert`, `page_edit`, `proposal_preview` (Hugo build -> public
-  unguessable preview URL), `proposal_publish` (admin only, approval:
-  merge, push, live site), `proposal_discard`. One git worktree per
-  proposal.
-- Previews served by the edge (`preview-<id>.<domain>/<random>/`); the live
-  site is `<id>.<domain>` (today rebuilt by `wgd deploy` / `wgd site` from
-  the workspace clone; next: by `proposal_publish` on the server); server
-  push access to `ws-<id>` (deploy key).
-- Skill `site-editor`; tool approvals: `agent.auto_approve_tools=false`,
-  publish/discard `ask_each_time`.
+- Site editor (§11): written and tested (`tests/site-tools.sh`, 28 checks);
+  on the server once the deploy key works (the `wagudesk` org must allow
+  deploy keys). Then: try it in the chat with Qwen (tool-calling
+  reliability), photo upload (today: image URLs only), settings edits
+  (`hugo.toml`).
+- Tool approvals: `agent.auto_approve_tools=false`, publish/discard
+  `ask_each_time` (today the persona asks for the explicit yes).
 - Then: mail (IMAP/SMTP), compta (Dolibarr), DNS (dry-run, Infomaniak or
   Cloudflare), real hosting deploy (SFTP).
 
@@ -516,3 +561,5 @@ Known issues:
 | 2026-12-08 | quizz-vps: wagudesk behind the host's existing Caddy (import), Docker installed, 2 GiB swap | 80/443 already served (quizcan.app, compta, nixontab); 1.9 GiB RAM |
 | 2026-12-08 | `<id>.<domain>` = the site, `chat-<id>.<domain>` = the WebUI | user choice |
 | 2026-12-08 | Assistant "Wagu", French, *tu* by default, joyful pedagogue, one optional suggestion | user choice; persona via SYSTEM.md (only wired identity source) |
+| 2026-12-08 | Site editor: the server's workspace clone is the source of `main` (live), synced with GitHub by a per-customer deploy key (write, one repo); `wgd deploy` no longer rsyncs the workspace | publications from the chat must survive deploys and reach GitHub; user choice |
+| 2026-12-08 | Previews at `preview-<id>.<domain>`: unguessable link -> cookie, build served at the host root | user choice (public link); content links like `/x/` break under a sub-path |
