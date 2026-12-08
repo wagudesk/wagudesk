@@ -161,9 +161,10 @@ impl Ctx {
             .arg(self.root.join("stack/compose.yml"))
             .arg("--env-file")
             .arg(&env);
-        if with_llm_key {
-            c = c.env("LLM_API_KEY", gopass_get(&self.cfg.llm.api_key_gopass)?);
-        }
+        // Compose interpolates every service: commands that do not (re)create
+        // IronClaw get a placeholder instead of the real key.
+        let key = if with_llm_key { gopass_get(&self.cfg.llm.api_key_gopass)? } else { "unused".into() };
+        c = c.env("LLM_API_KEY", key);
         Ok(c)
     }
     fn api(&self, id: &str) -> Result<ironclaw::Api> {
