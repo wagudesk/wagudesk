@@ -29,6 +29,10 @@ publish after a yes).
 | `skills/` | skills shared by all customers (`SKILL.md`) |
 | `docs/` | plan, findings, decisions |
 
+## Deploy / continue elsewhere
+
+See [docs/deploy.md](docs/deploy.md).
+
 ## Status
 
 See [docs/plan.md](docs/plan.md).

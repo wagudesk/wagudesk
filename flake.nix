@@ -15,7 +15,7 @@
             # MCP servers
             cargo rustc rustfmt clippy rust-analyzer pkg-config openssl
             # sites, secrets, control plane
-            hugo sops age gh git jq curl postgresql
+            hugo sops age gh git jq curl postgresql rsync openssh
             docker-compose
           ];
         };

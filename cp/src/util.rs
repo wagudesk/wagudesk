@@ -112,6 +112,14 @@ pub fn random_hex(bytes: usize) -> String {
     hex::encode(b)
 }
 
+/// A random password from a URL-safe alphabet (no ambiguous quoting).
+pub fn random_password(len: usize) -> String {
+    use rand::Rng;
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_";
+    let mut r = rand::rngs::OsRng;
+    (0..len).map(|_| A[r.gen_range(0..A.len())] as char).collect()
+}
+
 pub fn write_private(path: &Path, content: &str) -> Result<()> {
     let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
         .with_context(|| format!("create {}", path.display()))?;
