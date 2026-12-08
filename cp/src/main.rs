@@ -86,9 +86,12 @@ enum Command {
         #[arg(long)]
         remote: bool,
     },
-    /// Deploy a customer's stack to the server ([deploy] in wagudesk.toml)
-    /// and refresh the public edge (Caddy, Let's Encrypt).
+    /// Deploy a customer's stack and site to the server ([deploy] in
+    /// wagudesk.toml) and refresh the public edge (Caddy, Let's Encrypt).
     Deploy { id: String },
+    /// Build the customer's main site (Hugo, sites/main of the workspace)
+    /// and publish it at https://<id>.<public domain>.
+    Site { id: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
 }
@@ -128,6 +131,10 @@ pub struct PublicCfg {
     /// Customer <id> is served at <id>.<domain>, its MCP at mcp-<id>.<domain>.
     pub domain: String,
 }
+fn default_caddy_bin() -> String {
+    "caddy".into()
+}
+
 #[derive(Deserialize)]
 pub struct DeployCfg {
     /// SSH destination (a Host of ~/.ssh/config).
@@ -137,6 +144,13 @@ pub struct DeployCfg {
     /// Let's Encrypt account email (optional).
     #[serde(default)]
     pub acme_email: String,
+    /// An existing Caddy on the server (its Caddyfile) that imports
+    /// <dir>/edge/Caddyfile: used instead of the wagudesk-edge container.
+    #[serde(default)]
+    pub host_caddy: String,
+    /// The host Caddy's binary (non-interactive SSH has a short PATH).
+    #[serde(default = "default_caddy_bin")]
+    pub caddy_bin: String,
 }
 
 /// The workspace's customer.toml.
@@ -215,6 +229,12 @@ impl Ctx {
     }
     fn mcp_endpoint(&self, id: &str) -> String {
         format!("https://mcp-{id}.{}/mcp", self.cfg.public.domain)
+    }
+    fn site_url(&self, id: &str) -> String {
+        format!("https://{id}.{}/", self.cfg.public.domain)
+    }
+    fn chat_url(&self, id: &str) -> String {
+        format!("https://chat-{id}.{}/", self.cfg.public.domain)
     }
     /// docker compose for a customer's local stack; LLM key from gopass, via env.
     fn compose(&self, id: &str, with_llm_key: bool) -> Result<Cmd> {
@@ -329,6 +349,7 @@ fn main() -> Result<()> {
         Command::ConnectMcp { id, remote } => connect_mcp(&ctx, &id, remote),
         Command::Deploy { id } => remote::deploy(&ctx, &id),
         Command::Persona { id, remote } => persona(&ctx, &id, remote),
+        Command::Site { id } => remote::push_site(&ctx, &id),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
