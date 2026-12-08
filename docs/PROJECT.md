@@ -18,6 +18,7 @@ procedure).
 9. [The customer workspace](#9-the-customer-workspace)
 10. [The site theme (Hugo "atelier")](#10-the-site-theme-hugo-atelier)
 11. [mcp-site](#11-mcp-site)
+11b. [The assistant's persona (Wagu)](#11b-the-assistants-persona-wagu)
 12. [IronClaw: what we learned](#12-ironclaw-what-we-learned)
 13. [Tests](#13-tests)
 14. [Runbooks](#14-runbooks)
@@ -262,6 +263,7 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `sync-users <id> [--remote]` | users of `customer.toml` -> IronClaw (create, role update; tokens to gopass); regenerate `users.caddy`; reload the gateway (local compose exec, or rsync + ssh) |
 | `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (bearer), install, submit the bearer |
 | `deploy <id>` | refuses gateway passwords < 16 chars; rsync `stack/`, `mcp/`, ws, gateway, mcp to `<dir>`; customer.env + secrets.env over ssh stdin; `compose up -d --build` on the server; marks `deployed`; regenerates and reloads the edge |
+| `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
 | `pull <id>` | `git pull --ff-only` in the workspace clone |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
@@ -277,6 +279,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `mail.toml`, `dns.toml`, `dolibarr/` | module settings (stubs for now) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
+| `assistant/` | `assistant.toml` (assistant name, brand tone), `context.md` (facts the assistant must know) |
 | `.sops.yaml`, `secrets.sops.yaml`, `secrets.example.yaml` | encrypted secrets |
 | `.gitignore` | Hugo build artefacts |
 
@@ -310,6 +313,34 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 - `/mcp` behind the bearer middleware (`MCP_USERS_FILE`); `/health` open.
 - Tools: `whoami` (caller + request headers, `authorization`/`cookie`
   redacted). Site tools: to do (§16).
+
+## 11b. The assistant's persona (Wagu)
+
+IronClaw 1.4.1 ("Reborn") builds the agent's identity from **one file**:
+`SYSTEM.md` = `<home>/.ironclaw/reborn/<profile>/system/prompts/default-system.md`
+(`DefaultSystemPromptIdentitySource`). It is seeded with IronClaw's default
+prompt when absent, **re-read on every turn**, instance-wide (all users of
+the customer), max 64 KiB, a regular file inside the storage root. The
+documented per-workspace files (`AGENTS.md`, `SOUL.md`, `USER.md`,
+`IDENTITY.md`) are not wired as an identity source in production in 1.4.1.
+
+`wgd persona <id> [--remote]` renders `SYSTEM.md` into
+`.data/customers/<id>/persona/` from:
+
+| Part | Source | Content |
+|---|---|---|
+| Persona | `stack/ironclaw/persona/base.md` (wagudesk, all customers) | who it is, tone (French, *tu* by default, *vous* if addressed so, one form per message, joyful, at most one emoji), how it answers, pedagogy (one idea at a time, everyday analogies, check understanding), continuous improvement without pushing (at most one optional suggestion, never insist, never act unasked), honesty (only announced capabilities, no invented facts), preview + explicit yes before anything visible, admins publish |
+| Placeholders | `customer.toml`, workspace `assistant/assistant.toml` | `{{NOM}}` (`name`, default "Wagu"), `{{CLIENT}}`, `{{EQUIPE}}` (users, admins marked), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone) |
+| Capabilities | `stack/ironclaw/persona/capabilities.md` | what it can and cannot do **today**: update when MCP tools ship (without it, the model announced site edits it could not do) |
+| Customer facts | workspace `assistant/context.md` | business, offer, practical info, site state, things to check |
+| IronClaw invariants | `stack/ironclaw/persona/invariants.md` | IronClaw's own Computation, Tool Continuation, Files, Safety sections, verbatim |
+
+The file is mounted read-only (`PERSONA_DIR` → `/etc/wgd/persona`); the
+entrypoint installs it at every start, `wgd persona` installs it in the
+running container (hot: next turn). Check the tone with
+`tests/run-persona.sh <customer> <login> [messages]` (a conversation through
+the gateway, printed for a human; default messages in
+`tests/persona-messages.txt`).
 
 ## 12. IronClaw: what we learned
 
@@ -360,6 +391,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 | Multi-user (step 1) | `tests/run.sh tests/step1-multiuser.sh <customer>` | admin API users, per-user tokens, thread isolation, roles, shared projects, LLM, one chat turn (creates throwaway `@boite-x.test` users) | 19/19 |
 | Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` | 401s, boot.js and gateway key, identities, roles, isolation, chat | 17/17 |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
+| Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway, judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
 from gopass/customer.env through the environment. Headless Chrome checks:
@@ -384,6 +416,8 @@ wgd new-customer <id> --name "<Name>" --domain <email-domain>
 # edit .data/customers/<id>/ws/customer.toml ([[users]]), commit, push
 wgd set-password <id> <login> --generate      # per user
 wgd up <id> && wgd sync-users <id>
+# edit ws/assistant/assistant.toml and context.md, commit, push
+wgd persona <id>
 ```
 
 ### Server deployment
@@ -462,6 +496,9 @@ Known issues:
 - Customer numbering = count of local customer dirs: create customers on one
   machine (or `restore`) to keep ports/networks stable.
 - Qwen3.8-27B tool-calling reliability: to measure on the site tools.
+- Persona: the model may still state imprecise facts (e.g. invented
+  registrar names) despite the rule; keep `capabilities.md` in step with the
+  tools.
 
 ## 17. Decision log
 
@@ -476,3 +513,4 @@ Known issues:
 | 2026-12-08 | Previews: public unguessable link; publish: local live site first; only the admin publishes | user choices |
 | 2026-12-08 | Production on quizz-vps, `*.desk.wagu.lu`, mcp-site through the public edge with a bearer per user | IronClaw denies private IPs for hosted MCP (hard-coded) |
 | 2026-12-08 | Self-hosted fonts | GDPR (Google Fonts) |
+| 2026-12-08 | Assistant "Wagu", French, *tu* by default, joyful pedagogue, one optional suggestion | user choice; persona via SYSTEM.md (only wired identity source) |

@@ -79,6 +79,13 @@ enum Command {
         #[arg(long)]
         remote: bool,
     },
+    /// Render the assistant's persona (SYSTEM.md: wagudesk base + the
+    /// workspace's assistant/) and install it in the running IronClaw.
+    Persona {
+        id: String,
+        #[arg(long)]
+        remote: bool,
+    },
     /// Deploy a customer's stack to the server ([deploy] in wagudesk.toml)
     /// and refresh the public edge (Caddy, Let's Encrypt).
     Deploy { id: String },
@@ -191,6 +198,9 @@ impl Ctx {
     fn mcp_dir(&self, id: &str) -> PathBuf {
         self.cdir(id).join("mcp")
     }
+    fn persona_dir(&self, id: &str) -> PathBuf {
+        self.cdir(id).join("persona")
+    }
     fn secret(&self, id: &str, rest: &str) -> String {
         format!("{}/{id}/{rest}", self.cfg.gopass.prefix)
     }
@@ -249,9 +259,12 @@ impl Ctx {
         Ok(cf)
     }
     /// customer.env = the portable part (gopass `stack-env`) + this machine's paths.
-    fn env_with_dirs(&self, portable: &str, ws: &str, gw: &str, mcp: &str) -> String {
+    /// Paths of `dir` = the customer's state directory on that machine.
+    fn env_with_dirs(&self, portable: &str, dir: &str) -> String {
         let mut s = portable.trim_end().to_string();
-        s.push_str(&format!("\nWORKSPACE_DIR={ws}\nGATEWAY_DIR={gw}\nMCP_DIR={mcp}\n"));
+        s.push_str(&format!(
+            "\nWORKSPACE_DIR={dir}/ws\nGATEWAY_DIR={dir}/gateway\nMCP_DIR={dir}/mcp\nPERSONA_DIR={dir}/persona\n"
+        ));
         s
     }
 }
@@ -259,7 +272,7 @@ impl Ctx {
 /// Lines of customer.env that do not depend on the machine.
 fn portable_env(full: &str) -> String {
     full.lines()
-        .filter(|l| !l.starts_with("WORKSPACE_DIR=") && !l.starts_with("GATEWAY_DIR=") && !l.starts_with("MCP_DIR="))
+        .filter(|l| !["WORKSPACE_DIR=", "GATEWAY_DIR=", "MCP_DIR=", "PERSONA_DIR="].iter().any(|k| l.starts_with(k)))
         .map(|l| format!("{l}\n"))
         .collect()
 }
@@ -315,6 +328,7 @@ fn main() -> Result<()> {
         Command::SetPassword { id, login, generate } => set_password(&ctx, &id, &login, generate),
         Command::ConnectMcp { id, remote } => connect_mcp(&ctx, &id, remote),
         Command::Deploy { id } => remote::deploy(&ctx, &id),
+        Command::Persona { id, remote } => persona(&ctx, &id, remote),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
@@ -416,12 +430,7 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     );
     gopass_put(&ctx.secret(id, "stack-env"), &portable)?;
     init_local_dirs(ctx, id)?;
-    let env = ctx.env_with_dirs(
-        &portable,
-        &ws.display().to_string(),
-        &ctx.gateway_dir(id).display().to_string(),
-        &ctx.mcp_dir(id).display().to_string(),
-    );
+    let env = ctx.env_with_dirs(&portable, &ctx.cdir(id).display().to_string());
     util::write_private(&ctx.env_file(id), &env)?;
     println!("stack config {} (port 127.0.0.1:{port}), portable part in gopass {}", ctx.env_file(id).display(), ctx.secret(id, "stack-env"));
     println!("next: wgd up {id} && wgd sync-users {id}");
@@ -435,6 +444,7 @@ fn init_local_dirs(ctx: &Ctx, id: &str) -> Result<()> {
     if !gw.join("users.caddy").exists() {
         fs::copy(ctx.root.join("stack/gateway/default/users.caddy"), gw.join("users.caddy"))?;
     }
+    fs::create_dir_all(ctx.persona_dir(id))?;
     let mcp = ctx.mcp_dir(id);
     fs::create_dir_all(&mcp)?;
     if !mcp.join("users.json").exists() {
@@ -456,12 +466,7 @@ fn restore(ctx: &Ctx, id: &str) -> Result<()> {
         run(Cmd::new("git").args(["clone", "-q", &gh.remote(&ctx.repo_name(id))]).arg(&ws).gh_auth(&gh))?;
     }
     init_local_dirs(ctx, id)?;
-    let env = ctx.env_with_dirs(
-        &portable,
-        &ws.display().to_string(),
-        &ctx.gateway_dir(id).display().to_string(),
-        &ctx.mcp_dir(id).display().to_string(),
-    );
+    let env = ctx.env_with_dirs(&portable, &ctx.cdir(id).display().to_string());
     util::write_private(&ctx.env_file(id), &env)?;
     println!("restored {id} in {}; logins: wgd sync-users {id} [--remote]; MCP: wgd connect-mcp {id} [--remote]", ctx.cdir(id).display());
     Ok(())
@@ -684,5 +689,74 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
             Err(e) => println!("  {login}: setup: {e}"),
         }
     }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct AssistantFile {
+    #[serde(default = "default_assistant_name")]
+    name: String,
+    #[serde(default = "default_brand_tone")]
+    brand_tone: String,
+}
+fn default_assistant_name() -> String {
+    "Wagu".into()
+}
+fn default_brand_tone() -> String {
+    "professionnel et chaleureux".into()
+}
+
+/// SYSTEM.md = wagudesk's persona (stack/ironclaw/persona/base.md, with the
+/// customer's name, team, assistant name, brand tone) + the customer's
+/// context (workspace assistant/context.md) + IronClaw's own invariant
+/// sections (persona/invariants.md: computation, tool continuation, files,
+/// safety). IronClaw re-reads it every turn: installing it is enough.
+fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
+    let cf = ctx.customer_file(id)?;
+    let adir = ctx.ws(id).join("assistant");
+    let a: AssistantFile = match fs::read_to_string(adir.join("assistant.toml")) {
+        Ok(s) => toml::from_str(&s).context("parse assistant/assistant.toml")?,
+        Err(_) => toml::from_str("")?,
+    };
+    let team = if cf.users.is_empty() {
+        "l'équipe".to_string()
+    } else {
+        cf.users
+            .iter()
+            .map(|u| if u.role == "admin" { format!("{} (admin)", u.name) } else { u.name.clone() })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let base = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/base.md"))?
+        .replace("{{NOM}}", &a.name)
+        .replace("{{CLIENT}}", &cf.customer.name)
+        .replace("{{EQUIPE}}", &team)
+        .replace("{{TON_MARQUE}}", &a.brand_tone)
+        // What the assistant can do today: kept in step with the MCP tools.
+        .replace("{{CAPACITES}}", fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim());
+    let context = fs::read_to_string(adir.join("context.md")).unwrap_or_default();
+    let invariants = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/invariants.md"))?;
+    let mut out = base.trim_end().to_string();
+    if !context.trim().is_empty() {
+        out.push_str(&format!("\n\n# Ce que tu sais de {}\n\n{}", cf.customer.name, context.trim()));
+    }
+    out.push_str("\n\n");
+    out.push_str(invariants.trim());
+    out.push('\n');
+    if out.len() > 60 * 1024 {
+        bail!("SYSTEM.md is {} bytes (IronClaw's limit is 64 KiB)", out.len());
+    }
+    fs::create_dir_all(ctx.persona_dir(id))?;
+    let file = ctx.persona_dir(id).join("SYSTEM.md");
+    fs::write(&file, &out)?;
+    println!("persona {} ({} bytes): {}, team {team}", file.display(), out.len(), a.name);
+    let install = "f=/etc/wgd/persona/SYSTEM.md; d=$HOME/.ironclaw/reborn/${IRONCLAW_REBORN_PROFILE:-hosted-single-tenant}/system/prompts/default-system.md; \
+                   cp \"$f\" \"$d.tmp\" && mv \"$d.tmp\" \"$d\"";
+    if remote_stack {
+        remote::push_persona(ctx, id, install)?;
+    } else {
+        run(ctx.compose(id, false)?.args(["exec", "-T", "ironclaw", "sh", "-c", install]))?;
+    }
+    println!("installed in {id}'s IronClaw (applies from the next turn)");
     Ok(())
 }

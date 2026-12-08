@@ -42,6 +42,14 @@ api_key_env = "LLM_API_KEY"
 EOF
   ironclaw onboard --no-service </dev/null
 fi
+# The customer's assistant persona (`wgd persona`), mounted read-only: it
+# replaces IronClaw's default system prompt (SYSTEM.md, re-read every turn).
+persona=/etc/wgd/persona/SYSTEM.md
+if [ -f "$persona" ]; then
+  dest="$home/${IRONCLAW_REBORN_PROFILE:-hosted-single-tenant}/system/prompts/default-system.md"
+  mkdir -p "$(dirname "$dest")" && cp "$persona" "$dest.tmp" && mv "$dest.tmp" "$dest"
+fi
+
 # Its workspace root (default: the cwd, "/" here) must not overlap its skill
 # root (<cwd>/skills).
 export IRONCLAW_REBORN_WORKSPACE_ROOT="${IRONCLAW_REBORN_WORKSPACE_ROOT:-$HOME/workspace}"

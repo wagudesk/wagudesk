@@ -71,10 +71,11 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     rsync(ctx, &format!("{}/", ctx.ws(id).display()), &format!("customers/{id}/ws/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])?;
+    rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &[])?;
 
     println!("[3/5] customer.env and secrets.env (0600, over ssh stdin)");
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
-    let env = ctx.env_with_dirs(&portable, &format!("{rc}/ws"), &format!("{rc}/gateway"), &format!("{rc}/mcp"));
+    let env = ctx.env_with_dirs(&portable, &rc);
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     let key = gopass_get(&ctx.cfg.llm.api_key_gopass)?;
     put_private(ctx, &format!("customers/{id}/secrets.env"), &format!("LLM_API_KEY={key}\n"))?;
@@ -178,4 +179,10 @@ impl Drop for Tunnel {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+pub fn push_persona(ctx: &Ctx, id: &str, install: &str) -> Result<()> {
+    rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &[])?;
+    let quoted = install.replace('\'', "'\\''");
+    run(ssh(ctx, &format!("docker exec wagudesk-{id}-ironclaw-1 sh -c '{quoted}'")))
 }
