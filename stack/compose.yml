@@ -102,6 +102,9 @@ services:
     <<: *restart
     build: ./gateway
     depends_on: [ironclaw]
+    environment:
+      # Name in the browser tab / installed app (Caddyfile, {$WGD_BRAND_NAME}).
+      WGD_BRAND_NAME: ${BRAND_NAME:-Wagu}
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${GATEWAY_DIR:-./gateway/default}:/etc/caddy/customer:ro

@@ -38,10 +38,27 @@ import /etc/caddy/customer/users.caddy
 		respond `try{sessionStorage.setItem("ironclaw_token","{wgd_key}")}catch(e){}`
 	}
 
+	# Branding (brand/, baked into the image): theme, icons, manifest. Public:
+	# browsers fetch the manifest and icons without credentials.
+	handle_path /__wgd/brand/* {
+		header Cache-Control "public, max-age=3600"
+		root * /srv/wgd-brand
+		file_server
+	}
+
 	handle {
 		import wgd_auth
+		# WebUI page: boot script, then name, icons and theme (the stylesheet
+		# goes last in <head>, after the app's, to override its tokens).
 		replace {
 			"<head>" `<head><script src="/__wgd/boot.js"></script>`
+			"<title>IronClaw</title>" "<title>{$WGD_BRAND_NAME:Wagu}</title>"
+			`content="IronClaw"` `content="{$WGD_BRAND_NAME:Wagu}"`
+			`href="/assets/favicon-96x96.png"` `href="/__wgd/brand/favicon-96x96.png"`
+			`href="/assets/favicon.ico"` `href="/__wgd/brand/favicon.svg"`
+			`href="/assets/apple-touch-icon.png"` `href="/__wgd/brand/apple-touch-icon.png"`
+			`href="/assets/site.webmanifest"` `href="/__wgd/brand/site.webmanifest"`
+			"</head>" `<link rel="stylesheet" href="/__wgd/brand/theme.css"></head>`
 		}
 		reverse_proxy ironclaw:3000 {
 			header_up Authorization "Bearer {wgd_token}"

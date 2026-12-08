@@ -92,7 +92,7 @@ isolation inside an instance (see §12).
 | `stack/compose.yml` | one customer's stack |
 | `stack/ironclaw/` | IronClaw image (static musl release, sha256-pinned) + entrypoint (config.toml, onboard, serve) |
 | `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
-| `stack/gateway/` | login gateway: Caddyfile, Dockerfile (xcaddy + replace-response), `default/users.caddy` (no users) |
+| `stack/gateway/` | login gateway: Caddyfile, Dockerfile (xcaddy + replace-response), `default/users.caddy` (no users), `brand/` (WebUI theme, icons, manifest) |
 | `stack/edge/Caddyfile` | local entry 127.0.0.1:$PORT -> gateway |
 | `stack/edge-prod/compose.yml` | public edge as a container (`wagudesk-edge`), when the server has no Caddy of its own (`host_caddy` empty) |
 | `template/workspace/` | customer workspace template (pushed to `wagudesk/workspace-template`) |
@@ -198,6 +198,15 @@ The gateway (Caddy) provides logins:
 snippets: `wgd_auth` (basic auth) and `wgd_maps` (login -> token, login ->
 key, `Bearer key` -> token). Access log on; Caddy redacts `Authorization`
 and `Cookie`.
+
+**Branding** (same `replace` on the WebUI page): the title and app name
+become `$BRAND_NAME` (compose, default `Wagu`), the icons and manifest
+point to `/__wgd/brand/*` (public, `stack/gateway/brand/` baked into the
+image), and `theme.css` is linked just before `</head>` (after the app's
+stylesheet) to give it a GitHub look. It only redefines the WebUI's design
+tokens (`--v2-*` colors for `data-theme=light|dark`, Tailwind `--font-*`,
+`--radius-*`): check them after an IronClaw upgrade (an unknown token just
+falls back to the stock look).
 
 Roles (IronClaw): `owner`, `admin`, `member`; `member` gets 403 on
 `/admin/*`. Threads are per user. Display name shows "IronClaw / Gateway
@@ -344,6 +353,8 @@ or an admin.
 | `file_replace proposal path old new [summary]` | replace one exact, unique passage (for CSS/templates: no full rewrite) |
 | `file_write proposal path content [summary]` | create or rewrite a text file (≤ 256 KiB) |
 | `file_delete proposal path [summary]` | not `hugo.toml`, not the home page |
+| `src_get [proposal] [paths] [dir]` | several files at once (default: the theme: `layouts/`, `assets/`, `hugo.toml`), at most 64 KiB, the rest listed |
+| `src_apply proposal changes [summary]` | a batch (≤ 40) of `write` / `replace` (exact passage, as the file is at that point of the batch) / `delete`, **all or nothing**: everything validated first (any problem: nothing written, numbered errors), then one commit and one build; if it does not build, the commit is undone (`reset --hard`) and the error returned. For redesigns and multi-file changes, whose intermediate states would not build file by file |
 | `proposal_preview proposal` | Hugo build to `/www/preview/<token>/` (token: 128 random bits, kept for the proposal), returns `https://preview-<id>.<domain>/<token>/` and the changed files |
 | `proposal_list` | for an admin choosing: each proposal's author(s), age, kind (content / DESIGN), changed files, preview link and whether it is OUTDATED, whether the live site moved since |
 | `proposal_publish proposal` | admin/owner only; fast-forward from GitHub, merge, **build the live release (failure: merge undone, nothing published)**, push, remove the proposal and its preview |
@@ -353,8 +364,6 @@ or an admin.
 
 Paths: content tools take the paths of `site_overview` (`a-propos.md`,
 `creations/collier`), resolved inside `content/`; file tools take paths
-| `src_get [proposal] [paths] [dir]` | several files at once (default: the theme: `layouts/`, `assets/`, `hugo.toml`), at most 64 KiB, the rest listed |
-| `src_apply proposal changes [summary]` | a batch (≤ 40) of `write` / `replace` (exact passage, as the file is at that point of the batch) / `delete`, **all or nothing**: everything validated first (any problem: nothing written, numbered errors), then one commit and one build; if it does not build, the commit is undone (`reset --hard`) and the error returned. For redesigns and multi-file changes, whose intermediate states would not build file by file |
 relative to the site. Never `..`, hidden files, symlinks, `config/`,
 `themes/`, `public/`, `resources/`, `go.mod`; text extensions only (html,
 css, js, md, toml, yaml, json, svg, xml, txt…). Errors are tool results
