@@ -4,7 +4,7 @@
   <div class="hero-veil"></div>
   <div class="wrap hero-in">
     {{ with .Params.hero_eyebrow }}<p class="eyebrow light">{{ . }}</p>{{ end }}
-    <h1>{{ .Params.hero_title | default site.Params.tagline | default site.Title }}</h1>
+    <h1>{{ .Params.hero_title | default site.Params.tagline | default site.Title | markdownify }}</h1>
     {{ with .Params.hero_text }}<p class="hero-text">{{ . }}</p>{{ end }}
     <div class="actions">
       {{ range .Params.hero_ctas }}<a class="btn {{ .style | default "" }}" href="{{ .link }}">{{ .text }}</a>{{ end }}

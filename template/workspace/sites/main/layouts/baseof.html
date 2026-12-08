@@ -8,9 +8,10 @@
   {{ with .Params.image | default .Params.hero_image | default .Params.cover }}<meta property="og:image" content="{{ . | absURL }}">{{ end }}
   <meta property="og:title" content="{{ .Title | default site.Title }}">
   {{ $t := site.Params.theme }}
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family={{ replace $t.font_display " " "+" }}:ital,wght@0,400;0,500;0,600;1,400&family={{ replace $t.font_body " " "+" }}:wght@300;400;500&display=swap">
+  {{- /* Fonts are self-hosted (static/fonts, OFL): no request to Google
+       Fonts, which European courts have found to breach the GDPR. */}}
+  <link rel="preload" href="{{ "fonts/cormorant-garamond-latin-400-normal.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{ "fonts/jost-latin-300-normal.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
   <style>:root{--ink:{{ $t.ink | safeCSS }};--muted:{{ $t.muted | safeCSS }};--paper:{{ $t.paper | safeCSS }};--sand:{{ $t.sand | safeCSS }};--line:{{ $t.line | safeCSS }};--accent:{{ $t.accent | safeCSS }};--accent-deep:{{ $t.accent_deep | safeCSS }};--f-display:"{{ $t.font_display | safeCSS }}",Georgia,serif;--f-body:"{{ $t.font_body | safeCSS }}",system-ui,sans-serif}</style>
   {{ $css := resources.Get "css/main.css" | minify | fingerprint }}
   <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">

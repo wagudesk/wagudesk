@@ -1,6 +1,14 @@
 /* wagudesk "atelier" theme: quiet luxury. Tokens come from hugo.toml
    ([params.theme]) as CSS variables in baseof.html. */
 
+@font-face{font-family:"Cormorant Garamond";font-style:normal;font-weight:400;font-display:swap;src:url(/fonts/cormorant-garamond-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Cormorant Garamond";font-style:normal;font-weight:500;font-display:swap;src:url(/fonts/cormorant-garamond-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Cormorant Garamond";font-style:normal;font-weight:600;font-display:swap;src:url(/fonts/cormorant-garamond-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Cormorant Garamond";font-style:italic;font-weight:400;font-display:swap;src:url(/fonts/cormorant-garamond-latin-400-italic.woff2) format("woff2")}
+@font-face{font-family:"Jost";font-style:normal;font-weight:300;font-display:swap;src:url(/fonts/jost-latin-300-normal.woff2) format("woff2")}
+@font-face{font-family:"Jost";font-style:normal;font-weight:400;font-display:swap;src:url(/fonts/jost-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Jost";font-style:normal;font-weight:500;font-display:swap;src:url(/fonts/jost-latin-500-normal.woff2) format("woff2")}
+
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
 body{margin:0;background:var(--paper);color:var(--ink);font:300 1.0625rem/1.75 var(--f-body);letter-spacing:.01em;-webkit-font-smoothing:antialiased}
@@ -61,9 +69,9 @@ figure{margin:0}
 /* hero */
 .hero{position:relative;min-height:100svh;display:grid;align-items:end;color:#fff;overflow:hidden}
 .hero-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scale(1.04);animation:hero-in 2.2s cubic-bezier(.2,.7,.2,1) forwards}
-.hero-veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(20,16,12,.35) 0%,rgba(20,16,12,0) 30%,rgba(20,16,12,.15) 55%,rgba(20,16,12,.62) 100%)}
+.hero-veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(20,16,12,.35) 0%,rgba(20,16,12,0) 30%,rgba(20,16,12,.15) 55%,rgba(20,16,12,.62) 100%),linear-gradient(90deg,rgba(20,16,12,.38) 0%,rgba(20,16,12,0) 60%)}
 .hero-in{position:relative;padding-bottom:clamp(4rem,10vh,7rem);max-width:none}
-.hero h1{max-width:14ch;font-size:clamp(3rem,7.5vw,6.2rem);font-weight:400}
+.hero h1{max-width:17ch;font-size:clamp(3rem,7.5vw,6.2rem);font-weight:400}
 .hero h1 em{font-style:italic;color:#f0dcb6}
 .hero-text{font-size:1.15rem;max-width:44ch;color:rgba(255,255,255,.88)}
 @keyframes hero-in{to{transform:scale(1)}}
@@ -100,7 +108,7 @@ figure{margin:0}
 .page-head{padding:clamp(4rem,9vw,7rem) 0 2.5rem;text-align:center}
 .page-head .lead{margin-inline:auto}
 .page-img{margin-bottom:clamp(3rem,6vw,5rem)}
-.page-img img{width:100%;max-height:78vh;object-fit:cover}
+.page-img img{width:100%;max-height:min(78vh,720px);object-fit:cover}
 .prose{font-size:1.1rem}
 .prose h2{font-size:2.1rem;margin-top:2.4em}
 .prose h3{margin-top:2em}
