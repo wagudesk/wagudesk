@@ -156,4 +156,33 @@ r=$(call admin proposal_publish "$(jq -nc --arg p "$R" '{proposal:$p}')"); check
 r=$(call admin site_read '{"path":"creations/bague-en-or/louise"}'); check "price back to 640" "$r" '.text | test("price: 640")'
 check "revert keeps the design" "{}" "$(grep -q 'refonte' "$t/ws/sites/main/assets/css/main.css" && echo true || echo false)"
 
+# ---- batch: src_get, src_apply (all or nothing)
+r=$(call member src_get '{}'); check "src_get: the theme at once" "$r" '(.text | test("===== layouts/baseof.html")) and (.text | test("===== assets/css/main.css")) and (.text | test("===== hugo.toml"))'
+r=$(call member src_get '{"paths":["layouts/home.html","assets/js/main.js"]}'); check "src_get: chosen paths only" "$r" '(.text | test("===== layouts/home.html")) and (.text | test("===== assets/js/main.js")) and (.text | test("baseof") | not)'
+r=$(call member src_get '{"paths":["../../.git/config"]}'); check "src_get refuses .." "$r" '.isError'
+r=$(call member proposal_start '{"title":"Refonte en lot"}'); B=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p'); W="$t/work/proposals/$B/sites/main"
+head0=$(git -C "$W" rev-parse HEAD)
+home=$(grep -v '^\s*$' "$W/layouts/home.html" | while IFS= read -r l; do [ "$(grep -cF -- "$l" "$W/layouts/home.html")" = 1 ] && case "$l" in *define*) ;; *) printf '%s' "$l"; break;; esac; done)
+r=$(call member src_apply "$(jq -nc --arg p "$B" --arg o "$home" '{proposal:$p,summary:"Bandeau promo",changes:[
+  {path:"layouts/home.html",old:$o,new:("{{ partial \"promo.html\" . }}\n" + $o)},
+  {path:"layouts/_partials/promo.html",content:"<aside class=\"promo\">Nouveautés</aside>\n"},
+  {path:"assets/css/main.css",op:"replace",old:".reveal.in{opacity:1;transform:none}",new:".reveal.in{opacity:1;transform:none}\n.promo{padding:1rem}"},
+  {path:"assets/css/main.css",op:"replace",old:".promo{padding:1rem}",new:".promo{padding:2rem;text-align:center}"}]}')")
+check "src_apply: partial + its caller + 2 replaces, one commit" "$r" '(.isError | not) and (.text | test("applied 3 change"))'
+check "  exactly one commit for the batch" "{}" "$( [ "$(git -C "$W" rev-list --count "$head0"..HEAD)" = 1 ] && echo true || echo false)"
+check "  sequential replaces in one file" "{}" "$(grep -q 'padding:2rem;text-align:center' "$W/assets/css/main.css" && echo true || echo false)"
+head1=$(git -C "$W" rev-parse HEAD)
+r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"assets/js/extra.js",content:"// ok\n"},{path:"assets/css/main.css",old:"no such passage",new:"x"}]}')")
+check "src_apply: one bad change -> nothing applied" "$r" '.isError and (.text | test("nothing was applied")) and (.text | test("#2"))'
+check "  no file written, no commit" "{}" "$( [ ! -e "$W/assets/js/extra.js" ] && [ "$(git -C "$W" rev-parse HEAD)" = "$head1" ] && echo true || echo false)"
+r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"assets/js/extra.js",content:"// ok\n"},{path:"layouts/_partials/bad.html",content:"{{ if }}"}]}')")
+check "src_apply: batch that breaks the build -> undone" "$r" '.isError and (.text | test("does not build")) and (.text | test("bad.html"))'
+check "  worktree back as before (no extra.js, no bad.html, same HEAD)" "{}" "$( [ ! -e "$W/assets/js/extra.js" ] && [ ! -e "$W/layouts/_partials/bad.html" ] && [ "$(git -C "$W" rev-parse HEAD)" = "$head1" ] && echo true || echo false)"
+r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"config/_default/hugo.toml",content:"x"}]}')"); check "src_apply refuses config/" "$r" '.isError'
+r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"hugo.toml",op:"replace",old:"[params]",new:"staticDir = [\"/etc\"]\n[params]"}]}')"); check "src_apply checks hugo.toml" "$r" '.isError and (.text | test("cannot be changed"))'
+r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"layouts/_partials/promo.html",op:"delete"},{path:"layouts/home.html",old:"{{ partial \"promo.html\" . }}\n",new:""}]}')")
+check "src_apply: delete a partial and its use together" "$r" '(.isError | not) and (.text | test("deleted: layouts/_partials/promo.html"))'
+r=$(call member proposal_preview "$(jq -nc --arg p "$B" '{proposal:$p}')"); check "batch proposal previews" "$r" '.isError | not'
+call member proposal_discard "$(jq -nc --arg p "$B" '{proposal:$p}')" >/dev/null
+
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails check(s) failed"; exit 1; }

@@ -353,6 +353,8 @@ or an admin.
 
 Paths: content tools take the paths of `site_overview` (`a-propos.md`,
 `creations/collier`), resolved inside `content/`; file tools take paths
+| `src_get [proposal] [paths] [dir]` | several files at once (default: the theme: `layouts/`, `assets/`, `hugo.toml`), at most 64 KiB, the rest listed |
+| `src_apply proposal changes [summary]` | a batch (≤ 40) of `write` / `replace` (exact passage, as the file is at that point of the batch) / `delete`, **all or nothing**: everything validated first (any problem: nothing written, numbered errors), then one commit and one build; if it does not build, the commit is undone (`reset --hard`) and the error returned. For redesigns and multi-file changes, whose intermediate states would not build file by file |
 relative to the site. Never `..`, hidden files, symlinks, `config/`,
 `themes/`, `public/`, `resources/`, `go.mod`; text extensions only (html,
 css, js, md, toml, yaml, json, svg, xml, txt…). Errors are tool results
@@ -396,9 +398,10 @@ with `isError`, worded for the model to act on.
   or set origin, fast-forward from GitHub, or push publications not saved
   yet; refuses diverged histories) and `build-live`.
 - Test: `tests/site-tools.sh <workspace clone>` (binary + a throwaway copy,
-  admin and member over MCP, 65 checks, no stack needed): content, design
+  admin and member over MCP, 79 checks, no stack needed): content, design
   files, build errors, the Hugo lock (getenv, remote resources, hugo.toml
-  keys), rights, `proposal_list`, history and revert.
+  keys), rights, `proposal_list`, history and revert, batches (atomicity,
+  undo on a broken build, sequential replaces).
 
 ## 11b. The assistant's persona (Wagu)
 
@@ -558,14 +561,11 @@ the host Caddy edge, the static main site.
 
 Next (step 3, site):
 
-- Site editor (§11): content editing deployed on quizz-vps (tested through
-  the public endpoint); design editing (theme files, Hugo lock, CSP,
-  proposal_list, history/revert) tested locally (65 checks). Its
-  deployment needs the theme's script moved out of the inline `<script>`
-  in ws-lagouttedor first (the CSP would block it, and `.reveal` sections
-  stay invisible without it). Then: try it in the chat with Qwen
-  (tool-calling reliability on templates/CSS), photo upload (today: image
-  URLs only).
+- Site editor (§11): content and design editing deployed on quizz-vps
+  (tested through the public endpoint without publishing; the theme's
+  script moved to `assets/js/main.js` before the CSP). Next: try it in the
+  chat with Qwen (tool-calling reliability on templates/CSS, use of
+  `src_apply` for redesigns), photo upload (today: image URLs only).
 - Tool approvals: `agent.auto_approve_tools=false`, publish/discard
   `ask_each_time` (today the persona asks for the explicit yes).
 - Then: mail (IMAP/SMTP), compta (Dolibarr), DNS (dry-run, Infomaniak or

@@ -243,6 +243,30 @@ struct FileDeleteArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct SrcGetArgs {
+    /// As in this open proposal (default: the live site).
+    #[serde(default)]
+    proposal: Option<String>,
+    /// Files to read (relative to the site).
+    #[serde(default)]
+    paths: Vec<String>,
+    /// Or every text file of one directory (e.g. "layouts").
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SrcApplyArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// The changes, applied in order (at most 40).
+    changes: Vec<repo::Change>,
+    /// One line saying what the batch does and why (history), in French.
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RevertArgs {
     /// Commit of the change to undo, as listed by site_history.
     commit: String,
@@ -422,6 +446,21 @@ impl Site {
     ) -> Result<String, String> {
         let c = caller(&parts)?;
         op(|cfg| repo::file_delete(cfg, &who(&c), &a.proposal, &a.path, a.summary))
+    }
+
+    #[tool(description = "Read several website files at once, to understand the theme before a redesign or any change touching several files. Default: the whole theme (layouts/, assets/, hugo.toml). Or give `paths`, or one `dir`. Large results are cut: the rest is listed.")]
+    async fn src_get(&self, Parameters(a): Parameters<SrcGetArgs>) -> Result<String, String> {
+        op(|cfg| repo::src_get(cfg, a.proposal.as_deref(), &a.paths, a.dir.as_deref()))
+    }
+
+    #[tool(description = "Apply several file changes in a proposal at once, all or nothing: each change is write (whole file), replace (one exact passage, as the file is at that point of the batch) or delete. Everything is checked first, then one commit and one build; if the site would not build, nothing is applied and the error says why. Use it for a redesign or any change spanning several files (e.g. a new partial and the templates that use it).")]
+    async fn src_apply(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<SrcApplyArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::src_apply(cfg, &who(&c), &a.proposal, a.changes, a.summary))
     }
 
     #[tool(description = "The last changes published on the live website (who, when, what), to find one to undo.")]

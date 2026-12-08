@@ -1161,3 +1161,230 @@ fn saved(cfg: &Cfg, id: &str, rel: &str) -> Result<()> {
     push_branch(cfg, id);
     broken_build(cfg, id, rel)
 }
+
+// ------------------------------------------------- batch: src_get, src_apply
+
+/// What src_get returns at most (the model's context is not infinite).
+const MAX_GET: usize = 64 * 1024;
+const MAX_CHANGES: usize = 40;
+
+/// Several files at once, to see the theme as a whole before a redesign.
+/// Default: the theme (layouts/, assets/, hugo.toml).
+pub fn src_get(cfg: &Cfg, proposal: Option<&str>, paths: &[String], dir: Option<&str>) -> Result<String> {
+    let site = root(cfg, proposal)?.join(SITE);
+    let mut wanted: Vec<String> = Vec::new();
+    for p in paths {
+        wanted.push(resolve_file(&site, p)?);
+    }
+    let dirs: Vec<String> = match dir.map(|d| d.trim().trim_matches('/')).filter(|d| !d.is_empty()) {
+        Some(d) => vec![d.to_string()],
+        None if wanted.is_empty() => vec!["layouts".into(), "assets".into()],
+        None => vec![],
+    };
+    for d in &dirs {
+        if Path::new(d).components().any(|c| !matches!(c, Component::Normal(_))) {
+            bail!("invalid directory `{d}`");
+        }
+        collect(&site, d, &mut wanted)?;
+    }
+    if paths.is_empty() && dir.is_none() && site.join("hugo.toml").is_file() {
+        wanted.push("hugo.toml".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    wanted.retain(|r| seen.insert(r.clone()));
+    let mut out = String::new();
+    let mut left = Vec::new();
+    let mut used = 0;
+    for rel in wanted {
+        let text = match fs::read_to_string(site.join(&rel)) {
+            Ok(t) => t,
+            Err(_) => bail!("no file `{rel}` (see file_list)"),
+        };
+        if used + text.len() > MAX_GET {
+            left.push(format!("{rel} ({} B)", text.len()));
+            continue;
+        }
+        used += text.len();
+        out.push_str(&format!("===== {rel} ({} B) =====\n{text}", text.len()));
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    if !left.is_empty() {
+        out.push_str(&format!(
+            "===== not included (over {} KiB in total): read them with src_get paths =====\n{}\n",
+            MAX_GET / 1024,
+            left.join("\n")
+        ));
+    }
+    Ok(out)
+}
+
+/// Text files under `rel` (editable ones only), sorted.
+fn collect(site: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
+    let dir = site.join(rel);
+    if !dir.is_dir() {
+        bail!("no directory `{rel}` (see file_list)");
+    }
+    let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let r = format!("{rel}/{}", e.file_name().to_string_lossy());
+        let ft = e.file_type()?;
+        if ft.is_dir() {
+            collect(site, &r, out)?;
+        } else if ft.is_file() && resolve_file(site, &r).is_ok() {
+            out.push(r);
+        }
+    }
+    Ok(())
+}
+
+/// One change of a src_apply batch.
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct Change {
+    /// File path relative to the site (e.g. "layouts/_partials/card.html").
+    pub path: String,
+    /// "write" (whole content), "replace" (one exact passage) or "delete".
+    /// Optional: deduced from the fields given.
+    #[serde(default)]
+    pub op: Option<String>,
+    /// write: the whole new content of the file.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// replace: exact text to replace (unique in the file, as it is at this
+    /// point of the batch).
+    #[serde(default)]
+    pub old: Option<String>,
+    /// replace: the replacement text.
+    #[serde(default)]
+    pub new: Option<String>,
+}
+
+/// All or nothing: every change is checked first (paths, passages,
+/// hugo.toml); then one commit and one build. If the site does not build,
+/// the commit is undone and the proposal stays as it was.
+pub fn src_apply(cfg: &Cfg, who: &Who, id: &str, changes: Vec<Change>, summary: Option<String>) -> Result<String> {
+    let (p, wt, site) = site_of(cfg, id)?;
+    if changes.is_empty() {
+        bail!("no change given");
+    }
+    if changes.len() > MAX_CHANGES {
+        bail!("{} changes: at most {MAX_CHANGES} per batch, split it", changes.len());
+    }
+    // Planned final state per file: Some(text) or None (deleted).
+    let mut plan: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut errors = Vec::new();
+    for (i, c) in changes.into_iter().enumerate() {
+        let n = i + 1;
+        let rel = match resolve_file(&site, &c.path) {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(format!("#{n} {}: {e}", c.path));
+                continue;
+            }
+        };
+        let op = c.op.as_deref().map(str::to_lowercase).unwrap_or_else(|| {
+            if c.content.is_some() {
+                "write".into()
+            } else if c.old.is_some() {
+                "replace".into()
+            } else {
+                String::new()
+            }
+        });
+        let current = |plan: &BTreeMap<String, Option<String>>| -> Option<String> {
+            match plan.get(&rel) {
+                Some(state) => state.clone(),
+                None => fs::read_to_string(site.join(&rel)).ok(),
+            }
+        };
+        match op.as_str() {
+            "write" => match c.content {
+                Some(t) if t.len() <= MAX_FILE => {
+                    plan.insert(rel, Some(t));
+                }
+                Some(t) => errors.push(format!("#{n} {rel}: {} bytes, the limit is {MAX_FILE}", t.len())),
+                None => errors.push(format!("#{n} {rel}: write needs `content`")),
+            },
+            "replace" => {
+                let (Some(old), Some(new)) = (c.old, c.new) else {
+                    errors.push(format!("#{n} {rel}: replace needs `old` and `new`"));
+                    continue;
+                };
+                let Some(text) = current(&plan) else {
+                    errors.push(format!("#{n} {rel}: no such file (deleted or never created)"));
+                    continue;
+                };
+                match (old.is_empty(), text.matches(old.as_str()).count()) {
+                    (true, _) => errors.push(format!("#{n} {rel}: `old` is empty")),
+                    (_, 0) => errors.push(format!("#{n} {rel}: `old` not found (copy it exactly from src_get, as the file is at this point of the batch)")),
+                    (_, 1) => {
+                        plan.insert(rel, Some(text.replacen(old.as_str(), &new, 1)));
+                    }
+                    (_, k) => errors.push(format!("#{n} {rel}: `old` appears {k} times; include more surrounding text")),
+                }
+            }
+            "delete" => {
+                if rel == "hugo.toml" || rel == "content/_index.md" {
+                    errors.push(format!("#{n} {rel}: cannot be deleted"));
+                } else if current(&plan).is_none() {
+                    errors.push(format!("#{n} {rel}: no such file"));
+                } else {
+                    plan.insert(rel, None);
+                }
+            }
+            other => errors.push(format!("#{n} {rel}: unknown op `{other}` (write, replace or delete)")),
+        }
+    }
+    if let Some(Some(conf)) = plan.get("hugo.toml") {
+        if let Err(e) = check_config(conf) {
+            errors.push(format!("hugo.toml: {e:#}"));
+        }
+    }
+    if !errors.is_empty() {
+        bail!("nothing was applied ({} problem(s)):\n{}", errors.len(), errors.join("\n"));
+    }
+    let before = git(cfg, &wt, &["rev-parse", "HEAD"])?;
+    for (rel, state) in &plan {
+        let f = site.join(rel);
+        match state {
+            Some(t) => {
+                if let Some(d) = f.parent() {
+                    fs::create_dir_all(d)?;
+                }
+                fs::write(&f, t)?;
+            }
+            None => {
+                let _ = fs::remove_file(&f);
+            }
+        }
+    }
+    let mut args = vec!["add".to_string(), "--all".into(), "--".into()];
+    args.extend(plan.keys().map(|r| format!("{SITE}/{r}")));
+    git(cfg, &wt, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    if git(cfg, &wt, &["diff", "--cached", "--quiet"]).is_ok() {
+        return Ok("no change: the files already had this content.".into());
+    }
+    let msg = summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Update {} file(s)", plan.len()));
+    git_as(cfg, &wt, who, &["commit", "--quiet", "-m", &msg])?;
+    if let Err(e) = broken_build(cfg, &p.id, "the batch") {
+        // Undo the whole batch: the proposal stays as it was.
+        git(cfg, &wt, &["reset", "--hard", "--quiet", &before])?;
+        let why = format!("{e:#}");
+        let why = why.split_once("no longer builds:\n").map(|(_, r)| r).unwrap_or(&why);
+        let why = why.split("\nFix it now").next().unwrap_or(why);
+        bail!("nothing was applied: with these changes the site does not build:\n{why}\nFix the batch and send it again.");
+    }
+    push_branch(cfg, &p.id);
+    let list = plan
+        .iter()
+        .map(|(r, s)| format!("- {}: {r}", if s.is_some() { "written" } else { "deleted" }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(format!(
+        "applied {} change(s) in proposal `{}` (one commit); the site still builds:\n{list}\nNot visible yet: proposal_preview shows it.",
+        plan.len(),
+        p.id
+    ))
+}
