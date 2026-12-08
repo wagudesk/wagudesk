@@ -22,8 +22,8 @@ services:
     # IronClaw refuses cleartext Postgres and verifies the server cert.
     command: >-
       postgres -c ssl=on
-      -c ssl_cert_file=/pki/server.crt
-      -c ssl_key_file=/pki/server.key
+      -c ssl_cert_file=/pki/postgres.crt
+      -c ssl_key_file=/pki/postgres.key
     volumes:
       - pg:/var/lib/postgresql/data
       - pki:/pki:ro
@@ -53,6 +53,23 @@ services:
       - pki:/pki:ro
     # Not published: users go through the gateway, the operator (wgd) uses
     # the container's address on the stack network.
+
+  # The customer's site: edit (git branch per proposal), preview, publish.
+  mcp-site:
+    build: ../mcp/site
+    depends_on:
+      pki: { condition: service_completed_successfully }
+    environment:
+      RUST_LOG: info
+      # IronClaw requires hosted MCP endpoints on https, default port.
+      LISTEN: 0.0.0.0:443
+      TLS_CERT: /pki/mcp-site.crt
+      TLS_KEY: /pki/mcp-site.key
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    volumes:
+      - ${WORKSPACE_DIR:?}:/workspace
+      - pki:/pki:ro
 
   # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
   gateway:
