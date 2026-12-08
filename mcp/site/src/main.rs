@@ -105,6 +105,10 @@ fn op<T>(f: impl FnOnce(&repo::Cfg) -> anyhow::Result<T>) -> Result<T, String> {
     })
 }
 
+fn is_admin(c: &Caller) -> bool {
+    c.role == "admin" || c.role == "owner"
+}
+
 fn who(c: &Caller) -> repo::Who {
     repo::Who { login: c.login.clone(), email: c.email.clone() }
 }
@@ -186,6 +190,62 @@ struct PieceArgs {
     /// One line saying what changed (history), in French.
     #[serde(default)]
     summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct FileListArgs {
+    /// As in this open proposal (default: the live site).
+    #[serde(default)]
+    proposal: Option<String>,
+    /// Only this directory, e.g. "layouts" or "assets/css".
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReplaceArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// File path relative to the site, as listed by file_list
+    /// (e.g. "assets/css/main.css", "layouts/home.html").
+    path: String,
+    /// Exact text to replace, copied from file_read (must appear once).
+    old: String,
+    /// The replacement text.
+    new: String,
+    /// One line saying what changed and why (history), in French.
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WriteArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// File path relative to the site (e.g. "assets/js/animations.js").
+    path: String,
+    /// The whole new content of the file.
+    content: String,
+    /// One line saying what changed and why (history), in French.
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct FileDeleteArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// File path relative to the site.
+    path: String,
+    /// One line saying why (history), in French.
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RevertArgs {
+    /// Commit of the change to undo, as listed by site_history.
+    commit: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -300,7 +360,7 @@ impl Site {
         Parameters(a): Parameters<ProposalArgs>,
     ) -> Result<String, String> {
         let c = caller(&parts)?;
-        if c.role != "admin" && c.role != "owner" {
+        if !is_admin(&c) {
             return Err(format!(
                 "{} is not an admin: only an admin can publish. Keep the proposal and its preview link for an admin to approve.",
                 c.login
@@ -309,9 +369,74 @@ impl Site {
         op(|cfg| repo::publish(cfg, &who(&c), &a.proposal))
     }
 
-    #[tool(description = "Abandon a proposal: its draft and preview are deleted; the live website is unchanged.")]
-    async fn proposal_discard(&self, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
-        op(|cfg| repo::discard(cfg, &a.proposal))
+    #[tool(description = "Abandon a proposal: its draft and preview are deleted; the live website is unchanged. Its author or an admin only.")]
+    async fn proposal_discard(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<ProposalArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::discard(cfg, &who(&c), is_admin(&c), &a.proposal))
+    }
+
+    #[tool(description = "List the prepared proposals (by anyone) waiting for an admin: title, author, age, kind (content or design), changed files, preview link and whether it is up to date. Use it when an admin asks what is waiting, before choosing one to publish or discard.")]
+    async fn proposal_list(&self) -> Result<String, String> {
+        op(repo::list_detailed)
+    }
+
+    #[tool(description = "List the website's files (templates, CSS, JS, settings, pages) with their sizes, to find what to change for a design change. Optionally only one directory (e.g. \"layouts\").")]
+    async fn file_list(&self, Parameters(a): Parameters<FileListArgs>) -> Result<String, String> {
+        op(|cfg| repo::file_list(cfg, a.proposal.as_deref(), a.dir.as_deref()))
+    }
+
+    #[tool(description = "Read a text file of the website (template, CSS, JS, hugo.toml…), as live or as in a proposal. Always read a file before changing it.")]
+    async fn file_read(&self, Parameters(a): Parameters<ReadArgs>) -> Result<String, String> {
+        op(|cfg| repo::file_read(cfg, a.proposal.as_deref(), &a.path))
+    }
+
+    #[tool(description = "Replace one exact passage of a website file in a proposal (templates, CSS, JS, settings). `old` must be copied exactly from file_read and appear once. Prefer this to file_write for changes in existing files. The site is rebuilt to check it; an error says what to fix.")]
+    async fn file_replace(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<ReplaceArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::file_replace(cfg, &who(&c), &a.proposal, &a.path, &a.old, &a.new, a.summary))
+    }
+
+    #[tool(description = "Create a website file, or replace it entirely, in a proposal: a new template (layouts/…), stylesheet (assets/css/…), script (assets/js/…). Scripts, styles and fonts must be in the site itself: resources from other sites are blocked. The site is rebuilt to check it.")]
+    async fn file_write(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<WriteArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::file_write(cfg, &who(&c), &a.proposal, &a.path, &a.content, a.summary))
+    }
+
+    #[tool(description = "Delete a website file (template, CSS, JS) in a proposal. The site is rebuilt to check nothing still needs it.")]
+    async fn file_delete(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<FileDeleteArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::file_delete(cfg, &who(&c), &a.proposal, &a.path, a.summary))
+    }
+
+    #[tool(description = "The last changes published on the live website (who, when, what), to find one to undo.")]
+    async fn site_history(&self) -> Result<String, String> {
+        op(repo::history)
+    }
+
+    #[tool(description = "Prepare a proposal that undoes a past publication (commit from site_history). It is previewed and published like any proposal.")]
+    async fn publication_revert(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<RevertArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        op(|cfg| repo::revert(cfg, &who(&c), &a.commit))
     }
 
     #[tool(description = "Diagnostic: who is calling (login, role) and what the assistant platform sends.")]

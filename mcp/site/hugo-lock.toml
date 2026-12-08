@@ -1,0 +1,28 @@
+# Applied OVER the site's hugo.toml on every build (mcp-site merges it,
+# recursively, keys without case, this file winning) so a site edit cannot
+# loosen these. (Hugo's own `--config a,b` is not used: it drops root
+# settings of the site such as defaultContentLanguage.)
+# Templates and hugo.toml are edited by the assistant: no command execution,
+# no environment, no remote resources, the standard directories only.
+# (mcp-site also refuses hugo.toml keys `module`, `theme`, `security`, the
+# *Dir keys, and any file under config/ or themes/.)
+contentDir = "content"
+layoutDir = "layouts"
+staticDir = ["static"]
+assetDir = "assets"
+dataDir = "data"
+i18nDir = "i18n"
+archetypeDir = "archetypes"
+themesDir = "themes"
+theme = []
+
+[security]
+enableInlineShortcodes = false
+[security.exec]
+allow = ['^$']
+osEnv = ['^PATH$']
+[security.funcs]
+getenv = ['^$']
+[security.http]
+urls = ['^$']
+methods = ['^$']

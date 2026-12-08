@@ -88,6 +88,14 @@ fn deploy_key(ctx: &Ctx, id: &str) -> Result<String> {
     result
 }
 
+/// Customer sites and previews: scripts, styles and fonts from the site itself
+/// only (no CDN, no Google Fonts: visitors' IPs stay with the site, GDPR);
+/// images may come from https (the sites use photos hosted elsewhere).
+/// Inline styles are allowed (theme colour variables), inline scripts not.
+const SITE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    font-src 'self'; img-src 'self' data: https:; media-src 'self'; connect-src 'self'; frame-src 'none'; \
+    object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+
 fn mcp_exec(id: &str, args: &str) -> String {
     format!("docker exec wagudesk-{id}-mcp-site-1 mcp-site {args}")
 }
@@ -185,9 +193,12 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         // cookie and redirects to /; then the build of that token is served
         // at the root, with the same links as the live site. Only 32 hex
         // digits are accepted (no path tricks); unknown token: 404.
+        // Both carry SITE_CSP: what the assistant builds stays self-hosted.
         s.push_str(&format!(
-            "\n{id}.{dom} {{\n\troot * {www}/live/current\n\tencode gzip\n\tfile_server\n}}\n\
+            "\n{id}.{dom} {{\n\theader Content-Security-Policy \"{SITE_CSP}\"\n\
+             \troot * {www}/live/current\n\tencode gzip\n\tfile_server\n}}\n\
              \npreview-{id}.{dom} {{\n\
+             \theader Content-Security-Policy \"{SITE_CSP}\"\n\
              \theader X-Robots-Tag \"noindex, nofollow\"\n\
              \t@enter path_regexp tok ^/([0-9a-f]{{32}})/?$\n\
              \thandle @enter {{\n\

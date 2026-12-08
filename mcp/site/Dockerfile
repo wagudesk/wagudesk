@@ -18,6 +18,8 @@ RUN apk add --no-cache git openssh-client ca-certificates tini \
  # GitHub's published host key (api.github.com/meta), pinned: no TOFU.
  && echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >/etc/mcp-site/known_hosts
 COPY --from=build /src/target/release/mcp-site /usr/local/bin/mcp-site
+# Hugo settings applied over every site build (security lock, see the file).
+COPY hugo-lock.toml /etc/mcp-site/hugo-lock.toml
 USER site
 # Worktrees and the workspace are the same user's (uid 1000): no
 # "dubious ownership" refusal from git.

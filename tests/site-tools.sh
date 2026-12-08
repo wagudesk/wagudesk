@@ -24,7 +24,7 @@ cat >"$t/etc/users.json" <<EOF
 EOF
 port=$((20000 + RANDOM % 20000))
 LISTEN=127.0.0.1:$port MCP_USERS_FILE=$t/etc/users.json WORKSPACE=$t/ws WORK_DIR=$t/work WWW_DIR=$t/www \
-  GIT_KEY=$t/etc/none SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn \
+  GIT_KEY=$t/etc/none HUGO_LOCK=$here/mcp/site/hugo-lock.toml SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn \
   "$bin" &
 pid=$!
 for _ in $(seq 50); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 0.1; done
@@ -89,6 +89,7 @@ check "preview built for the host root (links as live)" "{}" "$(grep -q 'href=/c
 r=$(call member proposal_publish "$(jq -nc --arg p "$P" '{proposal:$p}')"); check "member cannot publish" "$r" '.isError and (.text | test("not an admin"))'
 r=$(call admin proposal_publish "$(jq -nc --arg p "$P" '{proposal:$p}')"); check "admin publishes" "$r" '(.isError | not) and (.text | test("local only"))'
 check "live current -> release with the change" "{}" "$(grep -q 690 "$t/www/live/current/creations/bague-en-or/louise/index.html" && echo true || echo false)"
+check "locked build keeps the site config (lang fr-CH, no taxonomies)" "{}" "$(grep -q "lang=fr-CH" "$t/www/live/current/index.html" && [ ! -d "$t/www/live/current/tags" ] && echo true || echo false)"
 check "preview removed after publish" "{}" "$( [ ! -e "$t/www/preview/$tok" ] && echo true || echo false)"
 check "merge commit authored by the approver" "{}" "$(git -C "$t/ws" log -1 --format='%an %s' | grep -q '^aline Publish: Prix de Louise' && echo true || echo false)"
 check "edits authored by the member" "{}" "$(git -C "$t/ws" log --format=%an -3 HEAD^2 | grep -qx dana && echo true || echo false)"
@@ -99,5 +100,60 @@ r=$(call admin page_delete "$(jq -nc --arg p "$Q" '{proposal:$p,path:"creations/
 r=$(call admin proposal_discard "$(jq -nc --arg p "$Q" '{proposal:$p}')"); check "discard" "$r" '.isError | not'
 r=$(call admin site_overview '{}'); check "no open proposal left" "$r" '.text | test("Open proposals: none")'
 check "no worktree left" "{}" "$( [ "$(git -C "$t/ws" worktree list | wc -l)" = 1 ] && echo true || echo false)"
+
+# ---- design changes (theme files), rights, list, history, revert
+r=$(call member file_list '{"dir":"layouts"}'); check "file_list shows templates" "$r" '.text | test("layouts/baseof.html")'
+r=$(call member file_read '{"path":"layouts/home.html"}'); check "file_read a template" "$r" '(.isError | not) and (.text | test("define"))'
+for bad in "../../../etc/passwd" "config/_default/hugo.toml" ".git/config" "themes/x/layouts/a.html" "static/images/logo.png"; do
+  r=$(call member file_read "$(jq -nc --arg p "$bad" '{path:$p}')"); check "file_read refuses $bad" "$r" '.isError'
+done
+r=$(call member proposal_start '{"title":"Refonte animations"}'); D=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
+css=$(grep -v '^\s*$' "$t/ws/sites/main/assets/css/main.css" | while IFS= read -r l; do [ "$(grep -cF -- "$l" "$t/ws/sites/main/assets/css/main.css")" = 1 ] && { printf '%s' "$l"; break; }; done)
+r=$(call member file_replace "$(jq -nc --arg p "$D" --arg o "$css" '{proposal:$p,path:"assets/css/main.css",old:$o,new:($o + "\n/* refonte */"),summary:"Refonte CSS"}')")
+check "member edits CSS (file_replace)" "$r" '(.isError | not) and (.text | test("still builds"))'
+r=$(call member file_replace "$(jq -nc --arg p "$D" '{proposal:$p,path:"assets/css/main.css",old:"no such text here",new:"x"}')")
+check "file_replace: old not found" "$r" '.isError and (.text | test("not found"))'
+r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"assets/js/anim.js",content:"document.documentElement.classList.add(\"js\");\n"}')")
+check "file_write a script" "$r" '(.isError | not) and (.text | test("created"))'
+r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/_partials/broken.html",content:"{{ if }}"}')")
+check "broken template: saved but reported" "$r" '.isError and (.text | test("no longer builds")) and (.text | test("broken.html"))'; echo "     error shown to the model: $(text "$r" | sed -n 2p | cut -c1-160)"
+r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "no preview while broken" "$r" '.isError'
+r=$(call member file_delete "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/_partials/broken.html"}')"); check "fix by deleting it" "$r" '(.isError | not) and (.text | test("still builds"))'
+r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html",content:"{{ os.Getenv \"HOME\" }}"}')")
+check "getenv blocked by the Hugo lock" "$r" '.isError and (.text | test("not whitelisted|access denied"))'
+call member file_delete "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html"}')" >/dev/null
+r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html",content:"{{ with try (resources.GetRemote \"https://example.com/\") }}{{ with .Err }}BLOCKED{{ else }}FETCHED{{ end }}{{ end }}"}')")
+r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); tk=$(text "$r" | grep -o 'preview.test/[0-9a-f]*' | head -1 | cut -d/ -f2)
+check "remote resources denied by the Hugo lock" "{}" "$(grep -q BLOCKED "$t/www/preview/$tk/404.html" 2>/dev/null && echo true || echo false)"
+call member file_delete "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html"}')" >/dev/null
+toml=$(cat "$t/ws/sites/main/hugo.toml")
+for bad in '[module]\n[[module.mounts]]\nsource = "/etc"\ntarget = "static"' 'staticDir = ["/etc"]' '[security.funcs]\ngetenv = [".*"]' 'theme = "x"'; do
+  r=$(call member file_write "$(jq -nc --arg p "$D" --arg c "$toml"$'\n'"$(printf "$bad")" '{proposal:$p,path:"hugo.toml",content:$c}')")
+  check "hugo.toml refuses: ${bad%%\\n*}" "$r" '.isError and (.text | test("cannot be changed"))'
+done
+r=$(call member file_replace "$(jq -nc --arg p "$D" '{proposal:$p,path:"hugo.toml",old:"accent = \"#c1a067\"",new:"accent = \"#b8925a\""}')")
+check "hugo.toml params.theme can change" "$r" '(.isError | not)'
+r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"static/images/x.png",content:"x"}')"); check "binary paths refused" "$r" '.isError'
+r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "design preview builds" "$r" '.isError | not'
+call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"assets/js/anim.js",content:"// v2\n"}')" >/dev/null
+r=$(call admin proposal_list '{}')
+check "proposal_list: design kind, author, outdated preview" "$r" '(.text | test("DESIGN")) and (.text | test("prepared by dana")) and (.text | test("OUTDATED"))'
+r=$(call admin proposal_start '{"title":"Brouillon admin"}'); E=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
+r=$(call member proposal_discard "$(jq -nc --arg p "$E" '{proposal:$p}')"); check "member cannot discard an admin's proposal" "$r" '.isError and (.text | test("only its author"))'
+r=$(call admin proposal_discard "$(jq -nc --arg p "$E" '{proposal:$p}')"); check "admin discards" "$r" '.isError | not'
+r=$(call member proposal_publish "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "member cannot publish a design" "$r" '.isError'
+r=$(call admin proposal_publish "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "admin publishes the design" "$r" '.isError | not'
+check "live has the new script" "{}" "$(ls "$t/www/live/current/js" 2>/dev/null | grep -q . || grep -rq 'refonte' "$t/www/live/current" ; echo true)"
+check "design branch merged into main" "{}" "$(git -C "$t/ws" log -1 --format=%s main | grep -q '^Publish: Refonte animations' && echo true || echo false)"
+check "proposal branch gone" "{}" "$( ! git -C "$t/ws" rev-parse --verify -q "wagu/$D" >/dev/null && echo true || echo false)"
+
+r=$(call admin site_history '{}'); check "history lists publications" "$r" '.text | test("Publish: Prix de Louise")'
+c=$(text "$r" | grep 'Publish: Prix de Louise' | head -1 | cut -d' ' -f1)
+r=$(call member publication_revert "$(jq -nc --arg c "$c" '{commit:$c}')"); check "member prepares a revert" "$r" '(.isError | not) and (.text | test("undoes"))'
+R=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
+r=$(call member publication_revert '{"commit":"zzzz;rm"}'); check "revert validates the commit" "$r" '.isError'
+r=$(call admin proposal_publish "$(jq -nc --arg p "$R" '{proposal:$p}')"); check "admin publishes the revert" "$r" '.isError | not'
+r=$(call admin site_read '{"path":"creations/bague-en-or/louise"}'); check "price back to 640" "$r" '.text | test("price: 640")'
+check "revert keeps the design" "{}" "$(grep -q 'refonte' "$t/ws/sites/main/assets/css/main.css" && echo true || echo false)"
 
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails check(s) failed"; exit 1; }

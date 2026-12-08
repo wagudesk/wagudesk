@@ -319,13 +319,17 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 ### Site editor (`mcp/site/src/repo.rs`)
 
 The workspace on the server (`/workspace`) is a git clone of `ws-<id>`:
-**`main` is what is live**. A change is a **proposal**: branch
-`wagu/<id>`, git worktree `/work/proposals/<id>`, index
-`/work/proposals.json` (title, author, preview token). Every edit is a
-commit authored by the caller (login, email), committer "Wagu (wagudesk)";
-publishing is a `--no-ff` merge "Publish: … (by <author>, approved by
-<admin>)", so the git history is the audit log. One operation at a time (a
-global lock).
+**`main` is what is live**. A change is a **proposal = a git branch**
+`wagu/<id>` (git worktree `/work/proposals/<id>`, index
+`/work/proposals.json`: title, author, preview token and commit). The
+branch is pushed to GitHub after every change and deleted there when the
+proposal is published or discarded; **accepting a proposal = merging its
+branch into `main`** (`--no-ff`, "Publish: … (by <author>, approved by
+<admin>)"). Every edit is a commit authored by the caller (login, email),
+committer "Wagu (wagudesk)": the git history is the audit log. One
+operation at a time (a global lock). **Anyone prepares (content or
+design); only an admin publishes**; a proposal is discarded by its author
+or an admin.
 
 | Tool | What |
 |---|---|
@@ -335,17 +339,48 @@ global lock).
 | `page_edit proposal path [set] [unset] [body] [create] [summary]` | merge front matter fields (`null` removes), replace the body; `set` also accepted as a JSON string |
 | `piece_upsert proposal collection slug [set] [body] [summary]` | a product in `creations/<collection>/`; `price` must be a number (CHF); whole floats stored as integers |
 | `page_delete proposal path` | not the home page, not a section that still has pages |
+| `file_list [proposal] [dir]` | the site's text files with sizes (layouts, assets, static, content, hugo.toml) and a map of the theme; binaries counted |
+| `file_read path [proposal]` | any text file of the site |
+| `file_replace proposal path old new [summary]` | replace one exact, unique passage (for CSS/templates: no full rewrite) |
+| `file_write proposal path content [summary]` | create or rewrite a text file (≤ 256 KiB) |
+| `file_delete proposal path [summary]` | not `hugo.toml`, not the home page |
 | `proposal_preview proposal` | Hugo build to `/www/preview/<token>/` (token: 128 random bits, kept for the proposal), returns `https://preview-<id>.<domain>/<token>/` and the changed files |
-| `proposal_publish proposal` | admin/owner only; fast-forward from GitHub, merge, push (deploy key), build a live release, remove the proposal and its preview |
-| `proposal_discard proposal` | remove worktree, branch, preview |
+| `proposal_list` | for an admin choosing: each proposal's author(s), age, kind (content / DESIGN), changed files, preview link and whether it is OUTDATED, whether the live site moved since |
+| `proposal_publish proposal` | admin/owner only; fast-forward from GitHub, merge, **build the live release (failure: merge undone, nothing published)**, push, remove the proposal and its preview |
+| `proposal_discard proposal` | its author or an admin; remove worktree, branch (also on GitHub), preview |
+| `site_history` | the last 15 changes of `main` (first parent: one per publication) |
+| `publication_revert commit` | a new proposal that `git revert`s a publication (`-m 1` for merges); previewed and published like any other |
 
-Paths are given as listed by `site_overview` (`a-propos.md`,
-`creations/collier`, ...), always resolved inside `content/` (no `..`).
-Errors are tool results with `isError`, worded for the model to act on.
+Paths: content tools take the paths of `site_overview` (`a-propos.md`,
+`creations/collier`), resolved inside `content/`; file tools take paths
+relative to the site. Never `..`, hidden files, symlinks, `config/`,
+`themes/`, `public/`, `resources/`, `go.mod`; text extensions only (html,
+css, js, md, toml, yaml, json, svg, xml, txt…). Errors are tool results
+with `isError`, worded for the model to act on.
 
+- **Build check**: after every saved change the proposal is built; if it
+  no longer builds the change stays (committed) and the tool returns
+  Hugo's error with `file:line`, asking to fix it first (`--logLevel
+  error`, not `--quiet`, which hides errors).
+- **Hugo lock** (`mcp/site/hugo-lock.toml`, in the image): merged by
+  mcp-site over the site's `hugo.toml` (recursive, keys without case, lock
+  wins) into a temp config for every build: standard directories only, no
+  `exec`, no `getenv`, no remote resources (`resources.GetRemote`), no
+  inline shortcodes. Hugo's own `--config a,b` is not used: it dropped the
+  site's `defaultContentLanguage`/`locale`/`disableKinds` (lang `en`,
+  taxonomies back). Writes to `hugo.toml` are also refused if they touch
+  `module`, `theme`, `security`, `imports`, `mounts`, `ignoreFiles`,
+  `cacheDir`, `workingDir` or any `*Dir` key outside `params`/`menus`.
+  Templates cannot read outside the site (`readFile` is confined to the
+  project).
+- **Self-hosted only**: the edge sends a Content-Security-Policy on the
+  site and the previews (`SITE_CSP` in `cp/src/remote.rs`): scripts,
+  styles, fonts from the site only, no inline script (inline styles
+  allowed), images from https. The theme's script lives in
+  `assets/js/main.js` (minify, fingerprint, SRI, `defer`).
 - **Live releases**: `/www/live/r-<time>-<rand>/` + symlink `current`
   (switched by an atomic rename); 3 older releases kept (rollback: point
-  `current` at one by hand).
+  `current` at one by hand, or `publication_revert`).
 - **Previews**: built for the root of `preview-<id>.<domain>`, so links are
   identical to the live site (content links like `/alliances/` would escape
   a sub-path). The edge maps `/<token>/` (exactly 32 hex digits) to a
@@ -356,12 +391,14 @@ Errors are tool results with `isError`, worded for the model to act on.
   `wagudesk/<id>/deploy-key`, created and registered by `wgd deploy`; on the
   server `customers/<id>/git/deploy_key`, 0600, mounted at `/etc/wgd-git`).
   GitHub's host key is pinned in the image. Without a key (local stack):
-  commits stay local, the tools say so.
+  commits stay local, the tools say so. The org must allow deploy keys.
 - **CLI for `wgd`** (`docker exec … mcp-site`): `sync <ssh remote>` (clone
   or set origin, fast-forward from GitHub, or push publications not saved
   yet; refuses diverged histories) and `build-live`.
 - Test: `tests/site-tools.sh <workspace clone>` (binary + a throwaway copy,
-  admin and member over MCP, 28 checks, no stack needed).
+  admin and member over MCP, 65 checks, no stack needed): content, design
+  files, build errors, the Hugo lock (getenv, remote resources, hugo.toml
+  keys), rights, `proposal_list`, history and revert.
 
 ## 11b. The assistant's persona (Wagu)
 
@@ -521,11 +558,14 @@ the host Caddy edge, the static main site.
 
 Next (step 3, site):
 
-- Site editor (§11): written and tested (`tests/site-tools.sh`, 28 checks);
-  on the server once the deploy key works (the `wagudesk` org must allow
-  deploy keys). Then: try it in the chat with Qwen (tool-calling
-  reliability), photo upload (today: image URLs only), settings edits
-  (`hugo.toml`).
+- Site editor (§11): content editing deployed on quizz-vps (tested through
+  the public endpoint); design editing (theme files, Hugo lock, CSP,
+  proposal_list, history/revert) tested locally (65 checks). Its
+  deployment needs the theme's script moved out of the inline `<script>`
+  in ws-lagouttedor first (the CSP would block it, and `.reveal` sections
+  stay invisible without it). Then: try it in the chat with Qwen
+  (tool-calling reliability on templates/CSS), photo upload (today: image
+  URLs only).
 - Tool approvals: `agent.auto_approve_tools=false`, publish/discard
   `ask_each_time` (today the persona asks for the explicit yes).
 - Then: mail (IMAP/SMTP), compta (Dolibarr), DNS (dry-run, Infomaniak or
@@ -563,3 +603,6 @@ Known issues:
 | 2026-12-08 | Assistant "Wagu", French, *tu* by default, joyful pedagogue, one optional suggestion | user choice; persona via SYSTEM.md (only wired identity source) |
 | 2026-12-08 | Site editor: the server's workspace clone is the source of `main` (live), synced with GitHub by a per-customer deploy key (write, one repo); `wgd deploy` no longer rsyncs the workspace | publications from the chat must survive deploys and reach GitHub; user choice |
 | 2026-12-08 | Previews at `preview-<id>.<domain>`: unguessable link -> cookie, build served at the host root | user choice (public link); content links like `/x/` break under a sub-path |
+| 2026-12-08 | Design editing by the assistant (templates, CSS, JS, settings): anyone prepares, an admin chooses and publishes; a proposal is a git branch (mirrored on GitHub), publishing merges it into main | user choice |
+| 2026-12-08 | Sites self-hosted only: CSP on site and previews (scripts, styles, fonts from the site; images from https) | user choice; GDPR (visitors' IPs) |
+| 2026-12-08 | Hugo builds under a lock merged by mcp-site (no exec, getenv, remote resources, custom dirs) | the assistant edits templates and hugo.toml |
