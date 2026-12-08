@@ -2,6 +2,7 @@
 # Step 1 go/no-go: several users in ONE IronClaw instance (one customer).
 # Runs in a throwaway container on the stack's network (tests/run.sh):
 #   $T = operator token (env), $U = base URL. Prints no token.
+# Creates throwaway users (@boite-x.test) in that instance.
 # Checks: users created by the admin API, per-user tokens authenticate,
 # threads are per-user, a member cannot use admin routes, projects can be
 # shared between users.
