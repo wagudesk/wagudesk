@@ -7,7 +7,7 @@ apk add --no-cache openssl >/dev/null
 cd /pki
 [ -e server.crt ] && exit 0
 openssl req -x509 -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
-  -keyout ca.key -out ca.crt -days 3650 -subj "/CN=clawdesk stack CA"
+  -keyout ca.key -out ca.crt -days 3650 -subj "/CN=wagudesk stack CA"
 openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
   -keyout server.key -out server.csr -subj "/CN=postgres"
 printf 'subjectAltName=DNS:postgres\nextendedKeyUsage=serverAuth\n' > ext.cnf

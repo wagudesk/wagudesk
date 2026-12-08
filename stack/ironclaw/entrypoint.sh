@@ -12,7 +12,7 @@ cfg="$home/config.toml"
 if [ ! -e "$home/.onboard-completed.json" ]; then
   mkdir -p "$home"
   cat >"$cfg" <<EOF
-# clawdesk: generated at first start (stack/ironclaw/entrypoint.sh)
+# wagudesk: generated at first start (stack/ironclaw/entrypoint.sh)
 api_version = "ironclaw.runtime/v1"
 
 [boot]

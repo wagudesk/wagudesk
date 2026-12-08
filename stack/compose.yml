@@ -1,6 +1,6 @@
 # Step 1: one customer's stack (IronClaw + Postgres). Becomes a template
 # rendered by `cp new-customer` in step 2.
-name: clawdesk-${CUSTOMER:-demo}
+name: wagudesk-${CUSTOMER:-demo}
 
 services:
   # Once: private CA + Postgres server cert in the `pki` volume (pki/init.sh).
