@@ -32,4 +32,49 @@ Each step on its own branch, tested before merge.
 
 ## Findings
 
-(filled as steps complete)
+### Step 1 (2026-12-08, IronClaw 1.4.1) — GO
+
+`tests/run.sh tests/step1-multiuser.sh`: 19/19.
+
+- **One instance per customer is the only model.** The generated
+  `config.toml` says tenant / agent / project scopes "land with the identity
+  substrate from epic #3036"; `production` is listed but only `local-dev*`
+  and `hosted-single-tenant*` are "wired end-to-end". Every session reports
+  `tenant_id: reborn-cli`.
+- **Several users in one instance work**: `POST /admin/users {role, email,
+  display_name}` → `{user, api_token}` (token shown once). Roles `owner`,
+  `admin`, `member`; a member gets 403 on `/admin/*`. Threads are per user
+  (another user gets 404 on the timeline).
+- **Projects are shareable** (`POST /projects`, `POST
+  /projects/{id}/members {user_id, role: owner|editor|viewer}`), visible to
+  members only — but the session reports `features.reborn_projects: false`:
+  the WebUI hides them. To check: how to turn the flag on.
+- **Chat by API**: `GET /session` → `session_channel_extension_id`
+  (`web-app`); `POST /channels/web-app/messages {client_action_id,
+  thread_id, content}`; reply in `GET /threads/{id}/timeline`
+  (`messages[kind=assistant,status=finalized]`). Infomaniak
+  (`openai_compatible`, Qwen3.8-27B) answers in ~1.5 s.
+- **Admin surface found in the binary** (routes): per-user secrets
+  (`PUT /admin/users/{id}/secrets/{handle}`), `register-hosted-mcp`, skills
+  install, `admin/users/{id}/thread-scrape` (the admin can read users'
+  threads; feature `admin_thread_scrape` off by default — say so to
+  customers).
+- **Watch**: `features.global_auto_approve: true` in the session — must be
+  checked before any tool that writes (publish, DNS, send mail).
+
+Deployment gotchas (all in `stack/`):
+
+- `IRONCLAW_REBORN_POSTGRES_RESOURCE_GOVERNOR_SINGLETON=true` is required.
+- Postgres must use TLS **with a verifiable cert** (`sslmode=disable` is
+  rejected; the filesystem backend verifies the cert even with
+  `sslmode=require`): private CA per stack (`stack/pki/init.sh`), trusted
+  through `SSL_CERT_FILE`.
+- The workspace root defaults to the cwd and must not overlap `<cwd>/skills`:
+  `IRONCLAW_REBORN_WORKSPACE_ROOT=$HOME/workspace`.
+- `serve` answers health before the runtime is assembled (503 "starting"
+  meanwhile); a bad Postgres setup fails only after ~3 min of retries.
+- The env-bearer operator token is "intended for single-operator
+  deployments": user login in the WebUI (SSO Google/GitHub, or the per-user
+  token) is for step 2.
+- Never run a second `ironclaw` process (`run`, `repl`) on the same
+  database: the resource governor is a singleton.
