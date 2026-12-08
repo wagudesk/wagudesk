@@ -47,8 +47,11 @@ enum Command {
     Down { id: String },
     /// State of every customer's stack.
     Status,
-    /// Create the users of the workspace's customer.toml in IronClaw.
+    /// Create the users of the workspace's customer.toml in IronClaw and
+    /// regenerate the gateway logins (basic auth -> the user's token).
     SyncUsers { id: String },
+    /// Set a user's gateway password (read from stdin; stored in gopass).
+    SetPassword { id: String, login: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
 }
@@ -102,6 +105,13 @@ struct UserEntry {
     name: String,
     #[serde(default = "default_role")]
     role: String,
+    /// Gateway login (default: the email's local part).
+    login: Option<String>,
+}
+impl UserEntry {
+    fn login(&self) -> String {
+        self.login.clone().unwrap_or_else(|| self.email.split('@').next().unwrap_or_default().to_string())
+    }
 }
 fn default_role() -> String {
     "member".into()
@@ -124,6 +134,12 @@ impl Ctx {
     }
     fn env_file(&self, id: &str) -> PathBuf {
         self.cdir(id).join("customer.env")
+    }
+    fn gateway_dir(&self, id: &str) -> PathBuf {
+        self.cdir(id).join("gateway")
+    }
+    fn secret(&self, id: &str, rest: &str) -> String {
+        format!("{}/{id}/{rest}", self.cfg.gopass.prefix)
     }
     fn repo_name(&self, id: &str) -> String {
         format!("{}{}", self.cfg.github.repo_prefix, id)
@@ -203,6 +219,7 @@ fn main() -> Result<()> {
         Command::Down { id } => run(ctx.compose(&id, false)?.args(["down"])),
         Command::Status => status(&ctx),
         Command::SyncUsers { id } => sync_users(&ctx, &id),
+        Command::SetPassword { id, login } => set_password(&ctx, &id, &login),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
@@ -281,17 +298,21 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     run(git(&["commit", "-q", "-m", &format!("Customer {id}: {name}")]))?;
     run(git(&["push", "-q", "origin", "HEAD"]).gh_auth(&gh))?;
 
-    // 5. Stack config.
+    // 5. Gateway (no users until sync-users) and stack config.
+    let gw = ctx.gateway_dir(id);
+    fs::create_dir_all(&gw)?;
+    fs::copy(ctx.root.join("stack/gateway/default/users.caddy"), gw.join("users.caddy"))?;
     let n = fs::read_dir(ctx.customers())?.filter(|e| e.as_ref().map(|e| e.path().join("customer.env").exists()).unwrap_or(false)).count();
     let port = ctx.cfg.stack.base_port + 1 + n as u16;
     let env = format!(
-        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\nLLM_BASE_URL={}\nLLM_MODEL={}\nWORKSPACE_DIR={}\n",
+        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\nLLM_BASE_URL={}\nLLM_MODEL={}\nWORKSPACE_DIR={}\nGATEWAY_DIR={}\n",
         random_hex(24),
         random_hex(32),
         random_hex(32),
         ctx.cfg.llm.base_url,
         ctx.cfg.llm.model,
         ws.display(),
+        gw.display(),
     );
     util::write_private(&ctx.env_file(id), &env)?;
     println!("stack config {} (port 127.0.0.1:{port})", ctx.env_file(id).display());
@@ -351,7 +372,7 @@ fn sync_users(ctx: &Ctx, id: &str) -> Result<()> {
             }
             None => {
                 let (uid, token) = api.create_user(&u.email, &u.name, &u.role)?;
-                let path = format!("{}/{id}/users/{}", ctx.cfg.gopass.prefix, u.email);
+                let path = ctx.secret(id, &format!("users/{}", u.email));
                 gopass_put(&path, &token)?;
                 println!("  created {} ({}) {uid}, token in gopass {path}", u.email, u.role);
             }
@@ -364,5 +385,66 @@ fn sync_users(ctx: &Ctx, id: &str) -> Result<()> {
             }
         }
     }
+    let n = render_gateway(ctx, id, &cf.users)?;
+    run(ctx.compose(id, false)?.args(["exec", "-T", "gateway", "caddy", "reload", "--config", "/etc/caddy/Caddyfile"]))?;
+    println!("  gateway: {n} login(s), reloaded");
     Ok(())
+}
+
+fn set_password(ctx: &Ctx, id: &str, login: &str) -> Result<()> {
+    let mut pw = String::new();
+    std::io::stdin().read_line(&mut pw)?;
+    let pw = pw.trim_end_matches(['\n', '\r']);
+    if pw.is_empty() {
+        bail!("empty password (pass it on stdin)");
+    }
+    let path = ctx.secret(id, &format!("login/{login}"));
+    gopass_put(&path, pw)?;
+    println!("password for {login} in gopass {path}; run `wgd sync-users {id}` to apply");
+    Ok(())
+}
+
+/// users.caddy for the gateway: basic auth (bcrypt) and login -> token map.
+/// Only users with both a password and a token in gopass get in.
+fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry]) -> Result<usize> {
+    let mut auth = String::new();
+    let mut map = String::new();
+    let mut n = 0;
+    for u in users {
+        let login = u.login();
+        if !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
+            println!("  gateway: skip {login} (login must be [A-Za-z0-9._-])");
+            continue;
+        }
+        let (Ok(pw), Ok(token)) = (
+            gopass_get(&ctx.secret(id, &format!("login/{login}"))),
+            gopass_get(&ctx.secret(id, &format!("users/{}", u.email))),
+        ) else {
+            println!("  gateway: skip {login} (no password or no token in gopass)");
+            continue;
+        };
+        let hash = run_out(
+            Cmd::new("docker").args(["run", "--rm", "-i", "caddy:2-alpine", "caddy", "hash-password"])
+                .stdin(&format!("{pw}\n")).quiet_stderr(),
+        )?;
+        let hash = hash.trim();
+        if !hash.starts_with("$2") {
+            bail!("caddy hash-password: unexpected output");
+        }
+        auth.push_str(&format!("\t\t{login} {hash}\n"));
+        map.push_str(&format!("\t\t{login} \"{token}\"\n"));
+        n += 1;
+    }
+    let body = if n == 0 {
+        fs::read_to_string(ctx.root.join("stack/gateway/default/users.caddy"))?
+    } else {
+        format!(
+            "# Generated by `wgd sync-users {id}`: do not edit, do not commit.\n\
+             basic_auth {{\n\t\trealm \"{id}\"\n{auth}\t}}\n\
+             map {{http.auth.user.id}} {{wgd_token}} {{\n{map}\t}}\n"
+        )
+    };
+    let file = ctx.gateway_dir(id).join("users.caddy");
+    util::write_private_replace(&file, &body)?;
+    Ok(n)
 }

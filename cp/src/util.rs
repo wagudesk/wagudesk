@@ -119,6 +119,15 @@ pub fn write_private(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// Write a 0600 file, replacing it atomically if it exists.
+pub fn write_private_replace(path: &Path, content: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    write_private(&tmp, content)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Replace `{{WGD_*}}` placeholders in every UTF-8 file of a tree (not .git).
 pub fn render_tree(dir: &Path, vars: &[(&str, &str)]) -> Result<()> {
     for e in fs::read_dir(dir)? {

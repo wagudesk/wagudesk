@@ -12,6 +12,7 @@ sso_domain = "{{WGD_SSO_DOMAIN}}"
 # email = "prenom@{{WGD_SSO_DOMAIN}}"
 # name = "Prénom"
 # role = "admin"
+# login = "prenom"   # gateway login (default: before the @); password: wgd set-password
 
 [modules]
 site = true      # sites/<name>/ (Hugo), preview + publish

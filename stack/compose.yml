@@ -1,5 +1,5 @@
-# Step 1: one customer's stack (IronClaw + Postgres). Becomes a template
-# rendered by `cp new-customer` in step 2.
+# One customer's stack: IronClaw + Postgres (TLS) + the login gateway.
+# Driven by `wgd up|down <customer>` (env: .data/customers/<id>/customer.env).
 name: wagudesk-${CUSTOMER:-demo}
 
 services:
@@ -51,7 +51,17 @@ services:
     volumes:
       - home:/home/ironclaw
       - pki:/pki:ro
-    ports: ["127.0.0.1:${PORT:-3100}:3000"]
+    # Not published: users go through the gateway, the operator (wgd) uses
+    # the container's address on the stack network.
+
+  # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
+  gateway:
+    image: caddy:2-alpine
+    depends_on: [ironclaw]
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${GATEWAY_DIR:-./gateway/default}:/etc/caddy/customer:ro
+    ports: ["127.0.0.1:${PORT:-3100}:80"]
 
 volumes:
   pg: {}
