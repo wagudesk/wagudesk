@@ -61,7 +61,27 @@ services:
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${GATEWAY_DIR:-./gateway/default}:/etc/caddy/customer:ro
-    ports: ["127.0.0.1:${PORT:-3100}:80"]
+    networks:
+      default:
+        ipv4_address: ${GATEWAY_IP:-172.30.0.10}
+
+  # Host entry: 127.0.0.1:$PORT -> gateway (edge/Caddyfile). No Docker port
+  # publishing (unreachable under WSL2 mirrored networking).
+  edge:
+    image: caddy:2-alpine
+    network_mode: host
+    depends_on: [gateway]
+    environment:
+      PORT: ${PORT:-3100}
+      GATEWAY_IP: ${GATEWAY_IP:-172.30.0.10}
+    volumes:
+      - ./edge/Caddyfile:/etc/caddy/Caddyfile:ro
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${SUBNET:-172.30.0.0/24}
 
 volumes:
   pg: {}

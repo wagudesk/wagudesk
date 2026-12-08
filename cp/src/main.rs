@@ -305,8 +305,13 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     fs::copy(ctx.root.join("stack/gateway/default/users.caddy"), gw.join("users.caddy"))?;
     let n = fs::read_dir(ctx.customers())?.filter(|e| e.as_ref().map(|e| e.path().join("customer.env").exists()).unwrap_or(false)).count();
     let port = ctx.cfg.stack.base_port + 1 + n as u16;
+    // Customer n: network 172.30.<n>.0/24, gateway at .10 (the edge's target).
+    let net = 1 + n;
+    if net > 254 {
+        bail!("no network left for customer #{net}");
+    }
     let env = format!(
-        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\nLLM_BASE_URL={}\nLLM_MODEL={}\nWORKSPACE_DIR={}\nGATEWAY_DIR={}\n",
+        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\nLLM_BASE_URL={}\nLLM_MODEL={}\nWORKSPACE_DIR={}\nGATEWAY_DIR={}\nSUBNET=172.30.{net}.0/24\nGATEWAY_IP=172.30.{net}.10\n",
         random_hex(24),
         random_hex(32),
         random_hex(32),

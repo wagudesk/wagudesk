@@ -1,0 +1,13 @@
+# wagudesk edge: the stack's entry on the host, 127.0.0.1:$PORT only.
+# Runs in the host's network namespace (a real socket, no Docker NAT): Docker
+# port publishing is unreachable from Windows under WSL2 mirrored networking,
+# and even from the host there. Forwards to the gateway's fixed address.
+{
+	admin off
+	auto_https off
+}
+
+http://:{$PORT} {
+	bind 127.0.0.1
+	reverse_proxy {$GATEWAY_IP}:80
+}

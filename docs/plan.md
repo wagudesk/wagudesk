@@ -101,6 +101,12 @@ aline dana`: 17/17; WebUI checked in headless Chrome for both users.
 - Testing gotcha: headless Chrome with `http://user:pw@host/` cannot
   `fetch()` (URLs with credentials are rejected by the Fetch spec); a tiny
   proxy adding basic auth like a browser does is used instead.
+- **No Docker port publishing**: under WSL2 `networkingMode=mirrored`,
+  ports published by Docker (127.0.0.1 or 0.0.0.0) are unreachable from
+  Windows, and 127.0.0.1 ones even from the WSL host; plain host sockets and
+  container bridge IPs work. Each stack gets a fixed subnet
+  (`172.30.<n>.0/24`, gateway at `.10`) and an `edge` Caddy in
+  `network_mode: host` listening on `127.0.0.1:$PORT` → gateway.
 - Cosmetic: the WebUI shows "IronClaw / Gateway session" instead of the
   user's display name.
 - Still open: `features.reborn_projects` (shared projects hidden in the
