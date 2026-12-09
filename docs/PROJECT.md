@@ -218,18 +218,35 @@ snippets: `wgd_auth` (basic auth) and `wgd_maps` (login -> token, login ->
 key, `Bearer key` -> token). Access log on; Caddy redacts `Authorization`
 and `Cookie`.
 
-**Branding** (same `replace` on the WebUI page): the title and app name
-become `$BRAND_NAME` (compose, default `Wagu`), the icons and manifest
-point to `/__wgd/brand/*` (public, `stack/gateway/brand/` baked into the
-image), and `theme.css` is linked just before `</head>` (after the app's
-stylesheet) to give it a GitHub look. It only redefines the WebUI's design
-tokens (`--v2-*` colors for `data-theme=light|dark`, Tailwind `--font-*`,
-`--radius-*`): check them after an IronClaw upgrade (an unknown token just
-falls back to the stock look).
+**Branding** (logo "w présent": a lowercase w and a purple dot on an ink
+tile; palette ink `#1A1D3A`, purple `#7C5CFF` (dot) / `#6D4AE8` (buttons,
+links; `#A08BFF` on dark), paper `#FBFAF7`, sand `#F3EEE6`; Inter for text,
+Space Grotesk for titles and the wordmark, self-hosted under
+`brand/fonts/`, OFL). Done by the gateway, IronClaw unchanged:
+- the WebUI page (`replace`): title and app name = `$BRAND_NAME` (compose,
+  default `Wagu`), icons and manifest from `/__wgd/brand/*` (public,
+  `stack/gateway/brand/` baked into the image), `theme.css` linked just
+  before `</head>` (after the app's stylesheet);
+- its scripts (`/assets/*.js`, `/sw.js`): `IronClaw` -> `$BRAND_NAME` in
+  every language (the bundles use the name in strings only; the French
+  "a IronClaw" typo fixed on the way), the fallback name of a user without
+  a display name -> `Vous`; ETag and revalidation headers dropped (changed
+  bodies);
+- `/assets/logo.png` (its sidebar logo) -> `brand/logo.svg`; `theme.css`
+  adds the `wagudesk` wordmark next to it (`:has()`);
+- `boot.js` sets `ironclaw_language=fr` unless the user picked a language.
+`theme.css` redefines the WebUI's design tokens (`--v2-*` colors for
+`data-theme=light|dark`, Tailwind `--font-*`, `--radius-*`) and overrides
+the app's hard-coded blue primary button (`.v2-button-primary`, and the
+send button's inline gradient with `!important`): check them after an
+IronClaw upgrade (an unknown token just falls back to the stock look).
+Icons: SVG sources in `brand/` (`favicon.svg`, `logo.svg`, `icon.svg`,
+`icon-full.svg`), PNGs rendered with `rsvg-convert` (96, 180 full-bleed,
+512, 512 maskable).
 
 Roles (IronClaw): `owner`, `admin`, `member`; `member` gets 403 on
-`/admin/*`. Threads are per user. Display name shows "IronClaw / Gateway
-session" (cosmetic).
+`/admin/*`. Threads are per user. Display name shows "Vous / Session de
+passerelle" (cosmetic: the gateway session has no profile).
 
 ### IronClaw -> mcp-site
 
@@ -821,6 +838,7 @@ Known issues:
 | 2026-12-08 | Infomaniak OpenAI-compatible LLM | user's provider |
 | 2026-12-09 | OpenRouter, one key per organization (10 USD/month), preset deepseek-v4.1-flash on inceptron/fp4 with reasoning | user's choice; spending capped per customer |
 | 2026-12-09 | Images: `image_read` in mcp-site (attachments from IronClaw's workspace, read-only; vision model called by the tool) | IronClaw cannot pass images to the model; site photos (alt text) fit there too |
+| 2026-12-09 | Brand: logo "w présent", ink + purple, Inter / Space Grotesk; WebUI in French, named Wagu | user's choices (purple over orange) |
 | 2026-12-08 | Caddy (not nginx) for gateway, edges, previews | user preference |
 | 2026-12-08 | Login through a Caddy gateway (basic auth + gateway keys) | IronClaw has no passwords; tokens stay server-side |
 | 2026-12-08 | Host-network edges, no Docker port publishing | WSL2 mirrored networking |

@@ -1,102 +1,173 @@
-/* wagudesk: GitHub-like look for IronClaw's WebUI (1.4.1).
+/* wagudesk: the Wagu look for IronClaw's WebUI (1.4.1).
  * Injected by the gateway just before </head> (stack/gateway/Caddyfile), so
- * it comes after the app stylesheet and wins at equal specificity. It only
+ * it comes after the app stylesheet and wins at equal specificity. It mostly
  * redefines the WebUI's design tokens (--v2-*, Tailwind --font-* and
  * --radius-*): if an IronClaw upgrade renames them, the page falls back to
- * the stock look instead of breaking. Colors: GitHub Primer (light / dark). */
+ * the stock look instead of breaking.
+ * Brand: ink #1A1D3A, Wagu purple #7C5CFF (the logo's dot; filled buttons
+ * and links use #6D4AE8, 5.5:1 on white; #A08BFF on dark), paper
+ * #FBFAF7, sand #F3EEE6. Type: Inter (text), Space Grotesk (titles, the
+ * wordmark), self-hosted (the WebUI's CSP: font-src 'self'), OFL. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/__wgd/brand/fonts/inter-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("/__wgd/brand/fonts/space-grotesk-latin.woff2") format("woff2");
+}
 
 :root {
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans",
-    Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
-  --font-serif: var(--font-sans);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-serif: "Space Grotesk", var(--font-sans);
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
-  --radius-md: 6px;
-  --radius-lg: 6px;
-  --radius-xl: 6px;
-  --radius-2xl: 12px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
 }
 
 :root[data-theme="light"] {
-  --v2-canvas: #ffffff;
+  --v2-canvas: #fbfaf7;
   --v2-canvas-strong: #ffffff;
   --v2-surface: #ffffff;
-  --v2-surface-soft: #f6f8fa;
-  --v2-surface-muted: #eff2f5;
+  --v2-surface-raised: #ffffff;
+  --v2-surface-soft: #f6f3ee;
+  --v2-surface-muted: #f0ebe3;
   --v2-card-bg: #ffffff;
-  --v2-card-border: #d1d9e0;
-  --v2-card-shadow: none;
-  --v2-panel-border: #d1d9e0;
-  --v2-rail: #f6f8fa;
+  --v2-card-border: #e6e1d8;
+  --v2-card-shadow: 0 1px 2px rgba(26, 29, 58, 0.05);
+  --v2-border: #e6e1d8;
+  --v2-panel-border: #e6e1d8;
+  --v2-rail: #f6f3ee;
   --v2-input-bg: #ffffff;
-  --v2-text: #1f2328;
-  --v2-text-strong: #1f2328;
-  --v2-text-muted: #59636e;
-  --v2-text-faint: #818b98;
+  --v2-text: #1a1d3a;
+  --v2-text-base: #1a1d3a;
+  --v2-text-strong: #1a1d3a;
+  --v2-text-muted: #5b6075;
+  --v2-text-faint: #6e7288;
   --v2-inverse: #ffffff;
-  --v2-ink: #1f2328;
-  --v2-accent: #0969da;
-  --v2-accent-strong: #0550ae;
-  --v2-accent-soft: #ddf4ff;
-  --v2-accent-text: #0969da;
-  --v2-positive-soft: #dafbe1;
+  --v2-ink: #1a1d3a;
+  --v2-accent: #6d4ae8;
+  --v2-accent-strong: #5536c9;
+  --v2-accent-soft: #efebff;
+  --v2-accent-text: #6d4ae8;
+  --v2-positive-soft: #e3f5e8;
   --v2-positive-text: #1a7f37;
-  --v2-warning-soft: #fff8c5;
-  --v2-warning-text: #9a6700;
-  --v2-danger-soft: #ffebe9;
-  --v2-danger-text: #d1242f;
-  --v2-info-soft: #ddf4ff;
-  --v2-info-text: #0969da;
+  --v2-warning-soft: #fdf3d7;
+  --v2-warning-text: #8a5a00;
+  --v2-danger-soft: #fdeaea;
+  --v2-danger-text: #c42b2b;
+  --v2-info-soft: #e8ecfb;
+  --v2-info-text: #3a4bb0;
 }
 
 :root[data-theme="dark"] {
-  --v2-canvas: #0d1117;
-  --v2-canvas-strong: #010409;
-  --v2-surface: #151b23;
-  --v2-surface-soft: #151b23;
-  --v2-surface-muted: #212830;
-  --v2-card-bg: #151b23;
-  --v2-card-border: #3d444d;
+  --v2-canvas: #12142a;
+  --v2-canvas-strong: #0c0e1f;
+  --v2-surface: #1a1d3a;
+  --v2-surface-raised: #20234a;
+  --v2-surface-soft: #1e2142;
+  --v2-surface-muted: #262a4d;
+  --v2-card-bg: #1a1d3a;
+  --v2-card-border: #33375c;
   --v2-card-shadow: none;
-  --v2-panel-border: #3d444d;
-  --v2-rail: #010409;
-  --v2-input-bg: #0d1117;
-  --v2-text: #f0f6fc;
-  --v2-text-strong: #f0f6fc;
-  --v2-text-muted: #9198a1;
-  --v2-text-faint: #656c76;
-  --v2-inverse: #0d1117;
-  --v2-ink: #4493f8;
-  --v2-accent: #4493f8;
-  --v2-accent-strong: #1f6feb;
-  --v2-accent-soft: #388bfd1a;
-  --v2-accent-text: #4493f8;
-  --v2-positive-soft: #2ea04326;
-  --v2-positive-text: #3fb950;
-  --v2-warning-soft: #bb800926;
-  --v2-warning-text: #d29922;
-  --v2-danger-soft: #f8514926;
-  --v2-danger-text: #f85149;
-  --v2-info-soft: #388bfd1a;
-  --v2-info-text: #4493f8;
+  --v2-border: #33375c;
+  --v2-panel-border: #33375c;
+  --v2-rail: #0c0e1f;
+  --v2-input-bg: #12142a;
+  --v2-text: #f3f1ec;
+  --v2-text-base: #f3f1ec;
+  --v2-text-strong: #ffffff;
+  --v2-text-muted: #a9adc4;
+  --v2-text-faint: #8589a3;
+  --v2-inverse: #12142a;
+  --v2-ink: #f3f1ec;
+  --v2-accent: #a08bff;
+  --v2-accent-strong: #b8a8ff;
+  --v2-accent-soft: rgba(160, 139, 255, 0.16);
+  --v2-accent-text: #b8a8ff;
+  --v2-positive-soft: rgba(63, 185, 80, 0.15);
+  --v2-positive-text: #5fd47a;
+  --v2-warning-soft: rgba(229, 168, 35, 0.15);
+  --v2-warning-text: #f0c05a;
+  --v2-danger-soft: rgba(248, 81, 73, 0.15);
+  --v2-danger-text: #ff7b72;
+  --v2-info-soft: rgba(124, 140, 255, 0.15);
+  --v2-info-text: #a3b0ff;
 }
 
-/* GitHub keeps corners tight: the WebUI's large hard-coded radii (Tailwind
- * arbitrary values) down to 12px. */
-.rounded-3xl,
-.rounded-\[14px\],
-.rounded-\[16px\],
-.rounded-\[18px\],
-.rounded-\[20px\] {
-  border-radius: 12px;
-}
-.rounded-\[10px\] {
-  border-radius: 6px;
+/* Titles in the display face. */
+h1, h2 {
+  font-family: var(--font-serif);
+  letter-spacing: -0.02em;
 }
 
-/* Focus ring as on GitHub: a thin accent ring, no glow. */
+/* The logo (the gateway serves ours at /assets/logo.png) and the wordmark
+ * next to it. */
+img[src="/assets/logo.png"] {
+  border-radius: 8px;
+}
+:where(a, div, span):has(> img[src="/assets/logo.png"]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+:where(a, div, span):has(> img[src="/assets/logo.png"])::after {
+  content: "wagudesk";
+  font-family: "Space Grotesk", var(--font-sans);
+  font-weight: 600;
+  font-size: 19px;
+  letter-spacing: -0.02em;
+  color: var(--v2-text-strong);
+}
+
+/* Focus ring: a thin accent ring, no glow. */
 :root input:focus,
 :root select:focus,
 :root textarea:focus {
   box-shadow: 0 0 0 1px var(--v2-accent);
+}
+
+/* Selected text in the brand's tint. */
+::selection {
+  background: rgba(124, 92, 255, 0.25);
+}
+
+/* Primary buttons (send, confirm): a hard-coded blue gradient in the app. */
+.v2-button-primary {
+  background: var(--v2-accent);
+  border: 1px solid var(--v2-accent);
+  color: var(--v2-inverse);
+}
+.v2-button-primary:hover {
+  background: var(--v2-accent-strong);
+}
+button[class*="rgba(76,167,230"] {
+  --tw-shadow-color: rgba(109, 74, 232, 0.4);
+}
+
+/* The logo tile stays visible on the dark sidebar. */
+:root[data-theme="dark"] img[src="/assets/logo.png"] {
+  box-shadow: 0 0 0 1px var(--v2-border);
+}
+
+/* The send button paints the same blue in an inline style (and a hover
+ * overlay): only !important wins over it. */
+button[style*="radial-gradient"] {
+  background: var(--v2-accent) !important;
+  border-color: var(--v2-accent) !important;
+  color: var(--v2-inverse) !important;
+}
+button span[style*="radial-gradient"] {
+  background: var(--v2-accent-strong) !important;
 }

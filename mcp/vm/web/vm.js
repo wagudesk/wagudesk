@@ -21,13 +21,13 @@
   let state = 'off', stateText = ''
 
   const css = `
-    #wgd-vm-btn { position: fixed; right: 16px; bottom: 16px; z-index: 2147483000; border: 1px solid #30363d;
-      background: #161b22; color: #e6edf3; border-radius: 8px; padding: 6px 12px; font: 13px system-ui, sans-serif; cursor: pointer; }
+    #wgd-vm-btn { position: fixed; right: 16px; bottom: 16px; z-index: 2147483000; border: 1px solid #33375c;
+      background: #1a1d3a; color: #f3f1ec; border-radius: 10px; padding: 6px 12px; font: 500 13px Inter, system-ui, sans-serif; cursor: pointer; }
     #wgd-vm-btn[data-state=booting]::after { content: " …"; }
-    #wgd-vm-btn[data-state=ready]::before { content: "● "; color: #3fb950; }
+    #wgd-vm-btn[data-state=ready]::before { content: "● "; color: #5fd47a; }
     #wgd-vm-btn[data-state=error]::before { content: "● "; color: #f85149; }
     #wgd-vm-drawer { position: fixed; left: 0; right: 0; bottom: 0; height: 45vh; z-index: 2147482999;
-      border-top: 1px solid #30363d; box-shadow: 0 -8px 24px rgba(0,0,0,.3); background: #0d1117; }
+      border-top: 1px solid #33375c; box-shadow: 0 -8px 24px rgba(0,0,0,.3); background: #12142a; }
     #wgd-vm-drawer[hidden] { display: none; }
     #wgd-vm-drawer iframe { width: 100%; height: 100%; border: 0; display: block; }`
 
