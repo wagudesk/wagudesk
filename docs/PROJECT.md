@@ -876,8 +876,10 @@ Next (step 3, site):
 - Compta (§11d): live for wagulu (2026-12-09), reads checked on
   compta.wagu.lu; writes not tried on the real books yet.
 - Mail (§11e, 2026-12-09): mcp-mail tested locally (GreenMail, 38/38; TLS
-  handshake checked on mail.infomaniak.com and imap.gmail.com); no
-  customer mailbox configured yet.
+  handshake checked on mail.infomaniak.com and imap.gmail.com). Live for
+  wagulu (2026-12-09): esteban's mailboxes sotil (Infomaniak) and gmail,
+  personal, both may send (passwords moved from gaston's sops to gopass);
+  reads checked in production, no send tried yet.
 - Then: DNS (dry-run, Infomaniak or
   Cloudflare), real hosting deploy (SFTP).
 
