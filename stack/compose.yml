@@ -200,6 +200,8 @@ services:
       # gateway adds to what it forwards to mcp-vm (wgd, from gopass).
       WGD_VM: ${VM:-off}
       WGD_VM_BRIDGE_KEY: ${VM_BRIDGE_KEY:-}
+      # The LLM credit left (/__wgd/credit -> mcp-site /internal/credit).
+      WGD_INTERNAL_KEY: ${INTERNAL_KEY:-}
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${GATEWAY_DIR:-./gateway/default}:/etc/caddy/customer:ro

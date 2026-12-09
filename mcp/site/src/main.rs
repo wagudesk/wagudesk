@@ -447,6 +447,7 @@ async fn main() -> anyhow::Result<()> {
         // for mcp-git with the stack's internal key (the public edge refuses
         // /internal/).
         .route("/health", axum::routing::get(|| async { "ok" }))
+        .route("/internal/credit", axum::routing::get(internal::credit))
         .route("/internal/check", axum::routing::post(internal::check).layer(axum::extract::DefaultBodyLimit::max(512 << 20)));
     let addr: std::net::SocketAddr = listen.parse()?;
     match (std::env::var("TLS_CERT"), std::env::var("TLS_KEY")) {

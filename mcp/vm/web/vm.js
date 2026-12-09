@@ -185,7 +185,10 @@
     const header = document.querySelector('header')
     const group = header?.querySelector(':scope > .ml-auto') || header?.lastElementChild
     if (group && header) {
-      if (btn.parentElement !== group) group.prepend(btn)
+      // After the credit pill (brand/ui.js), if shown: first of the icons otherwise.
+      const credit = document.getElementById('wgd-credit')
+      if (credit && credit.parentElement === group) { if (credit.nextElementSibling !== btn) credit.after(btn) }
+      else if (btn.parentElement !== group) group.prepend(btn)
       btn.classList.remove('wgd-float')
     } else if (btn.parentElement !== document.body) {
       document.body.append(btn)

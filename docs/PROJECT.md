@@ -235,6 +235,13 @@ Space Grotesk for titles and the wordmark, self-hosted under
 - `/assets/logo.png` (its sidebar logo) -> `brand/logo.svg`; `theme.css`
   adds the `wagudesk` wordmark next to it (`:has()`);
 - `boot.js` sets `ironclaw_language=fr` unless the user picked a language.
+- `brand/ui.js` (injected, deferred): the team's LLM credit left this
+  month in the top bar ("Crédit IA", a gauge, the amount; amber under 25 %,
+  red when used up; details on hover; refreshed every 5 min, on focus and
+  on click) from `/__wgd/credit` (signed in) -> mcp-site
+  `GET /internal/credit` (the stack's internal key, `WGD_INTERNAL_KEY`):
+  OpenRouter `GET /key` with the customer's own key, figures only, 60 s
+  cache, 404 when the LLM is not OpenRouter (then nothing is shown).
 `theme.css` redefines the WebUI's design tokens (`--v2-*` colors for
 `data-theme=light|dark`, Tailwind `--font-*`, `--radius-*`) and overrides
 the app's hard-coded blue primary button (`.v2-button-primary`, and the

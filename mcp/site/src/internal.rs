@@ -58,3 +58,55 @@ pub async fn check(headers: HeaderMap, body: Bytes) -> Response {
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
+
+/// `GET /internal/credit`, for the gateway (the chat page shows it): what is
+/// left of the customer's LLM key this month, from OpenRouter's `GET /key`
+/// with that key (no management key here). Only the figures, never the
+/// key; 60 s cache. 404 when the LLM is not OpenRouter.
+pub async fn credit(headers: HeaderMap) -> Response {
+    if !authorized(&headers) {
+        return (StatusCode::FORBIDDEN, "internal only").into_response();
+    }
+    match tokio::task::spawn_blocking(credit_json).await {
+        Ok(Ok(Some(body))) => ([(axum::http::header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "no credit to show: the LLM is not OpenRouter").into_response(),
+        Ok(Err(e)) => {
+            tracing::warn!("credit: {e:#}");
+            (StatusCode::BAD_GATEWAY, "OpenRouter unreachable").into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+static CREDIT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+
+fn credit_json() -> anyhow::Result<Option<String>> {
+    use serde_json::{json, Value};
+    let base = std::env::var("LLM_BASE_URL").unwrap_or_default();
+    let key = std::env::var("LLM_API_KEY").unwrap_or_default();
+    if !base.starts_with("https://openrouter.ai/") || key.is_empty() {
+        return Ok(None);
+    }
+    if let Some((at, body)) = CREDIT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(60) {
+            return Ok(Some(body.clone()));
+        }
+    }
+    let v: Value = ureq::get(&format!("{}/key", base.trim_end_matches('/')))
+        .set("Authorization", &format!("Bearer {key}"))
+        .timeout(std::time::Duration::from_secs(15))
+        .call()?
+        .into_json()?;
+    let d = v.get("data").cloned().unwrap_or(Value::Null);
+    let f = |k: &str| d.get(k).and_then(Value::as_f64);
+    let body = json!({
+        "limit": f("limit"),
+        "remaining": f("limit_remaining"),
+        "used_month": f("usage_monthly"),
+        "reset": d.get("limit_reset").and_then(Value::as_str),
+        "resets_at": d.pointer("/effective_budget/resets_at").and_then(Value::as_str),
+    })
+    .to_string();
+    *CREDIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), body.clone()));
+    Ok(Some(body))
+}
