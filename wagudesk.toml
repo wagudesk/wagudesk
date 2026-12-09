@@ -8,10 +8,28 @@ template_repo = "workspace-template"
 repo_prefix = "ws-"
 token_gopass = "westixy/github-wagudesk"
 
+# The customers' LLM (IronClaw provider). OpenRouter: one key per customer
+# (gopass <prefix>/<id>/openrouter/key, made by wgd), monthly_usd a month
+# (customer.toml [llm] monthly_usd overrides it); the model is a preset that
+# pins the provider and turns reasoning on (`wgd llm-preset` pushes it).
+# Former shared key: provider = "openai_compatible",
+# base_url = "https://api.infomaniak.com/2/ai/112876/openai/v1",
+# model = "Qwen/Qwen3.8-27B-FP8", api_key_gopass = "westixy/infomaniak-ai".
 [llm]
-base_url = "https://api.infomaniak.com/2/ai/112876/openai/v1"
-model = "Qwen/Qwen3.8-27B-FP8"
-api_key_gopass = "westixy/infomaniak-ai"
+provider = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+model = "@preset/wagudesk-deepseek"
+
+[llm.openrouter]
+management_key_gopass = "westixy/openrouter/management-api-key"
+monthly_usd = 10
+
+[llm.openrouter.preset]
+slug = "wagudesk-deepseek"
+model = "deepseek/deepseek-v4.1-flash-1017"
+providers = ["inceptron/fp4"]
+allow_fallbacks = false
+reasoning = true
 
 [stack]
 # Customer N gets port base_port + N on 127.0.0.1.

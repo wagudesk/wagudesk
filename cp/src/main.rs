@@ -11,6 +11,7 @@
 
 mod gh;
 mod ironclaw;
+mod llm;
 mod remote;
 mod util;
 
@@ -92,6 +93,12 @@ enum Command {
     /// On the server: update the workspace from GitHub and rebuild the live
     /// site (https://<id>.<public domain>) from its main branch.
     Site { id: String },
+    /// The customer's LLM key (OpenRouter: made if needed, monthly limit
+    /// applied) and its usage.
+    Llm { id: String },
+    /// Create or update the OpenRouter preset of wagudesk.toml
+    /// [llm.openrouter.preset].
+    LlmPreset,
     /// Pull the customer's workspace clone.
     Pull { id: String },
 }
@@ -112,12 +119,7 @@ pub struct GithubCfg {
     pub repo_prefix: String,
     pub token_gopass: String,
 }
-#[derive(Deserialize)]
-pub struct LlmCfg {
-    pub base_url: String,
-    pub model: String,
-    pub api_key_gopass: String,
-}
+pub use llm::LlmCfg;
 #[derive(Deserialize)]
 pub struct StackCfg {
     pub base_port: u16,
@@ -165,6 +167,8 @@ pub struct CustomerFile {
     pub compta: ComptaSettings,
     #[serde(default)]
     pub git: GitSettings,
+    #[serde(default)]
+    pub llm: llm::CustomerLlm,
 }
 /// customer.toml [git]: the team's code repositories besides the workspace
 /// (mcp-git), each a repository of the GitHub org with its own deploy key
@@ -332,8 +336,12 @@ impl Ctx {
             .arg(&env);
         // Compose interpolates every service: commands that do not (re)create
         // IronClaw get a placeholder instead of the real key.
-        let key = if with_llm_key { gopass_get(&self.cfg.llm.api_key_gopass)? } else { "unused".into() };
+        let key = if with_llm_key { self.llm_key(id)? } else { "unused".into() };
         c = c.env("LLM_API_KEY", key);
+        // The LLM slot of wagudesk.toml (the shell env wins over --env-file).
+        for (k, v) in self.llm_env() {
+            c = c.env(k, v);
+        }
         // Site editor dirs (mcp-site), also for customer.env files written
         // before they existed.
         let d = self.cdir(id);
@@ -492,6 +500,8 @@ const LOCAL_DIRS: [&str; 8] =
 fn portable_env(full: &str) -> String {
     full.lines()
         .filter(|l| !LOCAL_DIRS.iter().any(|k| l.starts_with(k)))
+        // The LLM slot comes from wagudesk.toml (Ctx::llm_env).
+        .filter(|l| !["LLM_PROVIDER=", "LLM_BASE_URL=", "LLM_MODEL="].iter().any(|k| l.starts_with(k)))
         .map(|l| format!("{l}\n"))
         .collect()
 }
@@ -549,6 +559,8 @@ fn main() -> Result<()> {
         Command::Deploy { id } => remote::deploy(&ctx, &id),
         Command::Persona { id, remote } => persona(&ctx, &id, remote),
         Command::Site { id } => remote::push_site(&ctx, &id),
+        Command::Llm { id } => llm::llm(&ctx, &id),
+        Command::LlmPreset => llm::llm_preset(&ctx),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
@@ -639,13 +651,11 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     let port = ctx.cfg.stack.base_port + net as u16;
     let portable = format!(
         "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\n\
-         LLM_BASE_URL={}\nLLM_MODEL={}\nSUBNET=172.30.{net}.0/24\nGATEWAY_IP=172.30.{net}.10\n\
+         SUBNET=172.30.{net}.0/24\nGATEWAY_IP=172.30.{net}.10\n\
          MCP_IP=172.30.{net}.11\nIRONCLAW_IP=172.30.{net}.12\nPUBLIC_DOMAIN={}\n",
         random_hex(24),
         random_hex(32),
         random_hex(32),
-        ctx.cfg.llm.base_url,
-        ctx.cfg.llm.model,
         ctx.cfg.public.domain,
     );
     gopass_put(&ctx.secret(id, "stack-env"), &portable)?;

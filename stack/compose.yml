@@ -53,8 +53,10 @@ services:
       IRONCLAW_REBORN_POSTGRES_RESOURCE_GOVERNOR_SINGLETON: "true"
       # System roots + the stack's CA (Postgres cert).
       SSL_CERT_FILE: /pki/bundle.pem
-      LLM_BASE_URL: ${LLM_BASE_URL:?set in customer.env}
-      LLM_MODEL: ${LLM_MODEL:?set in customer.env}
+      # wagudesk.toml [llm] (wgd: customer.env on the server, env locally).
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:?set by wgd}
       LLM_API_KEY: ${LLM_API_KEY:?from gopass (local) or secrets.env (server)}
     volumes:
       - home:/home/ironclaw

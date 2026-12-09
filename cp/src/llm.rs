@@ -1,0 +1,166 @@
+//! The customers' LLM. Either one shared key (wagudesk.toml [llm]
+//! api_key_gopass) or OpenRouter ([llm.openrouter]): one key per customer,
+//! made with the management key, with a monthly spending limit
+//! (monthly_usd, customer.toml [llm] monthly_usd overrides it), kept in
+//! gopass <prefix>/<id>/openrouter/{key,hash}. The model is an OpenRouter
+//! preset (@preset/<slug>): it pins the provider and turns reasoning on,
+//! which IronClaw's openrouter protocol cannot put in a request itself.
+
+use crate::util::{gopass_get, gopass_put};
+use crate::Ctx;
+use anyhow::{anyhow, bail, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+const API: &str = "https://openrouter.ai/api/v1";
+
+fn default_provider() -> String {
+    "openai_compatible".into()
+}
+
+#[derive(Deserialize)]
+pub struct LlmCfg {
+    /// IronClaw provider id: openai_compatible, openrouter, …
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    pub model: String,
+    /// One key for every customer (not with [llm.openrouter]).
+    #[serde(default)]
+    pub api_key_gopass: Option<String>,
+    #[serde(default)]
+    pub openrouter: Option<OpenRouterCfg>,
+}
+
+#[derive(Deserialize)]
+pub struct OpenRouterCfg {
+    pub management_key_gopass: String,
+    /// Monthly spending limit of each customer's key (USD, reset monthly).
+    pub monthly_usd: f64,
+    #[serde(default)]
+    pub preset: Option<PresetCfg>,
+}
+
+#[derive(Deserialize)]
+pub struct PresetCfg {
+    pub slug: String,
+    pub model: String,
+    /// provider.only (e.g. "inceptron/fp4"); no fallbacks unless allow_fallbacks.
+    #[serde(default)]
+    pub providers: Vec<String>,
+    #[serde(default)]
+    pub allow_fallbacks: bool,
+    #[serde(default)]
+    pub reasoning: bool,
+}
+
+/// customer.toml [llm].
+#[derive(Deserialize, Default)]
+pub struct CustomerLlm {
+    #[serde(default)]
+    pub monthly_usd: Option<f64>,
+}
+
+fn call(mk: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    let r = ureq::request(method, &format!("{API}{path}"))
+        .set("Authorization", &format!("Bearer {mk}"))
+        .set("User-Agent", "wagudesk-wgd");
+    let res = match body {
+        Some(b) => r.send_json(b),
+        None => r.call(),
+    };
+    match res {
+        Ok(resp) => Ok(resp.into_json().unwrap_or(Value::Null)),
+        Err(ureq::Error::Status(code, resp)) => {
+            let v: Value = resp.into_json().unwrap_or(Value::Null);
+            let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
+            bail!("OpenRouter {method} {path}: {code} {msg}")
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl Ctx {
+    fn openrouter(&self) -> Option<&OpenRouterCfg> {
+        self.cfg.llm.openrouter.as_ref()
+    }
+    fn monthly_usd(&self, id: &str, or: &OpenRouterCfg) -> f64 {
+        self.customer_file(id).ok().and_then(|cf| cf.llm.monthly_usd).unwrap_or(or.monthly_usd)
+    }
+    /// IronClaw's LLM slot (customer.env / compose): from wagudesk.toml, not
+    /// from the customer's portable env, so a change reaches every customer.
+    pub fn llm_env(&self) -> Vec<(&'static str, String)> {
+        let l = &self.cfg.llm;
+        vec![("LLM_PROVIDER", l.provider.clone()), ("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", l.model.clone())]
+    }
+    /// The customer's LLM key; with OpenRouter, made on first use.
+    pub fn llm_key(&self, id: &str) -> Result<String> {
+        let Some(or) = self.openrouter() else {
+            let p = self.cfg.llm.api_key_gopass.as_deref().ok_or_else(|| anyhow!("wagudesk.toml [llm]: no api_key_gopass nor [llm.openrouter]"))?;
+            return gopass_get(p);
+        };
+        if let Ok(k) = gopass_get(&self.secret(id, "openrouter/key")) {
+            if !k.is_empty() {
+                return Ok(k);
+            }
+        }
+        let mk = gopass_get(&or.management_key_gopass)?;
+        let limit = self.monthly_usd(id, or);
+        let v = call(&mk, "POST", "/keys", Some(json!({ "name": format!("wagudesk {id}"), "limit": limit, "limit_reset": "monthly" })))?;
+        let key = v.get("key").and_then(Value::as_str).context("OpenRouter: no key in the answer")?;
+        let hash = v.pointer("/data/hash").and_then(Value::as_str).context("OpenRouter: no hash in the answer")?;
+        gopass_put(&self.secret(id, "openrouter/key"), key)?;
+        gopass_put(&self.secret(id, "openrouter/hash"), hash)?;
+        println!("OpenRouter key \"wagudesk {id}\" created: {limit} USD a month (gopass {})", self.secret(id, "openrouter/key"));
+        Ok(key.to_string())
+    }
+}
+
+/// `wgd llm <id>`: make the key if needed, apply the limit, show the usage.
+pub fn llm(ctx: &Ctx, id: &str) -> Result<()> {
+    let Some(or) = ctx.openrouter() else {
+        println!("shared key ({}), model {}", ctx.cfg.llm.api_key_gopass.as_deref().unwrap_or("?"), ctx.cfg.llm.model);
+        return Ok(());
+    };
+    ctx.llm_key(id)?;
+    let mk = gopass_get(&or.management_key_gopass)?;
+    let hash = gopass_get(&ctx.secret(id, "openrouter/hash"))?;
+    let limit = ctx.monthly_usd(id, or);
+    call(&mk, "PATCH", &format!("/keys/{hash}"), Some(json!({ "limit": limit, "limit_reset": "monthly" })))?;
+    let v = call(&mk, "GET", &format!("/keys/{hash}"), None)?;
+    let d = v.get("data").unwrap_or(&Value::Null);
+    let f = |k: &str| d.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    println!(
+        "{id}: key \"{}\", limit {} USD/{} (left {:.4}), used this month {:.4} USD, total {:.4} USD{}",
+        d.get("name").and_then(Value::as_str).unwrap_or("?"),
+        f("limit"),
+        d.get("limit_reset").and_then(Value::as_str).unwrap_or("never"),
+        f("limit_remaining"),
+        f("usage_monthly"),
+        f("usage"),
+        if d.get("disabled").and_then(Value::as_bool) == Some(true) { " (DISABLED)" } else { "" },
+    );
+    println!("model {} via {}", ctx.cfg.llm.model, ctx.cfg.llm.provider);
+    Ok(())
+}
+
+/// `wgd llm-preset`: create or update the OpenRouter preset (new version).
+pub fn llm_preset(ctx: &Ctx) -> Result<()> {
+    let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
+    let p = or.preset.as_ref().context("wagudesk.toml: no [llm.openrouter.preset]")?;
+    let mk = gopass_get(&or.management_key_gopass)?;
+    let mut body = json!({ "model": p.model });
+    if !p.providers.is_empty() {
+        body["provider"] = json!({ "only": p.providers, "allow_fallbacks": p.allow_fallbacks });
+    }
+    if p.reasoning {
+        body["reasoning"] = json!({ "enabled": true });
+    }
+    call(&mk, "POST", &format!("/presets/{}/chat/completions", p.slug), Some(body.clone()))?;
+    println!("preset @preset/{} = {body}", p.slug);
+    if ctx.cfg.llm.model != format!("@preset/{}", p.slug) {
+        println!("note: [llm] model is {:?}, not this preset", ctx.cfg.llm.model);
+    }
+    Ok(())
+}

@@ -40,9 +40,11 @@ DNS.
 
 - **Agent**: [IronClaw](https://github.com/nearai/ironclaw) 1.4.1 (Rust, NEAR
   AI; "Reborn" architecture), its WebUI as the chat interface.
-- **LLM**: Infomaniak, OpenAI-compatible
-  (`https://api.infomaniak.com/2/ai/112876/openai/v1`, model
-  `Qwen/Qwen3.8-27B-FP8`).
+- **LLM**: OpenRouter, one key per customer (organization) with a monthly
+  spending limit (10 USD by default); model = OpenRouter preset
+  `@preset/wagudesk-deepseek` (`deepseek/deepseek-v4.1-flash-1017`, provider
+  only `inceptron/fp4`, no fallbacks, reasoning on). IronClaw provider
+  `openrouter` (keeps `reasoning_details` across turns). §8 `wgd llm`.
 - **Customer capabilities** come from our own **MCP servers** (Rust), which
   hold the company's credentials and expose narrow tools. IronClaw never
   sees a customer credential.
@@ -114,8 +116,10 @@ GitHub org `wagudesk` (all private): `wagudesk` (this repo),
 ## 4. The customer stack
 
 `stack/compose.yml`, project `wagudesk-<id>`, env from
-`.data/customers/<id>/customer.env` (+ `LLM_API_KEY`: from gopass locally,
-`secrets.env` on the server). All long-running services `restart:
+`.data/customers/<id>/customer.env` (+ `LLM_API_KEY`: the customer's key, from gopass locally, `secrets.env`
+on the server; `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL` from
+`wagudesk.toml [llm]`, not from the portable env, so a change there reaches
+every customer at its next `up`/`deploy`). All long-running services `restart:
 unless-stopped`.
 
 | Service | Image / build | Role | Address |
@@ -141,11 +145,14 @@ are mounted where wgd replaces files atomically.
 - Upstream release `ironclaw-x86_64-unknown-linux-musl.tar.gz` 1.4.1,
   `ADD --checksum=sha256:c27454b8…6ffdb`; alpine + tini; user `ironclaw`
   (uid 1000).
-- `entrypoint.sh`, first start only (no `.onboard-completed.json`): writes
-  `config.toml` — profile `hosted-single-tenant`, `[storage]` postgres
-  (`url_env`, `secret_master_key_env`), `[llm.default]` `openai_compatible`
-  with `base_url`, `model`, `api_key_env = "LLM_API_KEY"` (IronClaw refuses
-  raw secret values in config) — then `ironclaw onboard --no-service`.
+- `entrypoint.sh`, every start: writes `config.toml` — profile
+  `hosted-single-tenant`, `[storage]` postgres (`url_env`,
+  `secret_master_key_env`), `[llm.default]` `provider_id = $LLM_PROVIDER`,
+  `base_url` (if set), `model`, `api_key_env = "LLM_API_KEY"` (IronClaw
+  refuses raw secret values in config; `ironclaw config set` cannot write
+  `llm.default.*`, and IronClaw adds nothing to this file, so it is ours to
+  rewrite). First start only (no `.onboard-completed.json`): `ironclaw
+  onboard --no-service`.
 - Every start: `IRONCLAW_REBORN_WORKSPACE_ROOT=$HOME/workspace` (the default
   is the cwd and must not overlap `<cwd>/skills`), `ironclaw serve --host
   0.0.0.0 --port 3000`.
@@ -243,8 +250,10 @@ for the admin API.
 | Path | Content |
 |---|---|
 | `westixy/github-wagudesk` | fine-grained PAT, org `wagudesk`, all repos: Administration RW, Contents RW, Metadata R (expires 2027-12-09) |
-| `westixy/infomaniak-ai` | Infomaniak AI API key |
+| `westixy/openrouter/management-api-key` | OpenRouter management key (creates the customers' keys, the preset) |
+| `westixy/infomaniak-ai` | Infomaniak AI API key (former shared LLM) |
 | `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, IronClaw master key, operator token, LLM settings, port, network |
+| `wagudesk/<id>/openrouter/key`, `…/hash` | the customer's OpenRouter key (made by `wgd llm`/`up`/`deploy`) and its hash (management API) |
 | `wagudesk/<id>/age` | the workspace's age key (multi-line) |
 | `wagudesk/<id>/users/<email>` | the user's IronClaw API token (per instance: replaced by the server's after `sync-users --remote`) |
 | `wagudesk/<id>/login/<login>` | gateway password |
@@ -259,7 +268,7 @@ with `gopass cat` (`gopass show -o` returns the first line only).
 ### Files
 
 - `.data/customers/<id>/customer.env` (0600): stack config; on the server
-  plus `secrets.env` (0600, `LLM_API_KEY`).
+  plus `secrets.env` (0600, `LLM_API_KEY`: the customer's key).
 - `gateway/users.caddy` (0600): bcrypt hashes, IronClaw tokens, gateway keys.
 - `mcp/users.json`: SHA-256 of bearers only.
 - Workspace `secrets.sops.yaml`: sops + age (recipient in `.sops.yaml`):
@@ -288,6 +297,8 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
 | `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` |
 | `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
+| `llm <id>` | the customer's LLM key: with `[llm.openrouter]`, creates it the first time (name `wagudesk <id>`, `limit` = `monthly_usd`, `customer.toml [llm] monthly_usd` overrides, `limit_reset` monthly; gopass `<id>/openrouter/{key,hash}`), reapplies the limit, prints the month's usage |
+| `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
 the token in a URL.
@@ -609,6 +620,10 @@ and mcp-vm; same `users.json` and bearers; public endpoint
 
 ## 12. IronClaw: what we learned
 
+- **LLM providers** (`ironclaw models list`): `openai_compatible`,
+  `openrouter` (protocol `open_router`, keeps `reasoning_details`), … No way
+  to add body fields (OpenRouter `provider`, `reasoning`): an OpenRouter
+  preset as the model (`@preset/<slug>`) carries them.
 - **Profiles**: `local-dev` (default), `local-dev-yolo`,
   `hosted-single-tenant`, `hosted-single-tenant-volume`,
   `…-volume-sandboxed`, `…-sandboxed-railway`, `production`,
@@ -779,6 +794,7 @@ Known issues:
 | 2026-12-08 | IronClaw without nixontab, one instance per customer | multi-user works in one instance; no tenant isolation |
 | 2026-12-08 | MCP servers in Rust (rmcp), sites in Hugo, workspaces as private GitHub repos, sops + age | user choices |
 | 2026-12-08 | Infomaniak OpenAI-compatible LLM | user's provider |
+| 2026-12-09 | OpenRouter, one key per organization (10 USD/month), preset deepseek-v4.1-flash on inceptron/fp4 with reasoning | user's choice; spending capped per customer |
 | 2026-12-08 | Caddy (not nginx) for gateway, edges, previews | user preference |
 | 2026-12-08 | Login through a Caddy gateway (basic auth + gateway keys) | IronClaw has no passwords; tokens stay server-side |
 | 2026-12-08 | Host-network edges, no Docker port publishing | WSL2 mirrored networking |

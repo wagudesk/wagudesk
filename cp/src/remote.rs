@@ -143,6 +143,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     println!("[3/6] customer.env, secrets.env, deploy key (0600, over ssh stdin)");
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
     let mut env = ctx.env_with_dirs(&portable, &rc);
+    // The LLM slot (wagudesk.toml [llm]); its key in secrets.env.
+    for (k, v) in ctx.llm_env() {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     // Code workspace settings (module on/off, mcp-vm's address, bridge key).
     for (k, v) in ctx.vm_env(id)? {
         env.push_str(&format!("{k}={v}\n"));
@@ -153,7 +157,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         env.push_str(&format!("{k}={v}\n"));
     }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
-    let key = gopass_get(&ctx.cfg.llm.api_key_gopass)?;
+    let key = ctx.llm_key(id)?;
     put_private(
         ctx,
         &format!("customers/{id}/secrets.env"),
