@@ -184,6 +184,18 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     println!("[4/6] stack up (build on the server)");
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
     run(ssh(ctx, &compose_remote(ctx, id, "up -d --build --quiet-pull --scale edge=0")))?;
+    // The gateway's Caddyfile is a single-file bind mount: rsync replaces the
+    // file (a new inode), the running container keeps the old one. Restart
+    // it when what it reads differs from the deployed file.
+    let d = &ctx.cfg.deploy.dir;
+    run(ssh(
+        ctx,
+        &format!(
+            "{} | cmp -s - '{d}/app/stack/gateway/Caddyfile' || {{ echo '  gateway: new Caddyfile, restart'; {}; }}",
+            compose_remote(ctx, id, "exec -T gateway cat /etc/caddy/Caddyfile"),
+            compose_remote(ctx, id, "restart gateway")
+        ),
+    ))?;
     fs::write(ctx.cdir(id).join("deployed"), "")?;
 
     println!("[5/6] workspace (git, GitHub) and live site");
