@@ -39,6 +39,11 @@ pub struct AuthCfg {
     /// gateway, `wgd set-password`), next to the providers. Default: on.
     #[serde(default = "yes")]
     pub password: bool,
+    /// wagudesk's operators (emails): every team on the sign-in's home
+    /// page, and the superadmin page to come. No access to a team's chat
+    /// by this alone.
+    #[serde(default)]
+    pub superadmins: Vec<String>,
     /// Name on the sign-in pages.
     #[serde(default = "default_brand")]
     pub brand: String,
@@ -142,7 +147,8 @@ pub fn render_users(ctx: &Ctx, remote: bool) -> Result<String> {
         }
         customers.insert(id.clone(), c);
     }
-    Ok(serde_json::to_string_pretty(&json!({ "customers": customers }))?)
+    let supers: Vec<String> = ctx.cfg.auth.superadmins.iter().map(|e| e.trim().to_lowercase()).collect();
+    Ok(serde_json::to_string_pretty(&json!({ "customers": customers, "superadmins": supers }))?)
 }
 
 fn key() -> Result<String> {

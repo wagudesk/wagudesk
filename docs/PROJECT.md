@@ -274,6 +274,9 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
   `deploy` and `sync-users` keep users and networks up to date. `up` and
   `deploy` render users.caddy for the mode before the gateway starts. OAuth
   redirect URI to register: `https://auth.<domain>/callback/<p>`.
+- **Superadmins** ([auth] `superadmins`, emails): every team on the
+  sign-in's home page; the base of the superadmin page to come. No access
+  to a team's chat by this alone (that needs an account on the team).
 - **Local**: basic auth, unless `WGD_AUTH=sso` with a local `wgd auth up`
   (providers from `WGD_AUTH_PROVIDERS`): `tests/auth-sso.sh`.
 

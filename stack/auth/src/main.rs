@@ -56,6 +56,10 @@ const STATE_TTL: u64 = 600;
 struct UsersFile {
     #[serde(default)]
     customers: BTreeMap<String, Customer>,
+    /// wagudesk's own operators (wagudesk.toml [auth] superadmins): every
+    /// team on the home page; the superadmin page to come.
+    #[serde(default)]
+    superadmins: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Customer {
@@ -98,6 +102,9 @@ impl Users {
 }
 
 impl UsersFile {
+    fn is_superadmin(&self, email: &str) -> bool {
+        self.superadmins.iter().any(|e| e.eq_ignore_ascii_case(email))
+    }
     fn member(&self, customer: &str, email: &str) -> Option<&Member> {
         self.customers.get(customer)?.users.iter().find(|m| m.email.eq_ignore_ascii_case(email))
     }
@@ -285,13 +292,25 @@ struct Rd {
 async fn home(State(app): St, h: HeaderMap) -> Response {
     let Some(s) = session(&app, &h) else { return redirect("/login") };
     let users = app.users.get();
-    let teams: Vec<_> = users.customers.values().filter(|c| c.users.iter().any(|m| m.email.eq_ignore_ascii_case(&s.e))).collect();
-    let mut body = format!("<p>Connecté·e : {}</p>", esc(&s.e));
+    let superadmin = users.is_superadmin(&s.e);
+    let mine = |c: &Customer| c.users.iter().any(|m| m.email.eq_ignore_ascii_case(&s.e));
+    let mut body = format!("<p>Connecté·e : {}{}</p>", esc(&s.e), if superadmin { " · superadmin" } else { "" });
+    let teams: Vec<_> = users.customers.values().filter(|c| mine(c)).collect();
     if teams.is_empty() {
         body.push_str("<p class=\"err\">Ce compte n'a accès à aucune équipe. Demandez à votre administrateur de vous ajouter, avec cette adresse.</p>");
     }
     for c in teams {
         body.push_str(&format!("<a class=\"btn main\" href=\"{}/\">{}</a>", esc(c.origin.trim_end_matches('/')), esc(&c.name)));
+    }
+    // Superadmin: every team (chat access stays its team's own).
+    if superadmin {
+        let others: Vec<_> = users.customers.iter().filter(|(_, c)| !mine(c)).collect();
+        if !others.is_empty() {
+            body.push_str("<p>Autres équipes (sans accès à leur chat) :</p>");
+            for (id, c) in others {
+                body.push_str(&format!("<a class=\"btn\" href=\"{}/\">{} <small>({})</small></a>", esc(c.origin.trim_end_matches('/')), esc(&c.name), esc(id)));
+            }
+        }
     }
     body.push_str("<small><a href=\"/logout\">Se déconnecter</a></small>");
     page(&app, StatusCode::OK, &app.brand, &body)

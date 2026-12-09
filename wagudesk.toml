@@ -64,9 +64,12 @@ caddy_bin = "/home/debian/.nix-profile/bin/caddy"
 # "sso": register an OAuth client per provider (redirect URI
 # https://auth.<domain>/callback/<provider>), `wgd auth provider <p>`,
 # `wgd auth up --remote`, then `wgd deploy <id>` for each customer.
-mode = "basic"
+mode = "sso"
 # The sign-in page's buttons, in order (the first is the main one).
 providers = ["infomaniak", "google"]
 # Also the team's logins and passwords (wgd set-password), as a third
 # option of the sign-in page.
 password = true
+# wagudesk's operators: every team on the sign-in's home page (and the
+# superadmin page to come). A team's chat still needs an account there.
+superadmins = ["esteban@sotil.io"]
