@@ -37,7 +37,12 @@ try {
   log('status:', status)
   check(await frame.evaluate(() => !!window.wgdVm), 'VM booted in the WebUI')
   if (await frame.evaluate(() => !!window.wgdVm)) {
-    const exec = (c, o) => frame.evaluate((c, o) => window.wgdVm.exec(c, o), c, o ?? {})
+    // wgdVm.exec gives "exit N\n<output>" (what vm_exec returns): split it back.
+    const exec = async (c, o) => {
+      const s = await frame.evaluate((c, o) => window.wgdVm.exec(c, o), c, o ?? {})
+      const nl = s.indexOf('\n')
+      return { exitCode: Number(s.slice(5, nl)), output: s.slice(nl + 1) }
+    }
     let r = await exec('id -un; uname -m; cat /etc/alpine-release; git --version; hugo version | cut -c1-30')
     log('exec:', JSON.stringify(r.output))
     check(/user\naarch64/.test(r.output), 'exec as user on aarch64')

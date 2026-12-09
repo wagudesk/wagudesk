@@ -14,7 +14,7 @@ mod ironclaw;
 mod remote;
 mod util;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use std::fs;
@@ -159,6 +159,15 @@ pub struct CustomerFile {
     pub customer: CustomerInfo,
     #[serde(default)]
     pub users: Vec<UserEntry>,
+    #[serde(default)]
+    pub modules: Modules,
+}
+/// customer.toml [modules] (only those wgd acts on).
+#[derive(Deserialize, Default)]
+pub struct Modules {
+    /// Code workspace: a throwaway VM in the users' chat page (mcp-vm).
+    #[serde(default)]
+    pub code: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -257,7 +266,31 @@ impl Ctx {
         for (k, sub) in [("WWW_DIR", "www"), ("WORK_DIR", "work"), ("GIT_KEY_DIR", "git")] {
             c = c.env(k, d.join(sub));
         }
+        for (k, v) in self.vm_env(id)? {
+            c = c.env(k, v);
+        }
         Ok(c)
+    }
+    /// The code workspace's settings for compose (mcp-vm, gateway): VM=on|off
+    /// from customer.toml [modules] code, VM_IP (.13 of the customer's
+    /// network), VM_BRIDGE_KEY (gopass <id>/vm-bridge-key, made once).
+    fn vm_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
+        let on = self.customer_file(id).map(|cf| cf.modules.code).unwrap_or(false);
+        let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
+        let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
+        let path = self.secret(id, "vm-bridge-key");
+        let key = match gopass_get(&path) {
+            Ok(k) if k.len() >= 32 => k,
+            _ => {
+                let k = random_hex(32);
+                gopass_put(&path, &k)?;
+                k
+            }
+        };
+        Ok(vec![("VM", if on { "on" } else { "off" }.into()), ("VM_IP", format!("{net}.13")), ("VM_BRIDGE_KEY", key)])
+    }
+    fn vm_mcp_endpoint(&self, id: &str) -> String {
+        format!("https://mcp-{id}.{}/vm/mcp", self.cfg.public.domain)
     }
     fn api(&self, id: &str) -> Result<ironclaw::Api> {
         let port = read_env_var(&self.env_file(id), "PORT")?;
@@ -723,6 +756,19 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
             Ok(phase) => println!("  {login}: bearer submitted, phase {phase}"),
             Err(e) => println!("  {login}: setup: {e}"),
         }
+        // Code workspace (module `code`): mcp-vm, same users.json, same bearer.
+        if cf.modules.code {
+            let vm = ctx.vm_mcp_endpoint(id);
+            match as_user.register_hosted_mcp("code", "Espace de code", &vm) {
+                Ok(()) => println!("  {login}: registered {vm}"),
+                Err(e) => println!("  {login}: register code: {e} (continuing: may already exist)"),
+            }
+            as_user.install_extension("mcp-code")?;
+            match as_user.extension_setup("mcp-code", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
+                Ok(phase) => println!("  {login}: code bearer submitted, phase {phase}"),
+                Err(e) => println!("  {login}: code setup: {e}"),
+            }
+        }
     }
     Ok(())
 }
@@ -767,8 +813,16 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         .replace("{{CLIENT}}", &cf.customer.name)
         .replace("{{EQUIPE}}", &team)
         .replace("{{TON_MARQUE}}", &a.brand_tone)
-        // What the assistant can do today: kept in step with the MCP tools.
-        .replace("{{CAPACITES}}", fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim());
+        // What the assistant can do today: kept in step with the MCP tools
+        // (and the code workspace's when the module is on).
+        .replace("{{CAPACITES}}", &{
+            let mut caps = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim().to_string();
+            if cf.modules.code {
+                caps.push_str("\n\n");
+                caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities-code.md"))?.trim());
+            }
+            caps
+        });
     let context = fs::read_to_string(adir.join("context.md")).unwrap_or_default();
     let invariants = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/invariants.md"))?;
     let mut out = base.trim_end().to_string();

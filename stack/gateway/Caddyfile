@@ -46,23 +46,28 @@ import /etc/caddy/customer/users.caddy
 		file_server
 	}
 
-	# Code workspace (prototype): the VM's page, unkernel, the image and the
-	# VM's network (WISP), served by the vmrelay container behind the same
-	# sign-in. The relay sends COOP/COEP itself.
-	# The page's link to mcp-vm (the assistant's vm_* tools): the signed-in
-	# login goes with it (set here, never taken from the browser).
-	handle /__wgd/vm/bridge {
+	# Code workspace (module `code` of customer.toml: WGD_VM=on), served by
+	# mcp-vm behind the same sign-in: the loader injected in the WebUI
+	# (/__wgd/vm.js, empty when the module is off), then under /__wgd/vm/ the
+	# VM's page and files, its network (WISP) and the bridge to the
+	# assistant's vm_* tools. The signed-in login and the gateway's key go
+	# with every request (set here, never taken from the browser).
+	@vm_off expression `"{$WGD_VM:off}" != "on"`
+	handle /__wgd/vm.js {
 		import wgd_auth
-		rewrite * /bridge
+		header @vm_off Content-Type "text/javascript; charset=utf-8"
+		respond @vm_off "" 200
+		rewrite * /vm.js
+		reverse_proxy {$WGD_VM_MCP:mcp-vm:8000}
+	}
+	handle_path /__wgd/vm/* {
+		import wgd_auth
+		respond @vm_off "code workspace off" 404
 		reverse_proxy {$WGD_VM_MCP:mcp-vm:8000} {
 			header_up X-Wgd-User {http.auth.user.id}
 			header_up X-Wgd-Bridge-Key "{$WGD_VM_BRIDGE_KEY}"
 			header_up -Authorization
 		}
-	}
-	handle_path /__wgd/vm/* {
-		import wgd_auth
-		reverse_proxy {$WGD_VM_RELAY:vmrelay:8080}
 	}
 
 	handle {
@@ -75,7 +80,7 @@ import /etc/caddy/customer/users.caddy
 		# WebUI page: boot script, then name, icons and theme (the stylesheet
 		# goes last in <head>, after the app's, to override its tokens).
 		replace {
-			"<head>" `<head><script src="/__wgd/boot.js"></script><script src="/__wgd/vm/vm.js" defer></script>`
+			"<head>" `<head><script src="/__wgd/boot.js"></script><script src="/__wgd/vm.js" defer></script>`
 			"<title>IronClaw</title>" "<title>{$WGD_BRAND_NAME:Wagu}</title>"
 			`content="IronClaw"` `content="{$WGD_BRAND_NAME:Wagu}"`
 			`href="/assets/favicon-96x96.png"` `href="/__wgd/brand/favicon-96x96.png"`

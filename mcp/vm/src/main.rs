@@ -9,12 +9,18 @@
 //! - `/mcp`     MCP (streamable HTTP) for IronClaw. Auth as mcp-site: a
 //!              bearer per user, its SHA-256 in MCP_USERS_FILE
 //!              ([{sha256, login, email, role}], re-read on each request).
-//! - `/bridge`  WebSocket of the user's page, reached through the gateway
-//!              only: it sets `X-Wgd-User` (the signed-in login) and, when
-//!              BRIDGE_KEY is set here, `X-Wgd-Bridge-Key`.
+//!              The only path the public edge exposes.
+//! - `/bridge`  WebSocket of the user's page; `/wisp/` the VM's network (WISP,
+//!              under an egress policy); both through the gateway only: it
+//!              signs the user in, sets `X-Wgd-User` and the shared
+//!              `X-Wgd-Bridge-Key` (BRIDGE_KEY here; checked when non-empty).
 //! - `/health`  open.
+//! - anything else: the page's files (VM_ROOT: vm.js, frame.html, unkernel,
+//!   xterm, the image), cross-origin isolated, with the frame's own CSP.
 
 mod hub;
+mod policy;
+mod wisp;
 
 use hub::Hub;
 use rmcp::{
@@ -39,6 +45,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
 /// The authenticated caller, put in the request extensions by `auth`.
 #[derive(Debug, Clone, Deserialize)]
@@ -88,14 +95,48 @@ async fn auth(mut req: Request, next: Next) -> Response {
     }
 }
 
-/// The page's WebSocket, through the gateway (which signed the user in).
-async fn bridge(State(hub): State<Arc<Hub>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if let Ok(key) = std::env::var("BRIDGE_KEY") {
-        let got = headers.get("x-wgd-bridge-key").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if key.is_empty() || got.as_bytes() != key.as_bytes() {
-            return (StatusCode::FORBIDDEN, "gateway only").into_response();
+#[derive(Clone)]
+struct AppState {
+    hub: Arc<Hub>,
+    egress: Arc<policy::Egress>,
+}
+
+/// Requests that must come through the gateway carry its key (when set).
+fn from_gateway(headers: &HeaderMap) -> bool {
+    match std::env::var("BRIDGE_KEY") {
+        Ok(key) if !key.is_empty() => {
+            let got = headers.get("x-wgd-bridge-key").and_then(|v| v.to_str().ok()).unwrap_or("");
+            // Length first, then every byte: no early exit on the content.
+            got.len() == key.len() && got.bytes().zip(key.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
         }
+        _ => true,
     }
+}
+
+/// The `Origin` (if any) names this very host: a WebSocket from another site is refused.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(http::header::ORIGIN) else { return true };
+    let Some(host) = headers.get(http::header::HOST).and_then(|h| h.to_str().ok()) else { return false };
+    let Ok(origin) = origin.to_str() else { return false };
+    let Some((_, rest)) = origin.split_once("://") else { return false };
+    rest.trim_end_matches('/').eq_ignore_ascii_case(host)
+}
+
+/// The VM's network: its TCP connections, under the egress policy.
+async fn wisp_upgrade(State(st): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    if !from_gateway(&headers) || !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "gateway only").into_response();
+    }
+    let session = wisp::Session { egress: st.egress.clone(), internal: None };
+    ws.on_upgrade(move |socket| wisp::serve(socket, session))
+}
+
+/// The page's WebSocket, through the gateway (which signed the user in).
+async fn bridge(State(st): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    if !from_gateway(&headers) || !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "gateway only").into_response();
+    }
+    let hub = st.hub.clone();
     let login = headers.get("x-wgd-user").and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("");
     if login.is_empty() {
         return (StatusCode::UNAUTHORIZED, "no signed-in user").into_response();
@@ -248,6 +289,34 @@ impl ServerHandler for Vm {
     }
 }
 
+const FRAME_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; \
+    connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
+    object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+/// What the VM may never reach besides private ranges: this server itself.
+/// Inside a container `own_addresses` only sees the container's (private)
+/// addresses, while traffic to the server's public address comes back to
+/// the host: deny the addresses of this server's public names
+/// (PUBLIC_HOSTS, resolved now) and WISP_DENY (comma-separated CIDRs).
+async fn egress_deny(public_hosts: &[String]) -> Vec<ipnet::IpNet> {
+    let mut deny = policy::own_addresses();
+    for h in public_hosts {
+        let name = h.split(':').next().unwrap_or(h);
+        match tokio::net::lookup_host((name, 443)).await {
+            Ok(addrs) => deny.extend(addrs.map(|a| ipnet::IpNet::from(a.ip()))),
+            Err(e) => tracing::warn!("egress: cannot resolve {name}: {e}"),
+        }
+    }
+    for c in std::env::var("WISP_DENY").unwrap_or_default().split(',').map(str::trim).filter(|c| !c.is_empty()) {
+        match c.parse::<ipnet::IpNet>().or_else(|_| c.parse::<std::net::IpAddr>().map(ipnet::IpNet::from)) {
+            Ok(n) => deny.push(n),
+            Err(_) => tracing::warn!("WISP_DENY: not a CIDR: {c}"),
+        }
+    }
+    tracing::info!("egress: private ranges and {:?} denied", deny);
+    deny
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -259,21 +328,40 @@ async fn main() -> anyhow::Result<()> {
     // Host header: the public name through the edge (PUBLIC_HOSTS, comma
     // separated), or local names for tests.
     let mut hosts: Vec<String> = vec!["mcp-vm".into(), "mcp-vm:8000".into(), "localhost".into(), "127.0.0.1".into()];
-    if let Ok(p) = std::env::var("PUBLIC_HOSTS") {
-        hosts.extend(p.split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-    }
+    let public_hosts: Vec<String> = std::env::var("PUBLIC_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .collect();
+    hosts.extend(public_hosts.iter().cloned());
     config.allowed_hosts = hosts;
     let service = {
         let hub = hub.clone();
         StreamableHttpService::new(move || Ok(Vm::new(hub.clone())), Arc::new(LocalSessionManager::default()), config)
     };
+    let egress = Arc::new(policy::Egress { allow_private: false, deny: egress_deny(&public_hosts).await });
+    let root = std::env::var("VM_ROOT").unwrap_or_else(|_| "/srv/vm".into());
+    let header = |name: &'static str, value: &'static str| {
+        SetResponseHeaderLayer::overriding(http::HeaderName::from_static(name), http::HeaderValue::from_static(value))
+    };
     let app = axum::Router::new()
         .route_service("/mcp", service)
         .layer(middleware::from_fn(auth))
-        // After the layer: /bridge (gateway auth) and /health are not bearer-checked.
+        // After the layer: these are not bearer-checked (gateway, or open).
         .route("/bridge", axum::routing::get(bridge))
+        .route("/wisp/", axum::routing::get(wisp_upgrade))
         .route("/health", axum::routing::get(|| async { "ok" }))
-        .with_state(hub);
+        .fallback_service(ServeDir::new(root))
+        .with_state(AppState { hub, egress })
+        // Shared memory for the VM's CPUs: cross-origin isolated, like the WebUI page.
+        .layer(header("cross-origin-opener-policy", "same-origin"))
+        .layer(header("cross-origin-embedder-policy", "require-corp"))
+        .layer(header("cross-origin-resource-policy", "same-origin"))
+        .layer(header("x-content-type-options", "nosniff"))
+        // The frame's policy: everything from here; WebAssembly (unkernel's
+        // JIT) and its blob: workers; embedded by the WebUI only.
+        .layer(header("content-security-policy", FRAME_CSP));
     let addr: std::net::SocketAddr = listen.parse()?;
     match (std::env::var("TLS_CERT"), std::env::var("TLS_KEY")) {
         (Ok(cert), Ok(key)) => {

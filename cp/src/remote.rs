@@ -132,7 +132,11 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
 
     println!("[3/6] customer.env, secrets.env, deploy key (0600, over ssh stdin)");
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
-    let env = ctx.env_with_dirs(&portable, &rc);
+    let mut env = ctx.env_with_dirs(&portable, &rc);
+    // Code workspace settings (module on/off, mcp-vm's address, bridge key).
+    for (k, v) in ctx.vm_env(id)? {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     let key = gopass_get(&ctx.cfg.llm.api_key_gopass)?;
     put_private(ctx, &format!("customers/{id}/secrets.env"), &format!("LLM_API_KEY={key}\n"))?;
@@ -188,6 +192,8 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let env = ctx.env_file(&id);
         let gw = read_env_var(&env, "GATEWAY_IP")?;
         let mcp = read_env_var(&env, "MCP_IP")?;
+        // mcp-vm: .13 of the customer's network (Ctx::vm_env).
+        let vm = format!("{}.13", gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default());
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
         // cookie and redirects to /; then the build of that token is served
@@ -217,7 +223,15 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \t}}\n\
              }}\n\
              \nchat-{id}.{dom} {{\n\treverse_proxy {gw}:80\n}}\n\
-             \nmcp-{id}.{dom} {{\n\treverse_proxy {mcp}:8000\n}}\n"
+             \nmcp-{id}.{dom} {{\n\
+             \t# Code workspace: only mcp-vm's MCP endpoint is public (its page,\n\
+             \t# network and bridge go through the gateway, signed in).\n\
+             \thandle_path /vm/* {{\n\
+             \t\thandle /mcp {{\n\t\t\treverse_proxy {vm}:8000\n\t\t}}\n\
+             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
+             \t}}\n\
+             \thandle {{\n\t\treverse_proxy {mcp}:8000\n\t}}\n\
+             }}\n"
         ));
     }
     Ok(s)

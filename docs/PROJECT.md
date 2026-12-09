@@ -440,6 +440,49 @@ running container (hot: next turn). Check the tone with
 the gateway, printed for a human; default messages in
 `tests/persona-messages.txt`).
 
+## 11c. Code workspace (`mcp/vm/`, module `code`)
+
+A throwaway Linux VM that runs **in the user's browser**, in the chat page,
+driven by the assistant. Opt-in per customer: `customer.toml` `[modules]
+code = true` (default off).
+
+- **VM**: [unkernel](https://github.com/pithings/unkernel) (Linux compiled
+  to WebAssembly, aarch64 user programs on a JIT), its official Alpine image
+  plus bash, git, openssh-client, ripgrep, hugo, less, nano, built in
+  `mcp/vm/Dockerfile` (erofs-utils 1.9.4 with zstd; apk installs the aarch64
+  packages without emulation). Root in memory: nothing is kept.
+- **Page**: the gateway injects `/__wgd/vm.js` into the WebUI (empty when
+  the module is off). It opens a WebSocket to mcp-vm (`/__wgd/vm/bridge`)
+  at once; the VM starts at the first `vm_use`, in a same-origin iframe
+  (`frame.html`: unkernel's workers are `blob:` URLs, which inherit the
+  creating page's CSP, and the WebUI's forbids them and WebAssembly). The
+  "Terminal" button shows it. WebUI page and frame are cross-origin
+  isolated (COOP/COEP: shared memory for several CPUs).
+- **mcp-vm** (Rust, `.13`): MCP `/mcp` (bearer per user: mcp-site's
+  `users.json` and bearers; public only as `mcp-<id>.<domain>/vm/mcp`), the
+  bridge, the VM's network (WISP, code vendored from nixontab-relay: egress
+  policy denies private ranges, port 25 and this server's own addresses,
+  i.e. its public names resolved at start), and the page's files with the
+  frame's CSP. Bridge and WISP only through the gateway: it signs the user
+  in, sets `X-Wgd-User` and the shared key `X-Wgd-Bridge-Key` (gopass
+  `<id>/vm-bridge-key`, `VM_BRIDGE_KEY`). The latest tab of a user gets the
+  calls; another user's calls never reach it.
+- **Tools**: `vm_use(packages?, repo?)` (fresh machine, extra apk
+  packages, public https repo cloned into `~/work`), `vm_exec`, `vm_read`,
+  `vm_write`, `vm_replace`, `vm_stop`, `vm_status`. Paths and arguments are
+  passed as bash positional parameters, file contents on stdin.
+- **wgd**: compose gets `VM`, `VM_IP`, `VM_BRIDGE_KEY` (`Ctx::vm_env`; also
+  appended to the server's customer.env by `deploy`); `connect-mcp`
+  registers "Espace de code" (`mcp-code`) when the module is on; `persona`
+  adds `persona/capabilities-code.md`.
+- **Tests**: `tests/vm-webui.mjs` (the VM in the WebUI) and
+  `tests/vm-mcp.mjs` (an MCP client in IronClaw's place: tools, errors,
+  isolation, gateway key, nothing kept), headless Chromium with JSPI.
+- **Limits**: the chat page must be open (JSPI browsers: Chrome/Edge 137+,
+  Firefox 153+, Safari 27+); emulated CPU (git, Hugo fine, no big builds);
+  public repositories only (no credentials in the VM yet); the drawer
+  covers the chat's composer.
+
 ## 12. IronClaw: what we learned
 
 - **Profiles**: `local-dev` (default), `local-dev-yolo`,
@@ -615,3 +658,4 @@ Known issues:
 | 2026-12-08 | Design editing by the assistant (templates, CSS, JS, settings): anyone prepares, an admin chooses and publishes; a proposal is a git branch (mirrored on GitHub), publishing merges it into main | user choice |
 | 2026-12-08 | Sites self-hosted only: CSP on site and previews (scripts, styles, fonts from the site; images from https) | user choice; GDPR (visitors' IPs) |
 | 2026-12-08 | Hugo builds under a lock merged by mcp-site (no exec, getenv, remote resources, custom dirs) | the assistant edits templates and hugo.toml |
+| 2026-12-09 | Code workspace: a throwaway unkernel VM (fixed Alpine image) in the user's chat page, driven through mcp-vm (MCP <-> WebSocket bridge), opt-in module `code` | user choice; isolation without server RAM (quizz-vps: 1.9 GiB); IronClaw's own shell runs in its container next to its secrets |

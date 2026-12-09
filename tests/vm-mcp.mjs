@@ -10,10 +10,30 @@ let pass = 0, fail = 0
 const check = (ok, what, detail) => { ok ? pass++ : fail++; log(ok ? 'PASS' : 'FAIL', what, ok || detail == null ? '' : `\n      ${String(detail).slice(0, 400)}`) }
 
 /** A minimal MCP client (streamable HTTP). */
+/** fetch, or http.request when MCP_HOST overrides the Host header (mcp-vm
+ * accepts its public name only, as the edge sends it; fetch cannot set Host). */
+async function request(url, { method, headers, body }) {
+  if (!process.env.MCP_HOST) return fetch(url, { method, headers, body })
+  const http = await import('node:http')
+  const u = new URL(url)
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: u.hostname, port: u.port, path: u.pathname, method, headers: { ...headers, Host: process.env.MCP_HOST } }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString()
+        resolve({ ok: res.statusCode < 300, status: res.statusCode, headers: { get: (k) => res.headers[k.toLowerCase()] ?? null }, text: async () => text })
+      })
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
 async function mcp(bearer) {
   let session = null, id = 0
   const post = async (body) => {
-    const r = await fetch(process.env.MCP_URL, {
+    const r = await request(process.env.MCP_URL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(session ? { 'mcp-session-id': session } : {}) },
       body: JSON.stringify(body)
@@ -50,6 +70,14 @@ try {
   const other = await mcp(process.env.MCP_BEARER_OTHER)
   const tools = await me.list()
   check(['vm_use', 'vm_exec', 'vm_read', 'vm_write', 'vm_replace', 'vm_stop', 'vm_status'].every((t) => tools.includes(t)), `tools listed: ${tools.join(' ')}`)
+  // The page's links (bridge, WISP) only through the gateway: its key required.
+  if (process.env.MCP_HOST) {
+    const base = new URL(process.env.MCP_URL)
+    for (const p of ['/bridge', '/wisp/']) {
+      const r = await request(`${base.origin}${p}`, { method: 'GET', headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'X-Wgd-User': process.env.BASIC_AUTH.split(':')[0] } })
+      check(r.status === 403, `${p} without the gateway's key: refused (${r.status})`)
+    }
+  }
   let r = await me.call('vm_status')
   check(/not connected/.test(r.text), 'no page yet: vm_status says so', r.text)
   r = await me.call('vm_exec', { command: 'true' })
