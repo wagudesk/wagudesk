@@ -105,6 +105,12 @@ import /etc/caddy/customer/users.caddy
 		# IronClaw's bundles use the name in strings, never in code).
 		@scripts path /assets/*.js /sw.js
 		replace @scripts {
+			# The TEE attestation panel (NEAR AI cloud hosting) derives
+			# https://api.<parent domain>/instances/<subdomain>/attestation
+			# from the page's host: never there for us (the CSP blocks it,
+			# with an error in the console). No instance: no request. If an
+			# upgrade renames the minified code, this simply stops matching.
+			"return n.length<2?null:{base:" "return n.length<2||!0?null:{base:"
 			# A user without a display name (the app's fallback) is not the assistant.
 			"e?.id||`IronClaw`" "e?.id||`Vous`"
 			"n'importe quoi a IronClaw" "n'importe quoi à {$WGD_BRAND_NAME:Wagu}"
