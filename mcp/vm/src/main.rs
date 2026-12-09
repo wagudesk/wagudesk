@@ -1,10 +1,10 @@
 //! mcp-vm — wagudesk MCP server: a code workspace in the user's own browser.
 //!
-//! The workspace is a throwaway Linux VM (unkernel, a fixed Alpine image)
-//! that runs in the user's chat page (IronClaw's WebUI, through the gateway:
+//! The workspace is a Linux VM (unkernel, a fixed Alpine image) that runs in the user's chat page (IronClaw's WebUI, through the gateway:
 //! `vm.js` + `frame.html`). This server relays the assistant's tool calls to
-//! that page over a WebSocket and returns the answers. Nothing runs here, and
-//! nothing is kept: every `vm_use` starts a fresh machine.
+//! that page over a WebSocket and returns the answers. Nothing runs here and
+//! nothing of it is stored here: its files stay in the user's browser (OPFS)
+//! until they reset it; the base image is cached there too (sw.js).
 //!
 //! - `/mcp`     MCP (streamable HTTP) for IronClaw. Auth as mcp-site: a
 //!              bearer per user, its SHA-256 in MCP_USERS_FILE
@@ -250,7 +250,7 @@ impl Vm {
         self.hub.call(&c.login, op, args, timeout).await.map(text)
     }
 
-    #[tool(description = "Start a fresh code workspace: a Linux machine (Alpine, aarch64) running in the user's own browser, in their chat page. Any previous machine is thrown away first: NOTHING is kept between two vm_use (or when the user closes or reloads the page), so commit and push your work before finishing. Optionally installs extra Alpine packages and clones a public git repository into ~/work (the team's own repositories: vm_git_clone). The user can watch it with the Terminal button of the chat page.")]
+    #[tool(description = "Start (or reuse) the code workspace: a Linux machine (Alpine, aarch64) running in the user's own browser, in their chat page. If it already runs it is reused as it is. Its files (~/work, installed packages) are kept in the user's browser between sessions and page reloads, until the user presses \"Réinitialiser\"; running programs do not survive a reload. Kept only in that browser: commit and push your work before finishing. Optionally installs extra Alpine packages and clones a public git repository (into ~/work, or ~/work/<name> when ~/work is not empty; the team's own repositories: vm_git_clone). The user can watch it with the Terminal button of the chat page.")]
     async fn vm_use(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<UseArgs>) -> Result<String, String> {
         if let Some(bad) = a.packages.iter().find(|p| !valid_package(p)) {
             return Err(format!("not an Alpine package name: {bad:?}"));
@@ -320,7 +320,7 @@ impl Vm {
         if out.starts_with("exit 0") { Ok(out) } else { Err(out) }
     }
 
-    #[tool(description = "Stop the code workspace and throw it away (everything not pushed is lost).")]
+    #[tool(description = "Stop the code workspace machine. Its files stay in the user's browser: the next vm_use starts it again with them.")]
     async fn vm_stop(&self, Extension(parts): Extension<http::request::Parts>, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         self.call(&parts, "stop", json!({}), Duration::from_secs(30)).await
     }

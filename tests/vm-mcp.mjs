@@ -96,7 +96,7 @@ try {
   let tc = Date.now()
   r = await me.call('vm_use', { packages: ['jq'], repo: 'https://github.com/octocat/Hello-World' })
   log(`vm_use (${((Date.now() - tc) / 1000).toFixed(1)}s):`, JSON.stringify(r.text))
-  check(!r.error && /Fresh machine/.test(r.text) && /installed: jq/.test(r.text) && /cloned/.test(r.text), 'vm_use: fresh machine + apk add + git clone', r.text)
+  check(!r.error && /Machine ready/.test(r.text) && /kept in the user.s browser/.test(r.text) && /installed: jq/.test(r.text) && /cloned/.test(r.text), 'vm_use: machine ready (files kept) + apk add + git clone', r.text)
   check(await page.$eval('#wgd-vm-drawer', (d) => d.hidden), 'the VM runs in the background (drawer hidden)')
 
   r = await me.call('vm_exec', { command: 'pwd; git log --oneline -1 | cut -c1-7; jq --version; whoami' })
@@ -127,21 +127,21 @@ try {
   r = await me.call('vm_use')
   log(`vm_use again (${((Date.now() - tc) / 1000).toFixed(1)}s)`)
   r = await me.call('vm_exec', { command: 'ls -A ~/work | wc -l; command -v jq || echo no-jq' })
-  check(!r.error && /^exit 0\n0\nno-jq/.test(r.text), 'vm_use again: a fresh machine, nothing kept', r.text)
+  check(!r.error && /^exit 0\n[1-9]\d*\n\/usr\/bin\/jq/.test(r.text), 'vm_use again: the same machine, files and packages kept', r.text)
 
   await page.click('#wgd-vm-btn')
   await new Promise((s) => setTimeout(s, 1500))
   await page.screenshot({ path: `${process.env.OUT}/mcp-vm.png` })
 
   r = await me.call('vm_stop')
-  check(!r.error && /gone/.test(r.text), 'vm_stop', r.text)
+  check(!r.error && /Stopped.*files stay/.test(r.text), 'vm_stop (files kept)', r.text)
   r = await me.call('vm_exec', { command: 'true' })
   check(r.error && /vm_use first/.test(r.text), 'after vm_stop: vm_exec asks for vm_use', r.text)
 
   await page.reload({ waitUntil: 'networkidle2' })
   await new Promise((s) => setTimeout(s, 1000))
   r = await me.call('vm_status')
-  check(/page connected; machine: off/.test(r.text), 'page reloaded: reconnected, machine gone', r.text)
+  check(/page connected; machine: off/.test(r.text), 'page reloaded after vm_stop: reconnected, machine not started again', r.text)
   check(errors.length === 0, `no page errors${errors.length ? ': ' + JSON.stringify(errors.slice(0, 5)) : ''}`)
 } finally {
   await browser.close()

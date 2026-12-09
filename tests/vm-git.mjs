@@ -87,7 +87,7 @@ try {
   for (let i = 0; i < 40; i++) { r = await vm.call('vm_status'); if (/page connected/.test(r.text)) break; await new Promise((s) => setTimeout(s, 250)) }
   check(/page connected/.test(r.text), 'page connected', r.text)
   r = await vm.call('vm_use')
-  check(!r.error && /Fresh machine/.test(r.text), 'vm_use', r.text)
+  check(!r.error && /Machine ready/.test(r.text), 'vm_use', r.text)
 
   r = await site.call('proposal_start', { title: 'Test depuis la VM' })
   proposal = r.text.match(/^proposal `([a-z0-9-]+)`/)?.[1]

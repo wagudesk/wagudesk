@@ -82,6 +82,14 @@ import /etc/caddy/customer/users.caddy
 		rewrite * /vm.js
 		reverse_proxy {$WGD_VM_MCP:mcp-vm:8000}
 	}
+	# The signed-in login, for the page's own use (the code workspace keeps
+	# one disk per user of the browser).
+	handle /__wgd/whoami {
+		import wgd_auth
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "no-store"
+		respond "{http.auth.user.id}"
+	}
 	handle_path /__wgd/vm/* {
 		import wgd_auth
 		respond @vm_off "code workspace off" 404

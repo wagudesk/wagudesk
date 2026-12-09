@@ -573,7 +573,7 @@ the gateway, printed for a human; default messages in
 
 ## 11c. Code workspace (`mcp/vm/`, module `code`)
 
-A throwaway Linux VM that runs **in the user's browser**, in the chat page,
+A Linux VM that runs **in the user's browser**, in the chat page,
 driven by the assistant. On by default; off for a customer with `customer.toml` `[modules]
 code = false`.
 
@@ -581,7 +581,7 @@ code = false`.
   to WebAssembly, aarch64 user programs on a JIT), its official Alpine image
   plus bash, git, openssh-client, ripgrep, hugo, less, nano, built in
   `mcp/vm/Dockerfile` (erofs-utils 1.9.4 with zstd; apk installs the aarch64
-  packages without emulation). Root in memory: nothing is kept.
+  packages without emulation).
 - **Page**: the gateway injects `/__wgd/vm.js` into the WebUI (empty when
   the module is off). It opens a WebSocket to mcp-vm (`/__wgd/vm/bridge`)
   at once; the VM starts at the first `vm_use`, in a same-origin iframe
@@ -591,8 +591,23 @@ code = false`.
   re-inserted when the app re-renders it, floating only without a top bar),
   shows it in a drawer over the chat column (the drawer stays in `<body>`:
   moving an iframe reloads it, and the machine with it), with its own bar
-  (state, close). WebUI page and frame are cross-origin
-  isolated (COOP/COEP: shared memory for several CPUs).
+  (state, "Réinitialiser", close); its height is dragged from its top edge
+  (double-click: 45 %; kept in localStorage). WebUI page and frame are
+  cross-origin isolated (COOP/COEP: shared memory for several CPUs).
+- **Kept in the browser, nothing on the server**: the machine's disk is an
+  OPFS data disk per login (`wgd-<login>`, login from `/__wgd/whoami`), which
+  also holds the root's changes (installed packages): files survive a
+  reload and the next sessions, until "Réinitialiser" (`resetDataDisk`, the
+  machine booted again). Running programs do not survive a reload. After a
+  reload the page starts the machine again and shows the drawer again if it
+  was (sessionStorage), and the terminal's screen comes back from
+  sessionStorage, with a separator (new shell). Another tab already using
+  the disk, or no OPFS (private window): a temporary machine, said in the
+  bar and in `vm_use`'s answer. The base image (`alpine-dev.erofs`, 59 MB) is
+  read as `?v=<ETag>`; once the machine runs, the frame puts it whole in
+  Cache Storage and `sw.js` (scope `/__wgd/vm/`) answers the VM's Range
+  requests from it: no download after the first boot, a new image (new
+  ETag) replaces it.
 - **mcp-vm** (Rust, `.13`): MCP `/mcp` (bearer per user: mcp-site's
   `users.json` and bearers; public only as `mcp-<id>.<domain>/vm/mcp`), the
   bridge, the VM's network (WISP, code vendored from nixontab-relay: egress
@@ -602,8 +617,9 @@ code = false`.
   in, sets `X-Wgd-User` and the shared key `X-Wgd-Bridge-Key` (gopass
   `<id>/vm-bridge-key`, `VM_BRIDGE_KEY`). The latest tab of a user gets the
   calls; another user's calls never reach it.
-- **Tools**: `vm_use(packages?, repo?)` (fresh machine, extra apk
-  packages, public https repo cloned into `~/work`), `vm_exec`, `vm_read`,
+- **Tools**: `vm_use(packages?, repo?)` (starts the machine or reuses the
+  running one, extra apk packages, public https repo cloned into `~/work`,
+  or `~/work/<name>` when `~/work` is not empty), `vm_exec`, `vm_read`,
   `vm_write`, `vm_replace`, `vm_stop`, `vm_status`. Paths and arguments are
   passed as bash positional parameters, file contents on stdin.
 - **The team's repositories in the VM** (§11a): `vm_git_clone(repo,
@@ -626,7 +642,10 @@ code = false`.
   adds `persona/capabilities-code.md`.
 - **Tests**: `tests/vm-webui.mjs` (the VM in the WebUI) and
   `tests/vm-mcp.mjs` (an MCP client in IronClaw's place: tools, errors,
-  isolation, gateway key, nothing kept), headless Chromium with JSPI.
+  isolation, gateway key, files kept), headless Chromium with JSPI.
+  `tests/vm-persist.mjs`: files across a reload, machine and drawer back,
+  screen restored, image from Cache Storage (no network read), height
+  dragged and kept, "Réinitialiser" (files gone), 15/15.
   `tests/vm-git.mjs`: a proposal's branch cloned in the VM, built with
   Hugo, pushed (checked, authored by the user), a broken push refused with
   the reason, main protected, no new branch, access renewed, only
@@ -815,6 +834,7 @@ bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
+| Code workspace kept | `CHROMIUM=… BASE_URL=… BASIC_AUTH=… GATEWAY_LOG_CMD="docker logs <gateway> 2>&1" node tests/vm-persist.mjs` (local stack, module code on) | §11c: OPFS disk across a reload, screen, image in Cache Storage, drawer height, reset | 15/15 |
 | Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
@@ -971,3 +991,4 @@ Known issues:
 | 2026-12-09 | Mail: a separate MCP server `mcp-mail`, generic IMAP/SMTP (Infomaniak, Gmail presets), shared and personal mailboxes; read, drafts, and send only after an explicit yes, bound to the exact message by a code | user choice (read + drafts + validated send; both kinds of mailbox; as gaston, but generic) |
 | 2026-12-09 | DNS: our own MCP server `mcp-dns` (Infomaniak API) rather than a community Infomaniak MCP; only the customer's zones, wagudesk's domain always protected, writes for admins after a yes bound by a code | user choice (no official Infomaniak MCP; community ones need a broad token and expose far more than DNS) |
 | 2026-12-09 | The VM reaches mcp-git as `git.internal`, served by mcp-vm's WISP relay (TCP pipe), with an 8 h token per user and repository in the clone's config | no hole in the egress policy; no GitHub credentials in the VM; the token is the user's own rights, short-lived |
+| 2026-12-10 | Code workspace kept in the user's browser (OPFS disk per login, base image in Cache Storage), reset by a button; nothing on the server | user choice ("survivent un reload … sans stocker le contenu sur le serveur") |
