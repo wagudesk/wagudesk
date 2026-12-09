@@ -225,7 +225,9 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let (vm, compta, git) = (format!("{net}.13"), format!("{net}.14"), format!("{net}.15"));
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
-        // cookie and redirects to /; then the build of that token is served
+        // cookie and redirects to /, and /<token>/<page> (a link to one page
+        // of the preview) to /<page> (never to //host: the page path must
+        // not start with / or \); then the build of that token is served
         // at the root, with the same links as the live site. Only 32 hex
         // digits are accepted (no path tricks); unknown token: 404.
         // Both carry SITE_CSP: what the assistant builds stays self-hosted.
@@ -239,6 +241,11 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \thandle @enter {{\n\
              \t\theader Set-Cookie \"wgd_preview={{re.tok.1}}; Path=/; Secure; HttpOnly; SameSite=Lax\"\n\
              \t\tredir * / 302\n\
+             \t}}\n\
+             \t@deep path_regexp deep ^/([0-9a-f]{{32}})(/[^/\\\\][^?#]*)$\n\
+             \thandle @deep {{\n\
+             \t\theader Set-Cookie \"wgd_preview={{re.deep.1}}; Path=/; Secure; HttpOnly; SameSite=Lax\"\n\
+             \t\tredir * {{re.deep.2}} 302\n\
              \t}}\n\
              \t@token header_regexp tok Cookie wgd_preview=([0-9a-f]{{32}})\n\
              \thandle @token {{\n\
