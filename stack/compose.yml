@@ -207,6 +207,28 @@ services:
       default:
         ipv4_address: ${MAIL_IP:?MAIL_IP (set by wgd)}
 
+  # DNS (module `dns`): the team's zones (Infomaniak API) as MCP tools.
+  # Same users.json and bearers as mcp-site. Only DNS_ZONES, never
+  # DNS_PROTECTED (wgd adds wagudesk's own domain). Without a token or
+  # zones it runs and answers "not connected".
+  mcp-dns:
+    <<: *restart
+    build: ../mcp/dns
+    environment:
+      RUST_LOG: info
+      LISTEN: 0.0.0.0:8000
+      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
+      MCP_USERS_FILE: /etc/wgd/users.json
+      DNS_PROVIDER: ${DNS_PROVIDER:-infomaniak}
+      DNS_ZONES: ${DNS_ZONES:-}
+      DNS_PROTECTED: ${DNS_PROTECTED:-}
+      DNS_TOKEN: ${DNS_TOKEN:-}
+    volumes:
+      - ${MCP_DIR:?}:/etc/wgd:ro
+    networks:
+      default:
+        ipv4_address: ${DNS_IP:?DNS_IP (set by wgd)}
+
   # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
   gateway:
     <<: *restart

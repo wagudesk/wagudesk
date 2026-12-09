@@ -19,7 +19,7 @@ site = true      # sites/<name>/ (Hugo), preview + publish
 code = true      # code workspace: a throwaway VM in the chat page (Terminal)
 mail = false     # [mail] below
 compta = false   # dolibarr/
-dns = false      # dns.toml
+dns = false      # [dns] below
 
 # Mail (module `mail`): one [[mail.accounts]] per mailbox. Without `owner`
 # it is the team's (shared); with `owner` (a user's login) only that user
@@ -41,3 +41,12 @@ dns = false      # dns.toml
 # email = "prenom@{{WGD_SSO_DOMAIN}}"
 # owner = "prenom"
 # provider = "gmail"
+
+# DNS (module `dns`): the zones the assistant may manage (the provider's
+# token may see more: only these). protected: names nobody changes from the
+# assistant ("*.x": everything under x); wagudesk's own domain is always
+# protected. The token: wgd dns-token <customer> (stdin, into gopass).
+# [dns]
+# provider = "infomaniak"
+# zones = ["{{WGD_SSO_DOMAIN}}"]
+# protected = []

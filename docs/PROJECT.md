@@ -23,6 +23,7 @@ procedure).
 11c. [Code workspace](#11c-code-workspace-mcpvm-module-code)
 11d. [Accounting](#11d-accounting-mcpcompta-module-compta)
 11e. [Mail](#11e-mail-mcpmail-module-mail)
+11f. [DNS](#11f-dns-mcpdns-module-dns)
 12. [IronClaw: what we learned](#12-ironclaw-what-we-learned)
 13. [Tests](#13-tests)
 14. [Runbooks](#14-runbooks)
@@ -79,7 +80,7 @@ DNS.
   │ postgres (pgvector, TLS, stack CA)   mcp-git .15: bare repos        │
   │                                      (ws-<id>, others) <-> GitHub   │
   │ mcp-vm .13 (code workspace), mcp-compta .14 (Dolibarr)              │
-  │ mcp-mail .16 (IMAP, SMTP)                                           │
+  │ mcp-mail .16 (IMAP, SMTP), mcp-dns .17 (Infomaniak DNS)             │
   │ pki (one-shot: CA + certs)                                          │
   └─────────────────────────────────────────────────────────────────────┘
 
@@ -102,6 +103,7 @@ isolation inside an instance (see §12).
 | `mcp/vm/` | `mcp-vm`: the code workspace (§11c) |
 | `mcp/compta/` | `mcp-compta`: accounting, Dolibarr (§11d) |
 | `mcp/mail/` | `mcp-mail`: the team's mailboxes, IMAP/SMTP (§11e) |
+| `mcp/dns/` | `mcp-dns`: the team's DNS zones, Infomaniak API (§11f) |
 | `stack/compose.yml` | one customer's stack |
 | `stack/ironclaw/` | IronClaw image (static musl release, sha256-pinned) + entrypoint (config.toml, onboard, serve) |
 | `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
@@ -135,6 +137,7 @@ unless-stopped`.
 | `mcp-compta` | `mcp/compta` | accounting (§11d) | `.14:8000` |
 | `mcp-git` | `mcp/git` | code repositories (§11a) | `.15:8000` |
 | `mcp-mail` | `mcp/mail` | mail (§11e) | `.16:8000` |
+| `mcp-dns` | `mcp/dns` | DNS (§11f) | `.17:8000` |
 | `gateway` | `stack/gateway` | login, token injection, WebUI boot script | `.10:80` |
 | `edge` | `caddy:2-alpine`, host network | local entry `127.0.0.1:$PORT` | host |
 
@@ -320,7 +323,7 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `status` | local stacks: port, IronClaw health, services, deployed marker |
 | `set-password <id> <login> [--generate]` | gateway password (stdin or 24 random chars) to gopass |
 | `sync-users <id> [--remote]` | users of `customer.toml` -> IronClaw (create, role update; tokens to gopass); regenerate `users.caddy`; reload the gateway (local compose exec, or rsync + ssh) |
-| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (Site) and `…/git/mcp` (Git), plus `…/vm/mcp`, `…/compta/mcp` and `…/mail/mcp` when their module is on (bearer), install, submit the bearer |
+| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (Site) and `…/git/mcp` (Git), plus `…/vm/mcp`, `…/compta/mcp`, `…/mail/mcp` and `…/dns/mcp` when their module is on (bearer), install, submit the bearer |
 | `deploy <id>` | refuses gateway passwords < 16 chars; writes `mcp/git.json` (§11a); rsync `stack/`, `mcp/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env, secrets.env and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --build` on the server (no local edge); marks `deployed`; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge |
 | `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
 | `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` |
@@ -328,6 +331,7 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `llm <id>` | the customer's LLM key: with `[llm.openrouter]`, creates it the first time (name `wagudesk <id>`, `limit` = `monthly_usd`, `customer.toml [llm] monthly_usd` overrides, `limit_reset` monthly; gopass `<id>/openrouter/{key,hash}`), reapplies the limit, prints the month's usage |
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
+| `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
 the token in a URL.
@@ -340,7 +344,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 |---|---|
 | `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` site/mail/compta/dns |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
-| `dns.toml`, `dolibarr/` | module settings (stubs for now); mail: `customer.toml` `[[mail.accounts]]` (§11e) |
+| `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
 | `assistant/` | `assistant.toml` (assistant name, brand tone), `context.md` (facts the assistant must know) |
 | `.sops.yaml`, `secrets.sops.yaml`, `secrets.example.yaml` | encrypted secrets |
@@ -713,6 +717,39 @@ and bearers; public endpoint `https://mcp-<id>.<domain>/mail/mcp`.
   account, list and filters, sender check, HTML, attachments, nothing
   marked read, reply draft, the code/confirmed flow, Sent copy, `send_to`.
 
+## 11f. DNS (`mcp/dns/`, module `dns`)
+
+The team's DNS zones as MCP tools. Provider: Infomaniak's API
+(`api.infomaniak.com/2/zones/{zone}/records`, bearer token; `ik.rs`,
+`DNS_PROVIDER` leaves room for others). No official Infomaniak MCP exists
+(only community ones, with a broad token and many more tools): our own,
+narrow. Its own container (`mcp-dns`, `.17`); same `users.json` and
+bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
+
+- **Configuration**: `customer.toml` `[modules] dns = true` and `[dns]`
+  `provider = "infomaniak"`, `zones = [...]` (the token may see more: the
+  tools only act on these), `protected = [...]` (names never changed from
+  the assistant; `*.x` for everything under x). wgd always adds wagudesk's
+  own domain (`[public] domain` and `*.` of it) when it is in a zone. The
+  token: gopass `<prefix>/<id>/dns/<provider>` (`wgd dns-token`), in
+  secrets.env as `DNS_TOKEN`; zones and protected names in customer.env.
+- **Tools**: `dns_zones`, `dns_records` (id, full name, type, value, TTL;
+  filters name/type; `[read-only]` marks) for everyone; for admins only
+  `dns_add` (A, AAAA, CNAME, MX, TXT, SRV, CAA), `dns_update` (value, TTL),
+  `dns_delete`.
+- **Writes after a yes, bound to the change**: without `code` nothing
+  changes and the answer is the exact change (before/after) and a code, a
+  digest of the change and of the record as it is now; the same call with
+  that code and `confirmed: true` applies it. A record changed meanwhile, or
+  any other value, gives another code. Each write is logged (login, change).
+- **Never**: NS, SOA, DS, DNSKEY records, protected names, other zones; a
+  CNAME beside other records (or a record beside a CNAME).
+- **wgd**: `connect-mcp` registers "DNS" (`mcp-dns`) when the module is on;
+  `persona` adds `persona/capabilities-dns.md`.
+- **Test**: `tests/dns-mcp.mjs` (a fake Infomaniak API in the script, the
+  binary started by it): zones, reads, roles, code/confirmed, stale code,
+  protected names, NS, CNAME rules, other zone, API errors.
+
 ## 12. IronClaw: what we learned
 
 - **LLM providers** (`ironclaw models list`): `openai_compatible`,
@@ -781,6 +818,7 @@ and bearers; public endpoint `https://mcp-<id>.<domain>/mail/mcp`.
 | Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
+| DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
 from gopass/customer.env through the environment. Headless Chrome checks:
@@ -880,8 +918,11 @@ Next (step 3, site):
   wagulu (2026-12-09): esteban's mailboxes sotil (Infomaniak) and gmail,
   personal, both may send (passwords moved from gaston's sops to gopass);
   reads checked in production, no send tried yet.
-- Then: DNS (dry-run, Infomaniak or
-  Cloudflare), real hosting deploy (SFTP).
+- DNS (§11f, 2026-12-09): live for wagulu, zone wagu.lu (Infomaniak token
+  from the nixos sops secrets, account-wide: only wagu.lu is reachable;
+  desk.wagu.lu and *.desk protected); reads checked on the real zone, no
+  write tried yet.
+- Then: real hosting deploy (SFTP).
 
 Known issues:
 
@@ -928,4 +969,5 @@ Known issues:
 | 2026-12-09 | Split: `mcp-git` (generic: the workspace and any repository of the org) holds the code, its tools, branches and rules, git over HTTP for the VM; `mcp-site` keeps proposals, previews, publication and is the workspace's check | user choice ("tout ce qui est relatif à la gestion de code va dans mcp-git", any repository); one place for git and GitHub; the VM works with plain git instead of archives |
 | 2026-12-09 | A commit that breaks the site's build is refused, not saved and reported | the check runs before the branch moves (tools and pushes alike) |
 | 2026-12-09 | Mail: a separate MCP server `mcp-mail`, generic IMAP/SMTP (Infomaniak, Gmail presets), shared and personal mailboxes; read, drafts, and send only after an explicit yes, bound to the exact message by a code | user choice (read + drafts + validated send; both kinds of mailbox; as gaston, but generic) |
+| 2026-12-09 | DNS: our own MCP server `mcp-dns` (Infomaniak API) rather than a community Infomaniak MCP; only the customer's zones, wagudesk's domain always protected, writes for admins after a yes bound by a code | user choice (no official Infomaniak MCP; community ones need a broad token and expose far more than DNS) |
 | 2026-12-09 | The VM reaches mcp-git as `git.internal`, served by mcp-vm's WISP relay (TCP pipe), with an 8 h token per user and repository in the clone's config | no hole in the egress policy; no GitHub credentials in the VM; the token is the user's own rights, short-lived |

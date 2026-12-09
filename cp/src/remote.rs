@@ -161,12 +161,17 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in mail {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // DNS (mcp-dns's address, zones, protected names); its token in secrets.env.
+    let (dns, dns_token) = ctx.dns_env(id)?;
+    for (k, v) in dns {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     let key = ctx.llm_key(id)?;
     put_private(
         ctx,
         &format!("customers/{id}/secrets.env"),
-        &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={accounts}\n", doli_key.unwrap_or_default()),
+        &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={accounts}\nDNS_TOKEN={dns_token}\n", doli_key.unwrap_or_default()),
     )?;
     put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
     // The team's other repositories (customer.toml [[git.repos]]): a key each.
@@ -225,9 +230,9 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let env = ctx.env_file(&id);
         let gw = read_env_var(&env, "GATEWAY_IP")?;
         let mcp = read_env_var(&env, "MCP_IP")?;
-        // mcp-vm .13, mcp-compta .14, mcp-git .15, mcp-mail .16 of the customer's network (Ctx::vm_env, Ctx::compta_env).
+        // mcp-vm .13, mcp-compta .14, mcp-git .15, mcp-mail .16, mcp-dns .17 of the customer's network (Ctx::vm_env, Ctx::compta_env).
         let net = gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default();
-        let (vm, compta, git, mail) = (format!("{net}.13"), format!("{net}.14"), format!("{net}.15"), format!("{net}.16"));
+        let (vm, compta, git, mail, dns) = (format!("{net}.13"), format!("{net}.14"), format!("{net}.15"), format!("{net}.16"), format!("{net}.17"));
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
         // cookie and redirects to /, and /<token>/<page> (a link to one page
@@ -281,6 +286,11 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \t# Mail: mcp-mail's MCP endpoint (a bearer per user, as /mcp).\n\
              \thandle_path /mail/* {{\n\
              \t\thandle /mcp {{\n\t\t\treverse_proxy {mail}:8000\n\t\t}}\n\
+             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
+             \t}}\n\
+             \t# DNS: mcp-dns's MCP endpoint (a bearer per user, as /mcp).\n\
+             \thandle_path /dns/* {{\n\
+             \t\thandle /mcp {{\n\t\t\treverse_proxy {dns}:8000\n\t\t}}\n\
              \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
              \t}}\n\
              \t# The code repositories: mcp-git's MCP endpoint (its git over HTTP\n\
