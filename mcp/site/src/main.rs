@@ -15,6 +15,7 @@
 mod gitapi;
 mod internal;
 mod repo;
+mod vision;
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Extension},
@@ -196,6 +197,21 @@ struct PieceArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ImageArgs {
+    /// The image: the project path of a chat attachment exactly as shown
+    /// with it (/workspace/attachments/…), or a photo of the site
+    /// (/images/photo.jpg as in the pages, or static/…).
+    path: String,
+    /// What to look for (e.g. "le total TTC et la date de cette facture");
+    /// omit for a full description with every visible text transcribed.
+    #[serde(default)]
+    question: Option<String>,
+    /// For a site photo: the proposal to read it from (default: the live site).
+    #[serde(default)]
+    proposal: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RevertArgs {
     /// Commit of the change to undo, as listed by site_history.
     commit: String,
@@ -350,6 +366,24 @@ impl Site {
     ) -> Result<String, String> {
         let c = caller(&parts)?;
         op(|cfg| repo::revert(cfg, &who(&c), &a.commit))
+    }
+
+    #[tool(description = "See an image: what it shows and every text on it, as text. Use it for any image the user attaches in the chat (photo, scan, receipt, invoice, screenshot: give its project path /workspace/attachments/… exactly as shown with the attachment; read_file cannot open images) and for the site's photos (e.g. to write their alt text). Ask a precise question to get precise details.")]
+    async fn image_read(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ImageArgs>) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let (name, bytes) = match vision::attachment(&a.path).map_err(|e| format!("{e:#}"))? {
+            Some(f) => {
+                let b = tokio::fs::read(&f).await.map_err(|e| format!("cannot read the attachment: {e}"))?;
+                (f.display().to_string(), b)
+            }
+            None => op(|cfg| repo::media(cfg, a.proposal.as_deref(), &a.path))?,
+        };
+        tracing::info!(login = %c.login, image = %name, bytes = bytes.len(), "image_read");
+        let q = a.question;
+        tokio::task::spawn_blocking(move || vision::describe(&name, &bytes, q.as_deref()))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))
     }
 
     #[tool(description = "Diagnostic: who is calling (login, role) and what the assistant platform sends.")]

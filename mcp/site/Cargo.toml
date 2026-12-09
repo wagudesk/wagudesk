@@ -7,7 +7,7 @@ description = "wagudesk MCP server: edit, preview and publish a customer's Hugo 
 [dependencies]
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
-ureq = { version = "2", default-features = false, features = ["json"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 base64 = "0.22"
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
 tokio = { version = "1", features = ["full"] }

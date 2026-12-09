@@ -17,5 +17,8 @@ RUN apk add --no-cache ca-certificates curl tini \
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 USER ironclaw
 ENV HOME=/home/ironclaw
+# In the image, so a new home volume has it from the start: mcp-site mounts
+# it (volume subpath, must exist) for the chat attachments.
+RUN mkdir -p /home/ironclaw/workspace
 EXPOSE 3000
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/entrypoint.sh"]

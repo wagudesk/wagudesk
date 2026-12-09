@@ -1017,3 +1017,20 @@ pub fn check(cfg: &Cfg, meta: &CheckMeta, tgz: &[u8]) -> Result<()> {
     }
     r
 }
+
+/// A media file of the site (photos, for image_read): `/images/x.jpg` (as
+/// in the pages), `static/images/x.jpg` or `assets/…`, from main or a proposal.
+pub fn media(cfg: &Cfg, proposal: Option<&str>, path: &str) -> Result<(String, Vec<u8>)> {
+    let site = tree(cfg, &head(cfg, proposal)?)?;
+    let r = path.trim().trim_start_matches('/').trim_start_matches("sites/main/").replace('\\', "/");
+    if r.is_empty() || Path::new(&r).components().any(|c| !matches!(c, Component::Normal(_))) {
+        bail!("invalid path `{path}`");
+    }
+    for cand in [r.clone(), format!("static/{r}")] {
+        let p = site.join(&cand);
+        if p.is_file() {
+            return Ok((cand, fs::read(p)?));
+        }
+    }
+    bail!("no file `{r}` in the site (images are under static/, e.g. /images/photo.jpg)")
+}

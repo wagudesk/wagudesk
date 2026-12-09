@@ -350,6 +350,22 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
   settings) is changed with mcp-git's tools (§11a); mcp-site keeps the
   content tools, the proposals, previews and publication, and checks every
   commit of the workspace (`POST /internal/check`).
+- `image_read` (`vision.rs`): an image as text, for the assistant, which
+  cannot see images through IronClaw (below). `path` = a chat attachment as
+  the model sees it (`/workspace/attachments/<date>/<batch>/<file>`) or a
+  site photo (`/images/x.jpg`, `static/…`, main or a `proposal`);
+  `question` optional (default: full description, every text transcribed).
+  Attachments: IronClaw's volume `home`, **subpath `workspace` only,
+  read-only** at `ATTACH_ROOT=/ironclaw-workspace` (not its home: token
+  file, config); the file is found under
+  `tenants/*/users/*/attachments/<rest>` (the batch directory is a random
+  UUID: having the path is having the attachment). jpg/png/webp/gif up to
+  10 MB; HEIC refused with advice (send as JPEG). The model is called by
+  mcp-site itself: `LLM_BASE_URL/chat/completions`, `VISION_MODEL` (=
+  `LLM_MODEL`, the preset), `LLM_API_KEY` (the customer's key), image
+  inline as a data URL (Inceptron cannot fetch image URLs). mcp-site starts
+  after IronClaw (the subpath must exist; the image has
+  `/home/ironclaw/workspace`). Test: `tests/image-read.sh <customer>`.
 
 ### Site editor (`mcp/site/src/repo.rs`)
 
@@ -624,6 +640,14 @@ and mcp-vm; same `users.json` and bearers; public endpoint
   `openrouter` (protocol `open_router`, keeps `reasoning_details`), … No way
   to add body fields (OpenRouter `provider`, `reasoning`): an OpenRouter
   preset as the model (`@preset/<slug>`) carries them.
+- **Images in the chat**: an attachment is saved as a file in the user's
+  project (volume `home`: `workspace/tenants/<tenant>/users/<user>/attachments/…`;
+  for the model `/workspace/attachments/…`) and the message only says
+  "read it from there". `read_file` fails on images (`operation_failed`),
+  the OpenRouter adapter has no image support at all, and the Anthropic
+  protocol (OpenRouter's `/messages`) drops the `signature` of thinking
+  blocks when it sends them back, so OpenRouter rejects every tool turn: we
+  stay on `openrouter`, and images go through `image_read` (§11).
 - **Profiles**: `local-dev` (default), `local-dev-yolo`,
   `hosted-single-tenant`, `hosted-single-tenant-volume`,
   `…-volume-sandboxed`, `…-sandboxed-railway`, `production`,
@@ -673,6 +697,7 @@ and mcp-vm; same `users.json` and bearers; public endpoint
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway, judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 |
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
+| image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
 | Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
@@ -795,6 +820,7 @@ Known issues:
 | 2026-12-08 | MCP servers in Rust (rmcp), sites in Hugo, workspaces as private GitHub repos, sops + age | user choices |
 | 2026-12-08 | Infomaniak OpenAI-compatible LLM | user's provider |
 | 2026-12-09 | OpenRouter, one key per organization (10 USD/month), preset deepseek-v4.1-flash on inceptron/fp4 with reasoning | user's choice; spending capped per customer |
+| 2026-12-09 | Images: `image_read` in mcp-site (attachments from IronClaw's workspace, read-only; vision model called by the tool) | IronClaw cannot pass images to the model; site photos (alt text) fit there too |
 | 2026-12-08 | Caddy (not nginx) for gateway, edges, previews | user preference |
 | 2026-12-08 | Login through a Caddy gateway (basic auth + gateway keys) | IronClaw has no passwords; tokens stay server-side |
 | 2026-12-08 | Host-network edges, no Docker port publishing | WSL2 mirrored networking |

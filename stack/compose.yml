@@ -90,8 +90,22 @@ services:
       # merges through its internal API; it calls /internal/check here.
       GIT_URL: http://mcp-git:8000
       INTERNAL_KEY: ${INTERNAL_KEY:-}
+      # image_read: the vision model (OpenAI-compatible, the customer's key).
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      VISION_MODEL: ${LLM_MODEL:-}
+      ATTACH_ROOT: /ironclaw-workspace
+    # IronClaw creates its workspace (the volume subpath below) first.
+    depends_on: [ironclaw]
     volumes:
       - ${MCP_DIR:?}:/etc/wgd:ro
+      # The chat attachments (image_read): IronClaw's workspace only, not
+      # its home (token file, config), read-only.
+      - type: volume
+        source: home
+        target: /ironclaw-workspace
+        read_only: true
+        volume: { subpath: workspace }
       # Builds served by the edge: live/current, preview/<token>.
       - ${WWW_DIR:?}:/www
       # Proposals index, snapshots of commits (trees/), Hugo cache.
