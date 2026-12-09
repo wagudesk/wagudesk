@@ -58,13 +58,18 @@ fn compose_remote(ctx: &Ctx, id: &str, args: &str) -> String {
 /// The customer's deploy key (write access to ws-<id> only): from gopass,
 /// or generated and registered on GitHub the first time.
 fn deploy_key(ctx: &Ctx, id: &str) -> Result<String> {
-    let path = ctx.secret(id, "deploy-key");
+    deploy_key_for(ctx, id, &ctx.secret(id, "deploy-key"), &ctx.repo_name(id))
+}
+
+/// A deploy key with write access to one repository of the org (gopass
+/// `path`), made and registered the first time.
+fn deploy_key_for(ctx: &Ctx, id: &str, path: &str, repo: &str) -> Result<String> {
+    let path = path.to_string();
     if let Ok(k) = gopass_get_full(&path) {
         if k.contains("PRIVATE KEY") {
             return Ok(format!("{}\n", k.trim_end()));
         }
     }
-    let repo = ctx.repo_name(id);
     println!("  new deploy key for {}/{repo} (write)", ctx.cfg.github.org);
     // ssh-keygen writes files: a private 0700 directory, removed right after.
     let tmp = ctx.cdir(id).join(".keygen");
@@ -74,12 +79,12 @@ fn deploy_key(ctx: &Ctx, id: &str) -> Result<String> {
     let result = (|| -> Result<String> {
         let f = tmp.join("k");
         run(Cmd::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", &format!("wagudesk mcp-site {id}"), "-f"])
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", &format!("wagudesk mcp-git {id}"), "-f"])
             .arg(&f))?;
         let private = fs::read_to_string(&f)?;
         let public = fs::read_to_string(tmp.join("k.pub"))?;
         ctx.gh()?
-            .add_deploy_key(&repo, &format!("wagudesk mcp-site ({id})"), &public)
+            .add_deploy_key(repo, &format!("wagudesk mcp-git ({id})"), &public)
             .context("register the deploy key on GitHub (the token needs Administration: write on the repo)")?;
         gopass_put(&path, &private)?;
         Ok(private)
@@ -100,6 +105,10 @@ fn mcp_exec(id: &str, args: &str) -> String {
     format!("docker exec wagudesk-{id}-mcp-site-1 mcp-site {args}")
 }
 
+fn git_exec(id: &str, args: &str) -> String {
+    format!("docker exec wagudesk-{id}-mcp-git-1 mcp-git {args}")
+}
+
 pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     let cf = ctx.customer_file(id)?;
     // A public stack: refuse weak gateway passwords before anything moves.
@@ -117,12 +126,13 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     run(ssh(
         ctx,
         &format!(
-            "mkdir -p '{d}/app' '{d}/edge' '{rc}/ws' '{rc}/www' '{rc}/work' '{rc}/git' && chmod 700 '{rc}/git' \
+            "mkdir -p '{d}/app' '{d}/edge' '{rc}/ws' '{rc}/www' '{rc}/work' '{rc}/git' '{rc}/repos' && chmod 700 '{rc}/git' \
              && docker compose version >/dev/null"
         ),
     ))
     .context("ssh/docker compose on the server")?;
 
+    ctx.write_git_config(id)?;
     println!("[2/6] app (stack/, mcp/) and customer files");
     rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &["--exclude", "target/"])?;
     rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])?;
@@ -150,6 +160,12 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\n", doli_key.unwrap_or_default()),
     )?;
     put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
+    // The team's other repositories (customer.toml [[git.repos]]): a key each.
+    for r in &cf.git.repos {
+        let repo = r.github.clone().unwrap_or_else(|| r.name.clone());
+        let key = deploy_key_for(ctx, id, &ctx.secret(id, &format!("git/{}/deploy-key", r.name)), &repo)?;
+        put_private(ctx, &format!("customers/{id}/git/{}.key", r.name), &key)?;
+    }
 
     println!("[4/6] stack up (build on the server)");
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
@@ -171,11 +187,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// On the server, inside mcp-site: the workspace up to date with GitHub
-/// (pushes publications not saved yet), then main built as the live site.
+/// On the server: mcp-git's repositories up to date with GitHub (pushes
+/// publications not saved yet), then main built by mcp-site as the live site.
 fn publish_main(ctx: &Ctx, id: &str) -> Result<()> {
-    let remote = ctx.gh()?.ssh_remote(&ctx.repo_name(id));
-    run(ssh(ctx, &format!("{} && {}", mcp_exec(id, &format!("sync '{remote}'")), mcp_exec(id, "build-live"))))
+    run(ssh(ctx, &format!("{} && {}", git_exec(id, "sync"), mcp_exec(id, "build-live"))))
 }
 
 /// Caddyfile for every deployed customer (marker .data/customers/<id>/deployed).
@@ -203,7 +218,7 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let mcp = read_env_var(&env, "MCP_IP")?;
         // mcp-vm .13, mcp-compta .14 of the customer's network (Ctx::vm_env, Ctx::compta_env).
         let net = gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default();
-        let (vm, compta) = (format!("{net}.13"), format!("{net}.14"));
+        let (vm, compta, git) = (format!("{net}.13"), format!("{net}.14"), format!("{net}.15"));
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
         // cookie and redirects to /; then the build of that token is served
@@ -240,11 +255,17 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \t\thandle /mcp {{\n\t\t\treverse_proxy {vm}:8000\n\t\t}}\n\
              \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
              \t}}\n\
-             \t# Between mcp-site and mcp-vm only (internal key): never from outside.\n\
+             \t# Between the stack's servers only (internal key): never from outside.\n\
              \thandle /internal/* {{\n\t\trespond 404\n\t}}\n\
              \t# Accounting: mcp-compta's MCP endpoint (a bearer per user, as /mcp).\n\
              \thandle_path /compta/* {{\n\
              \t\thandle /mcp {{\n\t\t\treverse_proxy {compta}:8000\n\t\t}}\n\
+             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
+             \t}}\n\
+             \t# The code repositories: mcp-git's MCP endpoint (its git over HTTP\n\
+             \t# is for the code workspace, inside the stack).\n\
+             \thandle_path /git/* {{\n\
+             \t\thandle /mcp {{\n\t\t\treverse_proxy {git}:8000\n\t\t}}\n\
              \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
              \t}}\n\
              \thandle {{\n\t\treverse_proxy {mcp}:8000\n\t}}\n\

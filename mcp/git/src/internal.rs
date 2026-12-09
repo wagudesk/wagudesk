@@ -1,0 +1,199 @@
+//! The internal API, for the stack's own servers only (INTERNAL_KEY): mcp-site
+//! (proposals = branches of the workspace, builds, publication) and mcp-vm
+//! (git access for the code workspace). Never exposed by the edge.
+//!
+//! GET  /internal/rev?repo&rev                 -> commit id (404: none)
+//! GET  /internal/archive?repo&rev[&path]       -> .tar.gz
+//! GET  /internal/changes?repo&from&to          -> [{status, path}]
+//! GET  /internal/log?repo&rev[&first_parent][&n][&range] -> [{commit, date, author, subject, parents}]
+//! GET  /internal/branches?repo                 -> [{name, commit}]
+//! GET  /internal/merge-base?repo&from&to     -> commit (404: none)
+//! POST /internal/branch      {repo, name, from}
+//! POST /internal/branch-delete {repo, name}
+//! POST /internal/commit      {repo, branch, [expect], who, message, changes:[{path, content|null}]} -> {commit|null}
+//! POST /internal/merge       {repo, branch, into, who, message} -> {commit} (not applied)
+//! POST /internal/update      {repo, branch, commit, expect} -> {note}
+//! POST /internal/revert      {repo, branch, target, who, message} -> {commit}
+//! POST /internal/sync        {repo} -> {note}
+//! POST /internal/token       {who, repos} -> {token, base}
+
+use crate::repos::{Repos, Who};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub fn authorized(headers: &HeaderMap) -> bool {
+    let Some(k) = std::env::var("INTERNAL_KEY").ok().filter(|k| k.len() >= 32) else { return false };
+    same(headers.get("x-wgd-internal-key").and_then(|v| v.to_str().ok()).unwrap_or(""), &k)
+}
+
+fn fail(e: anyhow::Error) -> Response {
+    (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")).into_response()
+}
+
+/// Run blocking git work off the async threads; errors are 422 with the text.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Result<T, Response> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())?.map_err(fail)
+}
+
+#[derive(Deserialize)]
+pub struct WhoIn {
+    login: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    role: String,
+}
+impl From<WhoIn> for Who {
+    fn from(w: WhoIn) -> Who {
+        Who { login: w.login, email: w.email, role: w.role }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Q {
+    repo: String,
+    #[serde(default)]
+    rev: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    first_parent: Option<bool>,
+    #[serde(default)]
+    n: Option<u32>,
+    #[serde(default)]
+    range: Option<String>,
+}
+
+macro_rules! guard {
+    ($h:expr) => {
+        if !authorized(&$h) {
+            return (StatusCode::FORBIDDEN, "internal only").into_response();
+        }
+    };
+}
+
+pub async fn get(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extract::Path(what): axum::extract::Path<String>, Query(q): Query<Q>) -> Response {
+    guard!(headers);
+    let r = blocking(move || -> anyhow::Result<Response> {
+        let repo = rs.get(&q.repo)?;
+        Ok(match what.as_str() {
+            "rev" => match rs.rev(&repo, q.rev.as_deref().unwrap_or("")) {
+                Some(c) => c.into_response(),
+                None => (StatusCode::NOT_FOUND, "no such revision").into_response(),
+            },
+            "archive" => {
+                let c = rs.resolve(&repo, q.rev.as_deref())?;
+                ([(header::CONTENT_TYPE, "application/gzip")], rs.archive(&repo, &c, q.path.as_deref())?).into_response()
+            }
+            "changes" => {
+                let (a, b) = (rs.resolve(&repo, q.from.as_deref())?, rs.resolve(&repo, q.to.as_deref())?);
+                let ch = rs.changed(&repo, &a, &b)?;
+                Json(ch.into_iter().map(|(s, p)| json!({"status": s, "path": p})).collect::<Vec<_>>()).into_response()
+            }
+            "merge-base" => {
+                let (a, b) = (rs.resolve(&repo, q.from.as_deref())?, rs.resolve(&repo, q.to.as_deref())?);
+                match rs.merge_base(&repo, &a, &b) {
+                    Some(c) => c.into_response(),
+                    None => (StatusCode::NOT_FOUND, "no common ancestor").into_response(),
+                }
+            }
+            "branches" => Json(rs.branches(&repo)?.into_iter().map(|(n, c)| json!({"name": n, "commit": c})).collect::<Vec<_>>()).into_response(),
+            "log" => {
+                let n = q.n.unwrap_or(20).clamp(1, 200).to_string();
+                let mut args = vec!["log".to_string(), "-n".into(), n, "--date=format:%Y-%m-%d %H:%M".into(), "--format=%H%x1f%ad%x1f%an%x1f%s%x1f%P".into()];
+                if q.first_parent == Some(true) {
+                    args.push("--first-parent".into());
+                }
+                match q.range.as_deref().filter(|r| !r.is_empty()) {
+                    // a..b between two resolved revisions.
+                    Some(range) => {
+                        let (a, b) = range.split_once("..").ok_or_else(|| anyhow::anyhow!("range a..b"))?;
+                        args.push(format!("{}..{}", rs.resolve(&repo, Some(a))?, rs.resolve(&repo, Some(b))?));
+                    }
+                    None => args.push(rs.resolve(&repo, q.rev.as_deref())?),
+                }
+                let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                let out = rs.git(&repo, &a)?;
+                Json(
+                    out.lines()
+                        .filter_map(|l| {
+                            let f: Vec<&str> = l.split('\x1f').collect();
+                            (f.len() == 5).then(|| json!({"commit": f[0], "date": f[1], "author": f[2], "subject": f[3], "parents": f[4].split_whitespace().collect::<Vec<_>>()}))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .into_response()
+            }
+            _ => (StatusCode::NOT_FOUND, "unknown").into_response(),
+        })
+    })
+    .await;
+    r.unwrap_or_else(|e| e)
+}
+
+pub async fn post(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extract::Path(what): axum::extract::Path<String>, Json(b): Json<Value>) -> Response {
+    guard!(headers);
+    let r = blocking(move || -> anyhow::Result<Value> {
+        let s = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let who = || -> anyhow::Result<Who> { Ok(serde_json::from_value::<WhoIn>(b.get("who").cloned().unwrap_or(Value::Null))?.into()) };
+        let repo = rs.get(&s("repo"))?;
+        Ok(match what.as_str() {
+            "branch" => json!({ "commit": rs.create_branch(&repo, &s("name"), &s("from"))? }),
+            "branch-delete" => {
+                rs.delete_branch(&repo, &s("name"))?;
+                json!({})
+            }
+            "commit" => {
+                let mut changes = Vec::new();
+                for c in b.get("changes").and_then(Value::as_array).cloned().unwrap_or_default() {
+                    let path = c.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                    changes.push((path, c.get("content").and_then(Value::as_str).map(|t| t.as_bytes().to_vec())));
+                }
+                json!({ "commit": rs.commit(&repo, &who()?, &s("branch"), Some(&s("expect")), &s("message"), &changes)? })
+            }
+            "merge" => json!({ "commit": rs.merge(&repo, &who()?, &s("branch"), &s("into"), &s("message"))? }),
+            "update" => json!({ "note": rs.update(&repo, &s("branch"), &s("commit"), &s("expect"))? }),
+            "revert" => json!({ "commit": rs.revert(&repo, &who()?, &s("branch"), &s("target"), &s("message"))? }),
+            "sync" => json!({ "note": rs.sync(&repo)? }),
+            _ => anyhow::bail!("unknown operation"),
+        })
+    })
+    .await;
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e,
+    }
+}
+
+/// A git access for the code workspace: this user, these repositories, 8 h.
+pub async fn token(State(rs): State<Arc<Repos>>, headers: HeaderMap, Json(b): Json<Value>) -> Response {
+    guard!(headers);
+    let who: Who = match serde_json::from_value::<WhoIn>(b.get("who").cloned().unwrap_or(Value::Null)) {
+        Ok(w) => w.into(),
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let repos: Vec<String> = b.get("repos").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    for r in &repos {
+        if let Err(e) = rs.get(r) {
+            return (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")).into_response();
+        }
+    }
+    let t = rs.issue_token(&who, repos, Duration::from_secs(8 * 3600));
+    Json(json!({ "token": t })).into_response()
+}

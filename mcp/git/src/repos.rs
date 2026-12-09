@@ -1,0 +1,670 @@
+//! The customer's repositories: one bare clone each (REPOS_DIR/<name>.git),
+//! mirrored on GitHub with a deploy key per repository, and their rules.
+//!
+//! Configuration (GIT_CONFIG_FILE, written by wgd):
+//!   {"repos": [{"name", "url", "key", "default_branch", "protected",
+//!               "branches", "writers", "create_branches", "check",
+//!               "check_path", "seed", "description"}]}
+//! - protected: branches nobody changes here (the default branch always).
+//! - branches: if set, the only branches that may change ("wagu/*").
+//! - writers: "admin" (default) or "all".
+//! - check: URL that must accept every new commit (mcp-site for the
+//!   workspace: paths, Hugo lock, build); it gets `git archive` of
+//!   check_path as a .tar.gz and the changed paths.
+//! - seed: a local clone to start from when the bare repo does not exist
+//!   yet (the workspace clone of mcp-site's time: its branches come along).
+//!
+//! Writes are commits made without a checkout (read-tree, update-index,
+//! write-tree, commit-tree on a temporary index), checked, then the branch
+//! moves with `update-ref <new> <old>` (no lost update) and is pushed.
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const ZERO: &str = "0000000000000000000000000000000000000000";
+pub const MAX_FILE: usize = 256 * 1024;
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct RepoCfg {
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default = "default_branch")]
+    pub default_branch: String,
+    #[serde(default)]
+    pub protected: Vec<String>,
+    #[serde(default)]
+    pub branches: Option<String>,
+    #[serde(default = "default_writers")]
+    pub writers: String,
+    #[serde(default)]
+    pub create_branches: bool,
+    #[serde(default)]
+    pub check: Option<String>,
+    #[serde(default)]
+    pub check_path: Option<String>,
+    #[serde(default)]
+    pub seed: Option<String>,
+    #[serde(default)]
+    pub description: String,
+}
+fn default_branch() -> String {
+    "main".into()
+}
+fn default_writers() -> String {
+    "admin".into()
+}
+
+#[derive(Deserialize, Default)]
+struct ConfigFile {
+    #[serde(default)]
+    repos: Vec<RepoCfg>,
+}
+
+pub struct Repo {
+    pub cfg: RepoCfg,
+    pub dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+/// A git access for the code workspace (one user, some repositories).
+#[derive(Clone)]
+pub struct Token {
+    pub login: String,
+    pub email: String,
+    pub role: String,
+    pub repos: Vec<String>,
+    until: Instant,
+}
+
+pub struct Repos {
+    pub list: Vec<Arc<Repo>>,
+    known_hosts: String,
+    tokens: Mutex<HashMap<String, Token>>,
+}
+
+/// Who acts (commit author, rights).
+#[derive(Clone, Debug)]
+pub struct Who {
+    pub login: String,
+    pub email: String,
+    pub role: String,
+}
+impl Who {
+    pub fn admin(&self) -> bool {
+        self.role == "admin" || self.role == "owner"
+    }
+}
+
+pub fn env_or(k: &str, d: &str) -> String {
+    std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_string())
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    use std::io::Read;
+    let mut b = vec![0u8; bytes];
+    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom");
+    hex::encode(b)
+}
+
+/// "wagu/*" matches every branch under wagu/; anything else matches itself.
+pub fn glob(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => pattern == name,
+    }
+}
+
+/// A branch name we accept (git's own rules, simplified and stricter).
+pub fn valid_branch(b: &str) -> bool {
+    !b.is_empty()
+        && b.len() <= 100
+        && !b.starts_with(['-', '/', '.'])
+        && !b.ends_with(['/', '.'])
+        && !b.contains("..")
+        && !b.contains("//")
+        && !b.ends_with(".lock")
+        && b.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+}
+
+/// A path inside a repository: relative, normalised, never into .git.
+pub fn clean_path(p: &str) -> Result<String> {
+    let r = p.trim().trim_start_matches("./").trim_start_matches('/').replace('\\', "/");
+    if r.is_empty() || r.contains('\0') {
+        bail!("a file path is required (relative to the repository root)");
+    }
+    let path = Path::new(&r);
+    if path.components().any(|c| !matches!(c, Component::Normal(_))) {
+        bail!("invalid path `{p}`: relative to the repository root, without ..");
+    }
+    if r.split('/').any(|s| s == ".git") {
+        bail!("`{r}`: git's own files cannot be touched");
+    }
+    Ok(r.trim_end_matches('/').to_string())
+}
+
+impl Repos {
+    pub fn load() -> Result<Repos> {
+        let file = env_or("GIT_CONFIG_FILE", "/etc/wgd/git.json");
+        let cf: ConfigFile = match fs::read_to_string(&file) {
+            Ok(s) => serde_json::from_str(&s).with_context(|| format!("{file}"))?,
+            Err(_) => ConfigFile::default(),
+        };
+        let root = PathBuf::from(env_or("REPOS_DIR", "/repos"));
+        let mut list = Vec::new();
+        for c in cf.repos {
+            if !c.name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') || c.name.is_empty() {
+                bail!("{file}: invalid repository name {:?}", c.name);
+            }
+            let dir = root.join(format!("{}.git", c.name));
+            list.push(Arc::new(Repo { cfg: c, dir, lock: Mutex::new(()) }));
+        }
+        Ok(Repos { list, known_hosts: env_or("GIT_KNOWN_HOSTS", "/etc/mcp-git/known_hosts"), tokens: Mutex::new(HashMap::new()) })
+    }
+
+    pub fn get(&self, name: &str) -> Result<Arc<Repo>> {
+        self.list.iter().find(|r| r.cfg.name == name.trim()).cloned().ok_or_else(|| {
+            anyhow!(
+                "unknown repository `{name}`; known: {}",
+                self.list.iter().map(|r| r.cfg.name.clone()).collect::<Vec<_>>().join(", ")
+            )
+        })
+    }
+
+    // ------------------------------------------------------------- tokens
+
+    pub fn issue_token(&self, who: &Who, repos: Vec<String>, ttl: Duration) -> String {
+        let t = random_hex(24);
+        let mut all = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, v| v.until > Instant::now());
+        all.insert(t.clone(), Token { login: who.login.clone(), email: who.email.clone(), role: who.role.clone(), repos, until: Instant::now() + ttl });
+        t
+    }
+
+    pub fn token(&self, t: &str) -> Option<Token> {
+        let all = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        all.get(t).filter(|v| v.until > Instant::now()).cloned()
+    }
+
+    // --------------------------------------------------------------- git
+
+    pub fn git(&self, repo: &Repo, args: &[&str]) -> Result<String> {
+        self.git_env(repo, args, &[], None)
+    }
+
+    pub fn git_env(&self, repo: &Repo, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<String> {
+        let out = self.git_raw(repo, args, env, stdin)?;
+        Ok(String::from_utf8_lossy(&out).trim_end().to_string())
+    }
+
+    pub fn git_raw(&self, repo: &Repo, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
+        let mut c = self.command(repo);
+        c.args(args);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = c.spawn().context("git: cannot run")?;
+        if let Some(data) = stdin {
+            let mut si = child.stdin.take().expect("stdin");
+            si.write_all(data)?;
+        }
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            bail!(
+                "git {} failed: {}",
+                args.first().unwrap_or(&""),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(out.stdout)
+    }
+
+    /// git -C <bare repo>, with the repository's deploy key for GitHub.
+    pub fn command(&self, repo: &Repo) -> Command {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(&repo.dir);
+        c.env("GIT_TERMINAL_PROMPT", "0");
+        if let Some(k) = repo.cfg.key.as_deref().filter(|k| Path::new(k).is_file()) {
+            c.env(
+                "GIT_SSH_COMMAND",
+                format!("ssh -i {k} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}", self.known_hosts),
+            );
+        }
+        c
+    }
+
+    pub fn has_remote(&self, repo: &Repo) -> bool {
+        repo.cfg.url.is_some() && repo.cfg.key.as_deref().is_some_and(|k| Path::new(k).is_file())
+    }
+
+    /// Create the bare repository if needed (from the seed, GitHub or empty).
+    pub fn init(&self, repo: &Repo) -> Result<String> {
+        let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let what = if repo.dir.join("HEAD").is_file() {
+            "ready".to_string()
+        } else {
+            fs::create_dir_all(repo.dir.parent().unwrap_or(Path::new("/")))?;
+            let dir = repo.dir.to_string_lossy().into_owned();
+            let seed = repo.cfg.seed.as_deref().filter(|s| Path::new(s).join(".git").exists() || Path::new(s).join("HEAD").is_file());
+            let mut c = Command::new("git");
+            c.env("GIT_TERMINAL_PROMPT", "0");
+            let from = if let Some(s) = seed {
+                // The local clone with every branch (open proposals included).
+                c.args(["-c", &format!("safe.directory={s}"), "clone", "--bare", "--quiet", s, &dir]);
+                format!("cloned from {s}")
+            } else if let (Some(url), true) = (&repo.cfg.url, self.has_remote(repo)) {
+                c.args(["clone", "--bare", "--quiet", url, &dir]);
+                if let Some(k) = &repo.cfg.key {
+                    c.env(
+                        "GIT_SSH_COMMAND",
+                        format!("ssh -i {k} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}", self.known_hosts),
+                    );
+                }
+                format!("cloned from {url}")
+            } else {
+                c.args(["init", "--bare", "--quiet", "-b", &repo.cfg.default_branch, &dir]);
+                "empty (no seed, no remote)".to_string()
+            };
+            let out = c.output()?;
+            if !out.status.success() {
+                bail!("{}: {}", repo.cfg.name, String::from_utf8_lossy(&out.stderr).trim());
+            }
+            from
+        };
+        // Remote-tracking refs of their own (a bare clone maps them onto
+        // the local branches), the GitHub URL as origin.
+        let _ = self.git(repo, &["remote", "remove", "origin"]);
+        if let Some(url) = &repo.cfg.url {
+            self.git(repo, &["remote", "add", "origin", url])?;
+            self.git(repo, &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"])?;
+        }
+        self.git(repo, &["config", "receive.denyDeletes", "true"])?;
+        self.git(repo, &["config", "receive.denyNonFastForwards", "false"])?;
+        self.git(repo, &["config", "core.logAllRefUpdates", "true"])?;
+        Ok(what)
+    }
+
+    // ------------------------------------------------------------- reading
+
+    pub fn rev(&self, repo: &Repo, rev: &str) -> Option<String> {
+        if rev.starts_with('-') {
+            return None;
+        }
+        self.git(repo, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok().filter(|s| !s.is_empty())
+    }
+
+    pub fn branch_head(&self, repo: &Repo, branch: &str) -> Result<String> {
+        if !valid_branch(branch) {
+            bail!("invalid branch name `{branch}`");
+        }
+        self.rev(repo, &format!("refs/heads/{branch}"))
+            .ok_or_else(|| anyhow!("no branch `{branch}` in `{}` (branch_list)", repo.cfg.name))
+    }
+
+    /// A branch name or a commit given by the assistant, as a commit id.
+    pub fn resolve(&self, repo: &Repo, rev: Option<&str>) -> Result<String> {
+        let r = rev.map(str::trim).filter(|r| !r.is_empty()).unwrap_or(&repo.cfg.default_branch);
+        if valid_branch(r) {
+            if let Some(s) = self.rev(repo, &format!("refs/heads/{r}")) {
+                return Ok(s);
+            }
+        }
+        if r.len() >= 7 && r.len() <= 40 && r.chars().all(|c| c.is_ascii_hexdigit()) {
+            if let Some(s) = self.rev(repo, r) {
+                return Ok(s);
+            }
+        }
+        bail!("no branch or commit `{r}` in `{}` (branch_list)", repo.cfg.name)
+    }
+
+    pub fn branches(&self, repo: &Repo) -> Result<Vec<(String, String)>> {
+        let s = self.git(repo, &["for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads/"])?;
+        Ok(s.lines().filter_map(|l| l.split_once(' ').map(|(a, b)| (a.to_string(), b.to_string()))).collect())
+    }
+
+    /// The bytes of a file at a commit (None: no such file).
+    pub fn blob(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let spec = format!("{commit}:{path}");
+        match self.git(repo, &["cat-file", "-t", &spec]) {
+            Ok(t) if t == "blob" => Ok(Some(self.git_raw(repo, &["cat-file", "blob", &spec], &[], None)?)),
+            Ok(t) if t == "tree" => bail!("`{path}` is a directory"),
+            _ => Ok(None),
+        }
+    }
+
+    /// Files under `dir` at a commit: (path, size).
+    pub fn files(&self, repo: &Repo, commit: &str, dir: Option<&str>) -> Result<Vec<(String, u64)>> {
+        let mut args = vec!["ls-tree", "-r", "-l", "--full-tree", commit];
+        let d;
+        if let Some(x) = dir.map(str::trim).filter(|x| !x.is_empty() && *x != "/" && *x != ".") {
+            d = clean_path(x)?;
+            args.push("--");
+            args.push(&d);
+        }
+        let s = self.git(repo, &args)?;
+        Ok(s.lines()
+            .filter_map(|l| {
+                let (meta, path) = l.split_once('\t')?;
+                let mut m = meta.split_whitespace();
+                let (_mode, kind, _sha, size) = (m.next()?, m.next()?, m.next()?, m.next()?);
+                (kind == "blob").then(|| (path.to_string(), size.parse().unwrap_or(0)))
+            })
+            .collect())
+    }
+
+    /// `git archive` (tar.gz) of a commit, or of a directory of it.
+    pub fn archive(&self, repo: &Repo, commit: &str, path: Option<&str>) -> Result<Vec<u8>> {
+        let mut args = vec!["archive", "--format=tar.gz", commit];
+        let p;
+        if let Some(x) = path.filter(|x| !x.is_empty()) {
+            p = clean_path(x)?;
+            args.push("--");
+            args.push(&p);
+        }
+        self.git_raw(repo, &args, &[], None)
+    }
+
+    /// Paths changed between two commits: (status letter, path).
+    pub fn changed(&self, repo: &Repo, from: &str, to: &str) -> Result<Vec<(String, String)>> {
+        let raw = self.git_raw(repo, &["diff", "--name-status", "--no-renames", "-z", from, to], &[], None)?;
+        let parts: Vec<String> = raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        Ok(parts.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect())
+    }
+
+    pub fn merge_base(&self, repo: &Repo, a: &str, b: &str) -> Option<String> {
+        self.git(repo, &["merge-base", a, b]).ok()
+    }
+
+    pub fn is_ancestor(&self, repo: &Repo, a: &str, b: &str) -> bool {
+        self.git(repo, &["merge-base", "--is-ancestor", a, b]).is_ok()
+    }
+
+    // -------------------------------------------------------------- rules
+
+    pub fn protected(&self, repo: &Repo, branch: &str) -> bool {
+        branch == repo.cfg.default_branch || repo.cfg.protected.iter().any(|p| glob(p, branch))
+    }
+
+    /// May `who` change `branch` of `repo`?
+    pub fn may_write(&self, repo: &Repo, who: &Who, branch: &str) -> Result<()> {
+        if self.protected(repo, branch) {
+            bail!(
+                "`{branch}` of `{}` is protected: changes go on another branch{}",
+                repo.cfg.name,
+                if repo.cfg.check.is_some() { " (for the site: the branch of a proposal, wagu/<proposal id>, see proposal_start)" } else { " (branch_list, branch_create)" }
+            );
+        }
+        if let Some(rule) = &repo.cfg.branches {
+            if !glob(rule, branch) {
+                bail!(
+                    "in `{}`, only the branches {rule} can change{}",
+                    repo.cfg.name,
+                    if rule.starts_with("wagu/") { " (a proposal's branch: start one with proposal_start)" } else { "" }
+                );
+            }
+        }
+        if repo.cfg.writers != "all" && !who.admin() {
+            bail!("only an admin may change `{}` ({} is {})", repo.cfg.name, who.login, who.role);
+        }
+        Ok(())
+    }
+
+    pub fn may_create(&self, repo: &Repo, who: &Who, branch: &str) -> Result<()> {
+        if !repo.cfg.create_branches {
+            bail!(
+                "branches of `{}` are not created here{}",
+                repo.cfg.name,
+                if repo.cfg.check.is_some() { ": start a proposal with proposal_start (server Site)" } else { "" }
+            );
+        }
+        if !valid_branch(branch) {
+            bail!("invalid branch name `{branch}` (letters, digits, - _ . /)");
+        }
+        self.may_write(repo, who, branch)
+    }
+
+    // ------------------------------------------------------------- writing
+
+    fn commit_env(who: &Who) -> Vec<(&'static str, String)> {
+        vec![
+            ("GIT_AUTHOR_NAME", who.login.clone()),
+            ("GIT_AUTHOR_EMAIL", who.email.clone()),
+            ("GIT_COMMITTER_NAME", "Wagu (wagudesk)".into()),
+            ("GIT_COMMITTER_EMAIL", "wagu@wagudesk.invalid".into()),
+        ]
+    }
+
+    /// One commit on `branch` with these changes (path -> Some(text) or None
+    /// to delete). None when nothing changes. Checked (repo rule), then the
+    /// branch moves (only if it did not move meanwhile) and is pushed.
+    pub fn commit(&self, repo: &Repo, who: &Who, branch: &str, expect: Option<&str>, message: &str, changes: &[(String, Option<Vec<u8>>)]) -> Result<Option<String>> {
+        let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let parent = self.branch_head(repo, branch)?;
+        if expect.is_some_and(|e| !e.is_empty() && e != parent) {
+            bail!("`{branch}` changed meanwhile: read it again and redo the change");
+        }
+        let index = std::env::temp_dir().join(format!("mcp-git-index-{}", random_hex(8)));
+        let index_s = index.to_string_lossy().into_owned();
+        let r = (|| -> Result<Option<String>> {
+            let env = [("GIT_INDEX_FILE", index_s.as_str())];
+            self.git_env(repo, &["read-tree", &parent], &env, None)?;
+            for (path, content) in changes {
+                let path = clean_path(path)?;
+                match content {
+                    Some(bytes) => {
+                        let current = self.git_env(repo, &["ls-files", "-s", "--", &path], &env, None)?;
+                        let mode = if current.starts_with("100755") { "100755" } else { "100644" };
+                        if self.git(repo, &["cat-file", "-t", &format!("{parent}:{path}")]).is_ok_and(|t| t == "tree") {
+                            bail!("`{path}` is a directory");
+                        }
+                        let blob = self.git_env(repo, &["hash-object", "-w", "--stdin"], &[], Some(bytes))?;
+                        self.git_env(repo, &["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{path}")], &env, None)?;
+                    }
+                    None => {
+                        if self.git_env(repo, &["ls-files", "--", &path], &env, None)?.is_empty() {
+                            bail!("no file `{path}` to delete");
+                        }
+                        // Mode 0: remove the entry (--force-remove wants a work tree).
+                        let line = format!("0 {ZERO}\t{path}\n");
+                        self.git_env(repo, &["update-index", "--index-info"], &env, Some(line.as_bytes()))?;
+                    }
+                }
+            }
+            let tree = self.git_env(repo, &["write-tree"], &env, None)?;
+            if tree == self.git(repo, &["rev-parse", &format!("{parent}^{{tree}}")])? {
+                return Ok(None);
+            }
+            let cenv = Self::commit_env(who);
+            let cenv: Vec<(&str, &str)> = cenv.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let commit = self.git_env(repo, &["commit-tree", &tree, "-p", &parent, "-m", message], &cenv, None)?;
+            self.check(repo, &parent, &commit, branch, who)?;
+            self.git(repo, &["update-ref", &format!("refs/heads/{branch}"), &commit, &parent])
+                .map_err(|_| anyhow!("`{branch}` changed meanwhile: read it again and redo the change"))?;
+            Ok(Some(commit))
+        })();
+        let _ = fs::remove_file(&index);
+        let r = r?;
+        if r.is_some() {
+            self.push_branch(repo, branch);
+        }
+        Ok(r)
+    }
+
+    /// The repository's check (if any) accepts the commit, or says why not.
+    pub fn check(&self, repo: &Repo, parent: &str, commit: &str, branch: &str, who: &Who) -> Result<()> {
+        let Some(url) = &repo.cfg.check else { return Ok(()) };
+        let changed = self.changed(repo, parent, commit)?;
+        let tgz = self.archive(repo, commit, repo.cfg.check_path.as_deref())?;
+        post_check(url, &repo.cfg.name, branch, &who.login, &changed, &tgz)
+    }
+
+    /// Mirror a branch on GitHub (best effort, logged; non-default branches
+    /// are ours: forced).
+    pub fn push_branch(&self, repo: &Repo, branch: &str) -> String {
+        if !self.has_remote(repo) {
+            return "local only (no deploy key)".into();
+        }
+        let spec = format!("{}refs/heads/{branch}:refs/heads/{branch}", if branch == repo.cfg.default_branch { "" } else { "+" });
+        match self.git(repo, &["push", "--quiet", "origin", &spec]) {
+            Ok(_) => "saved to GitHub".into(),
+            Err(e) => {
+                tracing::warn!(repo = repo.cfg.name, branch, "push failed: {e:#}");
+                "NOT saved to GitHub (push failed; retried with the next change or sync)".into()
+            }
+        }
+    }
+
+    pub fn create_branch(&self, repo: &Repo, name: &str, from: &str) -> Result<String> {
+        let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !valid_branch(name) {
+            bail!("invalid branch name `{name}`");
+        }
+        if self.rev(repo, &format!("refs/heads/{name}")).is_some() {
+            bail!("branch `{name}` already exists");
+        }
+        let at = self.resolve(repo, Some(from))?;
+        self.git(repo, &["update-ref", &format!("refs/heads/{name}"), &at, ZERO])?;
+        drop(_g);
+        self.push_branch(repo, name);
+        Ok(at)
+    }
+
+    pub fn delete_branch(&self, repo: &Repo, name: &str) -> Result<()> {
+        let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !valid_branch(name) || name == repo.cfg.default_branch {
+            bail!("cannot delete `{name}`");
+        }
+        if let Some(at) = self.rev(repo, &format!("refs/heads/{name}")) {
+            self.git(repo, &["update-ref", "-d", &format!("refs/heads/{name}"), &at])?;
+        }
+        if self.has_remote(repo) {
+            // Best effort: it may never have reached GitHub.
+            let _ = self.git(repo, &["push", "--quiet", "origin", "--delete", name]);
+        }
+        Ok(())
+    }
+
+    /// A merge commit of `branch` into `into` (not applied: `update` does).
+    pub fn merge(&self, repo: &Repo, who: &Who, branch: &str, into: &str, message: &str) -> Result<String> {
+        let ours = self.branch_head(repo, into)?;
+        let theirs = self.branch_head(repo, branch)?;
+        let tree = self
+            .git(repo, &["merge-tree", "--write-tree", "--no-messages", &ours, &theirs])
+            .map_err(|_| anyhow!("`{branch}` conflicts with `{into}` (changed since on the same lines)"))?;
+        let tree = tree.lines().next().unwrap_or("").to_string();
+        let cenv = Self::commit_env(who);
+        let cenv: Vec<(&str, &str)> = cenv.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.git_env(repo, &["commit-tree", &tree, "-p", &ours, "-p", &theirs, "-m", message], &cenv, None)
+    }
+
+    /// Move `branch` from `expect` to `commit` (internal callers: no rule,
+    /// no check), then push.
+    pub fn update(&self, repo: &Repo, branch: &str, commit: &str, expect: &str) -> Result<String> {
+        let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !valid_branch(branch) {
+            bail!("invalid branch `{branch}`");
+        }
+        self.git(repo, &["update-ref", &format!("refs/heads/{branch}"), commit, expect])
+            .map_err(|_| anyhow!("`{branch}` changed meanwhile"))?;
+        drop(_g);
+        Ok(self.push_branch(repo, branch))
+    }
+
+    /// On `branch`, a commit undoing `target` (a merge: against its first
+    /// parent), checked like any change of the branch.
+    pub fn revert(&self, repo: &Repo, who: &Who, branch: &str, target: &str, message: &str) -> Result<String> {
+        let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let head = self.branch_head(repo, branch)?;
+        let parent = self.rev(repo, &format!("{target}^1")).ok_or_else(|| anyhow!("the very first version cannot be undone"))?;
+        let tree = self
+            .git(repo, &["merge-tree", "--write-tree", "--no-messages", &format!("--merge-base={target}"), &head, &parent])
+            .map_err(|_| anyhow!("cannot undo automatically: later changes touch the same lines"))?;
+        let tree = tree.lines().next().unwrap_or("").to_string();
+        let cenv = Self::commit_env(who);
+        let cenv: Vec<(&str, &str)> = cenv.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let commit = self.git_env(repo, &["commit-tree", &tree, "-p", &head, "-m", message], &cenv, None)?;
+        self.check(repo, &head, &commit, branch, who)?;
+        self.git(repo, &["update-ref", &format!("refs/heads/{branch}"), &commit, &head])?;
+        drop(_g);
+        self.push_branch(repo, branch);
+        Ok(commit)
+    }
+
+    /// With GitHub: fetch; branches only there are created, branches behind
+    /// are fast-forwarded, ours ahead are pushed; a diverged default branch
+    /// is an error (the operator reconciles).
+    pub fn sync(&self, repo: &Repo) -> Result<String> {
+        if !self.has_remote(repo) {
+            return Ok("local only (no deploy key)".into());
+        }
+        let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.git(repo, &["fetch", "--quiet", "--prune", "origin"])?;
+        let remote = self.git(repo, &["for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/"])?;
+        let local: HashMap<String, String> = self.branches(repo)?.into_iter().collect();
+        let mut notes = Vec::new();
+        let mut push = Vec::new();
+        let mut diverged_default = false;
+        let remote: HashMap<String, String> =
+            remote.lines().filter_map(|l| l.split_once(' ').map(|(a, b)| (a.to_string(), b.to_string()))).filter(|(b, _)| b != "HEAD").collect();
+        for (b, r) in &remote {
+            match local.get(b) {
+                None => {
+                    self.git(repo, &["update-ref", &format!("refs/heads/{b}"), r, ZERO])?;
+                    notes.push(format!("new from GitHub: {b}"));
+                }
+                Some(l) if l == r => {}
+                Some(l) if self.is_ancestor(repo, l, r) => {
+                    self.git(repo, &["update-ref", &format!("refs/heads/{b}"), r, l])?;
+                    notes.push(format!("fast-forwarded: {b}"));
+                }
+                Some(l) if self.is_ancestor(repo, r, l) => push.push(b.clone()),
+                Some(_) if *b == repo.cfg.default_branch => diverged_default = true,
+                Some(_) => push.push(b.clone()),
+            }
+        }
+        for b in local.keys() {
+            if !remote.contains_key(b) {
+                push.push(b.clone());
+            }
+        }
+        drop(_g);
+        for b in push {
+            notes.push(format!("{b}: {}", self.push_branch(repo, &b)));
+        }
+        if diverged_default {
+            bail!("`{}` of `{}` has diverged from GitHub: the operator must reconcile it", repo.cfg.default_branch, repo.cfg.name);
+        }
+        Ok(if notes.is_empty() { "up to date".into() } else { notes.join("; ") })
+    }
+}
+
+/// POST an archive to a repository's check URL: 200 = accepted, otherwise
+/// the body says why (shown to the assistant or to `git push`).
+pub fn post_check(url: &str, repo: &str, branch: &str, login: &str, changed: &[(String, String)], tgz: &[u8]) -> Result<()> {
+    use base64::Engine;
+    let meta = serde_json::json!({ "repo": repo, "branch": branch, "login": login,
+        "changed": changed.iter().map(|(s, p)| serde_json::json!({"status": s, "path": p})).collect::<Vec<_>>() });
+    let meta = base64::engine::general_purpose::STANDARD.encode(meta.to_string());
+    let key = std::env::var("INTERNAL_KEY").unwrap_or_default();
+    let r = ureq::post(url)
+        .timeout(Duration::from_secs(300))
+        .set("x-wgd-internal-key", &key)
+        .set("x-wgd-check", &meta)
+        .set("content-type", "application/gzip")
+        .send_bytes(tgz);
+    match r {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(_, resp)) => bail!("{}", resp.into_string().unwrap_or_default().trim()),
+        Err(e) => bail!("the check server cannot be reached ({e}): nothing was saved"),
+    }
+}

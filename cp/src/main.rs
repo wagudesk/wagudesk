@@ -163,6 +163,45 @@ pub struct CustomerFile {
     pub modules: Modules,
     #[serde(default)]
     pub compta: ComptaSettings,
+    #[serde(default)]
+    pub git: GitSettings,
+}
+/// customer.toml [git]: the team's code repositories besides the workspace
+/// (mcp-git), each a repository of the GitHub org with its own deploy key
+/// (gopass <id>/git/<name>/deploy-key, made and registered by `wgd deploy`).
+#[derive(Deserialize, Default)]
+pub struct GitSettings {
+    #[serde(default)]
+    pub repos: Vec<GitRepo>,
+}
+#[derive(Deserialize, serde::Serialize, Clone)]
+pub struct GitRepo {
+    /// Its name for the assistant (letters, digits, - _).
+    pub name: String,
+    /// The repository in the org (default: the same name).
+    #[serde(default)]
+    pub github: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_main")]
+    pub default_branch: String,
+    /// Branches nobody changes from the assistant (besides the default one).
+    #[serde(default)]
+    pub protected: Vec<String>,
+    /// "admin" (default) or "all".
+    #[serde(default = "default_admin")]
+    pub writers: String,
+    #[serde(default = "default_true")]
+    pub create_branches: bool,
+}
+fn default_main() -> String {
+    "main".into()
+}
+fn default_admin() -> String {
+    "admin".into()
+}
+fn default_true() -> bool {
+    true
 }
 /// customer.toml [compta]: the customer's Dolibarr (its API key: gopass
 /// <id>/dolibarr-api-key).
@@ -298,7 +337,7 @@ impl Ctx {
         // Site editor dirs (mcp-site), also for customer.env files written
         // before they existed.
         let d = self.cdir(id);
-        for (k, sub) in [("WWW_DIR", "www"), ("WORK_DIR", "work"), ("GIT_KEY_DIR", "git")] {
+        for (k, sub) in [("WWW_DIR", "www"), ("WORK_DIR", "work"), ("GIT_KEY_DIR", "git"), ("REPOS_DIR", "repos")] {
             c = c.env(k, d.join(sub));
         }
         for (k, v) in self.vm_env(id)? {
@@ -341,6 +380,8 @@ impl Ctx {
         Ok(vec![
             ("VM", if on { "on" } else { "off" }.into()),
             ("VM_IP", format!("{net}.13")),
+            // mcp-git (the code repositories): .15.
+            ("GIT_IP", format!("{net}.15")),
             ("VM_BRIDGE_KEY", key),
             ("INTERNAL_KEY", internal),
         ])
@@ -362,6 +403,49 @@ impl Ctx {
     }
     fn compta_mcp_endpoint(&self, id: &str) -> String {
         format!("https://mcp-{id}.{}/compta/mcp", self.cfg.public.domain)
+    }
+    fn git_mcp_endpoint(&self, id: &str) -> String {
+        format!("https://mcp-{id}.{}/git/mcp", self.cfg.public.domain)
+    }
+    /// mcp-git's repositories (MCP_DIR/git.json): the workspace (the site;
+    /// proposals = branches wagu/*, checked by mcp-site), then customer.toml
+    /// [[git.repos]]. Paths are the container's.
+    fn git_config(&self, id: &str) -> Result<String> {
+        let cf = self.customer_file(id)?;
+        let gh_org = &self.cfg.github.org;
+        let mut repos = vec![serde_json::json!({
+            "name": "workspace",
+            "url": format!("git@github.com:{gh_org}/{}.git", self.repo_name(id)),
+            "key": "/etc/wgd-git/deploy_key",
+            "default_branch": "main",
+            "branches": "wagu/*",
+            "writers": "all",
+            "check": "http://mcp-site:8000/internal/check",
+            "check_path": "sites/main",
+            "seed": "/seed/workspace",
+            "description": "Le site web (Hugo, dans sites/main/) et les réglages de l'équipe. Une proposition du site = la branche wagu/<id de la proposition> ; main = le site en ligne (publié par proposal_publish).",
+        })];
+        for r in &cf.git.repos {
+            if r.name == "workspace" || r.name.is_empty() || !r.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                bail!("customer.toml [[git.repos]]: invalid name {:?}", r.name);
+            }
+            repos.push(serde_json::json!({
+                "name": r.name,
+                "url": format!("git@github.com:{gh_org}/{}.git", r.github.as_deref().unwrap_or(&r.name)),
+                "key": format!("/etc/wgd-git/{}.key", r.name),
+                "default_branch": r.default_branch,
+                "protected": r.protected,
+                "writers": r.writers,
+                "create_branches": r.create_branches,
+                "description": r.description,
+            }));
+        }
+        Ok(serde_json::to_string_pretty(&serde_json::json!({ "repos": repos }))? + "\n")
+    }
+    fn write_git_config(&self, id: &str) -> Result<()> {
+        fs::create_dir_all(self.mcp_dir(id))?;
+        fs::write(self.mcp_dir(id).join("git.json"), self.git_config(id)?)?;
+        Ok(())
     }
     fn api(&self, id: &str) -> Result<ironclaw::Api> {
         let port = read_env_var(&self.env_file(id), "PORT")?;
@@ -394,15 +478,15 @@ impl Ctx {
         let mut s = portable.trim_end().to_string();
         s.push_str(&format!(
             "\nWORKSPACE_DIR={dir}/ws\nGATEWAY_DIR={dir}/gateway\nMCP_DIR={dir}/mcp\nPERSONA_DIR={dir}/persona\n\
-             WWW_DIR={dir}/www\nWORK_DIR={dir}/work\nGIT_KEY_DIR={dir}/git\n"
+             WWW_DIR={dir}/www\nWORK_DIR={dir}/work\nGIT_KEY_DIR={dir}/git\nREPOS_DIR={dir}/repos\n"
         ));
         s
     }
 }
 
 /// customer.env lines that are paths on the machine (env_with_dirs).
-const LOCAL_DIRS: [&str; 7] =
-    ["WORKSPACE_DIR=", "GATEWAY_DIR=", "MCP_DIR=", "PERSONA_DIR=", "WWW_DIR=", "WORK_DIR=", "GIT_KEY_DIR="];
+const LOCAL_DIRS: [&str; 8] =
+    ["WORKSPACE_DIR=", "GATEWAY_DIR=", "MCP_DIR=", "PERSONA_DIR=", "WWW_DIR=", "WORK_DIR=", "GIT_KEY_DIR=", "REPOS_DIR="];
 
 /// Lines of customer.env that do not depend on the machine.
 fn portable_env(full: &str) -> String {
@@ -580,7 +664,7 @@ fn init_local_dirs(ctx: &Ctx, id: &str) -> Result<()> {
     if !gw.join("users.caddy").exists() {
         fs::copy(ctx.root.join("stack/gateway/default/users.caddy"), gw.join("users.caddy"))?;
     }
-    for sub in ["www", "work", "git"] {
+    for sub in ["www", "work", "git", "repos"] {
         fs::create_dir_all(ctx.cdir(id).join(sub))?;
     }
     fs::create_dir_all(ctx.persona_dir(id))?;
@@ -620,6 +704,8 @@ fn backup_env(ctx: &Ctx, id: &str) -> Result<()> {
 }
 
 fn up(ctx: &Ctx, id: &str) -> Result<()> {
+    init_local_dirs(ctx, id)?;
+    ctx.write_git_config(id)?;
     run(ctx.compose(id, true)?.args(["up", "-d", "--build", "--quiet-pull"]))?;
     let api = ctx.api(id)?;
     api.wait_ready(std::time::Duration::from_secs(300))?;
@@ -826,6 +912,18 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         match as_user.extension_setup("mcp-site", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
             Ok(phase) => println!("  {login}: bearer submitted, phase {phase}"),
             Err(e) => println!("  {login}: setup: {e}"),
+        }
+        // The code repositories (the site's templates, styles, scripts, and
+        // the team's other repositories): mcp-git, for everyone.
+        let git = ctx.git_mcp_endpoint(id);
+        match as_user.register_hosted_mcp("git", "Git", &git) {
+            Ok(()) => println!("  {login}: registered {git}"),
+            Err(e) => println!("  {login}: register git: {e} (continuing: may already exist)"),
+        }
+        as_user.install_extension("mcp-git")?;
+        match as_user.extension_setup("mcp-git", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
+            Ok(phase) => println!("  {login}: git bearer submitted, phase {phase}"),
+            Err(e) => println!("  {login}: git setup: {e}"),
         }
         // Code workspace (module `code`): mcp-vm, same users.json, same bearer.
         if cf.modules.code {

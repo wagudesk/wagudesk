@@ -18,7 +18,10 @@ procedure).
 9. [The customer workspace](#9-the-customer-workspace)
 10. [The site theme (Hugo "atelier")](#10-the-site-theme-hugo-atelier)
 11. [mcp-site](#11-mcp-site)
+11a. [mcp-git (the code repositories)](#11a-mcp-git-the-code-repositories)
 11b. [The assistant's persona (Wagu)](#11b-the-assistants-persona-wagu)
+11c. [Code workspace](#11c-code-workspace-mcpvm-module-code)
+11d. [Accounting](#11d-accounting-mcpcompta-module-compta)
 12. [IronClaw: what we learned](#12-ironclaw-what-we-learned)
 13. [Tests](#13-tests)
 14. [Runbooks](#14-runbooks)
@@ -68,9 +71,11 @@ DNS.
   │        │                                         ▼                  │
   │        ▼                              mcp-site (Rust, rmcp) .11     │
   │ ironclaw (1.4.1, hosted-single-tenant) .12 ──https (public)──┘      │
-  │        │  LLM ──► Infomaniak                    │ /workspace (ws)   │
+  │        │  LLM ──► Infomaniak                    │ internal API      │
   │        ▼                                        ▼                   │
-  │ postgres (pgvector, TLS, stack CA)   customer workspace clone       │
+  │ postgres (pgvector, TLS, stack CA)   mcp-git .15: bare repos        │
+  │                                      (ws-<id>, others) <-> GitHub   │
+  │ mcp-vm .13 (code workspace), mcp-compta .14 (Dolibarr)              │
   │ pki (one-shot: CA + certs)                                          │
   └─────────────────────────────────────────────────────────────────────┘
 
@@ -88,7 +93,10 @@ isolation inside an instance (see §12).
 | `wagudesk.toml` | control plane config (GitHub org, LLM, ports, gopass prefix, public domain, deploy target). No secrets: gopass paths only |
 | `flake.nix` | devShell: Rust, Hugo, sops, age, gh, git, jq, curl, psql, rsync, openssh, docker-compose |
 | `cp/` | `wgd`, the control plane CLI (Rust): `main.rs` commands, `remote.rs` server/SSH/edge, `ironclaw.rs` IronClaw API client, `gh.rs` GitHub API, `util.rs` processes/gopass/files |
-| `mcp/site/` | `mcp-site` MCP server (Rust, rmcp 3.12) + Dockerfile (musl build; runtime alpine + git + Hugo 0.170) |
+| `mcp/site/` | `mcp-site` MCP server (Rust, rmcp 3.12): proposals, previews, publication, the check of every workspace commit + Dockerfile (musl build; runtime alpine + Hugo 0.170) |
+| `mcp/git/` | `mcp-git`: the code repositories (bare clones mirrored on GitHub), their tools, git over HTTP, internal API + Dockerfile (alpine + git, hooks) |
+| `mcp/vm/` | `mcp-vm`: the code workspace (§11c) |
+| `mcp/compta/` | `mcp-compta`: accounting, Dolibarr (§11d) |
 | `stack/compose.yml` | one customer's stack |
 | `stack/ironclaw/` | IronClaw image (static musl release, sha256-pinned) + entrypoint (config.toml, onboard, serve) |
 | `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
@@ -116,11 +124,15 @@ unless-stopped`.
 | `postgres` | `pgvector/pgvector:pg16` | IronClaw storage, TLS with the stack CA cert | stack network |
 | `ironclaw` | `stack/ironclaw` | the agent + WebUI (`serve :3000`) | `.12` |
 | `mcp-site` | `mcp/site` | site tools, bearer per user | `.11:8000` |
+| `mcp-vm` | `mcp/vm` | code workspace (§11c) | `.13:8000` |
+| `mcp-compta` | `mcp/compta` | accounting (§11d) | `.14:8000` |
+| `mcp-git` | `mcp/git` | code repositories (§11a) | `.15:8000` |
 | `gateway` | `stack/gateway` | login, token injection, WebUI boot script | `.10:80` |
 | `edge` | `caddy:2-alpine`, host network | local entry `127.0.0.1:$PORT` | host |
 
 Volumes: `pg`, `home` (IronClaw home: config, webui token, workspace),
-`pki`. Bind mounts: workspace clone (`/workspace` in mcp-site), gateway dir
+`pki`. Bind mounts: the repositories (`REPOS_DIR` -> `/repos` in mcp-git; the
+former workspace clone `WORKSPACE_DIR` read-only as its seed), gateway dir
 (`/etc/caddy/customer`), MCP users dir (`/etc/wgd`). Directories, not files,
 are mounted where wgd replaces files atomically.
 
@@ -271,10 +283,10 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `status` | local stacks: port, IronClaw health, services, deployed marker |
 | `set-password <id> <login> [--generate]` | gateway password (stdin or 24 random chars) to gopass |
 | `sync-users <id> [--remote]` | users of `customer.toml` -> IronClaw (create, role update; tokens to gopass); regenerate `users.caddy`; reload the gateway (local compose exec, or rsync + ssh) |
-| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (bearer), install, submit the bearer |
-| `deploy <id>` | refuses gateway passwords < 16 chars; rsync `stack/`, `mcp/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server it is mcp-site's git clone); customer.env, secrets.env and the deploy key (created and registered on GitHub the first time) over ssh stdin; `compose up -d --build` on the server (no local edge); marks `deployed`; `mcp-site sync` + `build-live` in the container; regenerates and reloads the edge |
+| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (Site) and `…/git/mcp` (Git), plus `…/vm/mcp` and `…/compta/mcp` when their module is on (bearer), install, submit the bearer |
+| `deploy <id>` | refuses gateway passwords < 16 chars; writes `mcp/git.json` (§11a); rsync `stack/`, `mcp/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env, secrets.env and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --build` on the server (no local edge); marks `deployed`; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge |
 | `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
-| `site <id>` | on the server: `mcp-site sync` (workspace from GitHub, e.g. after a change pushed by hand) and `build-live` |
+| `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` |
 | `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
@@ -323,17 +335,23 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
   plus local names.
 - `/mcp` behind the bearer middleware (`MCP_USERS_FILE`); `/health` open.
 - Tools: `whoami` (caller + request headers, `authorization`/`cookie`
-  redacted) and the site editor below.
+  redacted) and the site editor below. The code (templates, CSS, JS,
+  settings) is changed with mcp-git's tools (§11a); mcp-site keeps the
+  content tools, the proposals, previews and publication, and checks every
+  commit of the workspace (`POST /internal/check`).
 
 ### Site editor (`mcp/site/src/repo.rs`)
 
-The workspace on the server (`/workspace`) is a git clone of `ws-<id>`:
-**`main` is what is live**. A change is a **proposal = a git branch**
-`wagu/<id>` (git worktree `/work/proposals/<id>`, index
-`/work/proposals.json`: title, author, preview token and commit). The
-branch is pushed to GitHub after every change and deleted there when the
-proposal is published or discarded; **accepting a proposal = merging its
-branch into `main`** (`--no-ff`, "Publish: … (by <author>, approved by
+The workspace is mcp-git's repository `workspace` (a bare clone of
+`ws-<id>`, §11a): **`main` is what is live**. A change is a **proposal = a
+git branch** `wagu/<id>` (index `/work/proposals.json`: title, author,
+preview token and commit). mcp-site holds no clone: it reads snapshots
+(`git archive` of `sites/main` at a commit, from mcp-git, unpacked once
+per commit in `/work/trees/<commit>`, 16 kept) and writes commits through
+mcp-git's internal API (`expect`: the branch head it read, no lost
+update). mcp-git mirrors every branch on GitHub and deletes it there when
+the proposal is published or discarded; **accepting a proposal = a merge
+commit of its branch into `main`** ("Publish: … (by <author>, approved by
 <admin>)"). Every edit is a commit authored by the caller (login, email),
 committer "Wagu (wagudesk)": the git history is the audit log. One
 operation at a time (a global lock). **Anyone prepares (content or
@@ -344,36 +362,34 @@ or an admin.
 |---|---|
 | `site_overview [proposal]` | every page/product: path, title, price, sold out; open proposals |
 | `site_read path [proposal]` | a page as stored (front matter + body), or `hugo.toml` |
-| `proposal_start title` | new branch + worktree from `main` (after a fast-forward from GitHub) |
+| `proposal_start title` | new branch `wagu/<id>` from `main` (mcp-git) |
 | `page_edit proposal path [set] [unset] [body] [create] [summary]` | merge front matter fields (`null` removes), replace the body; `set` also accepted as a JSON string |
 | `piece_upsert proposal collection slug [set] [body] [summary]` | a product in `creations/<collection>/`; `price` must be a number (CHF); whole floats stored as integers |
 | `page_delete proposal path` | not the home page, not a section that still has pages |
-| `file_list [proposal] [dir]` | the site's text files with sizes (layouts, assets, static, content, hugo.toml) and a map of the theme; binaries counted |
-| `file_read path [proposal]` | any text file of the site |
-| `file_replace proposal path old new [summary]` | replace one exact, unique passage (for CSS/templates: no full rewrite) |
-| `file_write proposal path content [summary]` | create or rewrite a text file (≤ 256 KiB) |
-| `file_delete proposal path [summary]` | not `hugo.toml`, not the home page |
-| `src_get [proposal] [paths] [dir]` | several files at once (default: the theme: `layouts/`, `assets/`, `hugo.toml`), at most 64 KiB, the rest listed |
-| `src_apply proposal changes [summary]` | a batch (≤ 40) of `write` / `replace` (exact passage, as the file is at that point of the batch) / `delete`, **all or nothing**: everything validated first (any problem: nothing written, numbered errors), then one commit and one build; if it does not build, the commit is undone (`reset --hard`) and the error returned. For redesigns and multi-file changes, whose intermediate states would not build file by file |
-| `load_from_vm proposal export_id [delete_missing] [summary]` | the site as edited in the code workspace (§11c, `vm_export_tar`): every editable text file that differs, checked and built like `src_apply` (all or nothing); binaries skipped and listed |
 | `proposal_preview proposal` | Hugo build to `/www/preview/<token>/` (token: 128 random bits, kept for the proposal), returns `https://preview-<id>.<domain>/<token>/` and the changed files |
 | `proposal_list` | for an admin choosing: each proposal's author(s), age, kind (content / DESIGN), changed files, preview link and whether it is OUTDATED, whether the live site moved since |
-| `proposal_publish proposal` | admin/owner only; fast-forward from GitHub, merge, **build the live release (failure: merge undone, nothing published)**, push, remove the proposal and its preview |
-| `proposal_discard proposal` | its author or an admin; remove worktree, branch (also on GitHub), preview |
+| `proposal_publish proposal` | admin/owner only; mcp-git makes the merge commit (not applied), mcp-site **builds it into a new release (failure: nothing published)**, then `main` moves to it only if it did not move meanwhile (pushed by mcp-git), then `current` switches; the proposal and its preview are removed |
+| `proposal_discard proposal` | its author or an admin; remove the branch (also on GitHub), the preview |
 | `site_history` | the last 15 changes of `main` (first parent: one per publication) |
-| `publication_revert commit` | a new proposal that `git revert`s a publication (`-m 1` for merges); previewed and published like any other |
+| `publication_revert commit` | a new proposal whose commit undoes a publication (mcp-git: `merge-tree` against its first parent; checked); previewed and published like any other |
 
 Paths: content tools take the paths of `site_overview` (`a-propos.md`,
-`creations/collier`), resolved inside `content/`; file tools take paths
-relative to the site. Never `..`, hidden files, symlinks, `config/`,
-`themes/`, `public/`, `resources/`, `go.mod`; text extensions only (html,
-css, js, md, toml, yaml, json, svg, xml, txt…). Errors are tool results
+`creations/collier`), resolved inside `content/`. Errors are tool results
 with `isError`, worded for the model to act on.
 
-- **Build check**: after every saved change the proposal is built; if it
-  no longer builds the change stays (committed) and the tool returns
-  Hugo's error with `file:line`, asking to fix it first (`--logLevel
-  error`, not `--quiet`, which hides errors).
+- **The check** (`POST /internal/check`, mcp-git only, `INTERNAL_KEY`):
+  every new commit of the workspace, from the Site tools, the Git tools or
+  a push from the code workspace, comes with the archive of its
+  `sites/main` and the changed paths (`x-wgd-check`). Refused (nothing
+  saved, the reason returned to the tool or to `git push`) when a changed
+  path is outside `sites/main/`, under `config/`, `themes/`, `public/`,
+  `resources/`, hidden, `go.mod`/`package.json`, not a site file type
+  (text: html, css, js, md, toml, yaml, json, svg, xml, txt…, ≤ 256 KiB;
+  media: png, jpg, webp, avif, gif, ico, woff(2), pdf, ≤ 5 MiB), when the
+  archive holds a symbolic link, when `hugo.toml` breaks its rules (below),
+  or when the site does not build (Hugo's error with `file:line`;
+  `--logLevel error`, not `--quiet`, which hides errors). Before mcp-git, a
+  broken change was saved and reported; now it is refused.
 - **Hugo lock** (`mcp/site/hugo-lock.toml`, in the image): merged by
   mcp-site over the site's `hugo.toml` (recursive, keys without case, lock
   wins) into a temp config for every build: standard directories only, no
@@ -399,19 +415,73 @@ with `isError`, worded for the model to act on.
   cookie `wgd_preview` and redirects to `/`; requests with that cookie are
   served from `www/preview/<token>`; `noindex`, `no-store`. One preview per
   browser at a time (opening another link switches).
-- **GitHub**: the deploy key of `ws-<id>` (write, that repo only; gopass
-  `wagudesk/<id>/deploy-key`, created and registered by `wgd deploy`; on the
-  server `customers/<id>/git/deploy_key`, 0600, mounted at `/etc/wgd-git`).
-  GitHub's host key is pinned in the image. Without a key (local stack):
-  commits stay local, the tools say so. The org must allow deploy keys.
-- **CLI for `wgd`** (`docker exec … mcp-site`): `sync <ssh remote>` (clone
-  or set origin, fast-forward from GitHub, or push publications not saved
-  yet; refuses diverged histories) and `build-live`.
-- Test: `tests/site-tools.sh <workspace clone>` (binary + a throwaway copy,
-  admin and member over MCP, 79 checks, no stack needed): content, design
-  files, build errors, the Hugo lock (getenv, remote resources, hugo.toml
-  keys), rights, `proposal_list`, history and revert, batches (atomicity,
-  undo on a broken build, sequential replaces).
+- **GitHub**: mcp-git's (§11a).
+- **CLI for `wgd`** (`docker exec … mcp-site`): `build-live` (main from
+  mcp-git into a new live release).
+- Test: `tests/site-tools.sh <workspace clone>` (both binaries, mcp-git
+  seeded from a throwaway copy, admin and member over MCP, 78 checks, no
+  stack needed): content, design through mcp-git's tools (checked), build
+  errors refused, paths outside the site refused, the Hugo lock (getenv,
+  remote resources, hugo.toml keys), rights, `proposal_list`, history and
+  revert, batches (atomicity, sequential replaces).
+
+## 11a. mcp-git (the code repositories)
+
+`mcp/git/`, `.15`: everything about code, for any repository of the team.
+mcp-site keeps what is about the site (proposals, previews, publication).
+
+- **Repositories**: one bare clone each in `/repos/<name>.git`
+  (`REPOS_DIR`), mirrored on GitHub with a deploy key each, from
+  `/etc/wgd/git.json` (written by wgd): the workspace `workspace` (`ws-<id>`,
+  key `/etc/wgd-git/deploy_key`, `branches: "wagu/*"`, `writers: "all"`,
+  `check: http://mcp-site:8000/internal/check`, `check_path: sites/main`),
+  then `customer.toml` `[[git.repos]]` (`name`, `github` = the repo in the
+  org, `description`, `default_branch`, `protected`, `writers` = admin |
+  all, `create_branches`; key gopass `<id>/git/<name>/deploy-key`, on the
+  server `git/<name>.key`). First start: cloned from the seed (the former
+  mcp-site clone, `WORKSPACE_DIR` read-only at `/seed/workspace`: open
+  proposals come along as branches), else from GitHub, else empty.
+- **Rules**: the default branch and `protected` are never changed by the
+  assistant (main moves only by a publication, through the internal API);
+  `branches` limits what may change; `writers`; new branches only where
+  `create_branches`. A repository with a `check` URL: every new commit is
+  sent there (archive of `check_path` + changed paths) and kept only if
+  accepted.
+- **Writes** without a checkout: a temporary index (read-tree,
+  update-index, write-tree, commit-tree), the check, then `update-ref <new>
+  <old>` (no lost update), then the push (non-default branches forced: they
+  are ours). Author = the user, committer "Wagu (wagudesk)". `sync`: fetch;
+  branches only on GitHub are created, behind ones fast-forwarded, ours
+  ahead pushed; a diverged default branch is an error for the operator. At
+  start and every 10 minutes.
+- **Tools** (`/mcp`, bearer per user, `users.json`; public as
+  `mcp-<id>.<domain>/git/mcp`, extension "Git"): `repo_list` (rules, what the
+  caller may do), `branch_list`, `branch_create`, `git_log`, `git_diff`
+  (default: what a branch changes since it left the default branch),
+  `file_list`, `file_read`, `src_get` (≤ 64 KiB), `file_write`,
+  `file_replace` (one exact, unique passage), `file_delete`, `src_apply` (≤
+  40 changes, write / replace / delete, all or nothing: planned first, one
+  commit). Paths from the repository root (the site: `sites/main/…`).
+- **Internal API** (`/internal/*`, `INTERNAL_KEY`, never on the edge):
+  `rev`, `archive`, `changes`, `merge-base`, `log` (first-parent, ranges,
+  parents), `branches`; `branch`, `branch-delete`, `commit` (`expect`),
+  `merge` (a merge commit, not applied), `update` (`expect`), `revert`,
+  `sync`, `token`. mcp-site uses it for everything about the workspace;
+  mcp-vm for tokens. Revisions are resolved (branch or hex commit) before
+  reaching git.
+- **Git over HTTP** (`/r/<repo>/…`, smart protocol, stateless RPC) for the
+  code workspace: a token per user and repositories (8 h,
+  `/internal/token`) as `Authorization: Bearer`. Pushes go through hooks
+  (`/etc/mcp-git/hooks`, `mcp-git hook pre-receive|post-receive`): same
+  rules as the tools; no deletes; no force push on a checked repository;
+  the check gets the archive made inside the hook (the pushed objects are
+  quarantined there); then the branches are mirrored on GitHub. Refusals
+  reach the pusher as `remote:` lines.
+- **CLI**: `mcp-git sync [repo]` (waits for the server's `/health`: it
+  creates the repositories before listening), `mcp-git hook …`.
+- **Tests**: `tests/git-mcp.mjs` (self-contained: a local "GitHub", a
+  seed, a fake check; tools, rules, the internal API, git over HTTP with
+  the hooks, sync), 53/53.
 
 ## 11b. The assistant's persona (Wagu)
 
@@ -472,40 +542,36 @@ code = true` (default off).
   packages, public https repo cloned into `~/work`), `vm_exec`, `vm_read`,
   `vm_write`, `vm_replace`, `vm_stop`, `vm_status`. Paths and arguments are
   passed as bash positional parameters, file contents on stdin.
-- **The site in the VM, and back** (the VM cannot clone the private
-  workspace repo): `vm_import_site(proposal?, folder="site")`: mcp-vm
-  fetches the site (live, or a proposal) from mcp-site's
-  `GET /internal/site.tgz` (every file of `sites/main`, images included,
-  without `public/`, `resources/`, hidden files; ≤ 5 MiB compressed) and
-  the page unpacks it in `~/work/<folder>` (must be empty) as a git repo
-  with one commit. `vm_export_tar(folder)`: the page packs the folder
-  (`find`, without `.git`, `public`, `resources`, `node_modules`) as
-  base64 over the bridge; mcp-vm keeps it 30 min, for that user only (5
-  per user) and returns an `export_id`. mcp-site's
-  `load_from_vm(proposal, export_id, delete_missing?, summary?)` fetches it
-  at mcp-vm's `GET /internal/export/<id>` (as the caller) and applies it
-  like `src_apply` (shared `apply_plan`: same path rules, `hugo.toml`
-  check, one commit, build or nothing): every editable text file that
-  differs; binaries skipped and listed (only new or changed ones); an
-  archive of the whole workspace is accepted (its `sites/main/`). The two
-  servers call each other by service name with `INTERNAL_KEY` (gopass
-  `<id>/internal-key`, made once, in `Ctx::vm_env`); the public edge
-  answers 404 on `mcp-<id>/internal/*`; mcp-vm's `/internal/` is not on
-  the edge at all (only `/vm/mcp`), and through the gateway it still needs
-  the key.
-- **wgd**: compose gets `VM`, `VM_IP`, `VM_BRIDGE_KEY` (`Ctx::vm_env`; also
+- **The team's repositories in the VM** (§11a): `vm_git_clone(repo,
+  branch?, folder?)` asks mcp-git for a token (this user, this repository,
+  8 h; `/internal/token` with `INTERNAL_KEY`), then in the VM: `/etc/hosts`
+  maps `git.internal` to `192.0.2.81` (TEST-NET-1), `git clone
+  http://git.internal/r/<repo>` into `~/work/<folder>` with the token as
+  `http.extraHeader` (kept in the clone's config, never printed: the tool's
+  output has it masked), `user.name`/`user.email` = the user, the branch
+  checked out. The WISP relay serves `192.0.2.81:80` itself
+  (`wisp::Internal`, `gitlink.rs`): a TCP pipe to mcp-git (`GIT_URL`),
+  nothing else of the stack's network (other ports: blocked). Then plain
+  git: `hugo` to check, `git commit`, `git push` (mcp-git's rules and the
+  site's check; refusals with their reason). Calling it again on the same
+  folder renews the access and fetches. The site's proposal is its branch
+  `wagu/<id>`; the preview and the publication stay mcp-site's.
+- **wgd**: compose gets `VM`, `VM_IP`, `VM_BRIDGE_KEY`, `GIT_IP`, `INTERNAL_KEY` (`Ctx::vm_env`; also
   appended to the server's customer.env by `deploy`); `connect-mcp`
   registers "Espace de code" (`mcp-code`) when the module is on; `persona`
   adds `persona/capabilities-code.md`.
 - **Tests**: `tests/vm-webui.mjs` (the VM in the WebUI) and
   `tests/vm-mcp.mjs` (an MCP client in IronClaw's place: tools, errors,
   isolation, gateway key, nothing kept), headless Chromium with JSPI.
-  `tests/vm-site.mjs`: the site round trip (import, edit and build in
-  the VM, export, `load_from_vm` into a proposal, a broken template
-  refused, keys and users checked on the internal routes), 22/22.
+  `tests/vm-git.mjs`: a proposal's branch cloned in the VM, built with
+  Hugo, pushed (checked, authored by the user), a broken push refused with
+  the reason, main protected, no new branch, access renewed, only
+  `git.internal:80`, the internal API needing the key, the preview showing
+  the VM's changes, 25/25.
 - **Limits**: the chat page must be open (JSPI browsers: Chrome/Edge 137+,
   Firefox 153+, Safari 27+); emulated CPU (git, Hugo fine, no big builds);
-  public repositories only (no credentials in the VM yet); the drawer
+  besides the team's repositories (`vm_git_clone`), public https
+  repositories only; the drawer
   covers the chat's composer.
 
 ## 11d. Accounting (`mcp/compta/`, module `compta`)
@@ -591,6 +657,9 @@ and mcp-vm; same `users.json` and bearers; public endpoint
 | Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` | 401s, boot.js and gateway key, identities, roles, isolation, chat | 17/17 |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway, judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 |
+| Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
+| mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
+| Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
@@ -679,6 +748,11 @@ Next (step 3, site):
   `src_apply` for redesigns), photo upload (today: image URLs only).
 - Tool approvals: `agent.auto_approve_tools=false`, publish/discard
   `ask_each_time` (today the persona asks for the explicit yes).
+- mcp-git (§11a, 2026-12-09): the code split out of mcp-site (any
+  repository of the org), the VM on plain git (`vm_git_clone`); tested
+  locally (78 + 53 + 25 checks), not deployed yet. First deploy: mcp-git
+  seeds from the server's former clone (`customers/<id>/ws`, with the open
+  proposals' branches); `connect-mcp --remote` then registers "Git".
 - Compta (§11d): live for wagulu (2026-12-09), reads checked on
   compta.wagu.lu; writes not tried on the real books yet.
 - Then: mail (IMAP/SMTP), DNS (dry-run, Infomaniak or
@@ -722,4 +796,7 @@ Known issues:
 | 2026-12-09 | Code workspace: a throwaway unkernel VM (fixed Alpine image) in the user's chat page, driven through mcp-vm (MCP <-> WebSocket bridge), opt-in module `code` | user choice; isolation without server RAM (quizz-vps: 1.9 GiB); IronClaw's own shell runs in its container next to its secrets |
 | 2026-12-09 | Accounting: a separate MCP server `mcp-compta` (Dolibarr REST API), module `compta`; writes for admins only, with `confirmed: true` after the user's explicit yes | user choice (separate server); Dolibarr's own user rights bound the key |
 | 2026-12-09 | `sso_domain` may be a list of domains | wagulu's admin signs in with an address outside wagu.lu |
-| 2026-12-09 | The site goes into the code workspace and back by archives (`vm_import_site`, `vm_export_tar` -> `load_from_vm`), mcp-site and mcp-vm talking directly with an internal key | user choice; the VM cannot clone the private workspace repo; changes still land in a proposal with the site editor's checks |
+| 2026-12-09 | The site goes into the code workspace and back by archives (`vm_import_site`, `vm_export_tar` -> `load_from_vm`), mcp-site and mcp-vm talking directly with an internal key | user choice; the VM cannot clone the private workspace repo; changes still land in a proposal with the site editor's checks. **Replaced the same day by mcp-git (below)** |
+| 2026-12-09 | Split: `mcp-git` (generic: the workspace and any repository of the org) holds the code, its tools, branches and rules, git over HTTP for the VM; `mcp-site` keeps proposals, previews, publication and is the workspace's check | user choice ("tout ce qui est relatif à la gestion de code va dans mcp-git", any repository); one place for git and GitHub; the VM works with plain git instead of archives |
+| 2026-12-09 | A commit that breaks the site's build is refused, not saved and reported | the check runs before the branch moves (tools and pushes alike) |
+| 2026-12-09 | The VM reaches mcp-git as `git.internal`, served by mcp-vm's WISP relay (TCP pipe), with an 8 h token per user and repository in the clone's config | no hole in the egress policy; no GitHub credentials in the VM; the token is the user's own rights, short-lived |

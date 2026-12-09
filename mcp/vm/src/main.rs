@@ -14,13 +14,14 @@
 //!              under an egress policy); both through the gateway only: it
 //!              signs the user in, sets `X-Wgd-User` and the shared
 //!              `X-Wgd-Bridge-Key` (BRIDGE_KEY here; checked when non-empty).
+//!              In the VM, `git.internal` is mcp-git (gitlink.rs, vm_git_clone).
 //! - `/health`  open.
 //! - anything else: the page's files (VM_ROOT: vm.js, frame.html, unkernel,
 //!   xterm, the image), cross-origin isolated, with the frame's own CSP.
 
+mod gitlink;
 mod hub;
 mod policy;
-mod transfer;
 mod wisp;
 
 use hub::Hub;
@@ -100,7 +101,8 @@ async fn auth(mut req: Request, next: Next) -> Response {
 struct AppState {
     hub: Arc<Hub>,
     egress: Arc<policy::Egress>,
-    exports: Arc<transfer::Exports>,
+    /// git.internal (mcp-git), when GIT_URL is set.
+    git: Option<Arc<gitlink::GitRoute>>,
 }
 
 /// Requests that must come through the gateway carry its key (when set).
@@ -129,7 +131,8 @@ async fn wisp_upgrade(State(st): State<AppState>, headers: HeaderMap, ws: WebSoc
     if !from_gateway(&headers) || !same_origin(&headers) {
         return (StatusCode::FORBIDDEN, "gateway only").into_response();
     }
-    let session = wisp::Session { egress: st.egress.clone(), internal: None };
+    let internal = st.git.clone().map(|g| g as Arc<dyn wisp::Internal>);
+    let session = wisp::Session { egress: st.egress.clone(), internal };
     ws.on_upgrade(move |socket| wisp::serve(socket, session))
 }
 
@@ -151,7 +154,6 @@ async fn bridge(State(st): State<AppState>, headers: HeaderMap, ws: WebSocketUpg
 #[derive(Clone)]
 struct Vm {
     hub: Arc<Hub>,
-    exports: Arc<transfer::Exports>,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -215,17 +217,13 @@ struct ReplaceArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct ExportArgs {
-    /// The folder to pack, absolute or relative to ~/work (e.g. "site"). .git, public/, resources/ and node_modules/ are left out.
-    folder: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ImportSiteArgs {
-    /// An open proposal of the site editor to load (default: the live site, "main").
+struct CloneArgs {
+    /// A repository of the team (server Git: repo_list), e.g. "workspace" (the website).
+    repo: String,
+    /// The branch to work on (default: the repository's default branch). For the website: wagu/<proposal id>.
     #[serde(default)]
-    proposal: Option<String>,
-    /// Where to put it, relative to ~/work (default "site"); it must not exist yet.
+    branch: Option<String>,
+    /// Folder under ~/work (default: the repository's name). If it is already a clone, its access is renewed and it is fetched.
     #[serde(default)]
     folder: Option<String>,
 }
@@ -242,8 +240,8 @@ fn text(v: Value) -> String {
 
 #[tool_router]
 impl Vm {
-    fn new(hub: Arc<Hub>, exports: Arc<transfer::Exports>) -> Self {
-        Self { hub, exports, tool_router: Self::tool_router() }
+    fn new(hub: Arc<Hub>) -> Self {
+        Self { hub, tool_router: Self::tool_router() }
     }
 
     async fn call(&self, parts: &http::request::Parts, op: &str, args: Value, timeout: Duration) -> Result<String, String> {
@@ -252,7 +250,7 @@ impl Vm {
         self.hub.call(&c.login, op, args, timeout).await.map(text)
     }
 
-    #[tool(description = "Start a fresh code workspace: a Linux machine (Alpine, aarch64) running in the user's own browser, in their chat page. Any previous machine is thrown away first: NOTHING is kept between two vm_use (or when the user closes or reloads the page), so commit and push your work before finishing. Optionally installs extra Alpine packages and clones a public git repository into ~/work. The user can watch it with the Terminal button of the chat page.")]
+    #[tool(description = "Start a fresh code workspace: a Linux machine (Alpine, aarch64) running in the user's own browser, in their chat page. Any previous machine is thrown away first: NOTHING is kept between two vm_use (or when the user closes or reloads the page), so commit and push your work before finishing. Optionally installs extra Alpine packages and clones a public git repository into ~/work (the team's own repositories: vm_git_clone). The user can watch it with the Terminal button of the chat page.")]
     async fn vm_use(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<UseArgs>) -> Result<String, String> {
         if let Some(bad) = a.packages.iter().find(|p| !valid_package(p)) {
             return Err(format!("not an Alpine package name: {bad:?}"));
@@ -286,33 +284,40 @@ impl Vm {
         self.call(&parts, "replace", json!({ "path": a.path, "old": a.old, "new": a.new }), Duration::from_secs(60)).await
     }
 
-    #[tool(description = "Load the customer's website into the code workspace: the live site (or an open proposal of the site editor) is unpacked into ~/work/<folder> (default \"site\"), as a git repository with one commit, so `git diff` shows what you change. Hugo is installed: `hugo` builds it to check. When done, vm_export_tar that folder and give the id to load_from_vm (server Site) to put the changes in a proposal.")]
-    async fn vm_import_site(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ImportSiteArgs>) -> Result<String, String> {
+    #[tool(description = "Clone one of the team's repositories (server Git: repo_list) into ~/work/<folder> of the code workspace, on a branch, with git access as the user: commit there, then `git push` saves the work in the team's repository, under its rules (protected branches; for the website, its branch wagu/<proposal id> must still build: a push that breaks the site is refused with the reason). Hugo is installed: `hugo` in sites/main builds the site to check. The access lasts 8 hours: call it again on the same folder to renew it (also fetches).")]
+    async fn vm_git_clone(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<CloneArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
-        let folder = a.folder.unwrap_or_else(|| "site".into());
-        let tgz = transfer::site_tgz(&c.login, a.proposal.as_deref()).await?;
-        let (n, size) = transfer::summary(&tgz)?;
-        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &tgz);
-        let from = a.proposal.as_deref().filter(|p| *p != "main").map(|p| format!("proposal {p}")).unwrap_or_else(|| "the live site".into());
-        let r = self.call(&parts, "import_tar", json!({ "b64": b64, "dir": folder, "label": format!("Site: {from}") }), Duration::from_secs(300)).await?;
-        Ok(format!("{r}
-loaded {from}: {n} files ({} KiB)", size / 1024))
-    }
-
-    #[tool(description = "Pack a folder of the code workspace (.tar.gz, at most 5 MiB compressed) and keep it 30 minutes for this user. Returns an export_id: give it to load_from_vm (server Site) with a proposal to put a site edited here into the site editor (checked and built there, all or nothing).")]
-    async fn vm_export_tar(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ExportArgs>) -> Result<String, String> {
-        let c = caller(&parts)?;
-        let v = self.hub.call(&c.login, "export_tar", json!({ "dir": a.folder }), Duration::from_secs(300)).await?;
-        let b64 = v.get("b64").and_then(Value::as_str).ok_or("the page sent no archive")?;
-        let tgz = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim()).map_err(|e| format!("bad archive from the page: {e}"))?;
-        if tgz.len() > transfer::MAX_TGZ {
-            return Err(format!("{} KiB compressed: over the {} KiB allowed; export a smaller folder", tgz.len() / 1024, transfer::MAX_TGZ / 1024));
+        let safe = |s: &str, extra: &str| !s.is_empty() && s.len() <= 100 && !s.starts_with(['-', '.', '/']) && !s.contains("..") && s.chars().all(|ch| ch.is_ascii_alphanumeric() || extra.contains(ch));
+        if !safe(&a.repo, "-_") {
+            return Err(format!("not a repository name: {:?}", a.repo));
         }
-        let (n, size) = transfer::summary(&tgz)?;
-        let id = self.exports.put(&c.login, tgz);
-        tracing::info!(login = c.login, n, "export");
-        Ok(format!("export_id: {id}
-{} packed: {n} files, {} KiB (kept 30 minutes, for you only). To put it into the website: load_from_vm with a proposal and this export_id.", a.folder, size / 1024))
+        let branch = a.branch.unwrap_or_default();
+        if !branch.is_empty() && !safe(&branch, "-_./") {
+            return Err(format!("not a branch name: {branch:?}"));
+        }
+        let folder = a.folder.unwrap_or_else(|| a.repo.clone());
+        if !safe(&folder, "-_./") {
+            return Err(format!("folder: a path under ~/work, e.g. \"site\" (got {folder:?})"));
+        }
+        // What lands in a shell command: checked above, or made of safe characters here.
+        let name: String = c.login.chars().filter(|ch| ch.is_ascii_alphanumeric() || "._-".contains(*ch)).collect();
+        let email: String = c.email.chars().filter(|ch| ch.is_ascii_alphanumeric() || "._-+@".contains(*ch)).collect();
+        let token = gitlink::token(&c.login, &c.email, &c.role, &a.repo).await?;
+        let (host, ip, repo) = (gitlink::GIT_HOST, gitlink::GIT_INTERNAL_IP, &a.repo);
+        let command = format!(
+            "set -e\n\
+             grep -q ' {host}$' /etc/hosts || echo '{ip} {host}' | sudo tee -a /etc/hosts >/dev/null\n\
+             mkdir -p ~/work && cd ~/work\n\
+             H='Authorization: Bearer {token}'\n\
+             if [ -d '{folder}/.git' ]; then cd '{folder}'; git config http.extraHeader \"$H\"; git fetch -q --prune origin; echo 'access renewed, fetched'\n\
+             else git -c http.extraHeader=\"$H\" clone -q 'http://{host}/r/{repo}' '{folder}'; cd '{folder}'; git config http.extraHeader \"$H\"; echo 'cloned into ~/work/{folder}'; fi\n\
+             git config user.name '{name}'; git config user.email '{email}'; git config push.default current\n\
+             if [ -n '{branch}' ]; then git switch -q '{branch}' 2>/dev/null || git switch -q -c '{branch}' --track 'origin/{branch}'; fi\n\
+             git status -sb | head -1; git log -1 --format='last commit: %h %an: %s'"
+        );
+        let out = self.call(&parts, "exec", json!({ "command": command, "cwd": "/tmp", "timeoutMs": 300_000 }), Duration::from_secs(315)).await?;
+        let out = out.replace(&token, "<token>");
+        if out.starts_with("exit 0") { Ok(out) } else { Err(out) }
     }
 
     #[tool(description = "Stop the code workspace and throw it away (everything not pushed is lost).")]
@@ -372,7 +377,6 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let hub = Arc::new(Hub::default());
-    let exports = Arc::new(transfer::Exports::default());
     let mut config = StreamableHttpServerConfig::default();
     // Host header: the public name through the edge (PUBLIC_HOSTS, comma
     // separated), or local names for tests.
@@ -387,10 +391,13 @@ async fn main() -> anyhow::Result<()> {
     config.allowed_hosts = hosts;
     let service = {
         let hub = hub.clone();
-        let exports = exports.clone();
-        StreamableHttpService::new(move || Ok(Vm::new(hub.clone(), exports.clone())), Arc::new(LocalSessionManager::default()), config)
+        StreamableHttpService::new(move || Ok(Vm::new(hub.clone())), Arc::new(LocalSessionManager::default()), config)
     };
     let egress = Arc::new(policy::Egress { allow_private: false, deny: egress_deny(&public_hosts).await });
+    let git = gitlink::git_addr().map(|addr| {
+        tracing::info!("git.internal -> {addr}");
+        Arc::new(gitlink::GitRoute { addr })
+    });
     let root = std::env::var("VM_ROOT").unwrap_or_else(|_| "/srv/vm".into());
     let header = |name: &'static str, value: &'static str| {
         SetResponseHeaderLayer::overriding(http::HeaderName::from_static(name), http::HeaderValue::from_static(value))
@@ -402,10 +409,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/bridge", axum::routing::get(bridge))
         .route("/wisp/", axum::routing::get(wisp_upgrade))
         .route("/health", axum::routing::get(|| async { "ok" }))
-        // mcp-site only (the stack's internal key; never through the edge).
-        .route("/internal/export/{id}", axum::routing::get(transfer::export))
         .fallback_service(ServeDir::new(root))
-        .with_state(AppState { hub, egress, exports })
+        .with_state(AppState { hub, egress, git })
         // Shared memory for the VM's CPUs: cross-origin isolated, like the WebUI page.
         .layer(header("cross-origin-opener-policy", "same-origin"))
         .layer(header("cross-origin-embedder-policy", "require-corp"))

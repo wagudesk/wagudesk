@@ -1,18 +1,19 @@
-//! The link with the code workspace (mcp-vm), inside the stack's network.
-//! Both servers share INTERNAL_KEY (set by wgd); without it, no exchange.
+//! The check of the workspace repository, for mcp-git only (INTERNAL_KEY,
+//! inside the stack's network; the public edge refuses /internal/).
 //!
-//! - `GET /internal/site.tgz?proposal=<id>` here: the site as a .tar.gz,
-//!   for `vm_import_site` (mcp-vm loads it into the user's VM).
-//! - mcp-vm's `GET /internal/export/<id>`: an archive made by
-//!   `vm_export_tar`, fetched by `load_from_vm` as the same user.
+//! `POST /internal/check`: body = `git archive` of sites/main at the new
+//! commit (.tar.gz), header `x-wgd-check` = base64 JSON {repo, branch,
+//! login, changed: [{status, path}]}. 200: accepted; 422: the reason (the
+//! assistant or `git push` shows it). Every commit on a proposal branch
+//! passes here, from the site tools, the Git tools or the code workspace.
 
+use crate::repo;
 use axum::{
-    extract::Query,
-    http::{HeaderMap, StatusCode, header},
+    body::Bytes,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
-use std::time::Duration;
+use base64::Engine;
 
 fn key() -> Option<String> {
     std::env::var("INTERNAL_KEY").ok().filter(|k| k.len() >= 32)
@@ -29,49 +30,31 @@ fn authorized(headers: &HeaderMap) -> bool {
     same(got, &k)
 }
 
-#[derive(Deserialize)]
-pub struct SiteQuery {
-    #[serde(default)]
-    proposal: Option<String>,
-}
+/// Checks one at a time (each is a Hugo build); not under the tools' lock:
+/// a tool's commit waits for its own check.
+static CHECK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub async fn site_tgz(headers: HeaderMap, Query(q): Query<SiteQuery>) -> Response {
+pub async fn check(headers: HeaderMap, body: Bytes) -> Response {
     if !authorized(&headers) {
         return (StatusCode::FORBIDDEN, "internal only").into_response();
     }
-    let user = headers.get("x-wgd-user").and_then(|v| v.to_str().ok()).unwrap_or("?").to_string();
-    let proposal = q.proposal.filter(|p| !p.is_empty() && p != "main");
-    tracing::info!(user, proposal = proposal.as_deref().unwrap_or("main"), "site archive for the code workspace");
-    match super::op(|cfg| super::repo::site_tgz(cfg, proposal.as_deref())) {
-        Ok(bytes) => ([(header::CONTENT_TYPE, "application/gzip")], bytes).into_response(),
-        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
-    }
-}
-
-/// An archive of the code workspace (vm_export_tar), as this user.
-pub async fn fetch_export(login: &str, id: &str) -> Result<Vec<u8>, String> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("export_id: the id vm_export_tar gave (letters and digits)".into());
-    }
-    let Some(k) = key() else {
-        return Err("the code workspace is not set up on this stack (no internal key): it is a wagudesk module, ask the operator".into());
+    let meta: repo::CheckMeta = match headers
+        .get("x-wgd-check")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+    {
+        Some(m) => m,
+        None => return (StatusCode::BAD_REQUEST, "x-wgd-check: base64 JSON expected").into_response(),
     };
-    let base = std::env::var("VM_URL").unwrap_or_else(|_| "http://mcp-vm:8000".into());
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(60)).build().map_err(|e| e.to_string())?;
-    let r = http
-        .get(format!("{}/internal/export/{id}", base.trim_end_matches('/')))
-        .header("x-wgd-internal-key", k)
-        .header("x-wgd-user", login)
-        .send()
-        .await
-        .map_err(|e| format!("the code workspace server cannot be reached: {}", e.without_url()))?;
-    let status = r.status();
-    let body = r.bytes().await.map_err(|e| e.without_url().to_string())?;
-    if !status.is_success() {
-        return Err(format!("export {id}: {}", String::from_utf8_lossy(&body).trim()));
+    let r = tokio::task::spawn_blocking(move || {
+        let _g = CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        repo::check(&repo::Cfg::from_env(), &meta, &body)
+    })
+    .await;
+    match r {
+        Ok(Ok(())) => "ok".into_response(),
+        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
-    if body.len() > super::repo::MAX_TGZ {
-        return Err("the archive is too big".into());
-    }
-    Ok(body.to_vec())
 }

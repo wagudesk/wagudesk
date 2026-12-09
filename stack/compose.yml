@@ -67,7 +67,8 @@ services:
       default:
         ipv4_address: ${IRONCLAW_IP:-172.30.0.12}
 
-  # The customer's site: edit (git branch per proposal), preview, publish.
+  # The customer's site: proposals (branches of the workspace in mcp-git),
+  # preview, publish; the check of every commit of the workspace (build).
   # IronClaw only calls hosted MCP servers on public IPs over https: it
   # reaches this one through the public edge (https://mcp-<id>.<domain>/mcp,
   # Let's Encrypt), which proxies here in plain HTTP. Bearer per user
@@ -83,19 +84,16 @@ services:
       # Site editor: live site and preview addresses (the public edge).
       SITE_URL: https://${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
       PREVIEW_URL: https://preview-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
-      # Code workspace (load_from_vm, /internal/site.tgz): mcp-vm, shared key.
-      VM_URL: http://mcp-vm:8000
+      # The code (workspace repository) is mcp-git's: reads, commits,
+      # merges through its internal API; it calls /internal/check here.
+      GIT_URL: http://mcp-git:8000
       INTERNAL_KEY: ${INTERNAL_KEY:-}
     volumes:
-      # The workspace clone (main = live), managed by mcp-site on the server.
-      - ${WORKSPACE_DIR:?}:/workspace
       - ${MCP_DIR:?}:/etc/wgd:ro
       # Builds served by the edge: live/current, preview/<token>.
       - ${WWW_DIR:?}:/www
-      # Proposals (git worktrees), their index, Hugo cache.
+      # Proposals index, snapshots of commits (trees/), Hugo cache.
       - ${WORK_DIR:?}:/work
-      # Deploy key of ws-<id> (absent locally: no fetch/push).
-      - ${GIT_KEY_DIR:?}:/etc/wgd-git:ro
     networks:
       default:
         ipv4_address: ${MCP_IP:-172.30.0.11}
@@ -117,14 +115,43 @@ services:
       PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost},chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       BRIDGE_KEY: ${VM_BRIDGE_KEY:-}
-      # Site editor (vm_import_site, /internal/export/<id>): mcp-site, shared key.
-      SITE_MCP_URL: http://mcp-site:8000
+      # The team's repositories in the VM (git.internal -> mcp-git; tokens
+      # from its /internal/token with the shared key).
+      GIT_URL: http://mcp-git:8000
       INTERNAL_KEY: ${INTERNAL_KEY:-}
     volumes:
       - ${MCP_DIR:?}:/etc/wgd:ro
     networks:
       default:
         ipv4_address: ${VM_IP:?VM_IP (set by wgd)}
+
+  # The code repositories (mcp-git): one bare clone each (REPOS_DIR),
+  # mirrored on GitHub with a deploy key each (GIT_KEY_DIR), their rules
+  # (MCP_DIR/git.json from wgd). The workspace repository is the site:
+  # proposals = branches wagu/*, every commit checked by mcp-site. MCP tools
+  # for the assistant (public edge: mcp-<id>.<domain>/git/mcp only), git
+  # over HTTP for the code workspace (git.internal, through mcp-vm), the
+  # internal API for mcp-site and mcp-vm. The first start seeds the
+  # workspace repository from the former clone (WORKSPACE_DIR, read-only).
+  mcp-git:
+    <<: *restart
+    build: ../mcp/git
+    environment:
+      RUST_LOG: info
+      LISTEN: 0.0.0.0:8000
+      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
+      MCP_USERS_FILE: /etc/wgd/users.json
+      GIT_CONFIG_FILE: /etc/wgd/git.json
+      INTERNAL_KEY: ${INTERNAL_KEY:-}
+    volumes:
+      - ${REPOS_DIR:?}:/repos
+      - ${MCP_DIR:?}:/etc/wgd:ro
+      # Deploy keys (absent locally: no fetch/push, the tools say so).
+      - ${GIT_KEY_DIR:?}:/etc/wgd-git:ro
+      - ${WORKSPACE_DIR:?}:/seed/workspace:ro
+    networks:
+      default:
+        ipv4_address: ${GIT_IP:?GIT_IP (set by wgd)}
 
   # Accounting (module `compta`): the customer's Dolibarr, through its REST
   # API, as MCP tools. Same users.json and bearers as mcp-site. Without a

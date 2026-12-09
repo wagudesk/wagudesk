@@ -1,0 +1,261 @@
+// mcp-git end to end, self-contained: a "GitHub" (local bare repo), a seed
+// clone, a fake site check, the server itself (MCP_GIT_BIN), then the tools,
+// the internal API and git over HTTP with the hooks.
+// env: MCP_GIT_BIN (the mcp-git binary), PORT (default 18790)
+import { spawn, execFileSync, execFile } from 'node:child_process'
+import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { gunzipSync } from 'node:zlib'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+
+const t0 = Date.now()
+const log = (...a) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s`, ...a)
+let pass = 0, fail = 0
+const check = (ok, what, detail) => { ok ? pass++ : fail++; log(ok ? 'PASS' : 'FAIL', what, ok || detail == null ? '' : `\n      ${String(detail).slice(0, 800)}`) }
+
+const BIN = process.env.MCP_GIT_BIN
+const PORT = Number(process.env.PORT ?? 18790)
+const CHECK_PORT = PORT + 1
+const BASE = `http://127.0.0.1:${PORT}`
+const KEY = 'k'.repeat(40)
+const T = mkdtempSync(join(tmpdir(), 'mcp-git-test-'))
+const sh = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim()
+const shTry = (cwd, ...args) => { try { return { ok: true, out: sh(cwd, ...args) } } catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}` } } }
+// Async: the check server runs in this process (a sync call would block it).
+const gitNet = (cwd, ...args) => new Promise((ok) => execFile('git', args, { cwd, encoding: 'utf8' }, (e, out, err) => ok({ ok: !e, out: `${out}${err}` })))
+
+// ---- fixtures: "GitHub", the seed (workspace clone with a proposal branch)
+const gh = join(T, 'github-ws.git'), seed = join(T, 'seed')
+sh(T, 'init', '--bare', '-q', '-b', 'main', gh)
+sh(T, 'init', '-q', '-b', 'main', seed)
+mkdirSync(join(seed, 'sites/main/layouts'), { recursive: true })
+writeFileSync(join(seed, 'sites/main/hugo.toml'), 'title = "Shop"\n[params]\naccent = "#123456"\n')
+writeFileSync(join(seed, 'sites/main/layouts/home.html'), '<h1>{{ .Title }}</h1>\n<p>one</p>\n<p>one</p>\n')
+writeFileSync(join(seed, 'customer.toml'), 'name = "x"\n')
+sh(seed, 'add', '-A'); sh(seed, 'commit', '-qm', 'init')
+sh(seed, 'branch', 'wagu/demo')
+sh(seed, 'remote', 'add', 'origin', gh); sh(seed, 'push', '-q', 'origin', 'main')
+const ghTools = join(T, 'github-tools.git')
+sh(T, 'init', '--bare', '-q', '-b', 'main', ghTools)
+writeFileSync(join(T, 'dummy_key'), 'not a key: file:// remotes need none\n')
+
+// ---- the site's check: refuses a commit touching a path with "broken"
+const checks = []
+const checker = createServer((req, res) => {
+  const chunks = []
+  req.on('data', (c) => chunks.push(c))
+  req.on('end', () => {
+    const meta = JSON.parse(Buffer.from(req.headers['x-wgd-check'] ?? '', 'base64').toString())
+    const tar = gunzipSync(Buffer.concat(chunks)).toString('latin1')
+    checks.push({ key: req.headers['x-wgd-internal-key'], meta, hasHugo: tar.includes('sites/main/hugo.toml'), hasOutside: tar.includes('customer.toml') })
+    const bad = meta.changed.find((c) => c.path.includes('broken'))
+    if (bad) { res.writeHead(422); res.end(`the site does not build: ${bad.path}`) } else { res.writeHead(200); res.end('ok') }
+  })
+}).listen(CHECK_PORT)
+
+// ---- configuration, users, hooks
+const cfg = {
+  repos: [
+    { name: 'workspace', url: gh, key: join(T, 'dummy_key'), branches: 'wagu/*', writers: 'all', check: `http://127.0.0.1:${CHECK_PORT}/internal/check`, check_path: 'sites/main', seed, description: 'The website (Hugo) and the team settings.' },
+    { name: 'tools', url: ghTools, key: join(T, 'dummy_key'), create_branches: true, description: 'Scripts.' }
+  ]
+}
+writeFileSync(join(T, 'git.json'), JSON.stringify(cfg))
+const sha = (s) => createHash('sha256').update(s).digest('hex')
+writeFileSync(join(T, 'users.json'), JSON.stringify([
+  { sha256: sha('admin-bearer'), login: 'ana', email: 'ana@example.com', role: 'admin' },
+  { sha256: sha('member-bearer'), login: 'bob', email: 'bob@example.com', role: 'member' }
+]))
+mkdirSync(join(T, 'hooks'))
+for (const k of ['pre-receive', 'post-receive']) {
+  writeFileSync(join(T, 'hooks', k), `#!/bin/sh\nexec '${BIN}' hook ${k}\n`)
+  chmodSync(join(T, 'hooks', k), 0o755)
+}
+const env = { ...process.env, LISTEN: `127.0.0.1:${PORT}`, GIT_CONFIG_FILE: join(T, 'git.json'), MCP_USERS_FILE: join(T, 'users.json'), REPOS_DIR: join(T, 'repos'), GIT_HOOKS_DIR: join(T, 'hooks'), INTERNAL_KEY: KEY, RUST_LOG: 'warn' }
+const server = spawn(BIN, [], { env, stdio: ['ignore', 'inherit', 'inherit'] })
+for (let i = 0; i < 100; i++) {
+  try { if ((await fetch(`${BASE}/health`)).ok) break } catch {}
+  await new Promise((r) => setTimeout(r, 100))
+}
+
+/** A minimal MCP client (streamable HTTP). */
+async function mcp(bearer) {
+  let session = null, id = 0
+  const post = async (body) => {
+    const r = await fetch(`${BASE}/mcp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(session ? { 'mcp-session-id': session } : {}) },
+      body: JSON.stringify(body)
+    })
+    session ??= r.headers.get('mcp-session-id')
+    const text = await r.text()
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${text}`)
+    if (body.id == null) return null
+    const json = (r.headers.get('content-type') ?? '').includes('event-stream')
+      ? text.split('\n').filter((l) => l.startsWith('data:') && l.slice(5).trim()).map((l) => JSON.parse(l.slice(5))).find((m) => m.id === body.id)
+      : JSON.parse(text)
+    if (json.error) throw new Error(JSON.stringify(json.error))
+    return json.result
+  }
+  await post({ jsonrpc: '2.0', id: ++id, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } } })
+  await post({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  return {
+    list: async () => (await post({ jsonrpc: '2.0', id: ++id, method: 'tools/list', params: {} })).tools.map((t) => t.name),
+    call: async (name, args = {}) => {
+      const r = await post({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } })
+      return { error: !!r.isError, text: r.content?.map((c) => c.text).join('\n') ?? '' }
+    }
+  }
+}
+const internal = async (method, what, body) => {
+  const r = await fetch(`${BASE}/internal/${what}`, { method, headers: { 'x-wgd-internal-key': KEY, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
+  return { status: r.status, text: await r.text() }
+}
+const ghHead = (repo, b) => shTry(repo, 'rev-parse', `refs/heads/${b}`).out
+
+try {
+  // ---------------------------------------------------------------- auth
+  for (const h of [{}, { Authorization: 'Bearer nope' }]) {
+    const r = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { ...h, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: '{}' })
+    check(r.status === 401, `${h.Authorization ? 'unknown' : 'no'} bearer: 401 (${r.status})`)
+  }
+  const admin = await mcp('admin-bearer'), member = await mcp('member-bearer')
+  const tools = await admin.list()
+  const want = ['repo_list', 'branch_list', 'branch_create', 'git_log', 'git_diff', 'file_list', 'file_read', 'src_get', 'file_write', 'file_replace', 'file_delete', 'src_apply']
+  check(want.every((t) => tools.includes(t)) && tools.length === want.length, `tools listed (${tools.length})`, tools.join(' '))
+
+  // ---------------------------------------------------------- reading
+  let r = await member.call('repo_list')
+  check(!r.error && /## workspace/.test(r.text) && /## tools/.test(r.text) && /wagu\/\*/.test(r.text) && /read only for you/.test(r.text), 'repo_list: both repos, rules, member read-only on tools', r.text)
+  r = await member.call('branch_list', { repo: 'workspace' })
+  check(!r.error && /main \(default, protected\)/.test(r.text) && /wagu\/demo/.test(r.text), 'seeded: main and the proposal branch', r.text)
+  check(ghHead(gh, 'wagu/demo').length === 40, 'startup sync pushed the seed\'s branch to GitHub', ghHead(gh, 'wagu/demo'))
+  r = await member.call('file_read', { repo: 'workspace', path: 'sites/main/hugo.toml' })
+  check(!r.error && r.text.includes('#123456'), 'file_read', r.text)
+  r = await member.call('file_read', { repo: 'workspace', path: '../etc/passwd' })
+  check(r.error && /without \.\./.test(r.text), 'file_read: no ..', r.text)
+  r = await member.call('file_list', { repo: 'workspace', dir: 'sites/main' })
+  check(!r.error && /sites\/main\/layouts\/home.html \(\d+ B\)/.test(r.text) && !r.text.includes('customer.toml'), 'file_list dir', r.text)
+  r = await member.call('src_get', { repo: 'workspace', dir: 'sites/main' })
+  check(!r.error && /===== sites\/main\/hugo.toml/.test(r.text) && /===== sites\/main\/layouts\/home.html/.test(r.text), 'src_get dir', r.text)
+
+  // ---------------------------------------------------------- writing
+  r = await member.call('file_write', { repo: 'workspace', branch: 'main', path: 'sites/main/x.txt', content: 'x' })
+  check(r.error && /protected/.test(r.text), 'main is protected', r.text)
+  r = await member.call('file_write', { repo: 'workspace', branch: 'feature', path: 'sites/main/x.txt', content: 'x' })
+  check(r.error && /only the branches wagu\/\*/.test(r.text), 'workspace: only wagu/* change', r.text)
+  r = await member.call('branch_create', { repo: 'workspace', name: 'wagu/mine' })
+  check(r.error && /proposal_start/.test(r.text), 'workspace: no branch_create (proposals)', r.text)
+  const before = ghHead(gh, 'wagu/demo')
+  r = await member.call('file_replace', { repo: 'workspace', branch: 'wagu/demo', path: 'sites/main/hugo.toml', old: '#123456', new: '#abcdef', message: 'Accent' })
+  check(!r.error && /committed .* on `wagu\/demo`.*checked/.test(r.text), 'member replaces on a proposal branch (checked)', r.text)
+  const c = checks.at(-1)
+  check(c && c.key === KEY && c.meta.branch === 'wagu/demo' && c.meta.login === 'bob' && c.meta.changed[0].path === 'sites/main/hugo.toml' && c.hasHugo && !c.hasOutside,
+    'the check got the key, who, the changed path and only sites/main', JSON.stringify(c))
+  check(ghHead(gh, 'wagu/demo') !== before, 'mirrored on GitHub')
+  check(sh(gh, 'log', '-1', '--format=%an <%ae> / %cn', 'wagu/demo') === 'bob <bob@example.com> / Wagu (wagudesk)', 'author = the user, committer = Wagu', sh(gh, 'log', '-1', '--format=%an <%ae> / %cn', 'wagu/demo'))
+  r = await member.call('file_replace', { repo: 'workspace', branch: 'wagu/demo', path: 'sites/main/layouts/home.html', old: '<p>one</p>', new: '<p>two</p>' })
+  check(r.error && /appears 2 times/.test(r.text), 'replace: ambiguous passage refused', r.text)
+  r = await member.call('file_replace', { repo: 'workspace', branch: 'wagu/demo', path: 'sites/main/hugo.toml', old: 'nope', new: 'x' })
+  check(r.error && /not found/.test(r.text), 'replace: missing passage', r.text)
+  const head1 = sh(join(T, 'repos/workspace.git'), 'rev-parse', 'wagu/demo')
+  r = await member.call('src_apply', { repo: 'workspace', branch: 'wagu/demo', changes: [{ path: 'sites/main/layouts/new.html', content: 'ok' }, { path: 'sites/main/hugo.toml', old: 'nope', new: 'x' }] })
+  check(r.error && /nothing was applied \(1 problem/.test(r.text) && /#2/.test(r.text), 'src_apply: all or nothing (plan)', r.text)
+  r = await member.call('src_apply', { repo: 'workspace', branch: 'wagu/demo', changes: [{ path: 'sites/main/layouts/new.html', content: 'ok' }, { path: 'sites/main/layouts/broken.html', content: '{{' }] })
+  check(r.error && /nothing was saved/.test(r.text) && /does not build: sites\/main\/layouts\/broken.html/.test(r.text), 'src_apply: refused by the check, with its reason', r.text)
+  check(sh(join(T, 'repos/workspace.git'), 'rev-parse', 'wagu/demo') === head1, 'refused: branch unchanged')
+  r = await member.call('src_apply', { repo: 'workspace', branch: 'wagu/demo', message: 'New partial', changes: [
+    { path: 'sites/main/layouts/new.html', content: 'a\n' }, { path: 'sites/main/layouts/new.html', old: 'a', new: 'b' }, { path: 'sites/main/layouts/home.html', op: 'delete' }] })
+  check(!r.error && /written: sites\/main\/layouts\/new.html/.test(r.text) && /deleted: sites\/main\/layouts\/home.html/.test(r.text), 'src_apply: write, replace in batch, delete', r.text)
+  r = await member.call('file_read', { repo: 'workspace', rev: 'wagu/demo', path: 'sites/main/layouts/new.html' })
+  check(r.text === 'b\n', 'replace saw the batch\'s own write', r.text)
+  r = await member.call('src_apply', { repo: 'workspace', branch: 'wagu/demo', changes: [{ path: 'sites/main/layouts/new.html', content: 'b\n' }] })
+  check(!r.error && /no change/.test(r.text), 'same content: no commit', r.text)
+  r = await member.call('git_diff', { repo: 'workspace', to: 'wagu/demo' })
+  check(!r.error && /\+accent = "#abcdef"/.test(r.text) && /deleted file mode/.test(r.text), 'git_diff: what the branch changes', r.text)
+  r = await member.call('git_log', { repo: 'workspace', rev: 'wagu/demo', n: 3 })
+  check(!r.error && /bob: New partial/.test(r.text) && /bob: Accent/.test(r.text), 'git_log', r.text)
+
+  // tools: admins write, may create branches
+  r = await member.call('file_write', { repo: 'tools', branch: 'feature/a', path: 'run.sh', content: 'echo' })
+  check(r.error && /only an admin/.test(r.text), 'tools: member cannot write', r.text)
+  r = await admin.call('branch_create', { repo: 'tools', name: 'feature/a' })
+  check(r.error && /no branch or commit `main`/.test(r.text), 'empty repo: nothing to branch from', r.text)
+
+  // ------------------------------------------------------------ internal
+  let i = await fetch(`${BASE}/internal/branches?repo=workspace`)
+  check(i.status === 403, `internal without key: 403 (${i.status})`)
+  i = await internal('GET', 'rev?repo=workspace&rev=wagu/demo')
+  check(i.status === 200 && i.text.length === 40, 'internal rev', i.text)
+  i = await internal('POST', 'branch', { repo: 'workspace', name: 'wagu/second', from: 'main' })
+  check(i.status === 200 && ghHead(gh, 'wagu/second').length === 40, 'internal branch (pushed)', i.text)
+  i = await internal('POST', 'commit', { repo: 'workspace', branch: 'wagu/second', who: { login: 'ana', email: 'ana@example.com', role: 'admin' }, message: 'Page', changes: [{ path: 'sites/main/content/p.md', content: '# P\n' }] })
+  check(i.status === 200 && /"commit":"[0-9a-f]{40}"/.test(i.text), 'internal commit', i.text)
+  i = await internal('POST', 'commit', { repo: 'workspace', branch: 'wagu/second', expect: '0'.repeat(40), who: { login: 'ana' }, message: 'x', changes: [{ path: 'sites/main/content/q.md', content: 'q' }] })
+  check(i.status === 422 && /changed meanwhile/.test(i.text), 'internal commit: expect guards lost updates', i.text)
+  const main0 = (await internal('GET', 'rev?repo=workspace&rev=main')).text
+  i = await internal('POST', 'merge', { repo: 'workspace', branch: 'wagu/second', into: 'main', who: { login: 'ana', role: 'admin' }, message: 'Publish: page' })
+  const merged = JSON.parse(i.text).commit
+  check(i.status === 200 && (await internal('GET', 'rev?repo=workspace&rev=main')).text === main0, 'merge made, not applied', i.text)
+  i = await internal('GET', `archive?repo=workspace&rev=${merged}&path=sites/main`)
+  check(i.status === 200, 'archive of the merge (for the live build)')
+  i = await internal('POST', 'update', { repo: 'workspace', branch: 'main', commit: merged, expect: main0 })
+  check(i.status === 200 && ghHead(gh, 'main') === merged, 'update main (pushed to GitHub)', i.text)
+  i = await internal('GET', 'log?repo=workspace&rev=main&first_parent=true&n=5')
+  check(i.status === 200 && JSON.parse(i.text)[0].subject === 'Publish: page', 'first-parent log (site history)', i.text)
+  i = await internal('POST', 'branch', { repo: 'workspace', name: 'wagu/undo', from: 'main' })
+  i = await internal('POST', 'revert', { repo: 'workspace', branch: 'wagu/undo', target: merged, who: { login: 'ana', role: 'admin' }, message: 'Undo page' })
+  check(i.status === 200, 'revert a publication on a branch', i.text)
+  i = await internal('GET', 'changes?repo=workspace&from=main&to=wagu/undo')
+  check(i.status === 200 && JSON.parse(i.text).some((x) => x.status === 'D' && x.path === 'sites/main/content/p.md'), 'the revert deletes the page', i.text)
+  i = await internal('POST', 'branch-delete', { repo: 'workspace', name: 'wagu/undo' })
+  check(i.status === 200 && ghHead(gh, 'wagu/undo').length !== 40, 'branch delete (also on GitHub)', i.text)
+
+  // GitHub moved (the operator): sync fast-forwards.
+  const op = join(T, 'op'); sh(T, 'clone', '-q', gh, op)
+  writeFileSync(join(op, 'README.md'), 'hi\n'); sh(op, 'add', '-A'); sh(op, 'commit', '-qm', 'readme'); sh(op, 'push', '-q', 'origin', 'main')
+  i = await internal('POST', 'sync', { repo: 'workspace' })
+  check(i.status === 200 && /fast-forwarded: main/.test(i.text), 'sync: fast-forward from GitHub', i.text)
+
+  // -------------------------------------------------------- git over HTTP
+  i = await internal('POST', 'token', { who: { login: 'bob', email: 'bob@example.com', role: 'member' }, repos: ['workspace'] })
+  const token = JSON.parse(i.text).token
+  check(i.status === 200 && /^[0-9a-f]{48}$/.test(token), 'token issued', i.text)
+  const hdr = (t) => ['-c', `http.extraHeader=Authorization: Bearer ${t}`]
+  const vm = join(T, 'vm')
+  let g = await gitNet(T, ...hdr('wrong'), 'clone', '-q', `${BASE}/r/workspace`, join(T, 'nope'))
+  check(!g.ok, 'clone with a bad token refused', g.out)
+  g = await gitNet(T, ...hdr(token), 'clone', '-q', `${BASE}/r/tools`, join(T, 'nope2'))
+  check(!g.ok && /not found|404/i.test(g.out), 'token for another repo: 404', g.out)
+  g = await gitNet(T, ...hdr(token), 'clone', '-q', `${BASE}/r/workspace`, vm)
+  check(g.ok && readFileSync(join(vm, 'README.md'), 'utf8') === 'hi\n', 'clone over HTTP', g.out)
+  sh(vm, 'config', 'user.name', 'bob'); sh(vm, 'config', 'user.email', 'bob@example.com')
+  sh(vm, 'checkout', '-q', 'wagu/demo')
+  writeFileSync(join(vm, 'sites/main/layouts/vm.html'), 'from the vm\n'); sh(vm, 'add', '-A'); sh(vm, 'commit', '-qm', 'From the VM')
+  g = await gitNet(vm, ...hdr(token), 'push', 'origin', 'wagu/demo')
+  check(g.ok && ghHead(gh, 'wagu/demo') === sh(vm, 'rev-parse', 'HEAD'), 'push a proposal branch: checked, mirrored on GitHub', g.out)
+  check(checks.at(-1).meta.changed.some((x) => x.path === 'sites/main/layouts/vm.html') && checks.at(-1).hasHugo, 'the push was checked (quarantined objects archived)', JSON.stringify(checks.at(-1)))
+  writeFileSync(join(vm, 'sites/main/layouts/broken.html'), '{{'); sh(vm, 'add', '-A'); sh(vm, 'commit', '-qm', 'Broken')
+  g = await gitNet(vm, ...hdr(token), 'push', 'origin', 'wagu/demo')
+  check(!g.ok && /refused by the site's checks/.test(g.out) && /does not build/.test(g.out), 'broken push refused, with the reason', g.out)
+  sh(vm, 'reset', '-q', '--hard', 'HEAD~1')
+  sh(vm, 'checkout', '-q', 'main'); writeFileSync(join(vm, 'x.txt'), 'x'); sh(vm, 'add', '-A'); sh(vm, 'commit', '-qm', 'x')
+  g = await gitNet(vm, ...hdr(token), 'push', 'origin', 'main')
+  check(!g.ok && /protected/.test(g.out), 'push to main refused', g.out)
+  g = await gitNet(vm, ...hdr(token), 'push', 'origin', 'main:refs/heads/wagu/new')
+  check(!g.ok && /not created here/.test(g.out), 'new branch refused on the workspace', g.out)
+  sh(vm, 'checkout', '-q', 'wagu/demo'); sh(vm, 'commit', '-q', '--amend', '-m', 'rewritten')
+  g = await gitNet(vm, ...hdr(token), 'push', '-f', 'origin', 'wagu/demo')
+  check(!g.ok && /force push/.test(g.out), 'force push refused on a checked repo', g.out)
+  g = await gitNet(vm, ...hdr(token), 'push', 'origin', ':wagu/demo')
+  check(!g.ok, 'delete over HTTP refused', g.out)
+} catch (e) {
+  check(false, 'unexpected error', e.stack)
+} finally {
+  server.kill()
+  checker.close()
+}
+log(`${pass} passed, ${fail} failed (${T})`)
+process.exit(fail ? 1 : 0)

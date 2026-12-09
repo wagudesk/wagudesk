@@ -1,60 +1,79 @@
 #!/usr/bin/env bash
-# mcp-site site-editor tools, end to end, without a stack:
-#   tests/site-tools.sh <workspace clone> [mcp-site binary]
-# Runs the binary (cargo build --release in mcp/site) on a throwaway copy of
-# the workspace, with a local bare repo as "GitHub" (no deploy key: commits
-# stay local, which the tools report), then drives the tools over MCP
-# Streamable HTTP as an admin and a member: overview, read, start, edit,
-# piece_upsert, preview (Hugo), member publish refused, admin publish (merge,
-# live release, current symlink), discard. Needs hugo, git, jq, curl.
+# mcp-site (site editor) with mcp-git (the code) end to end, without a stack:
+#   tests/site-tools.sh <workspace clone> [mcp-site binary] [mcp-git binary]
+# Runs both binaries (cargo build --release in mcp/site and mcp/git): mcp-git
+# seeds its bare workspace repository from a throwaway copy of the clone (no
+# remote: commits stay local, which the tools report), with mcp-site as the
+# repository's check; then drives the tools over MCP Streamable HTTP as an
+# admin and a member: overview, read, start, edit, piece_upsert, preview
+# (Hugo), member publish refused, admin publish (merge, live release, current
+# symlink), discard; design changes through mcp-git's tools (checked: a
+# change that breaks the build is refused), the Hugo lock, rights, history,
+# revert, batches. Needs hugo, git, jq, curl.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 src=$(cd "${1:?workspace clone}" && pwd)
 bin=${2:-$here/mcp/site/target/release/mcp-site}
+gbin=${3:-$here/mcp/git/target/release/mcp-git}
 t=$(mktemp -d)
-trap 'kill $pid 2>/dev/null || true; rm -rf "$t"' EXIT
+trap 'kill $pid $gpid 2>/dev/null || true; rm -rf "$t"' EXIT
 
-git clone -q "$src" "$t/ws"
-mkdir -p "$t/work" "$t/www" "$t/etc"
+git clone -q "$src" "$t/seed"
+mkdir -p "$t/work" "$t/www" "$t/etc" "$t/hooks"
 A="wmcp_test_admin_$RANDOM$RANDOM"; M="wmcp_test_member_$RANDOM$RANDOM"
 h() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
-cat >"$t/etc/users.json" <<EOF
+cat >"$t/etc/users.json" <<JSON
 [{"sha256":"$(h "$A")","login":"aline","email":"aline@example.test","role":"admin"},
  {"sha256":"$(h "$M")","login":"dana","email":"dana@example.test","role":"member"}]
-EOF
-port=$((20000 + RANDOM % 20000))
-LISTEN=127.0.0.1:$port MCP_USERS_FILE=$t/etc/users.json WORKSPACE=$t/ws WORK_DIR=$t/work WWW_DIR=$t/www \
-  GIT_KEY=$t/etc/none HUGO_LOCK=$here/mcp/site/hugo-lock.toml SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn \
+JSON
+port=$((20000 + RANDOM % 20000)); gport=$((port + 1))
+KEY=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+cat >"$t/etc/git.json" <<JSON
+{"repos":[{"name":"workspace","branches":"wagu/*","writers":"all","check":"http://127.0.0.1:$port/internal/check",
+  "check_path":"sites/main","seed":"$t/seed","description":"The website"}]}
+JSON
+G=$t/repos/workspace.git
+LISTEN=127.0.0.1:$gport GIT_CONFIG_FILE=$t/etc/git.json MCP_USERS_FILE=$t/etc/users.json REPOS_DIR=$t/repos INTERNAL_KEY=$KEY RUST_LOG=warn \
+  "$gbin" &
+gpid=$!
+LISTEN=127.0.0.1:$port MCP_USERS_FILE=$t/etc/users.json WORK_DIR=$t/work WWW_DIR=$t/www GIT_URL=http://127.0.0.1:$gport INTERNAL_KEY=$KEY \
+  HUGO_LOCK=$here/mcp/site/hugo-lock.toml SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn \
   "$bin" &
 pid=$!
-for _ in $(seq 50); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 0.1; done
+for _ in $(seq 50); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && curl -sf "http://127.0.0.1:$gport/health" >/dev/null && break; sleep 0.1; done
 
-U="http://127.0.0.1:$port/mcp"
-session() { # $1 bearer -> session id
-  curl -s -D - -o /dev/null -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+session() { # $1 url, $2 bearer -> session id
+  local s
+  s=$(curl -s -D - -o /dev/null -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' "$U" |
-    tr -d '\r' | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}'
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' "$1" |
+    tr -d '\r' | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}')
+  curl -s -o /dev/null -H "Authorization: Bearer $2" -H "Mcp-Session-Id: $s" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$1"
+  echo "$s"
 }
-SA=$(session "$A"); SM=$(session "$M")
-for s in "$SA:$A" "$SM:$M"; do
-  curl -s -o /dev/null -H "Authorization: Bearer ${s#*:}" -H "Mcp-Session-Id: ${s%%:*}" -H 'Content-Type: application/json' \
-    -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$U"
-done
+U="http://127.0.0.1:$port/mcp"; GU="http://127.0.0.1:$gport/mcp"
+SA=$(session "$U" "$A"); SM=$(session "$U" "$M"); GA=$(session "$GU" "$A"); GM=$(session "$GU" "$M")
 n=10
-call() { # $1 admin|member, $2 tool, $3 arguments (JSON) -> prints result JSON {isError, text}
-  local b s; if [ "$1" = admin ]; then b=$A s=$SA; else b=$M s=$SM; fi
+# call admin|member <tool> <args>: the site server; gcall: the git server.
+rpc() { # $1 url, $2 bearer, $3 session, $4 tool, $5 args
   n=$((n + 1))
-  curl -s -H "Authorization: Bearer $b" -H "Mcp-Session-Id: $s" -H 'Content-Type: application/json' \
+  curl -s -H "Authorization: Bearer $2" -H "Mcp-Session-Id: $3" -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
-    -d "$(jq -nc --arg t "$2" --argjson a "$3" --argjson id $n '{jsonrpc:"2.0",id:$id,method:"tools/call",params:{name:$t,arguments:$a}}')" "$U" |
+    -d "$(jq -nc --arg t "$4" --argjson a "$5" --argjson id $n '{jsonrpc:"2.0",id:$id,method:"tools/call",params:{name:$t,arguments:$a}}')" "$1" |
     sed -n 's/^data: //p' | jq -c '{isError: (.result.isError // false), text: ([.result.content[]?.text] | join("")), error: .error.message}'
+}
+call() { if [ "$1" = admin ]; then rpc "$U" "$A" "$SA" "$2" "$3"; else rpc "$U" "$M" "$SM" "$2" "$3"; fi; }
+gcall() { # as call, arguments get repo "workspace"
+  local a; a=$(echo "$3" | jq -c '. + {repo:"workspace"}')
+  if [ "$1" = admin ]; then rpc "$GU" "$A" "$GA" "$2" "$a"; else rpc "$GU" "$M" "$GM" "$2" "$a"; fi
 }
 fails=0
 check() { # $1 name, $2 result, $3 jq condition on it
   if echo "$2" | jq -e "$3" >/dev/null; then echo "ok   $1"; else echo "FAIL $1: $2"; fails=$((fails + 1)); fi
 }
 text() { echo "$1" | jq -r .text; }
+show() { git -C "$G" show "$1"; } # <rev>:<path> in the bare repository
 
 r=$(call admin site_overview '{}'); check "overview lists pages" "$r" '.text | test("a-propos.md")'
 r=$(call admin site_read '{"path":"creations/bague-en-or/louise"}'); check "read a piece" "$r" '.text | test("price:")'
@@ -91,52 +110,56 @@ r=$(call admin proposal_publish "$(jq -nc --arg p "$P" '{proposal:$p}')"); check
 check "live current -> release with the change" "{}" "$(grep -q 690 "$t/www/live/current/creations/bague-en-or/louise/index.html" && echo true || echo false)"
 check "locked build keeps the site config (lang fr-CH, no taxonomies)" "{}" "$(grep -q "lang=fr-CH" "$t/www/live/current/index.html" && [ ! -d "$t/www/live/current/tags" ] && echo true || echo false)"
 check "preview removed after publish" "{}" "$( [ ! -e "$t/www/preview/$tok" ] && echo true || echo false)"
-check "merge commit authored by the approver" "{}" "$(git -C "$t/ws" log -1 --format='%an %s' | grep -q '^aline Publish: Prix de Louise' && echo true || echo false)"
-check "edits authored by the member" "{}" "$(git -C "$t/ws" log --format=%an -3 HEAD^2 | grep -qx dana && echo true || echo false)"
+check "merge commit authored by the approver" "{}" "$(git -C "$G" log -1 --format='%an %s' main | grep -q '^aline Publish: Prix de Louise' && echo true || echo false)"
+check "edits authored by the member" "{}" "$(git -C "$G" log --format=%an -3 main^2 | grep -qx dana && echo true || echo false)"
 r=$(call admin site_read '{"path":"creations/bague-en-or/louise"}'); check "live site has the change" "$r" '.text | test("price: 690")'
 
 r=$(call admin proposal_start '{"title":"Essai à jeter"}'); Q=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
 r=$(call admin page_delete "$(jq -nc --arg p "$Q" '{proposal:$p,path:"creations/collier"}')"); check "section with pages is protected" "$r" '.isError'
 r=$(call admin proposal_discard "$(jq -nc --arg p "$Q" '{proposal:$p}')"); check "discard" "$r" '.isError | not'
 r=$(call admin site_overview '{}'); check "no open proposal left" "$r" '.text | test("Open proposals: none")'
-check "no worktree left" "{}" "$( [ "$(git -C "$t/ws" worktree list | wc -l)" = 1 ] && echo true || echo false)"
+check "no proposal branch left" "{}" "$( [ -z "$(git -C "$G" for-each-ref refs/heads/wagu/)" ] && echo true || echo false)"
 
-# ---- design changes (theme files), rights, list, history, revert
-r=$(call member file_list '{"dir":"layouts"}'); check "file_list shows templates" "$r" '.text | test("layouts/baseof.html")'
-r=$(call member file_read '{"path":"layouts/home.html"}'); check "file_read a template" "$r" '(.isError | not) and (.text | test("define"))'
-for bad in "../../../etc/passwd" "config/_default/hugo.toml" ".git/config" "themes/x/layouts/a.html" "static/images/logo.png"; do
-  r=$(call member file_read "$(jq -nc --arg p "$bad" '{path:$p}')"); check "file_read refuses $bad" "$r" '.isError'
-done
+# ---- design changes (theme files) through mcp-git, checked by mcp-site
+r=$(gcall member file_list '{"dir":"sites/main/layouts"}'); check "file_list shows templates" "$r" '.text | test("sites/main/layouts/baseof.html")'
+r=$(gcall member file_read '{"path":"sites/main/layouts/home.html"}'); check "file_read a template" "$r" '(.isError | not) and (.text | test("define"))'
+r=$(gcall member file_read '{"path":"../../../etc/passwd"}'); check "file_read refuses .." "$r" '.isError'
 r=$(call member proposal_start '{"title":"Refonte animations"}'); D=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
-css=$(grep -v '^\s*$' "$t/ws/sites/main/assets/css/main.css" | while IFS= read -r l; do [ "$(grep -cF -- "$l" "$t/ws/sites/main/assets/css/main.css")" = 1 ] && { printf '%s' "$l"; break; }; done)
-r=$(call member file_replace "$(jq -nc --arg p "$D" --arg o "$css" '{proposal:$p,path:"assets/css/main.css",old:$o,new:($o + "\n/* refonte */"),summary:"Refonte CSS"}')")
-check "member edits CSS (file_replace)" "$r" '(.isError | not) and (.text | test("still builds"))'
-r=$(call member file_replace "$(jq -nc --arg p "$D" '{proposal:$p,path:"assets/css/main.css",old:"no such text here",new:"x"}')")
+check "proposal_start points to the git tools" "$r" ".text | test(\"server Git\") and test(\"wagu/$D\")"
+B_D="wagu/$D"
+r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:"main",path:"sites/main/assets/js/x.js",content:"x"}')"); check "main is protected" "$r" '.isError and (.text | test("protected"))'
+r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"customer.toml",content:"x"}')"); check "outside the site: refused by the check" "$r" '.isError and (.text | test("only the site"))'
+for bad in "sites/main/config/_default/hugo.toml" "sites/main/.htaccess" "sites/main/themes/x/layouts/a.html" "sites/main/static/run.sh"; do
+  r=$(gcall member file_write "$(jq -nc --arg b "$B_D" --arg p "$bad" '{branch:$b,path:$p,content:"x"}')"); check "refused: $bad" "$r" '.isError and (.text | test("refused"))'
+done
+CSS=$(show main:sites/main/assets/css/main.css)
+css=$(grep -v '^\s*$' <<<"$CSS" | while IFS= read -r l; do [ "$(grep -cF -- "$l" <<<"$CSS")" = 1 ] && { printf '%s' "$l"; break; }; done)
+r=$(gcall member file_replace "$(jq -nc --arg b "$B_D" --arg o "$css" '{branch:$b,path:"sites/main/assets/css/main.css",old:$o,new:($o + "\n/* refonte */"),message:"Refonte CSS"}')")
+check "member edits CSS (file_replace, checked)" "$r" '(.isError | not) and (.text | test("checked"))'
+r=$(gcall member file_replace "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/assets/css/main.css",old:"no such text here",new:"x"}')")
 check "file_replace: old not found" "$r" '.isError and (.text | test("not found"))'
-r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"assets/js/anim.js",content:"document.documentElement.classList.add(\"js\");\n"}')")
-check "file_write a script" "$r" '(.isError | not) and (.text | test("created"))'
-r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/_partials/broken.html",content:"{{ if }}"}')")
-check "broken template: saved but reported" "$r" '.isError and (.text | test("no longer builds")) and (.text | test("broken.html"))'; echo "     error shown to the model: $(text "$r" | sed -n 2p | cut -c1-160)"
-r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "no preview while broken" "$r" '.isError'
-r=$(call member file_delete "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/_partials/broken.html"}')"); check "fix by deleting it" "$r" '(.isError | not) and (.text | test("still builds"))'
-r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html",content:"{{ os.Getenv \"HOME\" }}"}')")
+r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/assets/js/anim.js",content:"document.documentElement.classList.add(\"js\");\n"}')")
+check "file_write a script" "$r" '(.isError | not) and (.text | test("written"))'
+h0=$(git -C "$G" rev-parse "$B_D")
+r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/layouts/_partials/broken.html",content:"{{ if }}"}')")
+check "broken template: refused, nothing saved" "$r" '.isError and (.text | test("nothing was saved")) and (.text | test("does not build")) and (.text | test("broken.html"))'; echo "     error shown to the model: $(text "$r" | tr '\n' ' ' | cut -c1-200)"
+check "  branch unchanged" "{}" "$( [ "$(git -C "$G" rev-parse "$B_D")" = "$h0" ] && echo true || echo false)"
+r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/layouts/404.html",content:"{{ os.Getenv \"HOME\" }}"}')")
 check "getenv blocked by the Hugo lock" "$r" '.isError and (.text | test("not whitelisted|access denied"))'
-call member file_delete "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html"}')" >/dev/null
-r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html",content:"{{ with try (resources.GetRemote \"https://example.com/\") }}{{ with .Err }}BLOCKED{{ else }}FETCHED{{ end }}{{ end }}"}')")
+r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/layouts/404.html",content:"{{ with try (resources.GetRemote \"https://example.com/\") }}{{ with .Err }}BLOCKED{{ else }}FETCHED{{ end }}{{ end }}"}')")
 r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); tk=$(text "$r" | grep -o 'preview.test/[0-9a-f]*' | head -1 | cut -d/ -f2)
 check "remote resources denied by the Hugo lock" "{}" "$(grep -q BLOCKED "$t/www/preview/$tk/404.html" 2>/dev/null && echo true || echo false)"
-call member file_delete "$(jq -nc --arg p "$D" '{proposal:$p,path:"layouts/404.html"}')" >/dev/null
-toml=$(cat "$t/ws/sites/main/hugo.toml")
+gcall member file_delete "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/layouts/404.html"}')" >/dev/null
+toml=$(show main:sites/main/hugo.toml)
 for bad in '[module]\n[[module.mounts]]\nsource = "/etc"\ntarget = "static"' 'staticDir = ["/etc"]' '[security.funcs]\ngetenv = [".*"]' 'theme = "x"'; do
-  r=$(call member file_write "$(jq -nc --arg p "$D" --arg c "$toml"$'\n'"$(printf "$bad")" '{proposal:$p,path:"hugo.toml",content:$c}')")
+  r=$(gcall member file_write "$(jq -nc --arg b "$B_D" --arg c "$toml"$'\n'"$(printf "$bad")" '{branch:$b,path:"sites/main/hugo.toml",content:$c}')")
   check "hugo.toml refuses: ${bad%%\\n*}" "$r" '.isError and (.text | test("cannot be changed"))'
 done
-accent=$(grep -m1 -o '^accent = "[^"]*"' "$t/ws/sites/main/hugo.toml")
-r=$(call member file_replace "$(jq -nc --arg p "$D" --arg o "$accent" '{proposal:$p,path:"hugo.toml",old:$o,new:"accent = \"#b8925a\""}')")
-check "hugo.toml params.theme can change" "$r" '(.isError | not)'
-r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"static/images/x.png",content:"x"}')"); check "binary paths refused" "$r" '.isError'
+accent=$(grep -m1 -o '^accent = "[^"]*"' <<<"$toml")
+r=$(gcall member file_replace "$(jq -nc --arg b "$B_D" --arg o "$accent" '{branch:$b,path:"sites/main/hugo.toml",old:$o,new:"accent = \"#b8925a\""}')")
+check "hugo.toml params can change" "$r" '(.isError | not)'
 r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "design preview builds" "$r" '.isError | not'
-call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"assets/js/anim.js",content:"// v2\n"}')" >/dev/null
+gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/assets/js/anim.js",content:"// v2\n"}')" >/dev/null
 r=$(call admin proposal_list '{}')
 check "proposal_list: design kind, author, outdated preview" "$r" '(.text | test("DESIGN")) and (.text | test("prepared by dana")) and (.text | test("OUTDATED"))'
 r=$(call admin proposal_start '{"title":"Brouillon admin"}'); E=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
@@ -144,9 +167,9 @@ r=$(call member proposal_discard "$(jq -nc --arg p "$E" '{proposal:$p}')"); chec
 r=$(call admin proposal_discard "$(jq -nc --arg p "$E" '{proposal:$p}')"); check "admin discards" "$r" '.isError | not'
 r=$(call member proposal_publish "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "member cannot publish a design" "$r" '.isError'
 r=$(call admin proposal_publish "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "admin publishes the design" "$r" '.isError | not'
-check "live has the new script" "{}" "$(ls "$t/www/live/current/js" 2>/dev/null | grep -q . || grep -rq 'refonte' "$t/www/live/current" ; echo true)"
-check "design branch merged into main" "{}" "$(git -C "$t/ws" log -1 --format=%s main | grep -q '^Publish: Refonte animations' && echo true || echo false)"
-check "proposal branch gone" "{}" "$( ! git -C "$t/ws" rev-parse --verify -q "wagu/$D" >/dev/null && echo true || echo false)"
+check "live has the CSS change" "{}" "$(grep -rq 'b8925a' "$t/www/live/current" && echo true || echo false)"
+check "design branch merged into main" "{}" "$(git -C "$G" log -1 --format=%s main | grep -q '^Publish: Refonte animations' && echo true || echo false)"
+check "proposal branch gone" "{}" "$( ! git -C "$G" rev-parse --verify -q "refs/heads/wagu/$D" >/dev/null && echo true || echo false)"
 
 r=$(call admin site_history '{}'); check "history lists publications" "$r" '.text | test("Publish: Prix de Louise")'
 c=$(text "$r" | grep 'Publish: Prix de Louise' | head -1 | cut -d' ' -f1)
@@ -155,34 +178,35 @@ R=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
 r=$(call member publication_revert '{"commit":"zzzz;rm"}'); check "revert validates the commit" "$r" '.isError'
 r=$(call admin proposal_publish "$(jq -nc --arg p "$R" '{proposal:$p}')"); check "admin publishes the revert" "$r" '.isError | not'
 r=$(call admin site_read '{"path":"creations/bague-en-or/louise"}'); check "price back to 640" "$r" '.text | test("price: 640")'
-check "revert keeps the design" "{}" "$(grep -q 'refonte' "$t/ws/sites/main/assets/css/main.css" && echo true || echo false)"
+check "revert keeps the design" "{}" "$(show main:sites/main/assets/css/main.css | grep -q 'refonte' && echo true || echo false)"
 
-# ---- batch: src_get, src_apply (all or nothing)
-r=$(call member src_get '{}'); check "src_get: the theme at once" "$r" '(.text | test("===== layouts/baseof.html")) and (.text | test("===== assets/css/main.css")) and (.text | test("===== hugo.toml"))'
-r=$(call member src_get '{"paths":["layouts/home.html","assets/js/main.js"]}'); check "src_get: chosen paths only" "$r" '(.text | test("===== layouts/home.html")) and (.text | test("===== assets/js/main.js")) and (.text | test("baseof") | not)'
-r=$(call member src_get '{"paths":["../../.git/config"]}'); check "src_get refuses .." "$r" '.isError'
-r=$(call member proposal_start '{"title":"Refonte en lot"}'); B=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p'); W="$t/work/proposals/$B/sites/main"
-head0=$(git -C "$W" rev-parse HEAD)
-home=$(grep -v '^\s*$' "$W/layouts/home.html" | while IFS= read -r l; do [ "$(grep -cF -- "$l" "$W/layouts/home.html")" = 1 ] && case "$l" in *define*) ;; *) printf '%s' "$l"; break;; esac; done)
-r=$(call member src_apply "$(jq -nc --arg p "$B" --arg o "$home" '{proposal:$p,summary:"Bandeau promo",changes:[
-  {path:"layouts/home.html",old:$o,new:("{{ partial \"promo.html\" . }}\n" + $o)},
-  {path:"layouts/_partials/promo.html",content:"<aside class=\"promo\">Nouveautés</aside>\n"},
-  {path:"assets/css/main.css",op:"replace",old:".reveal.in{opacity:1;transform:none}",new:".reveal.in{opacity:1;transform:none}\n.promo{padding:1rem}"},
-  {path:"assets/css/main.css",op:"replace",old:".promo{padding:1rem}",new:".promo{padding:2rem;text-align:center}"}]}')")
-check "src_apply: partial + its caller + 2 replaces, one commit" "$r" '(.isError | not) and (.text | test("applied 3 change"))'
-check "  exactly one commit for the batch" "{}" "$( [ "$(git -C "$W" rev-list --count "$head0"..HEAD)" = 1 ] && echo true || echo false)"
-check "  sequential replaces in one file" "{}" "$(grep -q 'padding:2rem;text-align:center' "$W/assets/css/main.css" && echo true || echo false)"
-head1=$(git -C "$W" rev-parse HEAD)
-r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"assets/js/extra.js",content:"// ok\n"},{path:"assets/css/main.css",old:"no such passage",new:"x"}]}')")
+# ---- batch: src_get, src_apply (all or nothing, checked)
+r=$(gcall member src_get '{"dir":"sites/main/layouts"}'); check "src_get: a folder at once" "$r" '(.text | test("===== sites/main/layouts/baseof.html")) and (.text | test("===== sites/main/layouts/home.html"))'
+r=$(gcall member src_get '{"paths":["sites/main/layouts/home.html","sites/main/hugo.toml"]}'); check "src_get: chosen paths only" "$r" '(.text | test("===== sites/main/layouts/home.html")) and (.text | test("===== sites/main/hugo.toml")) and (.text | test("baseof") | not)'
+r=$(gcall member src_get '{"paths":["../../.git/config"]}'); check "src_get refuses .." "$r" '.isError'
+r=$(call member proposal_start '{"title":"Refonte en lot"}'); B=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p'); BB="wagu/$B"
+head0=$(git -C "$G" rev-parse "$BB")
+HOME_T=$(show "$BB:sites/main/layouts/home.html")
+home=$(grep -v '^\s*$' <<<"$HOME_T" | while IFS= read -r l; do [ "$(grep -cF -- "$l" <<<"$HOME_T")" = 1 ] && case "$l" in *define*) ;; *) printf '%s' "$l"; break;; esac; done)
+CSS=$(show "$BB:sites/main/assets/css/main.css")
+cssl=$(grep -v '^\s*$' <<<"$CSS" | while IFS= read -r l; do [ "$(grep -cF -- "$l" <<<"$CSS")" = 1 ] && { printf '%s' "$l"; break; }; done)
+r=$(gcall member src_apply "$(jq -nc --arg b "$BB" --arg o "$home" --arg c "$cssl" '{branch:$b,message:"Bandeau promo",changes:[
+  {path:"sites/main/layouts/home.html",old:$o,new:("{{ partial \"promo.html\" . }}\n" + $o)},
+  {path:"sites/main/layouts/_partials/promo.html",content:"<aside class=\"promo\">Nouveautés</aside>\n"},
+  {path:"sites/main/assets/css/main.css",op:"replace",old:$c,new:($c + "\n.promo{padding:1rem}")},
+  {path:"sites/main/assets/css/main.css",op:"replace",old:".promo{padding:1rem}",new:".promo{padding:2rem;text-align:center}"}]}')")
+check "src_apply: partial + its caller + 2 replaces, one commit" "$r" '(.isError | not) and (.text | test("\\(3 file"))'
+check "  exactly one commit for the batch" "{}" "$( [ "$(git -C "$G" rev-list --count "$head0..$BB")" = 1 ] && echo true || echo false)"
+check "  sequential replaces in one file" "{}" "$(show "$BB:sites/main/assets/css/main.css" | grep -q 'padding:2rem;text-align:center' && echo true || echo false)"
+head1=$(git -C "$G" rev-parse "$BB")
+r=$(gcall member src_apply "$(jq -nc --arg b "$BB" '{branch:$b,changes:[{path:"sites/main/assets/js/extra.js",content:"// ok\n"},{path:"sites/main/assets/css/main.css",old:"no such passage",new:"x"}]}')")
 check "src_apply: one bad change -> nothing applied" "$r" '.isError and (.text | test("nothing was applied")) and (.text | test("#2"))'
-check "  no file written, no commit" "{}" "$( [ ! -e "$W/assets/js/extra.js" ] && [ "$(git -C "$W" rev-parse HEAD)" = "$head1" ] && echo true || echo false)"
-r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"assets/js/extra.js",content:"// ok\n"},{path:"layouts/_partials/bad.html",content:"{{ if }}"}]}')")
-check "src_apply: batch that breaks the build -> undone" "$r" '.isError and (.text | test("does not build")) and (.text | test("bad.html"))'
-check "  worktree back as before (no extra.js, no bad.html, same HEAD)" "{}" "$( [ ! -e "$W/assets/js/extra.js" ] && [ ! -e "$W/layouts/_partials/bad.html" ] && [ "$(git -C "$W" rev-parse HEAD)" = "$head1" ] && echo true || echo false)"
-r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"config/_default/hugo.toml",content:"x"}]}')"); check "src_apply refuses config/" "$r" '.isError'
-r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"hugo.toml",op:"replace",old:"[params]",new:"staticDir = [\"/etc\"]\n[params]"}]}')"); check "src_apply checks hugo.toml" "$r" '.isError and (.text | test("cannot be changed"))'
-r=$(call member src_apply "$(jq -nc --arg p "$B" '{proposal:$p,changes:[{path:"layouts/_partials/promo.html",op:"delete"},{path:"layouts/home.html",old:"{{ partial \"promo.html\" . }}\n",new:""}]}')")
-check "src_apply: delete a partial and its use together" "$r" '(.isError | not) and (.text | test("deleted: layouts/_partials/promo.html"))'
+r=$(gcall member src_apply "$(jq -nc --arg b "$BB" '{branch:$b,changes:[{path:"sites/main/assets/js/extra.js",content:"// ok\n"},{path:"sites/main/layouts/_partials/bad.html",content:"{{ if }}"}]}')")
+check "src_apply: batch that breaks the build -> refused" "$r" '.isError and (.text | test("does not build")) and (.text | test("bad.html"))'
+check "  branch as before" "{}" "$( [ "$(git -C "$G" rev-parse "$BB")" = "$head1" ] && echo true || echo false)"
+r=$(gcall member src_apply "$(jq -nc --arg b "$BB" '{branch:$b,changes:[{path:"sites/main/hugo.toml",op:"replace",old:"[params]",new:"staticDir = [\"/etc\"]\n[params]"}]}')"); check "src_apply: hugo.toml checked" "$r" '.isError and (.text | test("cannot be changed"))'
+r=$(gcall member src_apply "$(jq -nc --arg b "$BB" '{branch:$b,changes:[{path:"sites/main/layouts/_partials/promo.html",op:"delete"},{path:"sites/main/layouts/home.html",old:"{{ partial \"promo.html\" . }}\n",new:""}]}')")
+check "src_apply: delete a partial and its use together" "$r" '(.isError | not) and (.text | test("deleted: sites/main/layouts/_partials/promo.html"))'
 r=$(call member proposal_preview "$(jq -nc --arg p "$B" '{proposal:$p}')"); check "batch proposal previews" "$r" '.isError | not'
 call member proposal_discard "$(jq -nc --arg p "$B" '{proposal:$p}')" >/dev/null
 

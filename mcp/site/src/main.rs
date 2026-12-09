@@ -5,14 +5,16 @@
 //! connect-mcp`: [{sha256, login, email, role}], re-read on each request).
 //! The matching user is the caller of the tools (who edits, who may publish).
 //! Tools: the site editor (see repo.rs: proposals, previews, publication)
-//! and whoami (diagnostic).
+//! and whoami (diagnostic). The code itself (files, branches, git) is
+//! mcp-git's: this server reads and commits through its internal API and
+//! is the check of every commit of the workspace (/internal/check).
 //!
-//! CLI (used by `wgd` through docker exec): `mcp-site sync <git remote>`
-//! (clone / fast-forward the workspace with the deploy key),
-//! `mcp-site build-live` (build main into a new live release).
+//! CLI (used by `wgd` through docker exec): `mcp-site build-live` (build
+//! main into a new live release).
 
-mod repo;
+mod gitapi;
 mod internal;
+mod repo;
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Extension},
@@ -111,7 +113,7 @@ fn is_admin(c: &Caller) -> bool {
 }
 
 fn who(c: &Caller) -> repo::Who {
-    repo::Who { login: c.login.clone(), email: c.email.clone() }
+    repo::Who { login: c.login.clone(), email: c.email.clone(), role: c.role.clone() }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -189,94 +191,6 @@ struct PieceArgs {
     #[serde(default)]
     body: Option<String>,
     /// One line saying what changed (history), in French.
-    #[serde(default)]
-    summary: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct FileListArgs {
-    /// As in this open proposal (default: the live site).
-    #[serde(default)]
-    proposal: Option<String>,
-    /// Only this directory, e.g. "layouts" or "assets/css".
-    #[serde(default)]
-    dir: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ReplaceArgs {
-    /// Proposal id (proposal_start).
-    proposal: String,
-    /// File path relative to the site, as listed by file_list
-    /// (e.g. "assets/css/main.css", "layouts/home.html").
-    path: String,
-    /// Exact text to replace, copied from file_read (must appear once).
-    old: String,
-    /// The replacement text.
-    new: String,
-    /// One line saying what changed and why (history), in French.
-    #[serde(default)]
-    summary: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct WriteArgs {
-    /// Proposal id (proposal_start).
-    proposal: String,
-    /// File path relative to the site (e.g. "assets/js/animations.js").
-    path: String,
-    /// The whole new content of the file.
-    content: String,
-    /// One line saying what changed and why (history), in French.
-    #[serde(default)]
-    summary: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct FileDeleteArgs {
-    /// Proposal id (proposal_start).
-    proposal: String,
-    /// File path relative to the site.
-    path: String,
-    /// One line saying why (history), in French.
-    #[serde(default)]
-    summary: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct SrcGetArgs {
-    /// As in this open proposal (default: the live site).
-    #[serde(default)]
-    proposal: Option<String>,
-    /// Files to read (relative to the site).
-    #[serde(default)]
-    paths: Vec<String>,
-    /// Or every text file of one directory (e.g. "layouts").
-    #[serde(default)]
-    dir: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct SrcApplyArgs {
-    /// Proposal id (proposal_start).
-    proposal: String,
-    /// The changes, applied in order (at most 40).
-    changes: Vec<repo::Change>,
-    /// One line saying what the batch does and why (history), in French.
-    #[serde(default)]
-    summary: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct LoadFromVmArgs {
-    /// Proposal id (proposal_start).
-    proposal: String,
-    /// The export id vm_export_tar gave (an archive of the site's folder in the code workspace).
-    export_id: String,
-    /// Also delete the site's editable files that are not in the archive (default false: only writes).
-    #[serde(default)]
-    delete_missing: bool,
-    /// One line saying what the change does and why (history), in French.
     #[serde(default)]
     summary: Option<String>,
 }
@@ -423,72 +337,6 @@ impl Site {
         op(repo::list_detailed)
     }
 
-    #[tool(description = "List the website's files (templates, CSS, JS, settings, pages) with their sizes, to find what to change for a design change. Optionally only one directory (e.g. \"layouts\").")]
-    async fn file_list(&self, Parameters(a): Parameters<FileListArgs>) -> Result<String, String> {
-        op(|cfg| repo::file_list(cfg, a.proposal.as_deref(), a.dir.as_deref()))
-    }
-
-    #[tool(description = "Read a text file of the website (template, CSS, JS, hugo.toml…), as live or as in a proposal. Always read a file before changing it.")]
-    async fn file_read(&self, Parameters(a): Parameters<ReadArgs>) -> Result<String, String> {
-        op(|cfg| repo::file_read(cfg, a.proposal.as_deref(), &a.path))
-    }
-
-    #[tool(description = "Replace one exact passage of a website file in a proposal (templates, CSS, JS, settings). `old` must be copied exactly from file_read and appear once. Prefer this to file_write for changes in existing files. The site is rebuilt to check it; an error says what to fix.")]
-    async fn file_replace(
-        &self,
-        Extension(parts): Extension<http::request::Parts>,
-        Parameters(a): Parameters<ReplaceArgs>,
-    ) -> Result<String, String> {
-        let c = caller(&parts)?;
-        op(|cfg| repo::file_replace(cfg, &who(&c), &a.proposal, &a.path, &a.old, &a.new, a.summary))
-    }
-
-    #[tool(description = "Create a website file, or replace it entirely, in a proposal: a new template (layouts/…), stylesheet (assets/css/…), script (assets/js/…). Scripts, styles and fonts must be in the site itself: resources from other sites are blocked. The site is rebuilt to check it.")]
-    async fn file_write(
-        &self,
-        Extension(parts): Extension<http::request::Parts>,
-        Parameters(a): Parameters<WriteArgs>,
-    ) -> Result<String, String> {
-        let c = caller(&parts)?;
-        op(|cfg| repo::file_write(cfg, &who(&c), &a.proposal, &a.path, &a.content, a.summary))
-    }
-
-    #[tool(description = "Delete a website file (template, CSS, JS) in a proposal. The site is rebuilt to check nothing still needs it.")]
-    async fn file_delete(
-        &self,
-        Extension(parts): Extension<http::request::Parts>,
-        Parameters(a): Parameters<FileDeleteArgs>,
-    ) -> Result<String, String> {
-        let c = caller(&parts)?;
-        op(|cfg| repo::file_delete(cfg, &who(&c), &a.proposal, &a.path, a.summary))
-    }
-
-    #[tool(description = "Read several website files at once, to understand the theme before a redesign or any change touching several files. Default: the whole theme (layouts/, assets/, hugo.toml). Or give `paths`, or one `dir`. Large results are cut: the rest is listed.")]
-    async fn src_get(&self, Parameters(a): Parameters<SrcGetArgs>) -> Result<String, String> {
-        op(|cfg| repo::src_get(cfg, a.proposal.as_deref(), &a.paths, a.dir.as_deref()))
-    }
-
-    #[tool(description = "Apply several file changes in a proposal at once, all or nothing: each change is write (whole file), replace (one exact passage, as the file is at that point of the batch) or delete. Everything is checked first, then one commit and one build; if the site would not build, nothing is applied and the error says why. Use it for a redesign or any change spanning several files (e.g. a new partial and the templates that use it).")]
-    async fn src_apply(
-        &self,
-        Extension(parts): Extension<http::request::Parts>,
-        Parameters(a): Parameters<SrcApplyArgs>,
-    ) -> Result<String, String> {
-        let c = caller(&parts)?;
-        op(|cfg| repo::src_apply(cfg, &who(&c), &a.proposal, a.changes, a.summary))
-    }
-
-    #[tool(description = "Load the site as edited in the code workspace (server \"Espace de code\") into a proposal: first vm_export_tar the site's folder there (the one with hugo.toml), then give its export_id here. Every editable text file that differs is written in one commit, checked and built like src_apply (all or nothing); images and other binaries are skipped and listed. delete_missing also deletes files absent from the archive.")]
-    async fn load_from_vm(
-        &self,
-        Extension(parts): Extension<http::request::Parts>,
-        Parameters(a): Parameters<LoadFromVmArgs>,
-    ) -> Result<String, String> {
-        let c = caller(&parts)?;
-        let tgz = internal::fetch_export(&c.login, &a.export_id).await?;
-        op(|cfg| repo::load_tar(cfg, &who(&c), &a.proposal, &tgz, a.delete_missing, a.summary))
-    }
-
     #[tool(description = "The last changes published on the live website (who, when, what), to find one to undo.")]
     async fn site_history(&self) -> Result<String, String> {
         op(repo::history)
@@ -541,16 +389,11 @@ async fn main() -> anyhow::Result<()> {
     // Operator commands (wgd, through docker exec).
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("sync") => {
-            let remote = args.get(1).ok_or_else(|| anyhow::anyhow!("usage: mcp-site sync <git remote>"))?;
-            println!("workspace: {}", repo::sync(&repo::Cfg::from_env(), remote)?);
-            return Ok(());
-        }
         Some("build-live") => {
             println!("live site built: {}", repo::build_live(&repo::Cfg::from_env())?);
             return Ok(());
         }
-        Some(other) => anyhow::bail!("unknown command `{other}` (sync <remote>, build-live, or none to serve)"),
+        Some(other) => anyhow::bail!("unknown command `{other}` (build-live, or none to serve)"),
         None => {}
     }
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
@@ -566,11 +409,11 @@ async fn main() -> anyhow::Result<()> {
     let app = axum::Router::new()
         .route_service("/mcp", service)
         .layer(middleware::from_fn(auth))
-        // After the layer: not bearer-checked. /health open; /internal/ for
-        // the code workspace (mcp-vm) with the stack's internal key (the
-        // public edge refuses /internal/).
+        // After the layer: not bearer-checked. /health open; /internal/check
+        // for mcp-git with the stack's internal key (the public edge refuses
+        // /internal/).
         .route("/health", axum::routing::get(|| async { "ok" }))
-        .route("/internal/site.tgz", axum::routing::get(internal::site_tgz));
+        .route("/internal/check", axum::routing::post(internal::check).layer(axum::extract::DefaultBodyLimit::max(512 << 20)));
     let addr: std::net::SocketAddr = listen.parse()?;
     match (std::env::var("TLS_CERT"), std::env::var("TLS_KEY")) {
         (Ok(cert), Ok(key)) => {

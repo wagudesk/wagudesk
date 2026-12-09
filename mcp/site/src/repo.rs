@@ -1,22 +1,25 @@
-//! The customer's site: workspace git clone, proposals (one branch + one git
-//! worktree each), Hugo builds (previews, live releases).
+//! The customer's site: proposals, previews, publication, Hugo builds. The
+//! code itself lives in mcp-git (gitapi.rs): the workspace repository, its
+//! branch `main` = what is live, a proposal = its branch `wagu/<id>`. This
+//! server never holds a clone: it reads snapshots (git archive of
+//! sites/main at a commit, unpacked once per commit) and writes commits
+//! through mcp-git, whose check (check() below, via /internal/check) builds
+//! every new commit: a change that breaks the site is refused, not saved.
 //!
 //! Layout (container paths, all from the environment):
-//!   WORKSPACE  /workspace          clone of ws-<id>, branch main = what is live
-//!   WORK_DIR   /work               proposals/<id>/ (worktrees), proposals.json,
-//!                                  hugo-cache/
-//!   WWW_DIR    /www                live/r-<time>/ + live/current -> r-<time>
-//!                                  (served at SITE_URL), preview/<token>/
-//!                                  (PREVIEW_URL<token>/ sets a cookie; the
-//!                                  edge then serves that build at PREVIEW_URL)
-//!   GIT_KEY    /etc/wgd-git/deploy_key   deploy key of ws-<id> (write); absent
-//!                                  locally: no fetch/push, local commits only.
+//!   WORK_DIR   /work   proposals.json, trees/<commit>/ (snapshots),
+//!                      hugo-cache/, check/ (temporary)
+//!   WWW_DIR    /www    live/r-<time>/ + live/current -> r-<time> (served at
+//!                      SITE_URL), preview/<token>/ (PREVIEW_URL<token>/
+//!                      sets a cookie; the edge then serves that build)
 //!
-//! Every edit is a commit on the proposal's branch, authored by the caller;
-//! publishing merges it into main (no fast-forward: one merge = one
-//! publication), pushes, builds a new live release and switches `current`.
+//! Publishing = a merge commit of the proposal into main (made by mcp-git,
+//! not applied), built into a new release, then main moves to it (only if
+//! it did not move meanwhile) and `current` switches: main never holds a
+//! site that does not build.
 
-use anyhow::{anyhow, bail, Context, Result};
+use crate::gitapi::{Author, Git, LogEntry};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use serde_yaml::{Mapping, Value as Yaml};
@@ -27,20 +30,23 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The site inside the workspace.
-const SITE: &str = "sites/main";
+pub const SITE: &str = "sites/main";
 /// Live releases kept besides the current one (rollback by hand).
 const KEEP_RELEASES: usize = 3;
+/// Snapshots kept (one per commit read or built).
+const KEEP_TREES: usize = 16;
+/// At most, unpacked, in one snapshot or checked archive.
+const MAX_UNPACKED: u64 = 512 << 20;
+const MAX_ENTRIES: usize = 20_000;
 
 pub struct Cfg {
-    pub ws: PathBuf,
     pub work: PathBuf,
     pub www: PathBuf,
-    pub git_key: PathBuf,
-    pub known_hosts: String,
     pub site_url: String,
     pub preview_url: String,
     /// Hugo config applied last on every build (hugo-lock.toml).
     pub hugo_lock: String,
+    pub git: Git,
 }
 
 fn env_or(k: &str, d: &str) -> String {
@@ -57,24 +63,16 @@ fn with_slash(mut s: String) -> String {
 impl Cfg {
     pub fn from_env() -> Cfg {
         Cfg {
-            ws: env_or("WORKSPACE", "/workspace").into(),
             work: env_or("WORK_DIR", "/work").into(),
             www: env_or("WWW_DIR", "/www").into(),
-            git_key: env_or("GIT_KEY", "/etc/wgd-git/deploy_key").into(),
-            known_hosts: env_or("GIT_KNOWN_HOSTS", "/etc/mcp-site/known_hosts"),
             site_url: with_slash(env_or("SITE_URL", "http://localhost/")),
             preview_url: with_slash(env_or("PREVIEW_URL", "http://localhost/preview/")),
             hugo_lock: env_or("HUGO_LOCK", "/etc/mcp-site/hugo-lock.toml"),
+            git: Git::from_env(),
         }
-    }
-    fn has_key(&self) -> bool {
-        self.git_key.is_file()
     }
     fn proposals_file(&self) -> PathBuf {
         self.work.join("proposals.json")
-    }
-    fn worktree(&self, id: &str) -> PathBuf {
-        self.work.join("proposals").join(id)
     }
 }
 
@@ -82,30 +80,19 @@ impl Cfg {
 pub struct Who {
     pub login: String,
     pub email: String,
+    pub role: String,
+}
+impl Who {
+    fn author(&self) -> Author<'_> {
+        Author { login: &self.login, email: &self.email, role: &self.role }
+    }
 }
 
-// ---------------------------------------------------------------- git, hugo
-
-fn git_cmd(cfg: &Cfg, dir: &Path, who: Option<&Who>) -> Command {
-    let mut c = Command::new("git");
-    c.arg("-C").arg(dir);
-    if let Some(w) = who {
-        c.args(["-c", &format!("user.name={}", w.login), "-c", &format!("user.email={}", w.email)]);
-        c.env("GIT_COMMITTER_NAME", "Wagu (wagudesk)").env("GIT_COMMITTER_EMAIL", "wagu@wagudesk.invalid");
-    }
-    c.env("GIT_TERMINAL_PROMPT", "0");
-    if cfg.has_key() {
-        c.env(
-            "GIT_SSH_COMMAND",
-            format!(
-                "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}",
-                cfg.git_key.display(),
-                cfg.known_hosts
-            ),
-        );
-    }
-    c
+fn branch(id: &str) -> String {
+    format!("wagu/{id}")
 }
+
+// ------------------------------------------------------------------- hugo
 
 fn output(mut c: Command, what: &str) -> Result<String> {
     let out = c.output().with_context(|| format!("{what}: cannot run"))?;
@@ -115,18 +102,6 @@ fn output(mut c: Command, what: &str) -> Result<String> {
         bail!("{what} failed: {}{}", err.trim(), if so.trim().is_empty() { String::new() } else { format!(" / {}", so.trim()) });
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
-}
-
-fn git(cfg: &Cfg, dir: &Path, args: &[&str]) -> Result<String> {
-    let mut c = git_cmd(cfg, dir, None);
-    c.args(args);
-    output(c, &format!("git {}", args.first().unwrap_or(&"")))
-}
-
-fn git_as(cfg: &Cfg, dir: &Path, who: &Who, args: &[&str]) -> Result<String> {
-    let mut c = git_cmd(cfg, dir, Some(who));
-    c.args(args);
-    output(c, &format!("git {}", args.first().unwrap_or(&"")))
 }
 
 /// lock over site, recursively; keys compared without case (as Hugo does),
@@ -167,25 +142,28 @@ fn locked_config(cfg: &Cfg, source: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
-fn hugo(cfg: &Cfg, source: &Path, dest: &Path, base_url: &str) -> Result<()> {
+/// Build `source` (a site folder) into `dest`. `cache`: Hugo's cache folder
+/// (builds running at the same time use different ones).
+fn hugo(cfg: &Cfg, source: &Path, dest: &Path, base_url: &str, cache: &str) -> Result<()> {
     let conf = locked_config(cfg, source)?;
-    let r = hugo_with(cfg, &conf, source, dest, base_url);
-    let _ = fs::remove_file(&conf);
-    r
-}
-
-fn hugo_with(cfg: &Cfg, conf: &Path, source: &Path, dest: &Path, base_url: &str) -> Result<()> {
     let mut c = Command::new("hugo");
     c.arg("--config")
-        .arg(conf)
+        .arg(&conf)
         .arg("--source")
         .arg(source)
         .arg("--destination")
         .arg(dest)
         .args(["--baseURL", base_url, "--minify", "--cleanDestinationDir", "--logLevel", "error", "--noBuildLock"])
         .arg("--cacheDir")
-        .arg(cfg.work.join("hugo-cache"));
-    output(c, "hugo build").map(|_| ())
+        .arg(cfg.work.join(cache));
+    let r = output(c, "hugo build").map(|_| ());
+    let _ = fs::remove_file(&conf);
+    r.map_err(|e| anyhow!("{}", tidy(source, &format!("{e:#}"))))
+}
+
+/// Hugo errors name container paths: show them relative to the site.
+fn tidy(source: &Path, err: &str) -> String {
+    err.replace(&format!("{}/", source.display()), "").replace("hugo build failed: ", "")
 }
 
 pub fn random_hex(bytes: usize) -> String {
@@ -199,15 +177,106 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// main up to date with GitHub (when there is a key): fast-forward only.
-fn sync_main(cfg: &Cfg) -> Result<()> {
-    if !cfg.has_key() {
-        return Ok(());
+// -------------------------------------------------------------- snapshots
+
+/// What an archive held besides plain files and folders.
+struct Unpacked {
+    /// path -> size, every regular file.
+    files: BTreeMap<String, u64>,
+    links: Vec<String>,
+}
+
+/// Unpack a .tar.gz into `dest`: regular files and folders only (links are
+/// listed, never created), no path outside `dest`, bounded.
+fn unpack(tgz: &[u8], dest: &Path) -> Result<Unpacked> {
+    use tar::EntryType;
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(tgz));
+    let mut out = Unpacked { files: BTreeMap::new(), links: Vec::new() };
+    let mut total = 0u64;
+    fs::create_dir_all(dest)?;
+    for (n, e) in ar.entries().context("not a .tar.gz archive")?.enumerate() {
+        if n >= MAX_ENTRIES {
+            bail!("more than {MAX_ENTRIES} files");
+        }
+        let mut e = e.context("damaged archive")?;
+        let kind = e.header().entry_type();
+        let path = e.path().context("damaged archive")?.to_string_lossy().replace('\\', "/");
+        let rel = path.trim_start_matches("./").trim_end_matches('/').to_string();
+        if rel.is_empty() || matches!(kind, EntryType::XGlobalHeader | EntryType::XHeader) {
+            continue;
+        }
+        if Path::new(&rel).components().any(|c| !matches!(c, Component::Normal(_))) {
+            bail!("invalid path in the archive: {rel}");
+        }
+        match kind {
+            EntryType::Directory => fs::create_dir_all(dest.join(&rel))?,
+            EntryType::Regular | EntryType::Continuous => {
+                total += e.size();
+                if total > MAX_UNPACKED {
+                    bail!("over {} MiB unpacked", MAX_UNPACKED >> 20);
+                }
+                let f = dest.join(&rel);
+                if let Some(d) = f.parent() {
+                    fs::create_dir_all(d)?;
+                }
+                let mut w = fs::File::create(&f)?;
+                std::io::copy(&mut e, &mut w)?;
+                out.files.insert(rel, e.size());
+            }
+            EntryType::Symlink | EntryType::Link => out.links.push(rel),
+            _ => {}
+        }
     }
-    git(cfg, &cfg.ws, &["fetch", "--quiet", "origin", "main"])?;
-    git(cfg, &cfg.ws, &["merge", "--ff-only", "--quiet", "origin/main"])
-        .map(|_| ())
-        .context("main has diverged from GitHub (wagudesk/ws-<id>): the operator must reconcile it")
+    Ok(out)
+}
+
+/// The site (its sites/main folder) at a commit, unpacked once and kept.
+fn tree(cfg: &Cfg, commit: &str) -> Result<PathBuf> {
+    if commit.len() != 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("not a commit id: {commit}");
+    }
+    let trees = cfg.work.join("trees");
+    let dir = trees.join(commit);
+    if dir.join(".complete").is_file() {
+        let _ = fs::write(dir.join(".complete"), now().to_string());
+        return Ok(dir.join(SITE));
+    }
+    let tgz = cfg.git.archive(commit, SITE)?;
+    let tmp = trees.join(format!(".tmp-{}", random_hex(6)));
+    let r = unpack(&tgz, &tmp);
+    if let Err(e) = r {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e.context(format!("snapshot of {commit}")));
+    }
+    fs::write(tmp.join(".complete"), now().to_string())?;
+    let _ = fs::remove_dir_all(&dir);
+    fs::rename(&tmp, &dir)?;
+    // Keep the most recently used.
+    let mut all: Vec<(u64, PathBuf)> = fs::read_dir(&trees)?
+        .filter_map(|e| e.ok())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| (fs::read_to_string(e.path().join(".complete")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0), e.path()))
+        .collect();
+    all.sort();
+    let drop = all.len().saturating_sub(KEEP_TREES);
+    for (_, p) in &all[..drop] {
+        if *p != dir {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+    Ok(dir.join(SITE))
+}
+
+/// The commit a reader sees: a proposal's branch head, or main.
+fn head(cfg: &Cfg, proposal: Option<&str>) -> Result<String> {
+    match proposal.map(str::trim).filter(|p| !p.is_empty()) {
+        // Only ids from proposals.json reach a branch name (never the raw input).
+        Some(id) => {
+            let p = get(cfg, id)?;
+            cfg.git.rev(&branch(&p.id))?.ok_or_else(|| anyhow!("the branch of proposal `{}` is gone: discard it", p.id))
+        }
+        None => cfg.git.must_rev("main"),
+    }
 }
 
 // --------------------------------------------------------------- proposals
@@ -267,10 +336,7 @@ fn get(cfg: &Cfg, id: &str) -> Result<Proposal> {
     match all.get(id.trim()) {
         Some(p) => Ok(p.clone()),
         None if all.is_empty() => bail!("unknown proposal `{id}`: none is open; start one with proposal_start"),
-        None => bail!(
-            "unknown proposal `{id}`; open proposals: {}",
-            all.keys().cloned().collect::<Vec<_>>().join(", ")
-        ),
+        None => bail!("unknown proposal `{id}`; open proposals: {}", all.keys().cloned().collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -279,33 +345,23 @@ fn create(cfg: &Cfg, who: &Who, title: &str) -> Result<Proposal> {
     if title.is_empty() {
         bail!("title is required (what the change is about, e.g. \"Prix de la bague Louise\")");
     }
-    sync_main(cfg)?;
     let base = slugify(title);
     let id = format!("{}-{}", if base.is_empty() { "modif" } else { &base }, random_hex(2));
-    let dir = cfg.worktree(&id);
-    fs::create_dir_all(cfg.work.join("proposals"))?;
-    git(cfg, &cfg.ws, &["worktree", "add", "--quiet", "-b", &format!("wagu/{id}"), &dir.to_string_lossy(), "main"])?;
-    let p = Proposal {
-        id: id.clone(),
-        title: title.into(),
-        author: who.login.clone(),
-        created: now(),
-        preview: None,
-        preview_commit: None,
-    };
+    cfg.git.branch(&branch(&id), "main")?;
+    let p = Proposal { id: id.clone(), title: title.into(), author: who.login.clone(), created: now(), preview: None, preview_commit: None };
     let mut all = load(cfg)?;
     all.insert(id, p.clone());
     save(cfg, &all)?;
-    push_branch(cfg, &p.id);
     Ok(p)
 }
 
 pub fn start(cfg: &Cfg, who: &Who, title: &str) -> Result<String> {
     let p = create(cfg, who, title)?;
     Ok(format!(
-        "proposal `{id}` started (\"{title}\"). Make the changes (page_edit / piece_upsert / page_delete for \
-         content; file_replace / file_write / file_delete for the design), with proposal: \"{id}\", then \
-         proposal_preview to get a preview link.",
+        "proposal `{id}` started (\"{title}\"). Make the changes with proposal: \"{id}\" (page_edit / \
+         piece_upsert / page_delete for content). For the design (templates, CSS, JS, settings), use the \
+         code tools (server Git: file_read, file_replace, src_apply…) with repo \"workspace\", branch \
+         \"wagu/{id}\", paths under sites/main/. Then proposal_preview for a preview link.",
         id = p.id,
         title = p.title
     ))
@@ -322,16 +378,7 @@ pub fn discard(cfg: &Cfg, who: &Who, admin: bool, id: &str) -> Result<String> {
 }
 
 fn remove(cfg: &Cfg, p: &Proposal) -> Result<()> {
-    let dir = cfg.worktree(&p.id);
-    if dir.exists() {
-        git(cfg, &cfg.ws, &["worktree", "remove", "--force", &dir.to_string_lossy()])?;
-    }
-    let _ = git(cfg, &cfg.ws, &["worktree", "prune"]);
-    let _ = git(cfg, &cfg.ws, &["branch", "-D", "--quiet", &format!("wagu/{}", p.id)]);
-    if cfg.has_key() {
-        // Best effort: the branch may never have reached GitHub.
-        let _ = git(cfg, &cfg.ws, &["push", "--quiet", "origin", "--delete", &format!("wagu/{}", p.id)]);
-    }
+    cfg.git.branch_delete(&branch(&p.id))?;
     if let Some(t) = &p.preview {
         let _ = fs::remove_dir_all(cfg.www.join("preview").join(t));
     }
@@ -406,16 +453,8 @@ fn join_front(map: &Mapping, body: &str) -> Result<String> {
     Ok(s)
 }
 
-fn root(cfg: &Cfg, proposal: Option<&str>) -> Result<PathBuf> {
-    match proposal.map(str::trim).filter(|p| !p.is_empty()) {
-        // Only ids from proposals.json reach a path (never the raw input).
-        Some(id) => Ok(cfg.worktree(&get(cfg, id)?.id)),
-        None => Ok(cfg.ws.clone()),
-    }
-}
-
 pub fn read(cfg: &Cfg, proposal: Option<&str>, path: &str) -> Result<String> {
-    let site = root(cfg, proposal)?.join(SITE);
+    let site = tree(cfg, &head(cfg, proposal)?)?;
     let rel = resolve(&site, path, true)?;
     fs::read_to_string(site.join(&rel)).map_err(|_| anyhow!("no file `{rel}` in the site (see site_overview for the paths)"))
 }
@@ -430,8 +469,7 @@ fn scalar(v: Option<&Yaml>) -> Option<String> {
 }
 
 pub fn overview(cfg: &Cfg, proposal: Option<&str>) -> Result<String> {
-    let base = root(cfg, proposal)?;
-    let site = base.join(SITE);
+    let site = tree(cfg, &head(cfg, proposal)?)?;
     let mut out = String::new();
     match proposal.map(str::trim).filter(|p| !p.is_empty()) {
         Some(id) => out.push_str(&format!("Site as in proposal `{id}` (not published).\n")),
@@ -449,7 +487,10 @@ pub fn overview(cfg: &Cfg, proposal: Option<&str>) -> Result<String> {
             out.push_str(&format!("- {} — \"{}\" by {}{prev}\n", p.id, p.title, p.author));
         }
     }
-    out.push_str("\nSite settings (name, contact, menu, colours): hugo.toml (site_read path \"hugo.toml\"; read-only for now).\n");
+    out.push_str(
+        "\nSite settings (name, contact, menu, colours): hugo.toml (site_read path \"hugo.toml\"). Templates, styles, \
+         scripts and settings are changed with the code tools (server Git, repo \"workspace\", branch wagu/<proposal>).\n",
+    );
     Ok(out)
 }
 
@@ -497,7 +538,7 @@ fn walk(dir: &Path, site: &Path, depth: usize, out: &mut String) -> Result<()> {
         out.push_str(&format!("{pad}- {} — {d}\n", rel(&p)));
     }
     let mut pages: Vec<_> = files.iter().map(|p| (info(p), p)).collect();
-    pages.sort_by(|a, b| a.0 .0.cmp(&b.0 .0).then(a.1.cmp(b.1)));
+    pages.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.1.cmp(b.1)));
     let inner = if depth == 0 { pad.clone() } else { "  ".repeat(depth + 1) };
     for ((_, d), p) in pages {
         out.push_str(&format!("{inner}- {} — {d}\n", rel(p)));
@@ -543,10 +584,18 @@ pub struct Edit {
     pub create: bool,
 }
 
+/// One commit on the proposal's branch (checked: built); its errors say
+/// nothing was saved.
+fn save_change(cfg: &Cfg, who: &Who, p: &Proposal, expect: &str, msg: &str, rel: &str, content: Option<String>) -> Result<Option<String>> {
+    cfg.git
+        .commit(&branch(&p.id), expect, &who.author(), msg, &[(format!("{SITE}/{rel}"), content)])
+        .map_err(|e| anyhow!("nothing was saved: {e:#}"))
+}
+
 pub fn edit(cfg: &Cfg, who: &Who, id: &str, e: Edit) -> Result<String> {
     let p = get(cfg, id)?;
-    let wt = cfg.worktree(&p.id);
-    let site = wt.join(SITE);
+    let at = head(cfg, Some(&p.id))?;
+    let site = tree(cfg, &at)?;
     let rel = resolve(&site, &e.path, false)?;
     let file = site.join(&rel);
     let existed = file.exists();
@@ -570,21 +619,11 @@ pub fn edit(cfg: &Cfg, who: &Who, id: &str, e: Edit) -> Result<String> {
     if !existed && scalar(fm.get("title")).is_none() {
         bail!("a new page needs a title (set: {{\"title\": \"...\"}})");
     }
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
     let text = join_front(&fm, &body)?;
-    fs::write(&file, &text)?;
-    let path_in_ws = format!("{SITE}/{rel}");
-    git(cfg, &wt, &["add", "--", &path_in_ws])?;
-    if git(cfg, &wt, &["diff", "--cached", "--quiet"]).is_ok() {
+    let msg = e.summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("{} {rel}", if existed { "Edit" } else { "Add" }));
+    if save_change(cfg, who, &p, &at, &msg, &rel, Some(text.clone()))?.is_none() {
         return Ok(format!("no change: `{rel}` already had these values."));
     }
-    let msg = e
-        .summary
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("{} {rel}", if existed { "Edit" } else { "Add" }));
-    git_as(cfg, &wt, who, &["commit", "--quiet", "-m", &msg])?;
     let shown = if text.len() > 2500 {
         let mut cut = 2500;
         while !text.is_char_boundary(cut) {
@@ -594,9 +633,8 @@ pub fn edit(cfg: &Cfg, who: &Who, id: &str, e: Edit) -> Result<String> {
     } else {
         text
     };
-    saved(cfg, &p.id, &rel)?;
     Ok(format!(
-        "{} `{rel}` in proposal `{}`. The file now reads:\n{shown}\nNot visible yet: proposal_preview shows it.",
+        "{} `{rel}` in proposal `{}`; the site still builds. The file now reads:\n{shown}\nNot visible yet: proposal_preview shows it.",
         if existed { "edited" } else { "created" },
         p.id
     ))
@@ -604,13 +642,13 @@ pub fn edit(cfg: &Cfg, who: &Who, id: &str, e: Edit) -> Result<String> {
 
 pub fn delete(cfg: &Cfg, who: &Who, id: &str, path: &str) -> Result<String> {
     let p = get(cfg, id)?;
-    let wt = cfg.worktree(&p.id);
-    let site = wt.join(SITE);
+    let at = head(cfg, Some(&p.id))?;
+    let site = tree(cfg, &at)?;
     let rel = resolve(&site, path, false)?;
     if rel == "content/_index.md" {
         bail!("the home page cannot be deleted");
     }
-    if !site.join(&rel).exists() {
+    if !site.join(&rel).is_file() {
         bail!("no page `{rel}`");
     }
     if rel.ends_with("/_index.md") {
@@ -620,24 +658,25 @@ pub fn delete(cfg: &Cfg, who: &Who, id: &str, path: &str) -> Result<String> {
             bail!("`{rel}` is a section with {others} page(s) in it: delete or move them first");
         }
     }
-    git(cfg, &wt, &["rm", "--quiet", "--", &format!("{SITE}/{rel}")])?;
-    git_as(cfg, &wt, who, &["commit", "--quiet", "-m", &format!("Delete {rel}")])?;
-    saved(cfg, &p.id, &rel)?;
-    Ok(format!("deleted `{rel}` in proposal `{}`. Not visible yet: proposal_preview shows it.", p.id))
+    save_change(cfg, who, &p, &at, &format!("Delete {rel}"), &rel, None)?;
+    Ok(format!("deleted `{rel}` in proposal `{}`; the site still builds. Not visible yet: proposal_preview shows it.", p.id))
 }
 
-/// Files changed by the proposal compared with main.
+/// Files changed by the proposal since it left main.
 fn changes(cfg: &Cfg, id: &str) -> Result<String> {
-    let s = git(cfg, &cfg.ws, &["diff", "--name-status", &format!("main...wagu/{id}")])?;
-    Ok(s.lines()
-        .map(|l| {
-            let mut it = l.splitn(2, '\t');
-            let k = match it.next().unwrap_or("") {
+    let br = branch(id);
+    let base = cfg.git.merge_base("main", &br)?.ok_or_else(|| anyhow!("proposal `{id}` has nothing in common with the live site"))?;
+    Ok(cfg
+        .git
+        .changes(&base, &br)?
+        .into_iter()
+        .map(|c| {
+            let k = match c.status.as_str() {
                 "A" => "added",
                 "D" => "deleted",
                 _ => "changed",
             };
-            format!("- {k}: {}", it.next().unwrap_or("").trim_start_matches(&format!("{SITE}/")))
+            format!("- {k}: {}", c.path.trim_start_matches(&format!("{SITE}/")))
         })
         .collect::<Vec<_>>()
         .join("\n"))
@@ -649,14 +688,14 @@ pub fn preview(cfg: &Cfg, id: &str) -> Result<String> {
     if changed.is_empty() {
         bail!("proposal `{}` has no change yet: edit pages first", p.id);
     }
+    let at = head(cfg, Some(&p.id))?;
     let token = p.preview.clone().unwrap_or_else(|| random_hex(16));
     // Built for the preview host's root (links identical to the live site);
     // the edge maps <host>/<token>/ to a cookie, then serves that build.
     let url = format!("{}{token}/", cfg.preview_url);
-    hugo(cfg, &cfg.worktree(&p.id).join(SITE), &cfg.www.join("preview").join(&token), &cfg.preview_url)
-        .map_err(|e| anyhow!("the preview does not build: {}", tidy(cfg, &p.id, &format!("{e:#}"))))?;
+    hugo(cfg, &tree(cfg, &at)?, &cfg.www.join("preview").join(&token), &cfg.preview_url, "hugo-cache").map_err(|e| anyhow!("the preview does not build: {e:#}"))?;
     p.preview = Some(token);
-    p.preview_commit = Some(git(cfg, &cfg.ws, &["rev-parse", &format!("wagu/{}", p.id)])?);
+    p.preview_commit = Some(at);
     let mut all = load(cfg)?;
     all.insert(p.id.clone(), p.clone());
     save(cfg, &all)?;
@@ -673,352 +712,75 @@ pub fn publish(cfg: &Cfg, who: &Who, id: &str) -> Result<String> {
     if changed.is_empty() {
         bail!("proposal `{}` has no change: nothing to publish", p.id);
     }
-    let dirty = git(cfg, &cfg.ws, &["status", "--porcelain", "--untracked-files=no"])?;
-    if !dirty.is_empty() {
-        bail!("the workspace has uncommitted changes: the operator must clean it before publishing");
-    }
-    sync_main(cfg)?;
+    let main0 = cfg.git.must_rev("main")?;
     let msg = format!("Publish: {} (proposal {}, by {}, approved by {})", p.title, p.id, p.author, who.login);
-    if let Err(e) = git_as(cfg, &cfg.ws, who, &["merge", "--no-ff", "--quiet", "-m", &msg, &format!("wagu/{}", p.id)]) {
-        let _ = git(cfg, &cfg.ws, &["merge", "--abort"]);
-        bail!("cannot merge `{}` into the live site (conflict with a newer publication?): {e}. Discard it and start again.", p.id);
-    }
-    // Live first, GitHub after: a merge whose build fails is undone (it was
-    // not pushed), so main never holds a site that does not build.
-    let live = match build_live(cfg) {
-        Ok(l) => l,
+    let merged = cfg
+        .git
+        .merge(&branch(&p.id), "main", &who.author(), &msg)
+        .map_err(|e| anyhow!("cannot merge `{}` into the live site ({e:#}). Discard it and start again.", p.id))?;
+    // Built first; main moves only if the build passed (and main did not
+    // move meanwhile); then the live site switches.
+    let release = build_release(cfg, &merged).map_err(|e| anyhow!("the merged site does not build, nothing was published: {e:#}"))?;
+    let note = match cfg.git.update("main", &merged, &main0) {
+        Ok(n) => n,
         Err(e) => {
-            let _ = git(cfg, &cfg.ws, &["reset", "--hard", "--quiet", "ORIG_HEAD"]);
-            bail!("the merged site does not build, nothing was published: {}", tidy(cfg, &p.id, &format!("{e:#}")));
+            let _ = fs::remove_dir_all(cfg.www.join("live").join(&release));
+            bail!("nothing was published: {e:#}. Try again.");
         }
     };
-    let commit = git(cfg, &cfg.ws, &["rev-parse", "--short", "HEAD"])?;
-    let push = if cfg.has_key() {
-        match git(cfg, &cfg.ws, &["push", "--quiet", "origin", "HEAD:main"]) {
-            Ok(_) => "saved to GitHub".to_string(),
-            Err(e) => {
-                tracing::warn!("push after publish failed: {e:#}");
-                "NOT saved to GitHub (push failed; the next publication retries)".to_string()
-            }
-        }
-    } else {
-        "local only (no deploy key)".to_string()
-    };
+    switch_live(cfg, &release)?;
     remove(cfg, &p)?;
-    Ok(format!("published `{}` (\"{}\") at {live} — commit {commit}, {push}.\nChanged:\n{changed}", p.id, p.title))
+    Ok(format!("published `{}` (\"{}\") at {} — commit {}, {note}.\nChanged:\n{changed}", p.id, p.title, cfg.site_url, &merged[..7]))
 }
 
-/// Build main into a new release and switch `current` to it (atomic rename
-/// of a symlink); keep a few older releases.
-pub fn build_live(cfg: &Cfg) -> Result<String> {
+/// Build a commit into a new release folder (not live yet).
+fn build_release(cfg: &Cfg, commit: &str) -> Result<String> {
     let live = cfg.www.join("live");
     fs::create_dir_all(&live)?;
     let name = format!("r-{}-{}", now(), random_hex(2));
     let dest = live.join(&name);
-    if let Err(e) = hugo(cfg, &cfg.ws.join(SITE), &dest, &cfg.site_url) {
+    if let Err(e) = hugo(cfg, &tree(cfg, commit)?, &dest, &cfg.site_url, "hugo-cache") {
         let _ = fs::remove_dir_all(&dest);
         return Err(e);
     }
+    Ok(name)
+}
+
+/// Switch `current` to a release (atomic rename of a symlink); keep a few
+/// older releases.
+fn switch_live(cfg: &Cfg, name: &str) -> Result<()> {
+    let live = cfg.www.join("live");
     let tmp = live.join("current.tmp");
     let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(&name, &tmp)?;
+    std::os::unix::fs::symlink(name, &tmp)?;
     fs::rename(&tmp, live.join("current"))?;
     let mut releases: Vec<String> = fs::read_dir(&live)?
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("r-") && *n != name)
+        .filter(|n| n.starts_with("r-") && n != name)
         .collect();
     releases.sort();
     let drop = releases.len().saturating_sub(KEEP_RELEASES);
     for old in &releases[..drop] {
         let _ = fs::remove_dir_all(live.join(old));
     }
-    Ok(cfg.site_url.clone())
-}
-
-/// `mcp-site sync <remote>`: make /workspace a clone of <remote> (ssh, deploy
-/// key) on main, fast-forwarded; push local publications not on GitHub yet.
-pub fn sync(cfg: &Cfg, remote: &str) -> Result<String> {
-    if !cfg.has_key() {
-        bail!("no deploy key at {}", cfg.git_key.display());
-    }
-    fs::create_dir_all(&cfg.ws)?;
-    if !cfg.ws.join(".git").exists() {
-        if fs::read_dir(&cfg.ws)?.next().is_some() {
-            bail!("{} is not empty and not a git clone", cfg.ws.display());
-        }
-        git(cfg, &cfg.ws, &["clone", "--quiet", remote, "."])?;
-        return Ok("cloned".into());
-    }
-    git(cfg, &cfg.ws, &["remote", "set-url", "origin", remote])?;
-    git(cfg, &cfg.ws, &["fetch", "--quiet", "origin", "main"])?;
-    let _ = git(cfg, &cfg.ws, &["worktree", "prune"]);
-    let head = git(cfg, &cfg.ws, &["rev-parse", "HEAD"])?;
-    let remote_head = git(cfg, &cfg.ws, &["rev-parse", "origin/main"])?;
-    if head == remote_head {
-        return Ok("up to date".into());
-    }
-    if git(cfg, &cfg.ws, &["merge-base", "--is-ancestor", "HEAD", "origin/main"]).is_ok() {
-        git(cfg, &cfg.ws, &["merge", "--ff-only", "--quiet", "origin/main"])?;
-        return Ok("fast-forwarded from GitHub".into());
-    }
-    if git(cfg, &cfg.ws, &["merge-base", "--is-ancestor", "origin/main", "HEAD"]).is_ok() {
-        git(cfg, &cfg.ws, &["push", "--quiet", "origin", "HEAD:main"])?;
-        return Ok("pushed local publications to GitHub".into());
-    }
-    bail!("the server's main and GitHub's main have diverged: reconcile by hand")
-}
-
-pub fn collection_exists(cfg: &Cfg, id: &str, col: &str) -> Result<bool> {
-    let p = get(cfg, id)?;
-    if col.is_empty() || col.contains('/') || col.starts_with('.') {
-        return Ok(false);
-    }
-    Ok(cfg.worktree(&p.id).join(SITE).join("content/creations").join(col).join("_index.md").is_file())
-}
-
-// ------------------------------------------------------------- build check
-
-/// Hugo errors name container paths: show them relative to the site.
-fn tidy(cfg: &Cfg, id: &str, err: &str) -> String {
-    let wt = format!("{}/", cfg.worktree(id).join(SITE).display());
-    let ws = format!("{}/", cfg.ws.join(SITE).display());
-    err.replace(&wt, "").replace(&ws, "").replace("hugo build failed: ", "")
-}
-
-/// After a saved change: does the proposal still build? The change stays
-/// (it is committed); the error tells the model what to fix.
-fn broken_build(cfg: &Cfg, id: &str, rel: &str) -> Result<()> {
-    let dest = cfg.work.join("check").join(id);
-    let r = hugo(cfg, &cfg.worktree(id).join(SITE), &dest, &cfg.preview_url);
-    let _ = fs::remove_dir_all(&dest);
-    if let Err(e) = r {
-        bail!(
-            "`{rel}` was saved in proposal `{id}`, BUT the site no longer builds:\n{}\n\
-             Fix it now (file_read, then file_replace or file_write); the preview and the \
-             publication are impossible until it builds.",
-            tidy(cfg, id, &format!("{e:#}"))
-        );
-    }
     Ok(())
 }
 
-// ------------------------------------------------------------ theme files
-
-/// Text files the assistant may edit (templates, styles, scripts, data).
-const TEXT_EXT: &[&str] = &["html", "css", "js", "mjs", "md", "toml", "yaml", "yml", "json", "txt", "svg", "xml", "webmanifest"];
-/// Never edited: generated, Hugo configuration directories, git.
-const DENIED_TOP: &[&str] = &["config", "themes", "public", "resources", "node_modules", "_vendor"];
-const MAX_FILE: usize = 256 * 1024;
-
-/// A file of the site (relative to sites/main), never outside it, never a
-/// hidden or generated file, never through a symbolic link.
-fn resolve_file(site: &Path, rel: &str) -> Result<String> {
-    let r = rel.trim().trim_start_matches('/').replace('\\', "/");
-    let r = r.strip_prefix("sites/main/").map(str::to_string).unwrap_or(r);
-    if r.is_empty() {
-        bail!("a path is required (see file_list)");
-    }
-    let p = Path::new(&r);
-    if p.components().any(|c| !matches!(c, Component::Normal(_))) {
-        bail!("invalid path `{rel}`: relative to the site, without ..");
-    }
-    let first = r.split('/').next().unwrap_or("");
-    if DENIED_TOP.contains(&first) || r.split('/').any(|s| s.starts_with('.')) {
-        bail!("`{r}` cannot be edited (generated, hidden or Hugo configuration directory)");
-    }
-    if matches!(r.as_str(), "go.mod" | "go.sum" | "package.json" | "package-lock.json") {
-        bail!("`{r}` cannot be edited (no Hugo modules or npm packages)");
-    }
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    if !TEXT_EXT.contains(&ext.as_str()) {
-        bail!(
-            "`{r}`: only text files can be read or edited ({}); images and fonts are not editable here",
-            TEXT_EXT.join(", ")
-        );
-    }
-    let mut cur = site.to_path_buf();
-    for c in p.components() {
-        cur.push(c);
-        if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
-            bail!("`{r}` goes through a symbolic link: not editable");
-        }
-    }
-    Ok(r)
+/// Build main into a new live release (after a deploy, or by hand).
+pub fn build_live(cfg: &Cfg) -> Result<String> {
+    let main = cfg.git.must_rev("main")?;
+    let name = build_release(cfg, &main)?;
+    switch_live(cfg, &name)?;
+    Ok(format!("{} (commit {})", cfg.site_url, &main[..7]))
 }
 
-/// hugo.toml keys that could reach outside the site or loosen the build
-/// (hugo-lock.toml also overrides them): refused anywhere outside params
-/// and menus (Hugo keys are case-insensitive).
-fn check_config(text: &str) -> Result<()> {
-    let t: toml::Table = text.parse().context("hugo.toml is not valid TOML")?;
-    fn walk(t: &toml::Table, at: &str) -> Result<()> {
-        for (k, v) in t {
-            let lk = k.to_lowercase();
-            if at.is_empty() && (lk == "params" || lk == "menus" || lk == "menu") {
-                continue;
-            }
-            if matches!(lk.as_str(), "module" | "theme" | "security" | "imports" | "mounts" | "ignorefiles" | "cachedir" | "workingdir")
-                || lk.ends_with("dir")
-            {
-                bail!("hugo.toml: the setting `{at}{k}` cannot be changed by the assistant");
-            }
-            if let toml::Value::Table(sub) = v {
-                walk(sub, &format!("{at}{k}."))?;
-            }
-        }
-        Ok(())
-    }
-    walk(&t, "")
-}
-
-fn site_of(cfg: &Cfg, id: &str) -> Result<(Proposal, PathBuf, PathBuf)> {
-    let p = get(cfg, id)?;
-    let wt = cfg.worktree(&p.id);
-    let site = wt.join(SITE);
-    Ok((p, wt, site))
-}
-
-fn commit(cfg: &Cfg, wt: &Path, who: &Who, rel: &str, msg: Option<String>, default: String) -> Result<bool> {
-    // A deleted file is already staged (git rm).
-    if wt.join(SITE).join(rel).exists() {
-        git(cfg, wt, &["add", "--all", "--", &format!("{SITE}/{rel}")])?;
-    }
-    if git(cfg, wt, &["diff", "--cached", "--quiet"]).is_ok() {
+pub fn collection_exists(cfg: &Cfg, id: &str, col: &str) -> Result<bool> {
+    if col.is_empty() || col.contains('/') || col.starts_with('.') {
         return Ok(false);
     }
-    let msg = msg.filter(|s| !s.trim().is_empty()).unwrap_or(default);
-    git_as(cfg, wt, who, &["commit", "--quiet", "-m", &msg])?;
-    Ok(true)
-}
-
-pub fn file_list(cfg: &Cfg, proposal: Option<&str>, dir: Option<&str>) -> Result<String> {
-    let site = root(cfg, proposal)?.join(SITE);
-    let start = match dir.map(|d| d.trim().trim_matches('/')).filter(|d| !d.is_empty()) {
-        Some(d) => {
-            if Path::new(d).components().any(|c| !matches!(c, Component::Normal(_))) {
-                bail!("invalid directory `{d}`");
-            }
-            d.to_string()
-        }
-        None => String::new(),
-    };
-    let mut text = Vec::new();
-    let mut other: BTreeMap<String, usize> = BTreeMap::new();
-    fn walk(base: &Path, rel: &str, text: &mut Vec<String>, other: &mut BTreeMap<String, usize>) -> Result<()> {
-        let dir = if rel.is_empty() { base.to_path_buf() } else { base.join(rel) };
-        let mut entries: Vec<_> = fs::read_dir(&dir).with_context(|| format!("no directory `{rel}`"))?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if name.starts_with('.') || (rel.is_empty() && DENIED_TOP.contains(&name.as_str())) {
-                continue;
-            }
-            let ft = e.file_type()?;
-            if ft.is_dir() {
-                walk(base, &r, text, other)?;
-            } else if ft.is_file() {
-                let ext = Path::new(&name).extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
-                if TEXT_EXT.contains(&ext.as_str()) {
-                    text.push(format!("{r} ({} B)", e.metadata().map(|m| m.len()).unwrap_or(0)));
-                } else {
-                    *other.entry(rel.to_string()).or_default() += 1;
-                }
-            }
-        }
-        Ok(())
-    }
-    walk(&site, &start, &mut text, &mut other)?;
-    let mut out = String::from(
-        "Site files (relative to the site). Theme: layouts/ (Hugo templates: baseof.html = frame of every page, \
-         home.html, section.html, page.html, <section>/page.html, _partials/), assets/css/ and assets/js/ \
-         (processed: minified, fingerprinted), static/ (copied as is), content/ (pages: prefer page_edit), \
-         hugo.toml (settings; [params.theme] = colours and fonts).\n",
-    );
-    for t in text {
-        out.push_str(&format!("- {t}\n"));
-    }
-    for (d, n) in other {
-        out.push_str(&format!("- {d}/: {n} image/font/other file(s), not editable here\n"));
-    }
-    Ok(out)
-}
-
-pub fn file_read(cfg: &Cfg, proposal: Option<&str>, path: &str) -> Result<String> {
-    let site = root(cfg, proposal)?.join(SITE);
-    let rel = resolve_file(&site, path)?;
-    fs::read_to_string(site.join(&rel)).map_err(|_| anyhow!("no file `{rel}` (see file_list)"))
-}
-
-pub fn file_write(cfg: &Cfg, who: &Who, id: &str, path: &str, content: &str, summary: Option<String>) -> Result<String> {
-    let (p, wt, site) = site_of(cfg, id)?;
-    let rel = resolve_file(&site, path)?;
-    if content.len() > MAX_FILE {
-        bail!("`{rel}`: {} bytes, the limit is {MAX_FILE}", content.len());
-    }
-    if rel == "hugo.toml" {
-        check_config(content)?;
-    }
-    let file = site.join(&rel);
-    let existed = file.exists();
-    if let Some(d) = file.parent() {
-        fs::create_dir_all(d)?;
-    }
-    fs::write(&file, content)?;
-    if !commit(cfg, &wt, who, &rel, summary, format!("{} {rel}", if existed { "Rewrite" } else { "Add" }))? {
-        return Ok(format!("no change: `{rel}` already had this content."));
-    }
-    saved(cfg, &p.id, &rel)?;
-    Ok(format!(
-        "{} `{rel}` in proposal `{}` ({} bytes); the site still builds. Not visible yet: proposal_preview shows it.",
-        if existed { "rewrote" } else { "created" },
-        p.id,
-        content.len()
-    ))
-}
-
-pub fn file_replace(cfg: &Cfg, who: &Who, id: &str, path: &str, old: &str, new: &str, summary: Option<String>) -> Result<String> {
-    let (p, wt, site) = site_of(cfg, id)?;
-    let rel = resolve_file(&site, path)?;
-    if old.is_empty() {
-        bail!("`old` is empty: give the exact text to replace (copied from file_read)");
-    }
-    let file = site.join(&rel);
-    let text = fs::read_to_string(&file).map_err(|_| anyhow!("no file `{rel}` (see file_list)"))?;
-    match text.matches(old).count() {
-        0 => bail!("`old` was not found in `{rel}`: read the file again (file_read) and copy the exact text, spaces and line breaks included"),
-        1 => {}
-        n => bail!("`old` appears {n} times in `{rel}`: include more surrounding text so it is unique"),
-    }
-    let updated = text.replacen(old, new, 1);
-    if updated.len() > MAX_FILE {
-        bail!("`{rel}` would be {} bytes, the limit is {MAX_FILE}", updated.len());
-    }
-    if rel == "hugo.toml" {
-        check_config(&updated)?;
-    }
-    fs::write(&file, &updated)?;
-    if !commit(cfg, &wt, who, &rel, summary, format!("Edit {rel}"))? {
-        return Ok(format!("no change: `{rel}` unchanged."));
-    }
-    saved(cfg, &p.id, &rel)?;
-    Ok(format!("edited `{rel}` in proposal `{}`; the site still builds. Not visible yet: proposal_preview shows it.", p.id))
-}
-
-pub fn file_delete(cfg: &Cfg, who: &Who, id: &str, path: &str, summary: Option<String>) -> Result<String> {
-    let (p, wt, site) = site_of(cfg, id)?;
-    let rel = resolve_file(&site, path)?;
-    if rel == "hugo.toml" || rel == "content/_index.md" {
-        bail!("`{rel}` cannot be deleted");
-    }
-    if !site.join(&rel).is_file() {
-        bail!("no file `{rel}`");
-    }
-    git(cfg, &wt, &["rm", "--quiet", "--", &format!("{SITE}/{rel}")])?;
-    commit(cfg, &wt, who, &rel, summary, format!("Delete {rel}"))?;
-    saved(cfg, &p.id, &rel)?;
-    Ok(format!("deleted `{rel}` in proposal `{}`; the site still builds.", p.id))
+    let site = tree(cfg, &head(cfg, Some(id))?)?;
+    Ok(site.join("content/creations").join(col).join("_index.md").is_file())
 }
 
 // ---------------------------------------------------- proposals for admins
@@ -1041,25 +803,25 @@ pub fn list_detailed(cfg: &Cfg) -> Result<String> {
     if all.is_empty() {
         return Ok("No prepared proposal.".into());
     }
-    let main = git(cfg, &cfg.ws, &["rev-parse", "main"])?;
+    let main = cfg.git.must_rev("main")?;
     let mut out = format!("{} prepared proposal(s):\n", all.len());
     for p in all {
-        let br = format!("wagu/{}", p.id);
+        let br = branch(&p.id);
+        let Some(at) = cfg.git.rev(&br)? else {
+            out.push_str(&format!("\n- `{}` — \"{}\": its branch is gone (discard it)\n", p.id, p.title));
+            continue;
+        };
         let files = changes(cfg, &p.id)?;
         let theme = files.lines().any(|l| !l.contains(": content/"));
-        let authors: Vec<String> = git(cfg, &cfg.ws, &["log", "--format=%an", &format!("main..{br}")])?
-            .lines()
-            .map(str::to_string)
-            .fold(Vec::new(), |mut v, a| {
-                if !v.contains(&a) {
-                    v.push(a);
-                }
-                v
-            });
-        let head = git(cfg, &cfg.ws, &["rev-parse", &br])?;
-        let base = git(cfg, &cfg.ws, &["merge-base", "main", &br])?;
+        let authors: Vec<String> = cfg.git.log_range(&main, &at, 200)?.into_iter().map(|l| l.author).fold(Vec::new(), |mut v, a| {
+            if !v.contains(&a) {
+                v.push(a);
+            }
+            v
+        });
+        let base = cfg.git.merge_base(&main, &at)?.unwrap_or_default();
         let preview = match (&p.preview, &p.preview_commit) {
-            (Some(t), Some(c)) if *c == head => format!("{}{t}/", cfg.preview_url),
+            (Some(t), Some(c)) if *c == at => format!("{}{t}/", cfg.preview_url),
             (Some(t), _) => format!("{}{t}/ (OUTDATED: changed since; run proposal_preview again)", cfg.preview_url),
             _ => "none yet (proposal_preview)".into(),
         };
@@ -1091,10 +853,18 @@ pub fn list_detailed(cfg: &Cfg) -> Result<String> {
 
 // ------------------------------------------------------ history and revert
 
+fn live_log(cfg: &Cfg, n: u32) -> Result<Vec<LogEntry>> {
+    cfg.git.log("main", true, n)
+}
+
 /// Last changes of the live site (first parent of main: one line per
 /// publication or operator change).
 pub fn history(cfg: &Cfg) -> Result<String> {
-    let log = git(cfg, &cfg.ws, &["log", "--first-parent", "-n", "15", "--date=format:%Y-%m-%d %H:%M", "--format=%h  %ad  %an  %s", "main"])?;
+    let log = live_log(cfg, 15)?
+        .into_iter()
+        .map(|l| format!("{}  {}  {}  {}", &l.commit[..7], l.date, l.author, l.subject))
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(format!(
         "Last changes of the live site (newest first; commit  date  by  what):\n{log}\n\
          To undo one: publication_revert with its commit (prepares a proposal, then preview and publish as usual)."
@@ -1106,32 +876,19 @@ pub fn revert(cfg: &Cfg, who: &Who, commit_id: &str) -> Result<String> {
     if c.len() < 7 || c.len() > 40 || !c.chars().all(|ch| ch.is_ascii_hexdigit()) {
         bail!("give a commit as listed by site_history (7 to 40 hexadecimal characters)");
     }
-    sync_main(cfg)?;
-    let full = git(cfg, &cfg.ws, &["rev-parse", "--verify", "--quiet", &format!("{c}^{{commit}}")])
-        .map_err(|_| anyhow!("unknown commit `{c}` (see site_history)"))?;
-    let on_main = git(cfg, &cfg.ws, &["rev-list", "--first-parent", "main"])?;
-    if !on_main.lines().any(|l| l == full) {
-        bail!("`{c}` is not a change of the live site (see site_history)");
-    }
-    let subject = git(cfg, &cfg.ws, &["log", "-1", "--format=%s", &full])?;
-    let parents = git(cfg, &cfg.ws, &["log", "-1", "--format=%P", &full])?.split_whitespace().count();
-    if parents == 0 {
+    let full = cfg.git.rev(c)?.ok_or_else(|| anyhow!("unknown commit `{c}` (see site_history)"))?;
+    let Some(entry) = live_log(cfg, 200)?.into_iter().find(|l| l.commit == full) else {
+        bail!("`{c}` is not a recent change of the live site (see site_history)");
+    };
+    if entry.parents.is_empty() {
         bail!("the very first version of the site cannot be undone");
     }
-    let title = format!("Annuler : {}", subject.trim_start_matches("Publish: "));
+    let title = format!("Annuler : {}", entry.subject.trim_start_matches("Publish: "));
     let p = create(cfg, who, &title)?;
-    let wt = cfg.worktree(&p.id);
-    let mut args = vec!["revert", "--no-edit"];
-    if parents > 1 {
-        args.extend(["-m", "1"]);
-    }
-    args.push(&full);
-    if let Err(e) = git_as(cfg, &wt, who, &args) {
-        let _ = git(cfg, &wt, &["revert", "--abort"]);
+    if let Err(e) = cfg.git.revert(&branch(&p.id), &full, &who.author(), &format!("Revert \"{}\"", entry.subject)) {
         remove(cfg, &p)?;
-        bail!("cannot undo `{c}` automatically (later changes touch the same files): {e}");
+        bail!("cannot undo `{c}`: {e:#}");
     }
-    saved(cfg, &p.id, "(revert)")?;
     Ok(format!(
         "proposal `{}` (\"{title}\") prepared: it undoes {c}. Next: proposal_preview, then an admin publishes it.\nChanges:\n{}",
         p.id,
@@ -1139,419 +896,124 @@ pub fn revert(cfg: &Cfg, who: &Who, commit_id: &str) -> Result<String> {
     ))
 }
 
-// ------------------------------------------------- proposals are branches
+// ------------------------------------------------- the check (mcp-git asks)
 
-/// A proposal is the branch wagu/<id>: mirrored on GitHub after every
-/// change (best effort: a failed push is logged, the work is kept on the
-/// server and pushed with the next change), deleted there when the
-/// proposal is published or discarded. Publishing = merging it into main.
-fn push_branch(cfg: &Cfg, id: &str) {
-    if !cfg.has_key() {
-        return;
-    }
-    let br = format!("wagu/{id}");
-    if let Err(e) = git(cfg, &cfg.ws, &["push", "--quiet", "--force", "origin", &format!("{br}:{br}")]) {
-        tracing::warn!("push of {br} failed: {e:#}");
-    }
-}
+/// Text files of the site (templates, styles, scripts, data, pages).
+const TEXT_EXT: &[&str] = &["html", "css", "js", "mjs", "md", "toml", "yaml", "yml", "json", "txt", "svg", "xml", "webmanifest"];
+/// Media a commit may add (pushed from the code workspace).
+const MEDIA_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "woff", "woff2", "pdf"];
+/// Never changed: generated, Hugo configuration directories.
+const DENIED_TOP: &[&str] = &["config", "themes", "public", "resources", "node_modules", "_vendor"];
+const MAX_TEXT: u64 = 256 * 1024;
+const MAX_MEDIA: u64 = 5 * 1024 * 1024;
 
-/// After every saved change of a proposal: mirror its branch, then check
-/// that the site still builds.
-fn saved(cfg: &Cfg, id: &str, rel: &str) -> Result<()> {
-    push_branch(cfg, id);
-    broken_build(cfg, id, rel)
-}
-
-// ------------------------------------------------- batch: src_get, src_apply
-
-/// What src_get returns at most (the model's context is not infinite).
-const MAX_GET: usize = 64 * 1024;
-const MAX_CHANGES: usize = 40;
-
-/// Several files at once, to see the theme as a whole before a redesign.
-/// Default: the theme (layouts/, assets/, hugo.toml).
-pub fn src_get(cfg: &Cfg, proposal: Option<&str>, paths: &[String], dir: Option<&str>) -> Result<String> {
-    let site = root(cfg, proposal)?.join(SITE);
-    let mut wanted: Vec<String> = Vec::new();
-    for p in paths {
-        wanted.push(resolve_file(&site, p)?);
+/// May this path of the site change? (relative to sites/main)
+fn site_path_ok(rel: &str) -> Result<()> {
+    let first = rel.split('/').next().unwrap_or("");
+    if DENIED_TOP.contains(&first) || rel.split('/').any(|s| s.starts_with('.')) {
+        bail!("`{rel}` cannot change (generated, hidden or Hugo configuration directory)");
     }
-    let dirs: Vec<String> = match dir.map(|d| d.trim().trim_matches('/')).filter(|d| !d.is_empty()) {
-        Some(d) => vec![d.to_string()],
-        None if wanted.is_empty() => vec!["layouts".into(), "assets".into()],
-        None => vec![],
-    };
-    for d in &dirs {
-        if Path::new(d).components().any(|c| !matches!(c, Component::Normal(_))) {
-            bail!("invalid directory `{d}`");
-        }
-        collect(&site, d, &mut wanted)?;
+    if matches!(rel, "go.mod" | "go.sum" | "package.json" | "package-lock.json") {
+        bail!("`{rel}` cannot change (no Hugo modules or npm packages)");
     }
-    if paths.is_empty() && dir.is_none() && site.join("hugo.toml").is_file() {
-        wanted.push("hugo.toml".into());
-    }
-    let mut seen = std::collections::HashSet::new();
-    wanted.retain(|r| seen.insert(r.clone()));
-    let mut out = String::new();
-    let mut left = Vec::new();
-    let mut used = 0;
-    for rel in wanted {
-        let text = match fs::read_to_string(site.join(&rel)) {
-            Ok(t) => t,
-            Err(_) => bail!("no file `{rel}` (see file_list)"),
-        };
-        if used + text.len() > MAX_GET {
-            left.push(format!("{rel} ({} B)", text.len()));
-            continue;
-        }
-        used += text.len();
-        out.push_str(&format!("===== {rel} ({} B) =====\n{text}", text.len()));
-        if !text.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    if !left.is_empty() {
-        out.push_str(&format!(
-            "===== not included (over {} KiB in total): read them with src_get paths =====\n{}\n",
-            MAX_GET / 1024,
-            left.join("\n")
-        ));
-    }
-    Ok(out)
-}
-
-/// Text files under `rel` (editable ones only), sorted.
-fn collect(site: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
-    let dir = site.join(rel);
-    if !dir.is_dir() {
-        bail!("no directory `{rel}` (see file_list)");
-    }
-    let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let r = format!("{rel}/{}", e.file_name().to_string_lossy());
-        let ft = e.file_type()?;
-        if ft.is_dir() {
-            collect(site, &r, out)?;
-        } else if ft.is_file() && resolve_file(site, &r).is_ok() {
-            out.push(r);
-        }
+    let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !TEXT_EXT.contains(&ext.as_str()) && !MEDIA_EXT.contains(&ext.as_str()) {
+        bail!("`{rel}`: not a file type of the site ({}, or images and fonts: {})", TEXT_EXT.join(", "), MEDIA_EXT.join(", "));
     }
     Ok(())
 }
 
-/// One change of a src_apply batch.
-#[derive(Deserialize, schemars::JsonSchema)]
-pub struct Change {
-    /// File path relative to the site (e.g. "layouts/_partials/card.html").
-    pub path: String,
-    /// "write" (whole content), "replace" (one exact passage) or "delete".
-    /// Optional: deduced from the fields given.
-    #[serde(default)]
-    pub op: Option<String>,
-    /// write: the whole new content of the file.
-    #[serde(default)]
-    pub content: Option<String>,
-    /// replace: exact text to replace (unique in the file, as it is at this
-    /// point of the batch).
-    #[serde(default)]
-    pub old: Option<String>,
-    /// replace: the replacement text.
-    #[serde(default)]
-    pub new: Option<String>,
-}
-
-/// All or nothing: every change is checked first (paths, passages,
-/// hugo.toml); then one commit and one build. If the site does not build,
-/// the commit is undone and the proposal stays as it was.
-pub fn src_apply(cfg: &Cfg, who: &Who, id: &str, changes: Vec<Change>, summary: Option<String>) -> Result<String> {
-    let (p, wt, site) = site_of(cfg, id)?;
-    if changes.is_empty() {
-        bail!("no change given");
-    }
-    if changes.len() > MAX_CHANGES {
-        bail!("{} changes: at most {MAX_CHANGES} per batch, split it", changes.len());
-    }
-    // Planned final state per file: Some(text) or None (deleted).
-    let mut plan: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut errors = Vec::new();
-    for (i, c) in changes.into_iter().enumerate() {
-        let n = i + 1;
-        let rel = match resolve_file(&site, &c.path) {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(format!("#{n} {}: {e}", c.path));
+/// hugo.toml keys that could reach outside the site or loosen the build
+/// (hugo-lock.toml also overrides them): refused anywhere outside params
+/// and menus (Hugo keys are case-insensitive).
+fn check_config(text: &str) -> Result<()> {
+    let t: toml::Table = text.parse().context("hugo.toml is not valid TOML")?;
+    fn walk(t: &toml::Table, at: &str) -> Result<()> {
+        for (k, v) in t {
+            let lk = k.to_lowercase();
+            if at.is_empty() && (lk == "params" || lk == "menus" || lk == "menu") {
                 continue;
             }
-        };
-        let op = c.op.as_deref().map(str::to_lowercase).unwrap_or_else(|| {
-            if c.content.is_some() {
-                "write".into()
-            } else if c.old.is_some() {
-                "replace".into()
-            } else {
-                String::new()
+            if matches!(lk.as_str(), "module" | "theme" | "security" | "imports" | "mounts" | "ignorefiles" | "cachedir" | "workingdir")
+                || lk.ends_with("dir")
+            {
+                bail!("hugo.toml: the setting `{at}{k}` cannot be changed");
             }
-        });
-        let current = |plan: &BTreeMap<String, Option<String>>| -> Option<String> {
-            match plan.get(&rel) {
-                Some(state) => state.clone(),
-                None => fs::read_to_string(site.join(&rel)).ok(),
-            }
-        };
-        match op.as_str() {
-            "write" => match c.content {
-                Some(t) if t.len() <= MAX_FILE => {
-                    plan.insert(rel, Some(t));
-                }
-                Some(t) => errors.push(format!("#{n} {rel}: {} bytes, the limit is {MAX_FILE}", t.len())),
-                None => errors.push(format!("#{n} {rel}: write needs `content`")),
-            },
-            "replace" => {
-                let (Some(old), Some(new)) = (c.old, c.new) else {
-                    errors.push(format!("#{n} {rel}: replace needs `old` and `new`"));
-                    continue;
-                };
-                let Some(text) = current(&plan) else {
-                    errors.push(format!("#{n} {rel}: no such file (deleted or never created)"));
-                    continue;
-                };
-                match (old.is_empty(), text.matches(old.as_str()).count()) {
-                    (true, _) => errors.push(format!("#{n} {rel}: `old` is empty")),
-                    (_, 0) => errors.push(format!("#{n} {rel}: `old` not found (copy it exactly from src_get, as the file is at this point of the batch)")),
-                    (_, 1) => {
-                        plan.insert(rel, Some(text.replacen(old.as_str(), &new, 1)));
-                    }
-                    (_, k) => errors.push(format!("#{n} {rel}: `old` appears {k} times; include more surrounding text")),
-                }
-            }
-            "delete" => {
-                if rel == "hugo.toml" || rel == "content/_index.md" {
-                    errors.push(format!("#{n} {rel}: cannot be deleted"));
-                } else if current(&plan).is_none() {
-                    errors.push(format!("#{n} {rel}: no such file"));
-                } else {
-                    plan.insert(rel, None);
-                }
-            }
-            other => errors.push(format!("#{n} {rel}: unknown op `{other}` (write, replace or delete)")),
-        }
-    }
-    apply_plan(cfg, who, &p, &wt, &site, plan, errors, summary)
-}
-
-/// Write a planned final state (path -> Some(text) | None for deleted) as
-/// one commit, all or nothing: any error, or a site that no longer builds,
-/// and the proposal stays as it was.
-#[allow(clippy::too_many_arguments)]
-fn apply_plan(
-    cfg: &Cfg,
-    who: &Who,
-    p: &Proposal,
-    wt: &Path,
-    site: &Path,
-    plan: BTreeMap<String, Option<String>>,
-    mut errors: Vec<String>,
-    summary: Option<String>,
-) -> Result<String> {
-    let wt = wt.to_path_buf();
-    if let Some(Some(conf)) = plan.get("hugo.toml") {
-        if let Err(e) = check_config(conf) {
-            errors.push(format!("hugo.toml: {e:#}"));
-        }
-    }
-    if !errors.is_empty() {
-        bail!("nothing was applied ({} problem(s)):\n{}", errors.len(), errors.join("\n"));
-    }
-    if plan.is_empty() {
-        return Ok("no change: the files already had this content.".into());
-    }
-    let before = git(cfg, &wt, &["rev-parse", "HEAD"])?;
-    for (rel, state) in &plan {
-        let f = site.join(rel);
-        match state {
-            Some(t) => {
-                if let Some(d) = f.parent() {
-                    fs::create_dir_all(d)?;
-                }
-                fs::write(&f, t)?;
-            }
-            None => {
-                let _ = fs::remove_file(&f);
-            }
-        }
-    }
-    let mut args = vec!["add".to_string(), "--all".into(), "--".into()];
-    args.extend(plan.keys().map(|r| format!("{SITE}/{r}")));
-    git(cfg, &wt, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-    if git(cfg, &wt, &["diff", "--cached", "--quiet"]).is_ok() {
-        return Ok("no change: the files already had this content.".into());
-    }
-    let msg = summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Update {} file(s)", plan.len()));
-    git_as(cfg, &wt, who, &["commit", "--quiet", "-m", &msg])?;
-    if let Err(e) = broken_build(cfg, &p.id, "the batch") {
-        // Undo the whole batch: the proposal stays as it was.
-        git(cfg, &wt, &["reset", "--hard", "--quiet", &before])?;
-        let why = format!("{e:#}");
-        let why = why.split_once("no longer builds:\n").map(|(_, r)| r).unwrap_or(&why);
-        let why = why.split("\nFix it now").next().unwrap_or(why);
-        bail!("nothing was applied: with these changes the site does not build:\n{why}\nFix the batch and send it again.");
-    }
-    push_branch(cfg, &p.id);
-    let list = plan
-        .iter()
-        .map(|(r, s)| format!("- {}: {r}", if s.is_some() { "written" } else { "deleted" }))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(format!(
-        "applied {} change(s) in proposal `{}` (one commit); the site still builds:\n{list}\nNot visible yet: proposal_preview shows it.",
-        plan.len(),
-        p.id
-    ))
-}
-
-// ------------------------------------- code workspace: site <-> VM archives
-
-/// At most, compressed, either way (the archive crosses the user's browser).
-pub const MAX_TGZ: usize = 5 * 1024 * 1024;
-/// At most, uncompressed, in an archive from the VM (no bomb).
-const MAX_UNPACKED: u64 = 40 * 1024 * 1024;
-const MAX_ENTRIES: usize = 5000;
-/// Never in an archive, either way (generated, dependencies, git).
-fn skipped_dir(name: &str) -> bool {
-    name.starts_with('.') || matches!(name, "public" | "resources" | "node_modules" | "_vendor")
-}
-
-/// The site (sites/main of a proposal, or of the live workspace) as a
-/// .tar.gz: every file, images included, without generated directories,
-/// hidden files or symbolic links. For the code workspace (vm_import_site).
-pub fn site_tgz(cfg: &Cfg, proposal: Option<&str>) -> Result<Vec<u8>> {
-    let site = root(cfg, proposal)?.join(SITE);
-    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    let mut tar = tar::Builder::new(gz);
-    tar.follow_symlinks(false);
-    fn add(tar: &mut tar::Builder<flate2::write::GzEncoder<Vec<u8>>>, site: &Path, rel: &Path) -> Result<()> {
-        let mut entries: Vec<_> = fs::read_dir(site.join(rel))?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let r = rel.join(&name);
-            let ft = e.file_type()?;
-            if ft.is_dir() && !skipped_dir(&name) {
-                add(tar, site, &r)?;
-            } else if ft.is_file() && !name.starts_with('.') {
-                tar.append_path_with_name(site.join(&r), &r)?;
+            if let toml::Value::Table(sub) = v {
+                walk(sub, &format!("{at}{k}."))?;
             }
         }
         Ok(())
     }
-    add(&mut tar, &site, Path::new(""))?;
-    let bytes = tar.into_inner()?.finish()?;
-    if bytes.len() > MAX_TGZ {
-        bail!("the site is {} KiB compressed, over the {} KiB a transfer allows", bytes.len() / 1024, MAX_TGZ / 1024);
-    }
-    Ok(bytes)
+    walk(&t, "")
 }
 
-/// Load an archive of the site made in the code workspace (vm_export_tar)
-/// into a proposal: every editable text file that differs is written, all
-/// in one commit, checked and built like src_apply (all or nothing). With
-/// `delete_missing`, the site's editable files absent from the archive are
-/// deleted. Binaries (images, fonts) and non-editable paths are skipped and
-/// listed. The archive may hold the site itself, or a whole workspace
-/// (only its sites/main/ is taken).
-pub fn load_tar(cfg: &Cfg, who: &Who, id: &str, tgz: &[u8], delete_missing: bool, summary: Option<String>) -> Result<String> {
-    use std::io::Read;
-    let (p, wt, site) = site_of(cfg, id)?;
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut total = 0u64;
-    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(tgz));
-    for (n, e) in ar.entries().context("not a .tar.gz archive")?.enumerate() {
-        if n >= MAX_ENTRIES {
-            bail!("more than {MAX_ENTRIES} entries in the archive: export the site's folder only");
-        }
-        let mut e = e.context("damaged archive")?;
-        if !e.header().entry_type().is_file() {
-            continue;
-        }
-        let path = e.path().context("damaged archive")?.to_string_lossy().replace('\\', "/");
-        let path = path.trim_start_matches("./").to_string();
-        total += e.size();
-        if total > MAX_UNPACKED {
-            bail!("the archive unpacks to more than {} MiB: export the site's folder only", MAX_UNPACKED >> 20);
-        }
-        let mut buf = Vec::new();
-        e.read_to_end(&mut buf)?;
-        files.insert(path, buf);
-    }
-    // A whole workspace: keep its site only.
-    if files.keys().any(|k| k.starts_with(&format!("{SITE}/"))) {
-        files = files
-            .into_iter()
-            .filter_map(|(k, v)| k.strip_prefix(&format!("{SITE}/")).map(|r| (r.to_string(), v)))
-            .collect();
-    }
-    if !files.contains_key("hugo.toml") {
-        bail!("no hugo.toml at the top of the archive: export the site's own folder (the one with hugo.toml), e.g. vm_export_tar folder \"site\"");
-    }
-    let mut plan: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut skipped: Vec<String> = Vec::new();
+#[derive(Deserialize)]
+pub struct CheckMeta {
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub login: String,
+    #[serde(default)]
+    pub changed: Vec<CheckPath>,
+}
+#[derive(Deserialize)]
+pub struct CheckPath {
+    pub status: String,
+    pub path: String,
+}
+
+/// A new commit of the workspace (archive of its sites/main, the changed
+/// paths): only the site's own files change, by the site's rules, and the
+/// site builds. Err: the reason, for the assistant or `git push`.
+pub fn check(cfg: &Cfg, meta: &CheckMeta, tgz: &[u8]) -> Result<()> {
+    let prefix = format!("{SITE}/");
     let mut errors = Vec::new();
-    let mut unchanged = 0;
-    for (path, bytes) in &files {
-        if path.split('/').any(skipped_dir) {
+    let mut config_changed = false;
+    for c in &meta.changed {
+        let Some(rel) = c.path.strip_prefix(&prefix) else {
+            errors.push(format!("`{}`: only the site's files ({prefix}…) change on a proposal", c.path));
             continue;
+        };
+        if let Err(e) = site_path_ok(rel) {
+            errors.push(format!("{e:#}"));
         }
-        let rel = match resolve_file(&site, path) {
-            Ok(r) => r,
-            Err(e) => {
-                // Not worth saying when the site already has that very file.
-                let same = !path.split('/').any(|s| s == "..") && fs::read(site.join(path)).is_ok_and(|b| &b == bytes);
-                if same {
-                    continue;
+        config_changed |= rel == "hugo.toml";
+        if rel == "hugo.toml" && c.status == "D" {
+            errors.push("hugo.toml cannot be deleted".into());
+        }
+    }
+    let dir = cfg.work.join("check").join(random_hex(8));
+    let r = (|| -> Result<()> {
+        let un = unpack(tgz, &dir).context("the commit's archive")?;
+        if !un.links.is_empty() {
+            errors.push(format!("symbolic links are not allowed in the site: {}", un.links.join(", ")));
+        }
+        for c in meta.changed.iter().filter(|c| c.status != "D") {
+            let size = un.files.get(&c.path).copied().unwrap_or(0);
+            let text = Path::new(&c.path).extension().and_then(|e| e.to_str()).is_some_and(|e| TEXT_EXT.contains(&e.to_lowercase().as_str()));
+            let max = if text { MAX_TEXT } else { MAX_MEDIA };
+            if size > max {
+                errors.push(format!("`{}`: {size} bytes, the limit is {max}", c.path));
+            }
+        }
+        let site = dir.join(SITE);
+        if config_changed {
+            if let Ok(t) = fs::read_to_string(site.join("hugo.toml")) {
+                if let Err(e) = check_config(&t) {
+                    errors.push(format!("{e:#}"));
                 }
-                let why = format!("{e:#}");
-                skipped.push(format!("{path} ({})", if why.contains("only text files") { "not a text file" } else { "not editable" }));
-                continue;
-            }
-        };
-        let Ok(text) = String::from_utf8(bytes.clone()) else {
-            errors.push(format!("{rel}: not UTF-8 text"));
-            continue;
-        };
-        if text.len() > MAX_FILE {
-            errors.push(format!("{rel}: {} bytes, the limit is {MAX_FILE}", text.len()));
-            continue;
-        }
-        if fs::read_to_string(site.join(&rel)).ok().as_deref() == Some(text.as_str()) {
-            unchanged += 1;
-            continue;
-        }
-        plan.insert(rel, Some(text));
-    }
-    if delete_missing {
-        let mut existing = Vec::new();
-        for top in fs::read_dir(&site)?.filter_map(|e| e.ok()) {
-            let name = top.file_name().to_string_lossy().into_owned();
-            if top.file_type()?.is_dir() && !skipped_dir(&name) && !DENIED_TOP.contains(&name.as_str()) {
-                collect(&site, &name, &mut existing)?;
             }
         }
-        for rel in existing {
-            if !files.contains_key(&rel) && rel != "content/_index.md" {
-                plan.insert(rel, None);
-            }
+        if !errors.is_empty() {
+            bail!("refused ({} problem(s)):\n{}", errors.len(), errors.join("\n"));
         }
+        hugo(cfg, &site, &dir.join("public-check"), &cfg.preview_url, "hugo-cache-check").map_err(|e| anyhow!("with this change the site does not build:\n{e:#}"))
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    match &r {
+        Ok(()) => tracing::info!(branch = meta.branch, login = meta.login, files = meta.changed.len(), "check: accepted"),
+        Err(e) => tracing::info!(branch = meta.branch, login = meta.login, "check: refused: {e:#}"),
     }
-    let (written, deleted) = (plan.values().filter(|v| v.is_some()).count(), plan.values().filter(|v| v.is_none()).count());
-    let summary = summary.or_else(|| Some(format!("From the code workspace: {written} file(s) written, {deleted} deleted")));
-    let mut out = apply_plan(cfg, who, &p, &wt, &site, plan, errors, summary)?;
-    out.push_str(&format!("\n{unchanged} file(s) unchanged."));
-    if !skipped.is_empty() {
-        out.push_str(&format!(
-            "\nSkipped (images, fonts and other binaries are not loaded: put images on the site by URL):\n- {}",
-            skipped.join("\n- ")
-        ));
-    }
-    Ok(out)
+    r
 }

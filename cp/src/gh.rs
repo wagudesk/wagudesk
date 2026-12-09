@@ -93,10 +93,6 @@ impl Github {
 }
 
 impl Github {
-    /// SSH URL of a repo of the org (deploy keys work over SSH only).
-    pub fn ssh_remote(&self, repo: &str) -> String {
-        format!("git@github.com:{}/{repo}.git", self.org)
-    }
     /// Add a deploy key with write access to one repo (the token needs the
     /// repo's Administration: write permission).
     pub fn add_deploy_key(&self, repo: &str, title: &str, public_key: &str) -> Result<()> {
