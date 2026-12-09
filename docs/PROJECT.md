@@ -654,9 +654,8 @@ Next (step 3, site):
   `src_apply` for redesigns), photo upload (today: image URLs only).
 - Tool approvals: `agent.auto_approve_tools=false`, publish/discard
   `ask_each_time` (today the persona asks for the explicit yes).
-- Compta (§11d): deployed for wagulu (2026-12-09), waiting for the
-  Dolibarr API key (gopass `wagudesk/wagulu/dolibarr-api-key`, then
-  `wgd deploy wagulu`).
+- Compta (§11d): live for wagulu (2026-12-09), reads checked on
+  compta.wagu.lu; writes not tried on the real books yet.
 - Then: mail (IMAP/SMTP), DNS (dry-run, Infomaniak or
   Cloudflare), real hosting deploy (SFTP).
 
