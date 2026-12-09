@@ -1,0 +1,27 @@
+# wgd-auth: the sign-in of every customer's chat (cp/src/auth.rs). One per
+# server; `wgd auth up [--remote]` starts it, writes $AUTH_DIR/users.json
+# (re-read when it changes) and joins it to each customer's network at
+# <net>.250, where that customer's gateway reaches it.
+name: wagudesk-auth
+
+services:
+  auth:
+    build: .
+    restart: unless-stopped
+    # AUTH_PUBLIC_URL, AUTH_KEY, AUTH_PROVIDERS, AUTH_BRAND (0600, from wgd).
+    env_file: ${AUTH_ENV:?}
+    environment:
+      AUTH_USERS_FILE: /etc/wgd-auth/users.json
+    volumes:
+      # The directory, not the file: wgd replaces the file atomically.
+      - ${AUTH_DIR:?}:/etc/wgd-auth:ro
+    networks:
+      default:
+        # The public edge's upstream (cp/src/auth.rs AUTH_IP).
+        ipv4_address: 172.30.250.10
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24

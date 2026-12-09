@@ -9,6 +9,7 @@
 //! `wgd restore` a customer. Secrets reach child processes through the
 //! environment or stdin only.
 
+mod auth;
 mod gh;
 mod ironclaw;
 mod llm;
@@ -109,6 +110,24 @@ enum Command {
     DnsToken { id: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
+    /// The sign-in service (wgd-auth, cp/src/auth.rs).
+    Auth {
+        #[command(subcommand)]
+        cmd: AuthCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuthCommand {
+    /// A provider's OAuth client (infomaniak, google): on stdin, the client id,
+    /// then the client secret (one per line); stored in gopass <prefix>/auth/<provider>/.
+    Provider { name: String },
+    /// Start or update wgd-auth, its users, and join it to the customers' networks.
+    Up {
+        /// On the server (else a local one, for tests).
+        #[arg(long)]
+        remote: bool,
+    },
 }
 
 #[derive(Deserialize)]
@@ -119,6 +138,8 @@ pub struct Config {
     pub gopass: GopassCfg,
     pub public: PublicCfg,
     pub deploy: DeployCfg,
+    #[serde(default)]
+    pub auth: auth::AuthCfg,
 }
 #[derive(Deserialize)]
 pub struct GithubCfg {
@@ -393,6 +414,9 @@ impl Ctx {
             c = c.env(k, v);
         }
         c = c.env("DNS_TOKEN", token);
+        for (k, v) in self.auth_env(id, false)? {
+            c = c.env(k, v);
+        }
         Ok(c)
     }
     /// The code workspace's settings for compose (mcp-vm, gateway): VM=on|off
@@ -569,9 +593,11 @@ fn valid_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()
         && id.len() <= 40
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !id.starts_with('-');
+        && !id.starts_with('-')
+        // auth.<domain> is the sign-in.
+        && id != "auth";
     if !ok {
-        bail!("customer id must be [a-z0-9-], 1-40 chars: {id:?}");
+        bail!("customer id must be [a-z0-9-], 1-40 chars, not \"auth\": {id:?}");
     }
     Ok(())
 }
@@ -600,6 +626,8 @@ fn main() -> Result<()> {
         Command::LlmPreset => llm::llm_preset(&ctx),
         Command::MailPassword { id, account } => mail::set_password(&ctx, &id, &account),
         Command::DnsToken { id } => dns::set_token(&ctx, &id),
+        Command::Auth { cmd: AuthCommand::Provider { name } } => auth::set_provider(&ctx, &name),
+        Command::Auth { cmd: AuthCommand::Up { remote } } => auth::up(&ctx, remote),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
@@ -756,6 +784,11 @@ fn up(ctx: &Ctx, id: &str) -> Result<()> {
     init_local_dirs(ctx, id)?;
     ctx.write_git_config(id)?;
     run(ctx.compose(id, true)?.args(["up", "-d", "--build", "--quiet-pull"]))?;
+    if ctx.sso(false) {
+        // The local wgd-auth (`wgd auth up`) on this network, and its users.
+        auth::connect(ctx, id, false).context("no local wgd-auth? `wgd auth up` first")?;
+        auth::push_users(ctx, false)?;
+    }
     let api = ctx.api(id)?;
     api.wait_ready(std::time::Duration::from_secs(300))?;
     println!("{id}: IronClaw ready at http://127.0.0.1:{}", read_env_var(&ctx.env_file(id), "PORT")?);
@@ -817,6 +850,9 @@ fn sync_users(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         }
     }
     let n = render_gateway(ctx, id, &cf.users, remote_stack)?;
+    if ctx.sso(remote_stack) {
+        auth::push_users(ctx, remote_stack)?;
+    }
     if remote_stack {
         remote::push_gateway(ctx, id)?;
     } else {
@@ -847,12 +883,18 @@ fn set_password(ctx: &Ctx, id: &str, login: &str, generate: bool) -> Result<()> 
     Ok(())
 }
 
-/// users.caddy for the gateway (stack/gateway/Caddyfile): basic auth
-/// (bcrypt), login -> IronClaw token, login -> gateway key, key -> token.
-/// Only users with both a password and a token in gopass get in; for a
-/// deployed stack, only passwords of at least MIN_PUBLIC_PASSWORD chars.
+/// users.caddy for the gateway (stack/gateway/Caddyfile): the sign-in
+/// (wgd_auth), {wgd_user} (the signed-in login), login -> IronClaw token,
+/// login -> gateway key, key -> token.
+/// - Sign-in by wgd-auth (Ctx::sso): Caddy forward_auth to it, which sets
+///   X-Wgd-User; users with a token in gopass get in (wgd-auth checks the
+///   email against the team).
+/// - Basic auth: bcrypt; only users with both a password and a token in
+///   gopass; for a deployed stack, only passwords of at least
+///   MIN_PUBLIC_PASSWORD chars.
 /// Gateway keys (`wgk_…`, what the browser holds) are created once, in gopass.
 fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Result<usize> {
+    let sso = ctx.sso(public);
     let (mut auth, mut tok, mut key, mut key_tok) = (String::new(), String::new(), String::new(), String::new());
     let mut n = 0;
     for u in users {
@@ -861,16 +903,28 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Res
             println!("  gateway: skip {login} (login must be [A-Za-z0-9._-])");
             continue;
         }
-        let (Ok(pw), Ok(token)) = (
-            gopass_get(&ctx.secret(id, &format!("login/{login}"))),
-            gopass_get(&ctx.secret(id, &format!("users/{}", u.email))),
-        ) else {
-            println!("  gateway: skip {login} (no password or no token in gopass)");
+        let Ok(token) = gopass_get(&ctx.secret(id, &format!("users/{}", u.email))) else {
+            println!("  gateway: skip {login} (no IronClaw token in gopass)");
             continue;
         };
-        if public && pw.len() < MIN_PUBLIC_PASSWORD {
-            println!("  gateway: skip {login} (password < {MIN_PUBLIC_PASSWORD} chars on a public stack: wgd set-password {id} {login} --generate)");
-            continue;
+        if !sso {
+            let Ok(pw) = gopass_get(&ctx.secret(id, &format!("login/{login}"))) else {
+                println!("  gateway: skip {login} (no password in gopass)");
+                continue;
+            };
+            if public && pw.len() < MIN_PUBLIC_PASSWORD {
+                println!("  gateway: skip {login} (password < {MIN_PUBLIC_PASSWORD} chars on a public stack: wgd set-password {id} {login} --generate)");
+                continue;
+            }
+            let hash = run_out(
+                Cmd::new("docker").args(["run", "--rm", "-i", "caddy:2-alpine", "caddy", "hash-password"])
+                    .stdin(&format!("{pw}\n")).quiet_stderr(),
+            )?;
+            let hash = hash.trim();
+            if !hash.starts_with("$2") {
+                bail!("caddy hash-password: unexpected output");
+            }
+            auth.push_str(&format!("\t\t{login} {hash}\n"));
         }
         let key_path = ctx.secret(id, &format!("gwkey/{login}"));
         let gk = match gopass_get(&key_path) {
@@ -881,29 +935,35 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Res
                 k
             }
         };
-        let hash = run_out(
-            Cmd::new("docker").args(["run", "--rm", "-i", "caddy:2-alpine", "caddy", "hash-password"])
-                .stdin(&format!("{pw}\n")).quiet_stderr(),
-        )?;
-        let hash = hash.trim();
-        if !hash.starts_with("$2") {
-            bail!("caddy hash-password: unexpected output");
-        }
-        auth.push_str(&format!("\t\t{login} {hash}\n"));
         tok.push_str(&format!("\t\t{login} \"{token}\"\n"));
         key.push_str(&format!("\t\t{login} \"{gk}\"\n"));
         key_tok.push_str(&format!("\t\t\"Bearer {gk}\" \"{token}\"\n"));
         n += 1;
     }
+    let (wgd_auth, user_src) = if sso {
+        (
+            "(wgd_auth) {\n\
+             \tforward_auth {$WGD_AUTH_URL:http://127.0.0.1:9} {\n\
+             \t\turi /verify\n\
+             \t\theader_up X-Wgd-Customer \"{$WGD_CUSTOMER}\"\n\
+             \t\tcopy_headers X-Wgd-User\n\
+             \t}\n}\n"
+                .to_string(),
+            "{http.request.header.X-Wgd-User}",
+        )
+    } else {
+        (format!("(wgd_auth) {{\n\tbasic_auth bcrypt \"{id}\" {{\n{auth}\t}}\n}}\n"), "{http.auth.user.id}")
+    };
     let body = if n == 0 {
         fs::read_to_string(ctx.root.join("stack/gateway/default/users.caddy"))?
     } else {
         format!(
             "# Generated by `wgd sync-users {id}`: do not edit, do not commit.\n\
-             (wgd_auth) {{\n\tbasic_auth bcrypt \"{id}\" {{\n{auth}\t}}\n}}\n\
+             {wgd_auth}\
              (wgd_maps) {{\n\
-             \tmap {{http.auth.user.id}} {{wgd_token}} {{\n{tok}\t}}\n\
-             \tmap {{http.auth.user.id}} {{wgd_key}} {{\n{key}\t}}\n\
+             \tmap {user_src} {{wgd_user}} {{\n\t\t~^([A-Za-z0-9._-]+)$ \"${{1}}\"\n\t}}\n\
+             \tmap {{wgd_user}} {{wgd_token}} {{\n{tok}\t}}\n\
+             \tmap {{wgd_user}} {{wgd_key}} {{\n{key}\t}}\n\
              \tmap {{http.request.header.Authorization}} {{wgd_key_token}} {{\n{key_tok}\t}}\n\
              }}\n"
         )

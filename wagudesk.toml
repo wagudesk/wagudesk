@@ -57,3 +57,13 @@ acme_email = ""
 # container. Leave host_caddy empty to use the container.
 host_caddy = "/etc/caddy/Caddyfile"
 caddy_bin = "/home/debian/.nix-profile/bin/caddy"
+
+[auth]
+# Sign-in of deployed stacks: "sso" (wgd-auth at https://auth.<domain>,
+# OpenID Connect) or "basic" (HTTP basic auth at each gateway). Before
+# "sso": register an OAuth client per provider (redirect URI
+# https://auth.<domain>/callback/<provider>), `wgd auth provider <p>`,
+# `wgd auth up --remote`, then `wgd deploy <id>` for each customer.
+mode = "basic"
+# The sign-in page's buttons, in order (the first is the main one).
+providers = ["infomaniak", "google"]

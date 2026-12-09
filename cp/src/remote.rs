@@ -11,7 +11,9 @@
 //!                        <id>.<domain> -> www/live/current (the site),
 //!                        preview-<id>.<domain> -> www/preview/<token>,
 //!                        chat-<id>.<domain> -> gateway (WebUI),
-//!                        mcp-<id>.<domain> -> mcp-site
+//!                        mcp-<id>.<domain> -> mcp-site,
+//!                        auth.<domain> -> wgd-auth (sign-in, [auth] mode = "sso")
+//!   auth/                wgd-auth: auth.env (0600), users.json (cp/src/auth.rs)
 //! Secrets travel over SSH stdin, never on a command line.
 
 use anyhow::{bail, Context, Result};
@@ -24,7 +26,7 @@ use std::time::{Duration, Instant};
 use crate::util::{gopass_get, gopass_get_full, gopass_put, run, Cmd};
 use crate::{read_env_var, Ctx, MIN_PUBLIC_PASSWORD};
 
-fn ssh(ctx: &Ctx, script: &str) -> Cmd {
+pub(crate) fn ssh(ctx: &Ctx, script: &str) -> Cmd {
     Cmd::new("ssh").args(["-o", "BatchMode=yes", &ctx.cfg.deploy.ssh, script])
 }
 
@@ -38,9 +40,20 @@ fn rsync(ctx: &Ctx, src: &str, dest_rel: &str, extra: &[&str]) -> Result<()> {
 }
 
 /// Write a 0600 file on the server from stdin.
-fn put_private(ctx: &Ctx, rel: &str, content: &str) -> Result<()> {
+pub(crate) fn put_private(ctx: &Ctx, rel: &str, content: &str) -> Result<()> {
     let path = format!("{}/{rel}", ctx.cfg.deploy.dir);
     run(ssh(ctx, &format!("umask 077 && cat > '{path}.tmp' && mv '{path}.tmp' '{path}'")).stdin(content))
+}
+
+/// <dir>/<rel> on the server.
+pub(crate) fn ensure_dir(ctx: &Ctx, rel: &str) -> Result<()> {
+    run(ssh(ctx, &format!("mkdir -p '{}/{rel}'", ctx.cfg.deploy.dir)))
+}
+
+/// stack/ and mcp/ of this repo to <dir>/app/ (build contexts).
+pub(crate) fn rsync_app(ctx: &Ctx) -> Result<()> {
+    rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &["--exclude", "target/"])?;
+    rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])
 }
 
 fn remote_cdir(ctx: &Ctx, id: &str) -> String {
@@ -111,8 +124,10 @@ fn git_exec(id: &str, args: &str) -> String {
 
 pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     let cf = ctx.customer_file(id)?;
-    // A public stack: refuse weak gateway passwords before anything moves.
-    for u in &cf.users {
+    let sso = ctx.sso(true);
+    // A public stack with basic auth: refuse weak gateway passwords before
+    // anything moves (sign-in by wgd-auth: no passwords).
+    for u in cf.users.iter().filter(|_| !sso) {
         let login = u.login();
         if let Ok(pw) = gopass_get(&ctx.secret(id, &format!("login/{login}"))) {
             if pw.len() < MIN_PUBLIC_PASSWORD {
@@ -134,8 +149,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
 
     ctx.write_git_config(id)?;
     println!("[2/6] app (stack/, mcp/) and customer files");
-    rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &["--exclude", "target/"])?;
-    rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])?;
+    rsync_app(ctx)?;
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &[])?;
@@ -164,6 +178,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     // DNS (mcp-dns's address, zones, protected names); its token in secrets.env.
     let (dns, dns_token) = ctx.dns_env(id)?;
     for (k, v) in dns {
+        env.push_str(&format!("{k}={v}\n"));
+    }
+    // Sign-in (wgd-auth's address on this network, or basic auth).
+    for (k, v) in ctx.auth_env(id, true)? {
         env.push_str(&format!("{k}={v}\n"));
     }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
@@ -197,6 +215,11 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         ),
     ))?;
     fs::write(ctx.cdir(id).join("deployed"), "")?;
+    if sso {
+        // This customer in wgd-auth's users, wgd-auth on its network.
+        crate::auth::push_users(ctx, true)?;
+        crate::auth::connect(ctx, id, true).context("wgd-auth not running? `wgd auth up --remote` first")?;
+    }
 
     println!("[5/6] workspace (git, GitHub) and live site");
     publish_main(ctx, id)?;
@@ -315,10 +338,11 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              }}\n"
         ));
     }
+    s.push_str(&crate::auth::edge_block(ctx));
     Ok(s)
 }
 
-fn push_edge(ctx: &Ctx) -> Result<()> {
+pub(crate) fn push_edge(ctx: &Ctx) -> Result<()> {
     let d = &ctx.cfg.deploy.dir;
     put_private(ctx, "edge/Caddyfile", &render_edge(ctx)?)?;
     let host = &ctx.cfg.deploy.host_caddy;

@@ -1,0 +1,479 @@
+//! wgd-auth: the one sign-in of every customer's chat.
+//!
+//! Public, at AUTH_PUBLIC_URL (auth.<domain>): the sign-in page (one button
+//! per OpenID Connect provider: Infomaniak, Google), the provider's return,
+//! the team list, sign-out. Its own session: cookie `wgd_sso`, host-only.
+//!
+//! Each customer's gateway (Caddy) reaches it on the customer's Docker
+//! network and sets X-Wgd-Customer (never the browser's):
+//! - `/verify` (forward_auth, every signed-in request): the chat's own
+//!   cookie `wgd_session` (host-only on chat-<id>), signed for this customer;
+//!   the email must still be a user of the team (users file, re-read when it
+//!   changes): 200 with X-Wgd-User (the login); else a page load goes to the
+//!   sign-in, anything else gets 401.
+//! - `/__wgd/auth/callback?ticket&rd`: the hand-off after a sign-in. The
+//!   ticket (60 s, once) comes from `/go` on the sign-in's host: no cookie
+//!   is shared between hosts (customers' sites run their own scripts on
+//!   sibling hosts).
+//! - `/__wgd/auth/logout`: the chat's cookie cleared, then the sign-in's.
+//!
+//! Env: AUTH_PUBLIC_URL, AUTH_KEY (hex, >= 32 bytes), AUTH_PROVIDERS (base64
+//! of a JSON list {id, name, issuer, client_id, client_secret}),
+//! AUTH_USERS_FILE (written by `wgd`: {customers: {<id>: {name, origin,
+//! users: [{email, login, role, name}]}}}), AUTH_BRAND, AUTH_LISTEN.
+
+mod oidc;
+mod token;
+
+use anyhow::{Context, Result, bail};
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+use token::{Expiring, Signer, now, random};
+
+const SSO_COOKIE: &str = "wgd_sso";
+const STATE_COOKIE: &str = "wgd_oidc";
+const HOST_COOKIE: &str = "wgd_session";
+const SSO_TTL: u64 = 30 * 86400;
+const HOST_TTL: u64 = 14 * 86400;
+const TICKET_TTL: u64 = 60;
+const STATE_TTL: u64 = 600;
+
+// ---------- the team's users (written by wgd) ----------
+
+#[derive(Deserialize, Default)]
+struct UsersFile {
+    #[serde(default)]
+    customers: BTreeMap<String, Customer>,
+}
+#[derive(Deserialize)]
+struct Customer {
+    name: String,
+    /// The chat's origin, e.g. https://chat-wagulu.desk.wagu.lu
+    origin: String,
+    #[serde(default)]
+    users: Vec<Member>,
+}
+#[derive(Deserialize)]
+struct Member {
+    email: String,
+    login: String,
+    #[serde(default)]
+    role: String,
+}
+
+struct Users {
+    path: String,
+    cache: Mutex<(Option<SystemTime>, Arc<UsersFile>)>,
+}
+
+impl Users {
+    /// The file as it is now (read again when its mtime changes; a broken
+    /// file keeps the last good one).
+    fn get(&self) -> Arc<UsersFile> {
+        let mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        let mut c = self.cache.lock().unwrap();
+        if mtime != c.0 {
+            match std::fs::read(&self.path).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<UsersFile>(&b)?)) {
+                Ok(f) => *c = (mtime, Arc::new(f)),
+                Err(e) => tracing::warn!("users file {}: {e:#}", self.path),
+            }
+        }
+        c.1.clone()
+    }
+}
+
+impl UsersFile {
+    fn member(&self, customer: &str, email: &str) -> Option<&Member> {
+        self.customers.get(customer)?.users.iter().find(|m| m.email.eq_ignore_ascii_case(email))
+    }
+    /// The customer whose chat is at this URL's origin, and the URL's path.
+    fn by_url(&self, rd: &str) -> Option<(&str, &Customer, String)> {
+        let u = url::Url::parse(rd).ok()?;
+        let origin = u.origin().ascii_serialization();
+        let (id, c) = self.customers.iter().find(|(_, c)| c.origin.trim_end_matches('/') == origin)?;
+        let mut path = u.path().to_string();
+        if let Some(q) = u.query() {
+            path.push('?');
+            path.push_str(q);
+        }
+        Some((id, c, path))
+    }
+}
+
+// ---------- signed values ----------
+
+#[derive(Serialize, Deserialize)]
+struct Sso {
+    e: String,
+    n: String,
+    exp: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct Ticket {
+    c: String,
+    e: String,
+    j: String,
+    exp: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct HostSession {
+    c: String,
+    e: String,
+    exp: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct OidcState {
+    p: String,
+    s: String,
+    v: String,
+    rd: String,
+    exp: u64,
+}
+macro_rules! expiring {
+    ($($t:ty),*) => { $(impl Expiring for $t { fn exp(&self) -> u64 { self.exp } })* };
+}
+expiring!(Sso, Ticket, HostSession, OidcState);
+
+// ---------- state ----------
+
+struct App {
+    public: String,
+    secure: bool,
+    brand: String,
+    signer: Signer,
+    providers: Vec<oidc::Provider>,
+    users: Users,
+    http: reqwest::Client,
+    /// Tickets already used (jti -> exp): each works once.
+    used: Mutex<HashMap<String, u64>>,
+}
+type St = State<Arc<App>>;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    let env = |k: &str| std::env::var(k).with_context(|| format!("{k} not set"));
+    let public = env("AUTH_PUBLIC_URL")?.trim_end_matches('/').to_string();
+    let key = hex::decode(env("AUTH_KEY")?.trim()).context("AUTH_KEY: hex")?;
+    if key.len() < 32 {
+        bail!("AUTH_KEY: at least 32 bytes");
+    }
+    use base64::Engine;
+    let providers: Vec<oidc::ProviderConfig> =
+        serde_json::from_slice(&base64::engine::general_purpose::STANDARD.decode(env("AUTH_PROVIDERS")?.trim()).context("AUTH_PROVIDERS: base64")?)
+            .context("AUTH_PROVIDERS: JSON")?;
+    if providers.is_empty() {
+        bail!("AUTH_PROVIDERS: no provider");
+    }
+    let app = Arc::new(App {
+        secure: public.starts_with("https://"),
+        public,
+        brand: std::env::var("AUTH_BRAND").unwrap_or_else(|_| "Wagu".into()),
+        signer: Signer::new(&key),
+        providers: providers.into_iter().map(oidc::Provider::new).collect(),
+        users: Users { path: std::env::var("AUTH_USERS_FILE").unwrap_or_else(|_| "/etc/wgd-auth/users.json".into()), cache: Mutex::new((None, Arc::default())) },
+        http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build()?,
+        used: Mutex::new(HashMap::new()),
+    });
+    let n = app.users.get().customers.len();
+    tracing::info!("{} provider(s), {n} customer(s), public {}", app.providers.len(), app.public);
+    let router = Router::new()
+        .route("/", get(home))
+        .route("/login", get(login))
+        .route("/start/{provider}", get(start))
+        .route("/callback/{provider}", get(callback))
+        .route("/go", get(go))
+        .route("/logout", get(logout))
+        .route("/health", get(|| async { "ok" }))
+        .route("/verify", get(verify))
+        .route("/__wgd/auth/callback", get(host_callback))
+        .route("/__wgd/auth/logout", get(host_logout))
+        .with_state(app);
+    let listen = std::env::var("AUTH_LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
+    let l = tokio::net::TcpListener::bind(&listen).await?;
+    tracing::info!("listening on {listen}");
+    axum::serve(l, router).await?;
+    Ok(())
+}
+
+// ---------- helpers ----------
+
+fn cookie(h: &HeaderMap, name: &str) -> Option<String> {
+    h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
+        let (k, v) = kv.trim().split_once('=')?;
+        (k == name).then(|| v.to_string())
+    })
+}
+
+fn set_cookie(name: &str, value: &str, path: &str, max_age: u64, secure: bool) -> HeaderValue {
+    let sec = if secure { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!("{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax{sec}")).expect("cookie")
+}
+
+fn redirect(to: &str) -> Response {
+    let mut r = StatusCode::FOUND.into_response();
+    r.headers_mut().insert(header::LOCATION, HeaderValue::from_str(to).unwrap_or(HeaderValue::from_static("/")));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+fn page(app: &App, status: StatusCode, title: &str, body: &str) -> Response {
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title} · {brand}</title><meta name="robots" content="noindex">
+<style>
+:root{{color-scheme:light dark;--fg:#1d1d1f;--mut:#6b6b70;--bg:#f6f5f2;--card:#fff;--line:#e4e2dc;--acc:#0f5d4f}}
+@media (prefers-color-scheme:dark){{:root{{--fg:#ececec;--mut:#a0a0a6;--bg:#151515;--card:#1f1f1f;--line:#333;--acc:#5fc4ad}}}}
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{width:min(400px,calc(100vw - 32px));background:var(--card);border:1px solid var(--line);border-radius:14px;padding:32px 28px}}
+h1{{margin:0 0 6px;font-size:22px}}p{{margin:0 0 18px;color:var(--mut)}}
+a.btn{{display:block;text-align:center;padding:12px 14px;margin:10px 0;border-radius:10px;border:1px solid var(--line);color:var(--fg);text-decoration:none;font-weight:600}}
+a.btn.main{{background:var(--acc);border-color:var(--acc);color:#fff}}a.btn:hover{{filter:brightness(1.06)}}
+.err{{color:#b3261e;background:color-mix(in srgb,#b3261e 10%,transparent);padding:10px 12px;border-radius:8px}}
+small{{display:block;margin-top:18px;color:var(--mut)}}small a{{color:inherit}}
+</style></head><body><main><h1>{title}</h1>{body}</main></body></html>"#,
+        brand = esc(&app.brand),
+        title = esc(title),
+    );
+    let mut r = (status, html).into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert("Content-Security-Policy", HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"));
+    h.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));
+    r
+}
+
+fn session(app: &App, h: &HeaderMap) -> Option<Sso> {
+    app.signer.verify("sso", &cookie(h, SSO_COOKIE)?)
+}
+
+#[derive(Deserialize)]
+struct Rd {
+    #[serde(default)]
+    rd: String,
+    #[serde(default)]
+    error: String,
+}
+
+// ---------- public pages (auth.<domain>) ----------
+
+async fn home(State(app): St, h: HeaderMap) -> Response {
+    let Some(s) = session(&app, &h) else { return redirect("/login") };
+    let users = app.users.get();
+    let teams: Vec<_> = users.customers.values().filter(|c| c.users.iter().any(|m| m.email.eq_ignore_ascii_case(&s.e))).collect();
+    let mut body = format!("<p>Connecté·e : {}</p>", esc(&s.e));
+    if teams.is_empty() {
+        body.push_str("<p class=\"err\">Ce compte n'a accès à aucune équipe. Demandez à votre administrateur de vous ajouter, avec cette adresse.</p>");
+    }
+    for c in teams {
+        body.push_str(&format!("<a class=\"btn main\" href=\"{}/\">{}</a>", esc(c.origin.trim_end_matches('/')), esc(&c.name)));
+    }
+    body.push_str("<small><a href=\"/logout\">Se déconnecter</a></small>");
+    page(&app, StatusCode::OK, &app.brand, &body)
+}
+
+async fn login(State(app): St, h: HeaderMap, Query(q): Query<Rd>) -> Response {
+    let users = app.users.get();
+    let rd = if users.by_url(&q.rd).is_some() { q.rd.clone() } else { String::new() };
+    if q.error.is_empty() && session(&app, &h).is_some() {
+        return redirect(&if rd.is_empty() { "/".into() } else { format!("/go?rd={}", enc(&rd)) });
+    }
+    let team = users.by_url(&rd).map(|(_, c, _)| format!(" à {}", esc(&c.name))).unwrap_or_default();
+    let mut body = format!("<p>Connectez-vous{team} avec votre compte.</p>");
+    if !q.error.is_empty() {
+        body.push_str("<p class=\"err\">La connexion n'a pas abouti. Réessayez ; si cela continue, prévenez votre administrateur.</p>");
+    }
+    for (i, p) in app.providers.iter().enumerate() {
+        body.push_str(&format!(
+            "<a class=\"btn{}\" href=\"/start/{}?rd={}\">Continuer avec {}</a>",
+            if i == 0 { " main" } else { "" },
+            esc(&p.cfg.id),
+            esc(&enc(&rd)),
+            esc(&p.cfg.name)
+        ));
+    }
+    page(&app, StatusCode::OK, &format!("Connexion · {}", app.brand), &body)
+}
+
+async fn start(State(app): St, Path(pid): Path<String>, Query(q): Query<Rd>) -> Response {
+    let Some(p) = app.providers.iter().find(|p| p.cfg.id == pid) else { return page(&app, StatusCode::NOT_FOUND, "Introuvable", "<p>Ce fournisseur n'existe pas.</p>") };
+    let rd = if app.users.get().by_url(&q.rd).is_some() { q.rd } else { String::new() };
+    let st = OidcState { p: pid.clone(), s: random(24), v: random(48), rd, exp: now() + STATE_TTL };
+    let redirect_uri = format!("{}/callback/{pid}", app.public);
+    match p.authorize_url(&app.http, &redirect_uri, &st.s, &st.v, &random(16)).await {
+        Ok(to) => {
+            let mut r = redirect(&to);
+            r.headers_mut().append(header::SET_COOKIE, set_cookie(STATE_COOKIE, &app.signer.sign("state", &st), "/callback", STATE_TTL, app.secure));
+            r
+        }
+        Err(e) => {
+            tracing::error!("{pid}: {e:#}");
+            page(&app, StatusCode::BAD_GATEWAY, "Connexion indisponible", "<p class=\"err\">Le service de connexion ne répond pas. Réessayez dans un moment.</p><small><a href=\"/login\">Retour</a></small>")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Cb {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    error: String,
+}
+
+async fn callback(State(app): St, Path(pid): Path<String>, h: HeaderMap, Query(q): Query<Cb>) -> Response {
+    let st: Option<OidcState> = cookie(&h, STATE_COOKIE).and_then(|c| app.signer.verify("state", &c));
+    let clear = set_cookie(STATE_COOKIE, "", "/callback", 0, app.secure);
+    let fail = |why: &str| {
+        tracing::warn!("callback {pid}: {why}");
+        let mut r = redirect("/login?error=1");
+        r.headers_mut().append(header::SET_COOKIE, clear.clone());
+        r
+    };
+    let Some(st) = st else { return fail("no or expired state cookie") };
+    if st.p != pid || st.s != q.state {
+        return fail("state mismatch");
+    }
+    if !q.error.is_empty() || q.code.is_empty() {
+        return fail(&format!("provider error {:?}", q.error));
+    }
+    let Some(p) = app.providers.iter().find(|p| p.cfg.id == pid) else { return fail("unknown provider") };
+    let user = match p.user(&app.http, &format!("{}/callback/{pid}", app.public), &q.code, &st.v).await {
+        Ok(u) => u,
+        Err(e) => return fail(&format!("{e:#}")),
+    };
+    tracing::info!("signed in: {} ({pid})", user.email);
+    let sso = Sso { e: user.email, n: user.name, exp: now() + SSO_TTL };
+    let mut r = redirect(&if st.rd.is_empty() { "/".into() } else { format!("/go?rd={}", enc(&st.rd)) });
+    r.headers_mut().append(header::SET_COOKIE, set_cookie(SSO_COOKIE, &app.signer.sign("sso", &sso), "/", SSO_TTL, app.secure));
+    r.headers_mut().append(header::SET_COOKIE, clear);
+    r
+}
+
+/// Signed in here: back to the chat with a ticket, if this person is on its team.
+async fn go(State(app): St, h: HeaderMap, Query(q): Query<Rd>) -> Response {
+    let Some(s) = session(&app, &h) else { return redirect(&format!("/login?rd={}", enc(&q.rd))) };
+    let users = app.users.get();
+    let Some((id, c, path)) = users.by_url(&q.rd) else { return redirect("/") };
+    if users.member(id, &s.e).is_none() {
+        tracing::info!("refused: {} is not on {id}", s.e);
+        return page(
+            &app,
+            StatusCode::FORBIDDEN,
+            "Pas d'accès",
+            &format!(
+                "<p class=\"err\">Le compte {} n'a pas accès à {}.</p><p>Demandez à un administrateur de l'équipe de vous ajouter avec cette adresse, ou connectez-vous avec un autre compte.</p><a class=\"btn\" href=\"/logout?rd={}\">Changer de compte</a>",
+                esc(&s.e),
+                esc(&c.name),
+                esc(&enc(&q.rd))
+            ),
+        );
+    }
+    let t = Ticket { c: id.to_string(), e: s.e, j: random(16), exp: now() + TICKET_TTL };
+    let path = if path.starts_with('/') && !path.starts_with("//") && !path.starts_with("/__wgd/auth/") { path } else { "/".into() };
+    redirect(&format!("{}/__wgd/auth/callback?ticket={}&rd={}", c.origin.trim_end_matches('/'), enc(&app.signer.sign("ticket", &t)), enc(&path)))
+}
+
+async fn logout(State(app): St, Query(q): Query<Rd>) -> Response {
+    let again = if app.users.get().by_url(&q.rd).is_some() { format!("/login?rd={}", enc(&q.rd)) } else { "/login".into() };
+    let mut r = page(&app, StatusCode::OK, "Déconnecté·e", &format!("<p>Vous êtes déconnecté·e.</p><a class=\"btn main\" href=\"{}\">Se connecter</a>", esc(&again)));
+    r.headers_mut().append(header::SET_COOKIE, set_cookie(SSO_COOKIE, "", "/", 0, app.secure));
+    r
+}
+
+// ---------- from a gateway (X-Wgd-Customer) ----------
+
+fn customer(h: &HeaderMap) -> Option<String> {
+    h.get("x-wgd-customer").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()).map(String::from)
+}
+
+async fn verify(State(app): St, h: HeaderMap) -> Response {
+    let Some(cid) = customer(&h) else { return (StatusCode::BAD_REQUEST, "no customer").into_response() };
+    let users = app.users.get();
+    let Some(c) = users.customers.get(&cid) else { return (StatusCode::FORBIDDEN, "unknown customer").into_response() };
+    let ok = cookie(&h, HOST_COOKIE)
+        .and_then(|v| app.signer.verify::<HostSession>("host", &v))
+        .filter(|s| s.c == cid)
+        .and_then(|s| users.member(&cid, &s.e));
+    if let Some(m) = ok {
+        let mut r = StatusCode::OK.into_response();
+        if let Ok(v) = HeaderValue::from_str(&m.login) {
+            r.headers_mut().insert("X-Wgd-User", v);
+        }
+        if let Ok(v) = HeaderValue::from_str(&m.role) {
+            r.headers_mut().insert("X-Wgd-Role", v);
+        }
+        return r;
+    }
+    // A page load goes to the sign-in; scripts' requests get a 401.
+    let get = h.get("x-forwarded-method").and_then(|v| v.to_str().ok()).unwrap_or("GET") == "GET";
+    let html = h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"));
+    if get && html {
+        let uri = h.get("x-forwarded-uri").and_then(|v| v.to_str().ok()).filter(|u| u.starts_with('/') && !u.starts_with("//")).unwrap_or("/");
+        let rd = format!("{}{uri}", c.origin.trim_end_matches('/'));
+        return redirect(&format!("{}/login?rd={}", app.public, enc(&rd)));
+    }
+    let mut r = (StatusCode::UNAUTHORIZED, "sign-in required").into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+#[derive(Deserialize)]
+struct HostCb {
+    #[serde(default)]
+    ticket: String,
+    #[serde(default)]
+    rd: String,
+}
+
+async fn host_callback(State(app): St, h: HeaderMap, Query(q): Query<HostCb>) -> Response {
+    let Some(cid) = customer(&h) else { return (StatusCode::BAD_REQUEST, "no customer").into_response() };
+    let users = app.users.get();
+    let Some(c) = users.customers.get(&cid) else { return (StatusCode::FORBIDDEN, "unknown customer").into_response() };
+    let t = app.signer.verify::<Ticket>("ticket", &q.ticket).filter(|t| t.c == cid);
+    let fresh = t.as_ref().is_some_and(|t| {
+        let mut used = app.used.lock().unwrap();
+        let n = now();
+        used.retain(|_, exp| *exp > n);
+        used.insert(t.j.clone(), t.exp).is_none()
+    });
+    let Some(t) = t.filter(|_| fresh) else {
+        tracing::warn!("{cid}: bad, expired or reused ticket");
+        return redirect(&format!("{}/login?rd={}", app.public, enc(&format!("{}/", c.origin.trim_end_matches('/')))));
+    };
+    if users.member(&cid, &t.e).is_none() {
+        return redirect(&format!("{}/go?rd={}", app.public, enc(&format!("{}/", c.origin.trim_end_matches('/')))));
+    }
+    let s = HostSession { c: cid, e: t.e, exp: now() + HOST_TTL };
+    let path = if q.rd.starts_with('/') && !q.rd.starts_with("//") && !q.rd.starts_with("/\\") { q.rd } else { "/".into() };
+    let mut r = redirect(&path);
+    r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, &app.signer.sign("host", &s), "/", HOST_TTL, c.origin.starts_with("https://")));
+    r
+}
+
+async fn host_logout(State(app): St, h: HeaderMap) -> Response {
+    let users = app.users.get();
+    let origin = customer(&h).and_then(|id| users.customers.get(&id)).map(|c| c.origin.trim_end_matches('/').to_string());
+    let rd = origin.as_deref().map(|o| format!("?rd={}", enc(&format!("{o}/")))).unwrap_or_default();
+    let mut r = redirect(&format!("{}/logout{rd}", app.public));
+    r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, "", "/", 0, origin.is_some_and(|o| o.starts_with("https://"))));
+    r
+}

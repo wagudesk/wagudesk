@@ -243,6 +243,10 @@ services:
       WGD_VM_BRIDGE_KEY: ${VM_BRIDGE_KEY:-}
       # The LLM credit left (/__wgd/credit -> mcp-site /internal/credit).
       WGD_INTERNAL_KEY: ${INTERNAL_KEY:-}
+      # Sign-in: the central wgd-auth on this network (empty: basic auth,
+      # users.caddy), and this customer's id, sent to it.
+      WGD_AUTH_URL: ${AUTH_URL:-}
+      WGD_CUSTOMER: ${CUSTOMER_ID:-}
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${GATEWAY_DIR:-./gateway/default}:/etc/caddy/customer:ro
