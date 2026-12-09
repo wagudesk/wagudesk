@@ -5,6 +5,8 @@ assistant — [IronClaw](https://github.com/nearai/ironclaw) — that manages th
 website, mail and accounting ("add this article to my shop", live preview,
 publish after a yes).
 
+![The chat (Wagu) with the code workspace open: the assistant reports a site change and its preview link; below, a throwaway Alpine VM running in the browser](docs/images/chat.png)
+
 ## Model
 
 - **One IronClaw instance per customer** (its own container, Postgres DB,
