@@ -16,6 +16,7 @@ sso_domain = "{{WGD_SSO_DOMAIN}}"
 
 [modules]
 site = true      # sites/<name>/ (Hugo), preview + publish
+code = true      # code workspace: a throwaway VM in the chat page (Terminal)
 mail = false     # mail.toml
 compta = false   # dolibarr/
 dns = false      # dns.toml

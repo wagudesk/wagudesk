@@ -215,11 +215,20 @@ pub struct ComptaSettings {
     #[serde(default)]
     pub url: String,
 }
+fn yes() -> bool {
+    true
+}
+impl Default for Modules {
+    fn default() -> Self {
+        Modules { code: true, compta: false }
+    }
+}
 /// customer.toml [modules] (only those wgd acts on).
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 pub struct Modules {
     /// Code workspace: a throwaway VM in the users' chat page (mcp-vm).
-    #[serde(default)]
+    /// On unless `code = false`.
+    #[serde(default = "yes")]
     pub code: bool,
     /// Accounting: the customer's Dolibarr through mcp-compta.
     #[serde(default)]
@@ -363,7 +372,7 @@ impl Ctx {
     /// network), VM_BRIDGE_KEY (gopass <id>/vm-bridge-key, made once),
     /// INTERNAL_KEY (mcp-site <-> mcp-vm, gopass <id>/internal-key, made once).
     fn vm_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
-        let on = self.customer_file(id).map(|cf| cf.modules.code).unwrap_or(false);
+        let on = self.customer_file(id).map(|cf| cf.modules.code).unwrap_or(true);
         let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
         let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
         let path = self.secret(id, "vm-bridge-key");

@@ -541,8 +541,8 @@ the gateway, printed for a human; default messages in
 ## 11c. Code workspace (`mcp/vm/`, module `code`)
 
 A throwaway Linux VM that runs **in the user's browser**, in the chat page,
-driven by the assistant. Opt-in per customer: `customer.toml` `[modules]
-code = true` (default off).
+driven by the assistant. On by default; off for a customer with `customer.toml` `[modules]
+code = false`.
 
 - **VM**: [unkernel](https://github.com/pithings/unkernel) (Linux compiled
   to WebAssembly, aarch64 user programs on a JIT), its official Alpine image
