@@ -111,6 +111,14 @@ import /etc/caddy/customer/users.caddy
 			# with an error in the console). No instance: no request. If an
 			# upgrade renames the minified code, this simply stops matching.
 			"return n.length<2?null:{base:" "return n.length<2||!0?null:{base:"
+			# Chat events (SSE): IronClaw 1.4.1 ends each stream after its
+			# replay when the client's resume cursor is pinned (upstream PR
+			# nearai/ironclaw#5160, not merged), and the page reconnects with
+			# a backoff of 1 s doubling up to 30 s: activity shows late or seems
+			# frozen. Cap that backoff at 2 s (base 1 s, jitter 20 %). Each
+			# reconnect replays the thread's history: more traffic, until
+			# upstream fixes it. Stops matching if an upgrade renames it.
+			"ia=1e3,aa=3e4,oa=.2" "ia=1e3,aa=2e3,oa=.2"
 			# A user without a display name (the app's fallback) is not the assistant.
 			"e?.id||`IronClaw`" "e?.id||`Vous`"
 			"n'importe quoi a IronClaw" "n'importe quoi à {$WGD_BRAND_NAME:Wagu}"
