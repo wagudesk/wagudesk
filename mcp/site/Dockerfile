@@ -7,7 +7,7 @@ COPY Cargo.toml Cargo.lock* ./
 COPY src ./src
 # BuildKit caches (registry, target/) survive between builds: a deploy
 # recompiles mcp-site only, not every dependency (minutes on the VPS).
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \
     cargo build --release && cp target/release/mcp-site /mcp-site
 
