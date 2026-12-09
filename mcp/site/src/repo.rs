@@ -1337,6 +1337,24 @@ pub fn src_apply(cfg: &Cfg, who: &Who, id: &str, changes: Vec<Change>, summary: 
             other => errors.push(format!("#{n} {rel}: unknown op `{other}` (write, replace or delete)")),
         }
     }
+    apply_plan(cfg, who, &p, &wt, &site, plan, errors, summary)
+}
+
+/// Write a planned final state (path -> Some(text) | None for deleted) as
+/// one commit, all or nothing: any error, or a site that no longer builds,
+/// and the proposal stays as it was.
+#[allow(clippy::too_many_arguments)]
+fn apply_plan(
+    cfg: &Cfg,
+    who: &Who,
+    p: &Proposal,
+    wt: &Path,
+    site: &Path,
+    plan: BTreeMap<String, Option<String>>,
+    mut errors: Vec<String>,
+    summary: Option<String>,
+) -> Result<String> {
+    let wt = wt.to_path_buf();
     if let Some(Some(conf)) = plan.get("hugo.toml") {
         if let Err(e) = check_config(conf) {
             errors.push(format!("hugo.toml: {e:#}"));
@@ -1344,6 +1362,9 @@ pub fn src_apply(cfg: &Cfg, who: &Who, id: &str, changes: Vec<Change>, summary: 
     }
     if !errors.is_empty() {
         bail!("nothing was applied ({} problem(s)):\n{}", errors.len(), errors.join("\n"));
+    }
+    if plan.is_empty() {
+        return Ok("no change: the files already had this content.".into());
     }
     let before = git(cfg, &wt, &["rev-parse", "HEAD"])?;
     for (rel, state) in &plan {
@@ -1387,4 +1408,150 @@ pub fn src_apply(cfg: &Cfg, who: &Who, id: &str, changes: Vec<Change>, summary: 
         plan.len(),
         p.id
     ))
+}
+
+// ------------------------------------- code workspace: site <-> VM archives
+
+/// At most, compressed, either way (the archive crosses the user's browser).
+pub const MAX_TGZ: usize = 5 * 1024 * 1024;
+/// At most, uncompressed, in an archive from the VM (no bomb).
+const MAX_UNPACKED: u64 = 40 * 1024 * 1024;
+const MAX_ENTRIES: usize = 5000;
+/// Never in an archive, either way (generated, dependencies, git).
+fn skipped_dir(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "public" | "resources" | "node_modules" | "_vendor")
+}
+
+/// The site (sites/main of a proposal, or of the live workspace) as a
+/// .tar.gz: every file, images included, without generated directories,
+/// hidden files or symbolic links. For the code workspace (vm_import_site).
+pub fn site_tgz(cfg: &Cfg, proposal: Option<&str>) -> Result<Vec<u8>> {
+    let site = root(cfg, proposal)?.join(SITE);
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    tar.follow_symlinks(false);
+    fn add(tar: &mut tar::Builder<flate2::write::GzEncoder<Vec<u8>>>, site: &Path, rel: &Path) -> Result<()> {
+        let mut entries: Vec<_> = fs::read_dir(site.join(rel))?.filter_map(|e| e.ok()).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = rel.join(&name);
+            let ft = e.file_type()?;
+            if ft.is_dir() && !skipped_dir(&name) {
+                add(tar, site, &r)?;
+            } else if ft.is_file() && !name.starts_with('.') {
+                tar.append_path_with_name(site.join(&r), &r)?;
+            }
+        }
+        Ok(())
+    }
+    add(&mut tar, &site, Path::new(""))?;
+    let bytes = tar.into_inner()?.finish()?;
+    if bytes.len() > MAX_TGZ {
+        bail!("the site is {} KiB compressed, over the {} KiB a transfer allows", bytes.len() / 1024, MAX_TGZ / 1024);
+    }
+    Ok(bytes)
+}
+
+/// Load an archive of the site made in the code workspace (vm_export_tar)
+/// into a proposal: every editable text file that differs is written, all
+/// in one commit, checked and built like src_apply (all or nothing). With
+/// `delete_missing`, the site's editable files absent from the archive are
+/// deleted. Binaries (images, fonts) and non-editable paths are skipped and
+/// listed. The archive may hold the site itself, or a whole workspace
+/// (only its sites/main/ is taken).
+pub fn load_tar(cfg: &Cfg, who: &Who, id: &str, tgz: &[u8], delete_missing: bool, summary: Option<String>) -> Result<String> {
+    use std::io::Read;
+    let (p, wt, site) = site_of(cfg, id)?;
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut total = 0u64;
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(tgz));
+    for (n, e) in ar.entries().context("not a .tar.gz archive")?.enumerate() {
+        if n >= MAX_ENTRIES {
+            bail!("more than {MAX_ENTRIES} entries in the archive: export the site's folder only");
+        }
+        let mut e = e.context("damaged archive")?;
+        if !e.header().entry_type().is_file() {
+            continue;
+        }
+        let path = e.path().context("damaged archive")?.to_string_lossy().replace('\\', "/");
+        let path = path.trim_start_matches("./").to_string();
+        total += e.size();
+        if total > MAX_UNPACKED {
+            bail!("the archive unpacks to more than {} MiB: export the site's folder only", MAX_UNPACKED >> 20);
+        }
+        let mut buf = Vec::new();
+        e.read_to_end(&mut buf)?;
+        files.insert(path, buf);
+    }
+    // A whole workspace: keep its site only.
+    if files.keys().any(|k| k.starts_with(&format!("{SITE}/"))) {
+        files = files
+            .into_iter()
+            .filter_map(|(k, v)| k.strip_prefix(&format!("{SITE}/")).map(|r| (r.to_string(), v)))
+            .collect();
+    }
+    if !files.contains_key("hugo.toml") {
+        bail!("no hugo.toml at the top of the archive: export the site's own folder (the one with hugo.toml), e.g. vm_export_tar folder \"site\"");
+    }
+    let mut plan: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut errors = Vec::new();
+    let mut unchanged = 0;
+    for (path, bytes) in &files {
+        if path.split('/').any(skipped_dir) {
+            continue;
+        }
+        let rel = match resolve_file(&site, path) {
+            Ok(r) => r,
+            Err(e) => {
+                // Not worth saying when the site already has that very file.
+                let same = !path.split('/').any(|s| s == "..") && fs::read(site.join(path)).is_ok_and(|b| &b == bytes);
+                if same {
+                    continue;
+                }
+                let why = format!("{e:#}");
+                skipped.push(format!("{path} ({})", if why.contains("only text files") { "not a text file" } else { "not editable" }));
+                continue;
+            }
+        };
+        let Ok(text) = String::from_utf8(bytes.clone()) else {
+            errors.push(format!("{rel}: not UTF-8 text"));
+            continue;
+        };
+        if text.len() > MAX_FILE {
+            errors.push(format!("{rel}: {} bytes, the limit is {MAX_FILE}", text.len()));
+            continue;
+        }
+        if fs::read_to_string(site.join(&rel)).ok().as_deref() == Some(text.as_str()) {
+            unchanged += 1;
+            continue;
+        }
+        plan.insert(rel, Some(text));
+    }
+    if delete_missing {
+        let mut existing = Vec::new();
+        for top in fs::read_dir(&site)?.filter_map(|e| e.ok()) {
+            let name = top.file_name().to_string_lossy().into_owned();
+            if top.file_type()?.is_dir() && !skipped_dir(&name) && !DENIED_TOP.contains(&name.as_str()) {
+                collect(&site, &name, &mut existing)?;
+            }
+        }
+        for rel in existing {
+            if !files.contains_key(&rel) && rel != "content/_index.md" {
+                plan.insert(rel, None);
+            }
+        }
+    }
+    let (written, deleted) = (plan.values().filter(|v| v.is_some()).count(), plan.values().filter(|v| v.is_none()).count());
+    let summary = summary.or_else(|| Some(format!("From the code workspace: {written} file(s) written, {deleted} deleted")));
+    let mut out = apply_plan(cfg, who, &p, &wt, &site, plan, errors, summary)?;
+    out.push_str(&format!("\n{unchanged} file(s) unchanged."));
+    if !skipped.is_empty() {
+        out.push_str(&format!(
+            "\nSkipped (images, fonts and other binaries are not loaded: put images on the site by URL):\n- {}",
+            skipped.join("\n- ")
+        ));
+    }
+    Ok(out)
 }

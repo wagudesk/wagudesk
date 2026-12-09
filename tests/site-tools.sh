@@ -131,7 +131,8 @@ for bad in '[module]\n[[module.mounts]]\nsource = "/etc"\ntarget = "static"' 'st
   r=$(call member file_write "$(jq -nc --arg p "$D" --arg c "$toml"$'\n'"$(printf "$bad")" '{proposal:$p,path:"hugo.toml",content:$c}')")
   check "hugo.toml refuses: ${bad%%\\n*}" "$r" '.isError and (.text | test("cannot be changed"))'
 done
-r=$(call member file_replace "$(jq -nc --arg p "$D" '{proposal:$p,path:"hugo.toml",old:"accent = \"#c1a067\"",new:"accent = \"#b8925a\""}')")
+accent=$(grep -m1 -o '^accent = "[^"]*"' "$t/ws/sites/main/hugo.toml")
+r=$(call member file_replace "$(jq -nc --arg p "$D" --arg o "$accent" '{proposal:$p,path:"hugo.toml",old:$o,new:"accent = \"#b8925a\""}')")
 check "hugo.toml params.theme can change" "$r" '(.isError | not)'
 r=$(call member file_write "$(jq -nc --arg p "$D" '{proposal:$p,path:"static/images/x.png",content:"x"}')"); check "binary paths refused" "$r" '.isError'
 r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); check "design preview builds" "$r" '.isError | not'

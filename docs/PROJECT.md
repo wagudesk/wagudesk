@@ -355,6 +355,7 @@ or an admin.
 | `file_delete proposal path [summary]` | not `hugo.toml`, not the home page |
 | `src_get [proposal] [paths] [dir]` | several files at once (default: the theme: `layouts/`, `assets/`, `hugo.toml`), at most 64 KiB, the rest listed |
 | `src_apply proposal changes [summary]` | a batch (≤ 40) of `write` / `replace` (exact passage, as the file is at that point of the batch) / `delete`, **all or nothing**: everything validated first (any problem: nothing written, numbered errors), then one commit and one build; if it does not build, the commit is undone (`reset --hard`) and the error returned. For redesigns and multi-file changes, whose intermediate states would not build file by file |
+| `load_from_vm proposal export_id [delete_missing] [summary]` | the site as edited in the code workspace (§11c, `vm_export_tar`): every editable text file that differs, checked and built like `src_apply` (all or nothing); binaries skipped and listed |
 | `proposal_preview proposal` | Hugo build to `/www/preview/<token>/` (token: 128 random bits, kept for the proposal), returns `https://preview-<id>.<domain>/<token>/` and the changed files |
 | `proposal_list` | for an admin choosing: each proposal's author(s), age, kind (content / DESIGN), changed files, preview link and whether it is OUTDATED, whether the live site moved since |
 | `proposal_publish proposal` | admin/owner only; fast-forward from GitHub, merge, **build the live release (failure: merge undone, nothing published)**, push, remove the proposal and its preview |
@@ -471,6 +472,27 @@ code = true` (default off).
   packages, public https repo cloned into `~/work`), `vm_exec`, `vm_read`,
   `vm_write`, `vm_replace`, `vm_stop`, `vm_status`. Paths and arguments are
   passed as bash positional parameters, file contents on stdin.
+- **The site in the VM, and back** (the VM cannot clone the private
+  workspace repo): `vm_import_site(proposal?, folder="site")`: mcp-vm
+  fetches the site (live, or a proposal) from mcp-site's
+  `GET /internal/site.tgz` (every file of `sites/main`, images included,
+  without `public/`, `resources/`, hidden files; ≤ 5 MiB compressed) and
+  the page unpacks it in `~/work/<folder>` (must be empty) as a git repo
+  with one commit. `vm_export_tar(folder)`: the page packs the folder
+  (`find`, without `.git`, `public`, `resources`, `node_modules`) as
+  base64 over the bridge; mcp-vm keeps it 30 min, for that user only (5
+  per user) and returns an `export_id`. mcp-site's
+  `load_from_vm(proposal, export_id, delete_missing?, summary?)` fetches it
+  at mcp-vm's `GET /internal/export/<id>` (as the caller) and applies it
+  like `src_apply` (shared `apply_plan`: same path rules, `hugo.toml`
+  check, one commit, build or nothing): every editable text file that
+  differs; binaries skipped and listed (only new or changed ones); an
+  archive of the whole workspace is accepted (its `sites/main/`). The two
+  servers call each other by service name with `INTERNAL_KEY` (gopass
+  `<id>/internal-key`, made once, in `Ctx::vm_env`); the public edge
+  answers 404 on `mcp-<id>/internal/*`; mcp-vm's `/internal/` is not on
+  the edge at all (only `/vm/mcp`), and through the gateway it still needs
+  the key.
 - **wgd**: compose gets `VM`, `VM_IP`, `VM_BRIDGE_KEY` (`Ctx::vm_env`; also
   appended to the server's customer.env by `deploy`); `connect-mcp`
   registers "Espace de code" (`mcp-code`) when the module is on; `persona`
@@ -478,6 +500,9 @@ code = true` (default off).
 - **Tests**: `tests/vm-webui.mjs` (the VM in the WebUI) and
   `tests/vm-mcp.mjs` (an MCP client in IronClaw's place: tools, errors,
   isolation, gateway key, nothing kept), headless Chromium with JSPI.
+  `tests/vm-site.mjs`: the site round trip (import, edit and build in
+  the VM, export, `load_from_vm` into a proposal, a broken template
+  refused, keys and users checked on the internal routes), 22/22.
 - **Limits**: the chat page must be open (JSPI browsers: Chrome/Edge 137+,
   Firefox 153+, Safari 27+); emulated CPU (git, Hugo fine, no big builds);
   public repositories only (no credentials in the VM yet); the drawer
@@ -697,3 +722,4 @@ Known issues:
 | 2026-12-09 | Code workspace: a throwaway unkernel VM (fixed Alpine image) in the user's chat page, driven through mcp-vm (MCP <-> WebSocket bridge), opt-in module `code` | user choice; isolation without server RAM (quizz-vps: 1.9 GiB); IronClaw's own shell runs in its container next to its secrets |
 | 2026-12-09 | Accounting: a separate MCP server `mcp-compta` (Dolibarr REST API), module `compta`; writes for admins only, with `confirmed: true` after the user's explicit yes | user choice (separate server); Dolibarr's own user rights bound the key |
 | 2026-12-09 | `sso_domain` may be a list of domains | wagulu's admin signs in with an address outside wagu.lu |
+| 2026-12-09 | The site goes into the code workspace and back by archives (`vm_import_site`, `vm_export_tar` -> `load_from_vm`), mcp-site and mcp-vm talking directly with an internal key | user choice; the VM cannot clone the private workspace repo; changes still land in a proposal with the site editor's checks |

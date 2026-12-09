@@ -20,6 +20,7 @@
 
 mod hub;
 mod policy;
+mod transfer;
 mod wisp;
 
 use hub::Hub;
@@ -99,6 +100,7 @@ async fn auth(mut req: Request, next: Next) -> Response {
 struct AppState {
     hub: Arc<Hub>,
     egress: Arc<policy::Egress>,
+    exports: Arc<transfer::Exports>,
 }
 
 /// Requests that must come through the gateway carry its key (when set).
@@ -149,6 +151,7 @@ async fn bridge(State(st): State<AppState>, headers: HeaderMap, ws: WebSocketUpg
 #[derive(Clone)]
 struct Vm {
     hub: Arc<Hub>,
+    exports: Arc<transfer::Exports>,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -212,6 +215,22 @@ struct ReplaceArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ExportArgs {
+    /// The folder to pack, absolute or relative to ~/work (e.g. "site"). .git, public/, resources/ and node_modules/ are left out.
+    folder: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ImportSiteArgs {
+    /// An open proposal of the site editor to load (default: the live site, "main").
+    #[serde(default)]
+    proposal: Option<String>,
+    /// Where to put it, relative to ~/work (default "site"); it must not exist yet.
+    #[serde(default)]
+    folder: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct NoArgs {}
 
 fn text(v: Value) -> String {
@@ -223,8 +242,8 @@ fn text(v: Value) -> String {
 
 #[tool_router]
 impl Vm {
-    fn new(hub: Arc<Hub>) -> Self {
-        Self { hub, tool_router: Self::tool_router() }
+    fn new(hub: Arc<Hub>, exports: Arc<transfer::Exports>) -> Self {
+        Self { hub, exports, tool_router: Self::tool_router() }
     }
 
     async fn call(&self, parts: &http::request::Parts, op: &str, args: Value, timeout: Duration) -> Result<String, String> {
@@ -265,6 +284,35 @@ impl Vm {
     #[tool(description = "Replace one exact passage of a file in the code workspace. `old` must be copied exactly from vm_read and appear exactly once.")]
     async fn vm_replace(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ReplaceArgs>) -> Result<String, String> {
         self.call(&parts, "replace", json!({ "path": a.path, "old": a.old, "new": a.new }), Duration::from_secs(60)).await
+    }
+
+    #[tool(description = "Load the customer's website into the code workspace: the live site (or an open proposal of the site editor) is unpacked into ~/work/<folder> (default \"site\"), as a git repository with one commit, so `git diff` shows what you change. Hugo is installed: `hugo` builds it to check. When done, vm_export_tar that folder and give the id to load_from_vm (server Site) to put the changes in a proposal.")]
+    async fn vm_import_site(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ImportSiteArgs>) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let folder = a.folder.unwrap_or_else(|| "site".into());
+        let tgz = transfer::site_tgz(&c.login, a.proposal.as_deref()).await?;
+        let (n, size) = transfer::summary(&tgz)?;
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &tgz);
+        let from = a.proposal.as_deref().filter(|p| *p != "main").map(|p| format!("proposal {p}")).unwrap_or_else(|| "the live site".into());
+        let r = self.call(&parts, "import_tar", json!({ "b64": b64, "dir": folder, "label": format!("Site: {from}") }), Duration::from_secs(300)).await?;
+        Ok(format!("{r}
+loaded {from}: {n} files ({} KiB)", size / 1024))
+    }
+
+    #[tool(description = "Pack a folder of the code workspace (.tar.gz, at most 5 MiB compressed) and keep it 30 minutes for this user. Returns an export_id: give it to load_from_vm (server Site) with a proposal to put a site edited here into the site editor (checked and built there, all or nothing).")]
+    async fn vm_export_tar(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ExportArgs>) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let v = self.hub.call(&c.login, "export_tar", json!({ "dir": a.folder }), Duration::from_secs(300)).await?;
+        let b64 = v.get("b64").and_then(Value::as_str).ok_or("the page sent no archive")?;
+        let tgz = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim()).map_err(|e| format!("bad archive from the page: {e}"))?;
+        if tgz.len() > transfer::MAX_TGZ {
+            return Err(format!("{} KiB compressed: over the {} KiB allowed; export a smaller folder", tgz.len() / 1024, transfer::MAX_TGZ / 1024));
+        }
+        let (n, size) = transfer::summary(&tgz)?;
+        let id = self.exports.put(&c.login, tgz);
+        tracing::info!(login = c.login, n, "export");
+        Ok(format!("export_id: {id}
+{} packed: {n} files, {} KiB (kept 30 minutes, for you only). To put it into the website: load_from_vm with a proposal and this export_id.", a.folder, size / 1024))
     }
 
     #[tool(description = "Stop the code workspace and throw it away (everything not pushed is lost).")]
@@ -324,6 +372,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let hub = Arc::new(Hub::default());
+    let exports = Arc::new(transfer::Exports::default());
     let mut config = StreamableHttpServerConfig::default();
     // Host header: the public name through the edge (PUBLIC_HOSTS, comma
     // separated), or local names for tests.
@@ -338,7 +387,8 @@ async fn main() -> anyhow::Result<()> {
     config.allowed_hosts = hosts;
     let service = {
         let hub = hub.clone();
-        StreamableHttpService::new(move || Ok(Vm::new(hub.clone())), Arc::new(LocalSessionManager::default()), config)
+        let exports = exports.clone();
+        StreamableHttpService::new(move || Ok(Vm::new(hub.clone(), exports.clone())), Arc::new(LocalSessionManager::default()), config)
     };
     let egress = Arc::new(policy::Egress { allow_private: false, deny: egress_deny(&public_hosts).await });
     let root = std::env::var("VM_ROOT").unwrap_or_else(|_| "/srv/vm".into());
@@ -352,8 +402,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/bridge", axum::routing::get(bridge))
         .route("/wisp/", axum::routing::get(wisp_upgrade))
         .route("/health", axum::routing::get(|| async { "ok" }))
+        // mcp-site only (the stack's internal key; never through the edge).
+        .route("/internal/export/{id}", axum::routing::get(transfer::export))
         .fallback_service(ServeDir::new(root))
-        .with_state(AppState { hub, egress })
+        .with_state(AppState { hub, egress, exports })
         // Shared memory for the VM's CPUs: cross-origin isolated, like the WebUI page.
         .layer(header("cross-origin-opener-policy", "same-origin"))
         .layer(header("cross-origin-embedder-policy", "require-corp"))

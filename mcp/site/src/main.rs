@@ -12,6 +12,7 @@
 //! `mcp-site build-live` (build main into a new live release).
 
 mod repo;
+mod internal;
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Extension},
@@ -267,6 +268,20 @@ struct SrcApplyArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct LoadFromVmArgs {
+    /// Proposal id (proposal_start).
+    proposal: String,
+    /// The export id vm_export_tar gave (an archive of the site's folder in the code workspace).
+    export_id: String,
+    /// Also delete the site's editable files that are not in the archive (default false: only writes).
+    #[serde(default)]
+    delete_missing: bool,
+    /// One line saying what the change does and why (history), in French.
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RevertArgs {
     /// Commit of the change to undo, as listed by site_history.
     commit: String,
@@ -463,6 +478,17 @@ impl Site {
         op(|cfg| repo::src_apply(cfg, &who(&c), &a.proposal, a.changes, a.summary))
     }
 
+    #[tool(description = "Load the site as edited in the code workspace (server \"Espace de code\") into a proposal: first vm_export_tar the site's folder there (the one with hugo.toml), then give its export_id here. Every editable text file that differs is written in one commit, checked and built like src_apply (all or nothing); images and other binaries are skipped and listed. delete_missing also deletes files absent from the archive.")]
+    async fn load_from_vm(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        Parameters(a): Parameters<LoadFromVmArgs>,
+    ) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let tgz = internal::fetch_export(&c.login, &a.export_id).await?;
+        op(|cfg| repo::load_tar(cfg, &who(&c), &a.proposal, &tgz, a.delete_missing, a.summary))
+    }
+
     #[tool(description = "The last changes published on the live website (who, when, what), to find one to undo.")]
     async fn site_history(&self) -> Result<String, String> {
         op(repo::history)
@@ -540,8 +566,11 @@ async fn main() -> anyhow::Result<()> {
     let app = axum::Router::new()
         .route_service("/mcp", service)
         .layer(middleware::from_fn(auth))
-        // After the layer: /health stays unauthenticated.
-        .route("/health", axum::routing::get(|| async { "ok" }));
+        // After the layer: not bearer-checked. /health open; /internal/ for
+        // the code workspace (mcp-vm) with the stack's internal key (the
+        // public edge refuses /internal/).
+        .route("/health", axum::routing::get(|| async { "ok" }))
+        .route("/internal/site.tgz", axum::routing::get(internal::site_tgz));
     let addr: std::net::SocketAddr = listen.parse()?;
     match (std::env::var("TLS_CERT"), std::env::var("TLS_KEY")) {
         (Ok(cert), Ok(key)) => {

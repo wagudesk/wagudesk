@@ -85,7 +85,31 @@ async function writeText(kernel, path, content) {
   return `written: ${path} (${r.out.trim()} bytes)`
 }
 
+// Archives for the site editor (mcp-vm <-> mcp-site), base64 over the bridge.
+// Generated folders, dependencies and git are left out.
+const EXPORT_TAR = `d=$1
+[ -d "$d" ] || { echo "no such folder: $d" >&2; exit 2; }
+cd -- "$d" || exit 2
+find . \\( -name .git -o -name public -o -name resources -o -name node_modules \\) -prune -o \\( -type f -print \\) |
+  tar -czf - -T - | base64 -w0`
+const IMPORT_TAR = `d=$1
+if [ -e "$d" ] && [ -n "$(ls -A -- "$d" 2>/dev/null)" ]; then echo "folder not empty: $d (choose another folder, or remove it first)" >&2; exit 2; fi
+mkdir -p -- "$d" && cd -- "$d" || exit 2
+base64 -d | tar -xzf - || exit 3
+git init -q && git add -A && git -c user.name=Wagu -c user.email=wagu@localhost commit -qm "$2" || exit 4
+echo "unpacked in $(pwd) (git: one commit, \\"$2\\")"`
+
 const ops = {
+  async export_tar(kernel, { dir }) {
+    const r = await run(kernel, EXPORT_TAR, [dir], { timeoutMs: 240_000 })
+    if (r.code !== 0) throw new Error(r.err.trim() || `export failed (${r.code})`)
+    return { b64: r.out.trim() }
+  },
+  async import_tar(kernel, { b64, dir, label }) {
+    const r = await run(kernel, IMPORT_TAR, [dir, label || 'Import'], { input: b64, timeoutMs: 240_000 })
+    if (r.code !== 0) throw new Error(r.err.trim() || `import failed (${r.code})`)
+    return r.out.trim()
+  },
   async setup(kernel, { packages = [], repo = null } = {}, info) {
     const lines = [`Fresh machine ready in ${info.seconds.toFixed(1)} s: Alpine Linux (aarch64), user \`user\` (sudo), working directory ${WORK}. Nothing is kept: commit and push before finishing.`]
     if (packages.length) {

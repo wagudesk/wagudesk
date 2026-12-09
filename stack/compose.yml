@@ -83,6 +83,9 @@ services:
       # Site editor: live site and preview addresses (the public edge).
       SITE_URL: https://${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
       PREVIEW_URL: https://preview-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
+      # Code workspace (load_from_vm, /internal/site.tgz): mcp-vm, shared key.
+      VM_URL: http://mcp-vm:8000
+      INTERNAL_KEY: ${INTERNAL_KEY:-}
     volumes:
       # The workspace clone (main = live), managed by mcp-site on the server.
       - ${WORKSPACE_DIR:?}:/workspace
@@ -114,6 +117,9 @@ services:
       PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost},chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       BRIDGE_KEY: ${VM_BRIDGE_KEY:-}
+      # Site editor (vm_import_site, /internal/export/<id>): mcp-site, shared key.
+      SITE_MCP_URL: http://mcp-site:8000
+      INTERNAL_KEY: ${INTERNAL_KEY:-}
     volumes:
       - ${MCP_DIR:?}:/etc/wgd:ro
     networks:

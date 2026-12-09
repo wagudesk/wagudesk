@@ -313,7 +313,8 @@ impl Ctx {
     }
     /// The code workspace's settings for compose (mcp-vm, gateway): VM=on|off
     /// from customer.toml [modules] code, VM_IP (.13 of the customer's
-    /// network), VM_BRIDGE_KEY (gopass <id>/vm-bridge-key, made once).
+    /// network), VM_BRIDGE_KEY (gopass <id>/vm-bridge-key, made once),
+    /// INTERNAL_KEY (mcp-site <-> mcp-vm, gopass <id>/internal-key, made once).
     fn vm_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
         let on = self.customer_file(id).map(|cf| cf.modules.code).unwrap_or(false);
         let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
@@ -327,7 +328,22 @@ impl Ctx {
                 k
             }
         };
-        Ok(vec![("VM", if on { "on" } else { "off" }.into()), ("VM_IP", format!("{net}.13")), ("VM_BRIDGE_KEY", key)])
+        // mcp-site <-> mcp-vm (site archives): their own shared key.
+        let ipath = self.secret(id, "internal-key");
+        let internal = match gopass_get(&ipath) {
+            Ok(k) if k.len() >= 32 => k,
+            _ => {
+                let k = random_hex(32);
+                gopass_put(&ipath, &k)?;
+                k
+            }
+        };
+        Ok(vec![
+            ("VM", if on { "on" } else { "off" }.into()),
+            ("VM_IP", format!("{net}.13")),
+            ("VM_BRIDGE_KEY", key),
+            ("INTERNAL_KEY", internal),
+        ])
     }
     fn vm_mcp_endpoint(&self, id: &str) -> String {
         format!("https://mcp-{id}.{}/vm/mcp", self.cfg.public.domain)

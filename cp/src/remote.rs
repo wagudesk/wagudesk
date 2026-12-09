@@ -240,6 +240,8 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \t\thandle /mcp {{\n\t\t\treverse_proxy {vm}:8000\n\t\t}}\n\
              \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
              \t}}\n\
+             \t# Between mcp-site and mcp-vm only (internal key): never from outside.\n\
+             \thandle /internal/* {{\n\t\trespond 404\n\t}}\n\
              \t# Accounting: mcp-compta's MCP endpoint (a bearer per user, as /mcp).\n\
              \thandle_path /compta/* {{\n\
              \t\thandle /mcp {{\n\t\t\treverse_proxy {compta}:8000\n\t\t}}\n\
