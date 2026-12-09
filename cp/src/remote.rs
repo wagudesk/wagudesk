@@ -148,6 +148,9 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     .context("ssh/docker compose on the server")?;
 
     ctx.write_git_config(id)?;
+    // The gateway's users and sign-in for this mode (basic or wgd-auth),
+    // rsynced below: its Caddyfile imports them.
+    crate::render_gateway(ctx, id, &cf.users, true)?;
     println!("[2/6] app (stack/, mcp/) and customer files");
     rsync_app(ctx)?;
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;
@@ -204,13 +207,15 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     run(ssh(ctx, &compose_remote(ctx, id, "up -d --build --quiet-pull --scale edge=0")))?;
     // The gateway's Caddyfile is a single-file bind mount: rsync replaces the
     // file (a new inode), the running container keeps the old one. Restart
-    // it when what it reads differs from the deployed file.
+    // it when what it reads differs from the deployed file, else reload it
+    // (users.caddy, rendered by this deploy, may have changed).
     let d = &ctx.cfg.deploy.dir;
     run(ssh(
         ctx,
         &format!(
-            "{} | cmp -s - '{d}/app/stack/gateway/Caddyfile' || {{ echo '  gateway: new Caddyfile, restart'; {}; }}",
+            "if {} | cmp -s - '{d}/app/stack/gateway/Caddyfile'; then {} >/dev/null; else echo '  gateway: new Caddyfile, restart'; {}; fi",
             compose_remote(ctx, id, "exec -T gateway cat /etc/caddy/Caddyfile"),
+            compose_remote(ctx, id, "exec -T gateway caddy reload --config /etc/caddy/Caddyfile"),
             compose_remote(ctx, id, "restart gateway")
         ),
     ))?;

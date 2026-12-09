@@ -250,6 +250,14 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
   re-read when it changes), then answers `X-Wgd-User: <login>` (copied by
   Caddy; a header sent by the browser never counts). Removing someone from
   customer.toml + `wgd sync-users` signs them out at once.
+- **Password too** ([auth] `password`, default on): the sign-in page also
+  offers "Avec un identifiant et un mot de passe" -> the chat's
+  `/__wgd/auth/password`: the team's logins and passwords (basic auth,
+  users.caddy `wgd_basic`, `wgd set-password`, 16 chars min. when public),
+  then the gateway asks wgd-auth for the same session cookie, with its
+  key (`X-Wgd-Gateway-Key`, gopass `<id>/auth-gateway-key`; wgd-auth only
+  has its SHA-256): another container of the network cannot claim a login.
+  For people without an Infomaniak or Google account under their address.
 - **Pages** (French): sign-in buttons, "Pas d'accès" (the account shown,
   "Changer de compte"), the user's teams, sign-out. `brand/ui.js` adds a
   sign-out icon to the chat's top bar (`/__wgd/auth/mode` = `sso`);
@@ -263,7 +271,8 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
 - **wgd**: `wgd auth provider infomaniak|google` (client id then secret on
   stdin -> gopass `<prefix>/auth/<p>`, fields `client_id`, `client_secret`),
   `wgd auth up --remote` (image, env 0600, users, networks, edge);
-  `deploy` and `sync-users` keep users and networks up to date. OAuth
+  `deploy` and `sync-users` keep users and networks up to date. `up` and
+  `deploy` render users.caddy for the mode before the gateway starts. OAuth
   redirect URI to register: `https://auth.<domain>/callback/<p>`.
 - **Local**: basic auth, unless `WGD_AUTH=sso` with a local `wgd auth up`
   (providers from `WGD_AUTH_PROVIDERS`): `tests/auth-sso.sh`.
@@ -877,7 +886,7 @@ bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
-| Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, basic auth back after | 32/32 |
+| Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password sign-in (wrong password, hand-off without or with a wrong gateway key), basic auth back after | 38/38 |
 | Code workspace kept | `CHROMIUM=… BASE_URL=… BASIC_AUTH=… GATEWAY_LOG_CMD="docker logs <gateway> 2>&1" node tests/vm-persist.mjs` (local stack, module code on) | §11c: OPFS disk across a reload, screen, image in Cache Storage, drawer height, reset | 15/15 |
 | Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |

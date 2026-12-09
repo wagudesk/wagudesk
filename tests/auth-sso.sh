@@ -33,5 +33,6 @@ echo "== $id with WGD_AUTH=sso"
 port=$(grep '^PORT=' "$root/.data/customers/$id/customer.env" | cut -d= -f2)
 for i in $(seq 30); do curl -sf "http://$idp:8080/.well-known/openid-configuration" >/dev/null && break; sleep 0.5; done
 
-CHAT="http://127.0.0.1:$port" AUTH="http://172.30.250.10:8000" MEMBER="$member" LOGIN="$login" \
+PASSWORD=$(gopass show -o "wagudesk/$id/login/$login") CUSTOMER="$id" \
+  CHAT="http://127.0.0.1:$port" AUTH="http://172.30.250.10:8000" MEMBER="$member" LOGIN="$login" \
   USERS_FILE="$root/.data/auth/users.json" node "$root/tests/auth-sso.mjs"

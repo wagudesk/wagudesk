@@ -35,12 +35,19 @@ pub struct AuthCfg {
     /// Providers, in the sign-in page's order (the first is the main button).
     #[serde(default = "default_providers")]
     pub providers: Vec<String>,
+    /// Also sign in with the team's login and password (basic auth at the
+    /// gateway, `wgd set-password`), next to the providers. Default: on.
+    #[serde(default = "yes")]
+    pub password: bool,
     /// Name on the sign-in pages.
     #[serde(default = "default_brand")]
     pub brand: String,
 }
 fn default_providers() -> Vec<String> {
     vec!["infomaniak".into(), "google".into()]
+}
+fn yes() -> bool {
+    true
 }
 fn default_brand() -> String {
     "Wagu".into()
@@ -70,10 +77,30 @@ impl Ctx {
             std::env::var("WGD_AUTH").is_ok_and(|v| v == "sso")
         }
     }
-    /// For compose (gateway): AUTH_URL (empty: basic auth), CUSTOMER_ID.
+    /// Password sign-in next to the providers (wgd-auth on, [auth] password).
+    pub fn sso_password(&self, remote: bool) -> bool {
+        self.sso(remote) && self.cfg.auth.password
+    }
+    /// For compose (gateway): AUTH_URL (empty: basic auth), CUSTOMER_ID,
+    /// AUTH_GATEWAY_KEY (empty: no password sign-in next to the providers).
     pub fn auth_env(&self, id: &str, remote: bool) -> Result<Vec<(&'static str, String)>> {
         let url = if self.sso(remote) { format!("http://{}.{AUTH_HOST}:8000", self.net(id)?) } else { String::new() };
-        Ok(vec![("AUTH_URL", url), ("CUSTOMER_ID", id.to_string())])
+        let key = if self.sso_password(remote) { self.auth_gateway_key(id)? } else { String::new() };
+        Ok(vec![("AUTH_URL", url), ("CUSTOMER_ID", id.to_string()), ("AUTH_GATEWAY_KEY", key)])
+    }
+    /// The gateway's proof to wgd-auth that a password sign-in comes from it
+    /// (other containers share the customer's network): gopass
+    /// <id>/auth-gateway-key, made once; wgd-auth only gets its SHA-256.
+    pub fn auth_gateway_key(&self, id: &str) -> Result<String> {
+        let path = self.secret(id, "auth-gateway-key");
+        Ok(match gopass_get(&path) {
+            Ok(k) if k.len() >= 32 => k,
+            _ => {
+                let k = random_hex(32);
+                gopass_put(&path, &k)?;
+                k
+            }
+        })
     }
     /// The customer's network prefix (172.30.<n>).
     fn net(&self, id: &str) -> Result<String> {
@@ -108,7 +135,12 @@ pub fn render_users(ctx: &Ctx, remote: bool) -> Result<String> {
             .filter(|u| gopass_get(&ctx.secret(&id, &format!("users/{}", u.email))).is_ok())
             .map(|u| json!({"email": u.email.to_lowercase(), "login": u.login(), "role": u.role, "name": u.name}))
             .collect();
-        customers.insert(id.clone(), json!({"name": cf.customer.name, "origin": origin, "users": users}));
+        let mut c = json!({"name": cf.customer.name, "origin": origin, "users": users});
+        if ctx.cfg.auth.password {
+            use sha2::{Digest, Sha256};
+            c["gateway_key_sha256"] = json!(hex::encode(Sha256::digest(ctx.auth_gateway_key(&id)?.as_bytes())));
+        }
+        customers.insert(id.clone(), c);
     }
     Ok(serde_json::to_string_pretty(&json!({ "customers": customers }))?)
 }

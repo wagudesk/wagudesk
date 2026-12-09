@@ -784,6 +784,11 @@ fn backup_env(ctx: &Ctx, id: &str) -> Result<()> {
 fn up(ctx: &Ctx, id: &str) -> Result<()> {
     init_local_dirs(ctx, id)?;
     ctx.write_git_config(id)?;
+    // The gateway's users and sign-in for this mode (basic or wgd-auth),
+    // before it starts: its Caddyfile imports them.
+    if let Ok(cf) = ctx.customer_file(id) {
+        render_gateway(ctx, id, &cf.users, false)?;
+    }
     run(ctx.compose(id, true)?.args(["up", "-d", "--build", "--quiet-pull"]))?;
     if ctx.sso(false) {
         // The local wgd-auth (`wgd auth up`) on this network, and its users.
@@ -889,7 +894,8 @@ fn set_password(ctx: &Ctx, id: &str, login: &str, generate: bool) -> Result<()> 
 /// login -> gateway key, key -> token.
 /// - Sign-in by wgd-auth (Ctx::sso): Caddy forward_auth to it, which sets
 ///   X-Wgd-User; users with a token in gopass get in (wgd-auth checks the
-///   email against the team).
+///   email against the team). With [auth] password, also wgd_basic: the
+///   passwords, for the password sign-in (/__wgd/auth/password).
 /// - Basic auth: bcrypt; only users with both a password and a token in
 ///   gopass; for a deployed stack, only passwords of at least
 ///   MIN_PUBLIC_PASSWORD chars.
@@ -908,24 +914,33 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Res
             println!("  gateway: skip {login} (no IronClaw token in gopass)");
             continue;
         };
-        if !sso {
-            let Ok(pw) = gopass_get(&ctx.secret(id, &format!("login/{login}"))) else {
-                println!("  gateway: skip {login} (no password in gopass)");
-                continue;
-            };
-            if public && pw.len() < MIN_PUBLIC_PASSWORD {
-                println!("  gateway: skip {login} (password < {MIN_PUBLIC_PASSWORD} chars on a public stack: wgd set-password {id} {login} --generate)");
-                continue;
+        // Passwords: the sign-in itself (basic), or the password sign-in next
+        // to the providers (wgd-auth with [auth] password).
+        if !sso || ctx.sso_password(public) {
+            match gopass_get(&ctx.secret(id, &format!("login/{login}"))) {
+                Err(_) if sso => {}
+                Err(_) => {
+                    println!("  gateway: skip {login} (no password in gopass)");
+                    continue;
+                }
+                Ok(pw) if public && pw.len() < MIN_PUBLIC_PASSWORD => {
+                    println!("  gateway: {} {login} (password < {MIN_PUBLIC_PASSWORD} chars on a public stack: wgd set-password {id} {login} --generate)", if sso { "no password sign-in for" } else { "skip" });
+                    if !sso {
+                        continue;
+                    }
+                }
+                Ok(pw) => {
+                    let hash = run_out(
+                        Cmd::new("docker").args(["run", "--rm", "-i", "caddy:2-alpine", "caddy", "hash-password"])
+                            .stdin(&format!("{pw}\n")).quiet_stderr(),
+                    )?;
+                    let hash = hash.trim();
+                    if !hash.starts_with("$2") {
+                        bail!("caddy hash-password: unexpected output");
+                    }
+                    auth.push_str(&format!("\t\t{login} {hash}\n"));
+                }
             }
-            let hash = run_out(
-                Cmd::new("docker").args(["run", "--rm", "-i", "caddy:2-alpine", "caddy", "hash-password"])
-                    .stdin(&format!("{pw}\n")).quiet_stderr(),
-            )?;
-            let hash = hash.trim();
-            if !hash.starts_with("$2") {
-                bail!("caddy hash-password: unexpected output");
-            }
-            auth.push_str(&format!("\t\t{login} {hash}\n"));
         }
         let key_path = ctx.secret(id, &format!("gwkey/{login}"));
         let gk = match gopass_get(&key_path) {
@@ -955,6 +970,13 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Res
     } else {
         (format!("(wgd_auth) {{\n\tbasic_auth bcrypt \"{id}\" {{\n{auth}\t}}\n}}\n"), "{http.auth.user.id}")
     };
+    // The password sign-in (gateway's /__wgd/auth/password) when it is on.
+    let wgd_basic = if sso && !auth.is_empty() {
+        format!("(wgd_basic) {{\n\tbasic_auth bcrypt \"{id}\" {{\n{auth}\t}}\n}}\n")
+    } else {
+        "(wgd_basic) {\n\trespond 404\n}\n".to_string()
+    };
+    let wgd_auth = format!("{wgd_auth}{wgd_basic}");
     let body = if n == 0 {
         fs::read_to_string(ctx.root.join("stack/gateway/default/users.caddy"))?
     } else {

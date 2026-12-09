@@ -4,3 +4,6 @@
 }
 (wgd_maps) {
 }
+(wgd_basic) {
+	respond 404
+}

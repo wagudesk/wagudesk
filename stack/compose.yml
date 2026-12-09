@@ -247,6 +247,8 @@ services:
       # users.caddy), and this customer's id, sent to it.
       WGD_AUTH_URL: ${AUTH_URL:-}
       WGD_CUSTOMER: ${CUSTOMER_ID:-}
+      # Password sign-in next to the providers (empty: none).
+      WGD_AUTH_GATEWAY_KEY: ${AUTH_GATEWAY_KEY:-}
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${GATEWAY_DIR:-./gateway/default}:/etc/caddy/customer:ro

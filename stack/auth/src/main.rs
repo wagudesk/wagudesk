@@ -16,6 +16,11 @@
 //!   is shared between hosts (customers' sites run their own scripts on
 //!   sibling hosts).
 //! - `/__wgd/auth/logout`: the chat's cookie cleared, then the sign-in's.
+//! - `/__wgd/auth/password`: after the gateway checked the team's login and
+//!   password (basic auth), the same cookie; only with the gateway's key
+//!   (X-Wgd-Gateway-Key, its SHA-256 in the users file), so another
+//!   container of the network cannot claim a login. The sign-in page links
+//!   there ("Avec un identifiant et un mot de passe") when it is on.
 //!
 //! Env: AUTH_PUBLIC_URL, AUTH_KEY (hex, >= 32 bytes), AUTH_PROVIDERS (base64
 //! of a JSON list {id, name, issuer, client_id, client_secret}),
@@ -59,6 +64,9 @@ struct Customer {
     origin: String,
     #[serde(default)]
     users: Vec<Member>,
+    /// SHA-256 (hex) of the gateway's key: the password sign-in is on.
+    #[serde(default)]
+    gateway_key_sha256: String,
 }
 #[derive(Deserialize)]
 struct Member {
@@ -195,6 +203,7 @@ async fn main() -> Result<()> {
         .route("/verify", get(verify))
         .route("/__wgd/auth/callback", get(host_callback))
         .route("/__wgd/auth/logout", get(host_logout))
+        .route("/__wgd/auth/password", get(host_password))
         .with_state(app);
     let listen = std::env::var("AUTH_LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let l = tokio::net::TcpListener::bind(&listen).await?;
@@ -306,6 +315,14 @@ async fn login(State(app): St, h: HeaderMap, Query(q): Query<Rd>) -> Response {
             esc(&p.cfg.id),
             esc(&enc(&rd)),
             esc(&p.cfg.name)
+        ));
+    }
+    // The team's own logins and passwords, on the chat's host (basic auth there).
+    if let Some((_, c, path)) = users.by_url(&rd).filter(|(_, c, _)| !c.gateway_key_sha256.is_empty()) {
+        body.push_str(&format!(
+            "<a class=\"btn\" href=\"{}/__wgd/auth/password?rd={}\">Avec un identifiant et un mot de passe</a>",
+            esc(c.origin.trim_end_matches('/')),
+            esc(&enc(&path))
         ));
     }
     page(&app, StatusCode::OK, &format!("Connexion · {}", app.brand), &body)
@@ -475,5 +492,32 @@ async fn host_logout(State(app): St, h: HeaderMap) -> Response {
     let rd = origin.as_deref().map(|o| format!("?rd={}", enc(&format!("{o}/")))).unwrap_or_default();
     let mut r = redirect(&format!("{}/logout{rd}", app.public));
     r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, "", "/", 0, origin.is_some_and(|o| o.starts_with("https://"))));
+    r
+}
+
+/// After the gateway checked the team's login and password (basic auth):
+/// this host's session, as after a provider. Only with the gateway's key
+/// (its SHA-256 in the users file): another container of the customer's
+/// network cannot claim a login.
+async fn host_password(State(app): St, h: HeaderMap, Query(q): Query<HostCb>) -> Response {
+    use sha2::{Digest, Sha256};
+    let Some(cid) = customer(&h) else { return (StatusCode::BAD_REQUEST, "no customer").into_response() };
+    let users = app.users.get();
+    let Some(c) = users.customers.get(&cid) else { return (StatusCode::FORBIDDEN, "unknown customer").into_response() };
+    let key = h.get("x-wgd-gateway-key").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let sum = hex::encode(Sha256::digest(key.as_bytes()));
+    if c.gateway_key_sha256.is_empty() || key.is_empty() || !token::same(sum.as_bytes(), c.gateway_key_sha256.as_bytes()) {
+        tracing::warn!("{cid}: password sign-in without the gateway's key");
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+    let login = h.get("x-wgd-user").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let Some(m) = c.users.iter().find(|m| !login.is_empty() && m.login == login) else {
+        return page(&app, StatusCode::FORBIDDEN, "Pas d'accès", "<p class=\"err\">Cet identifiant n'a pas accès à cette équipe.</p>");
+    };
+    tracing::info!("signed in with a password: {cid}/{login}");
+    let s = HostSession { c: cid, e: m.email.to_lowercase(), exp: now() + HOST_TTL };
+    let path = if q.rd.starts_with('/') && !q.rd.starts_with("//") && !q.rd.starts_with("/\\") && !q.rd.starts_with("/__wgd/auth/") { q.rd } else { "/".into() };
+    let mut r = redirect(&path);
+    r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, &app.signer.sign("host", &s), "/", HOST_TTL, c.origin.starts_with("https://")));
     r
 }

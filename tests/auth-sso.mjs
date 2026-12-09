@@ -4,10 +4,11 @@
 // fake one. Run by tests/auth-sso.sh.
 // env: CHROMIUM, PUPPETEER, CHAT (the chat's origin), AUTH (wgd-auth's),
 //      MEMBER (a team user's email), LOGIN (their login), USERS_FILE
-//      (wgd-auth's users.json, changed then restored)
+//      (wgd-auth's users.json, changed then restored), CUSTOMER (its id),
+//      PASSWORD (the login's team password)
 import fs from 'node:fs'
 const { default: puppeteer } = await import(process.env.PUPPETEER)
-const { CHAT, AUTH, MEMBER, LOGIN, USERS_FILE } = process.env
+const { CHAT, AUTH, MEMBER, LOGIN, USERS_FILE, CUSTOMER } = process.env
 const t0 = Date.now()
 const log = (...a) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s`, ...a)
 let pass = 0, fail = 0
@@ -42,7 +43,7 @@ try {
   page.on('request', (q) => { if (q.url().includes('/__wgd/auth/callback?ticket=')) tickets.push(q.url()) })
   await page.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
   check(page.url().startsWith(`${AUTH}/login`), 'browser: the sign-in page', page.url())
-  const buttons = await page.$$eval('a.btn', (a) => a.map((x) => x.textContent))
+  const buttons = (await page.$$eval('a.btn', (a) => a.map((x) => x.textContent))).filter((t) => /^Continuer avec/.test(t))
   check(buttons.length === 1 && /Continuer avec Test/.test(buttons[0]), `provider buttons: ${buttons.join(', ')}`)
   await Promise.all([page.waitForNavigation(), page.click('a.btn')])
   await signIn(page, MEMBER.toUpperCase())
@@ -136,6 +137,27 @@ try {
   await signIn(p3, MEMBER, { verified: false })
   check(p3.url().startsWith(`${AUTH}/login?error=1`) && !(await c3.cookies(AUTH)).some((c) => c.name === 'wgd_sso'), 'unverified email: refused, not signed in', p3.url())
   await c3.close()
+
+  // --- the team's login and password, next to the providers
+  const c4 = await browser.createBrowserContext()
+  const p4 = await c4.newPage()
+  await p4.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
+  const pwLink = await p4.$$eval('a.btn', (a) => a.map((x) => [x.textContent, x.getAttribute('href')]).find(([t]) => /mot de passe/.test(t))?.[1])
+  check(pwLink && pwLink.startsWith(`${CHAT}/__wgd/auth/password?rd=`), 'sign-in page: a password option, to the chat', pwLink)
+  await p4.authenticate({ username: LOGIN, password: 'wrong-password-xxxxxxxx' })
+  r = await p4.goto(pwLink, { waitUntil: 'networkidle2' })
+  check(r.status() === 401, 'wrong password: refused', r.status())
+  await p4.authenticate({ username: LOGIN, password: process.env.PASSWORD })
+  await p4.goto(pwLink, { waitUntil: 'networkidle2' })
+  const who4 = await p4.evaluate(() => fetch('/__wgd/whoami').then((r) => r.text()))
+  check(new URL(p4.url()).origin === CHAT && who4 === LOGIN, `password sign-in: in the chat as ${who4}`, p4.url())
+  check((await c4.cookies(CHAT)).some((c) => c.name === 'wgd_session'), 'password sign-in: the same session cookie')
+  await c4.close()
+  // Straight to wgd-auth (another container of the network): refused.
+  r = await get(`${AUTH}/__wgd/auth/password?rd=/`, { 'X-Wgd-Customer': CUSTOMER, 'X-Wgd-User': LOGIN })
+  check(r.status === 403 && !r.headers.get('set-cookie'), 'password hand-off without the gateway key: 403', r.status)
+  r = await get(`${AUTH}/__wgd/auth/password?rd=/`, { 'X-Wgd-Customer': CUSTOMER, 'X-Wgd-User': LOGIN, 'X-Wgd-Gateway-Key': 'guess' })
+  check(r.status === 403 && !r.headers.get('set-cookie'), 'password hand-off with a wrong key: 403', r.status)
 
   // --- public paths of the sign-in only
   r = await get(`${AUTH}/start/nope`)

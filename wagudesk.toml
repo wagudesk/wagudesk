@@ -67,3 +67,6 @@ caddy_bin = "/home/debian/.nix-profile/bin/caddy"
 mode = "basic"
 # The sign-in page's buttons, in order (the first is the main one).
 providers = ["infomaniak", "google"]
+# Also the team's logins and passwords (wgd set-password), as a third
+# option of the sign-in page.
+password = true

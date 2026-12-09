@@ -45,6 +45,22 @@ import /etc/caddy/customer/users.caddy
 		respond @sso_on "sso"
 		respond "basic"
 	}
+	# Password sign-in next to the providers (the sign-in page links here):
+	# the team's logins and passwords (users.caddy wgd_basic), then wgd-auth
+	# gives this host its session cookie. The login it trusts comes from
+	# here, with the gateway's key (WGD_AUTH_GATEWAY_KEY): not from another
+	# container of the network.
+	handle /__wgd/auth/password {
+		@pw_off expression `"{$WGD_AUTH_URL:}" == "" || "{$WGD_AUTH_GATEWAY_KEY:}" == ""`
+		respond @pw_off 404
+		import wgd_basic
+		reverse_proxy {$WGD_AUTH_URL:http://127.0.0.1:9} {
+			header_up X-Wgd-Customer "{$WGD_CUSTOMER}"
+			header_up X-Wgd-User {http.auth.user.id}
+			header_up X-Wgd-Gateway-Key "{$WGD_AUTH_GATEWAY_KEY}"
+			header_up -Authorization
+		}
+	}
 	handle /__wgd/auth/* {
 		@sso_off expression `"{$WGD_AUTH_URL:}" == ""`
 		respond @sso_off 404
