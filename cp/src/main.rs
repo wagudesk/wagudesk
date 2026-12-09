@@ -161,6 +161,16 @@ pub struct CustomerFile {
     pub users: Vec<UserEntry>,
     #[serde(default)]
     pub modules: Modules,
+    #[serde(default)]
+    pub compta: ComptaSettings,
+}
+/// customer.toml [compta]: the customer's Dolibarr (its API key: gopass
+/// <id>/dolibarr-api-key).
+#[derive(Deserialize, Default)]
+pub struct ComptaSettings {
+    /// The Dolibarr site, e.g. "https://compta.example.com".
+    #[serde(default)]
+    pub url: String,
 }
 /// customer.toml [modules] (only those wgd acts on).
 #[derive(Deserialize, Default)]
@@ -168,13 +178,38 @@ pub struct Modules {
     /// Code workspace: a throwaway VM in the users' chat page (mcp-vm).
     #[serde(default)]
     pub code: bool,
+    /// Accounting: the customer's Dolibarr through mcp-compta.
+    #[serde(default)]
+    pub compta: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
 pub struct CustomerInfo {
     pub id: String,
     pub name: String,
-    pub sso_domain: String,
+    /// Email domain(s) allowed to sign in: "wagu.lu" or ["wagu.lu", "sotil.io"].
+    pub sso_domain: Domains,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Domains {
+    One(String),
+    Many(Vec<String>),
+}
+impl Domains {
+    pub fn allows(&self, email: &str) -> bool {
+        let dom = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
+        match self {
+            Domains::One(d) => d.eq_ignore_ascii_case(dom),
+            Domains::Many(v) => v.iter().any(|d| d.eq_ignore_ascii_case(dom)),
+        }
+    }
+    pub fn list(&self) -> String {
+        match self {
+            Domains::One(d) => format!("@{d}"),
+            Domains::Many(v) => v.iter().map(|d| format!("@{d}")).collect::<Vec<_>>().join(", "),
+        }
+    }
 }
 #[derive(Deserialize)]
 pub struct UserEntry {
@@ -269,6 +304,11 @@ impl Ctx {
         for (k, v) in self.vm_env(id)? {
             c = c.env(k, v);
         }
+        let (compta, key) = self.compta_env(id)?;
+        for (k, v) in compta {
+            c = c.env(k, v);
+        }
+        c = c.env("DOLIBARR_API_KEY", key.unwrap_or_default());
         Ok(c)
     }
     /// The code workspace's settings for compose (mcp-vm, gateway): VM=on|off
@@ -291,6 +331,21 @@ impl Ctx {
     }
     fn vm_mcp_endpoint(&self, id: &str) -> String {
         format!("https://mcp-{id}.{}/vm/mcp", self.cfg.public.domain)
+    }
+    /// Accounting (mcp-compta): COMPTA_IP (.14 of the customer's network) and,
+    /// when the module is on, COMPTA_URL (customer.toml [compta] url); the
+    /// secret apart: DOLIBARR_API_KEY (gopass <id>/dolibarr-api-key, if there).
+    fn compta_env(&self, id: &str) -> Result<(Vec<(&'static str, String)>, Option<String>)> {
+        let cf = self.customer_file(id).ok();
+        let on = cf.as_ref().is_some_and(|cf| cf.modules.compta);
+        let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
+        let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
+        let url = if on { cf.map(|cf| cf.compta.url).unwrap_or_default() } else { String::new() };
+        let key = if on { gopass_get(&self.secret(id, "dolibarr-api-key")).ok() } else { None };
+        Ok((vec![("COMPTA_IP", format!("{net}.14")), ("COMPTA_URL", url)], key))
+    }
+    fn compta_mcp_endpoint(&self, id: &str) -> String {
+        format!("https://mcp-{id}.{}/compta/mcp", self.cfg.public.domain)
     }
     fn api(&self, id: &str) -> Result<ironclaw::Api> {
         let port = read_env_var(&self.env_file(id), "PORT")?;
@@ -585,8 +640,8 @@ fn sync_users(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     let (api, _tunnel) = ctx.api_for(id, remote_stack)?;
     let existing = api.list_users()?;
     for u in &cf.users {
-        if !u.email.ends_with(&format!("@{}", cf.customer.sso_domain)) {
-            println!("  skip {} (not @{})", u.email, cf.customer.sso_domain);
+        if !cf.customer.sso_domain.allows(&u.email) {
+            println!("  skip {} (not {})", u.email, cf.customer.sso_domain.list());
             continue;
         }
         match existing.iter().find(|e| e.email.as_deref() == Some(&u.email)) {
@@ -769,6 +824,19 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
                 Err(e) => println!("  {login}: code setup: {e}"),
             }
         }
+        // Accounting (module `compta`): mcp-compta, same users.json, same bearer.
+        if cf.modules.compta {
+            let ep = ctx.compta_mcp_endpoint(id);
+            match as_user.register_hosted_mcp("compta", "Compta", &ep) {
+                Ok(()) => println!("  {login}: registered {ep}"),
+                Err(e) => println!("  {login}: register compta: {e} (continuing: may already exist)"),
+            }
+            as_user.install_extension("mcp-compta")?;
+            match as_user.extension_setup("mcp-compta", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
+                Ok(phase) => println!("  {login}: compta bearer submitted, phase {phase}"),
+                Err(e) => println!("  {login}: compta setup: {e}"),
+            }
+        }
     }
     Ok(())
 }
@@ -814,12 +882,14 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         .replace("{{EQUIPE}}", &team)
         .replace("{{TON_MARQUE}}", &a.brand_tone)
         // What the assistant can do today: kept in step with the MCP tools
-        // (and the code workspace's when the module is on).
+        // (and those of the modules that are on: code workspace, accounting).
         .replace("{{CAPACITES}}", &{
             let mut caps = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim().to_string();
-            if cf.modules.code {
-                caps.push_str("\n\n");
-                caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities-code.md"))?.trim());
+            for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md")] {
+                if on {
+                    caps.push_str("\n\n");
+                    caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona").join(file))?.trim());
+                }
             }
             caps
         });

@@ -137,9 +137,18 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in ctx.vm_env(id)? {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // Accounting (mcp-compta's address, the Dolibarr URL); its key in secrets.env.
+    let (compta, doli_key) = ctx.compta_env(id)?;
+    for (k, v) in compta {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     let key = gopass_get(&ctx.cfg.llm.api_key_gopass)?;
-    put_private(ctx, &format!("customers/{id}/secrets.env"), &format!("LLM_API_KEY={key}\n"))?;
+    put_private(
+        ctx,
+        &format!("customers/{id}/secrets.env"),
+        &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\n", doli_key.unwrap_or_default()),
+    )?;
     put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
 
     println!("[4/6] stack up (build on the server)");
@@ -192,8 +201,9 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let env = ctx.env_file(&id);
         let gw = read_env_var(&env, "GATEWAY_IP")?;
         let mcp = read_env_var(&env, "MCP_IP")?;
-        // mcp-vm: .13 of the customer's network (Ctx::vm_env).
-        let vm = format!("{}.13", gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default());
+        // mcp-vm .13, mcp-compta .14 of the customer's network (Ctx::vm_env, Ctx::compta_env).
+        let net = gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default();
+        let (vm, compta) = (format!("{net}.13"), format!("{net}.14"));
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
         // cookie and redirects to /; then the build of that token is served
@@ -228,6 +238,11 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \t# network and bridge go through the gateway, signed in).\n\
              \thandle_path /vm/* {{\n\
              \t\thandle /mcp {{\n\t\t\treverse_proxy {vm}:8000\n\t\t}}\n\
+             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
+             \t}}\n\
+             \t# Accounting: mcp-compta's MCP endpoint (a bearer per user, as /mcp).\n\
+             \thandle_path /compta/* {{\n\
+             \t\thandle /mcp {{\n\t\t\treverse_proxy {compta}:8000\n\t\t}}\n\
              \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
              \t}}\n\
              \thandle {{\n\t\treverse_proxy {mcp}:8000\n\t}}\n\

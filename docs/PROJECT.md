@@ -286,7 +286,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain`; `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` site/mail/compta/dns |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` site/mail/compta/dns |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `mail.toml`, `dns.toml`, `dolibarr/` | module settings (stubs for now) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -483,6 +483,39 @@ code = true` (default off).
   public repositories only (no credentials in the VM yet); the drawer
   covers the chat's composer.
 
+## 11d. Accounting (`mcp/compta/`, module `compta`)
+
+The customer's Dolibarr, through its REST API, as MCP tools. Its own
+container (`mcp-compta`, `.14` of the customer's network), beside mcp-site
+and mcp-vm; same `users.json` and bearers; public endpoint
+`https://mcp-<id>.<domain>/compta/mcp` (the edge exposes only `/mcp` of it).
+
+- **Configuration**: `customer.toml` `[modules] compta = true` and
+  `[compta] url = "https://compta.example.com"`; the API key in gopass
+  `<prefix>/<id>/dolibarr-api-key` (a dedicated Dolibarr user: its rights
+  bound what the assistant can do: thirdparties, proposals, invoices,
+  payments, bank). wgd puts `COMPTA_IP` and `COMPTA_URL` in customer.env,
+  `DOLIBARR_API_KEY` in secrets.env (0600). No URL or key: the tools answer
+  "not connected".
+- **Tools**: reads for everyone (`compta_thirdparties`, `compta_thirdparty`,
+  `compta_products`, `compta_proposals`, `compta_proposal`,
+  `compta_invoices`, `compta_invoice` with payments,
+  `compta_payment_setup`); writes for admins only, and only with
+  `confirmed: true` (the persona shows what will be written and asks for an
+  explicit yes): `compta_create_thirdparty`, `compta_create_proposal`,
+  `compta_validate_proposal`, `compta_close_proposal` (signed/refused),
+  `compta_create_invoice` (lines, or `from_proposal_id`: lines copied,
+  documents linked, quote marked billed), `compta_validate_invoice`,
+  `compta_add_payment` (remaining amount, or a partial `amount`).
+- **Safety**: search words reduced to letters, digits, spaces, `.-_@`
+  before Dolibarr's `sqlfilters`; Dolibarr's error `debug` block (file,
+  line) is never passed on; dates as `YYYY-MM-DD` (noon UTC).
+- **wgd**: `connect-mcp` registers "Compta" (`mcp-compta`) when the module
+  is on; `persona` adds `persona/capabilities-compta.md`.
+- **Test**: `tests/compta-mcp.mjs` against a throwaway Dolibarr (official
+  image + MariaDB, API module, key set in `llx_user.api_key`): auth, roles,
+  confirmation, the quote -> invoice -> payments flow, filters, errors.
+
 ## 12. IronClaw: what we learned
 
 - **Profiles**: `local-dev` (default), `local-dev-yolo`,
@@ -533,6 +566,7 @@ code = true` (default off).
 | Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` | 401s, boot.js and gateway key, identities, roles, isolation, chat | 17/17 |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway, judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 |
+| Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
 from gopass/customer.env through the environment. Headless Chrome checks:
@@ -620,7 +654,10 @@ Next (step 3, site):
   `src_apply` for redesigns), photo upload (today: image URLs only).
 - Tool approvals: `agent.auto_approve_tools=false`, publish/discard
   `ask_each_time` (today the persona asks for the explicit yes).
-- Then: mail (IMAP/SMTP), compta (Dolibarr), DNS (dry-run, Infomaniak or
+- Compta (§11d): deployed for wagulu (2026-12-09), waiting for the
+  Dolibarr API key (gopass `wagudesk/wagulu/dolibarr-api-key`, then
+  `wgd deploy wagulu`).
+- Then: mail (IMAP/SMTP), DNS (dry-run, Infomaniak or
   Cloudflare), real hosting deploy (SFTP).
 
 Known issues:
@@ -659,3 +696,5 @@ Known issues:
 | 2026-12-08 | Sites self-hosted only: CSP on site and previews (scripts, styles, fonts from the site; images from https) | user choice; GDPR (visitors' IPs) |
 | 2026-12-08 | Hugo builds under a lock merged by mcp-site (no exec, getenv, remote resources, custom dirs) | the assistant edits templates and hugo.toml |
 | 2026-12-09 | Code workspace: a throwaway unkernel VM (fixed Alpine image) in the user's chat page, driven through mcp-vm (MCP <-> WebSocket bridge), opt-in module `code` | user choice; isolation without server RAM (quizz-vps: 1.9 GiB); IronClaw's own shell runs in its container next to its secrets |
+| 2026-12-09 | Accounting: a separate MCP server `mcp-compta` (Dolibarr REST API), module `compta`; writes for admins only, with `confirmed: true` after the user's explicit yes | user choice (separate server); Dolibarr's own user rights bound the key |
+| 2026-12-09 | `sso_domain` may be a list of domains | wagulu's admin signs in with an address outside wagu.lu |
