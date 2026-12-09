@@ -120,7 +120,8 @@ enum Command {
 #[derive(Subcommand)]
 enum AuthCommand {
     /// A provider's OAuth client (infomaniak, google): on stdin, the client id,
-    /// then the client secret (one per line); stored in gopass <prefix>/auth/<provider>/.
+    /// then the client secret (one per line); stored in gopass <prefix>/auth/<provider>
+    /// (fields client_id, client_secret).
     Provider { name: String },
     /// Start or update wgd-auth, its users, and join it to the customers' networks.
     Up {

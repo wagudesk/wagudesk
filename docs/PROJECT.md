@@ -261,7 +261,7 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
   per customer its chat origin and users (customer.toml, allowed by
   `sso_domain`, with an IronClaw account): email -> login, role.
 - **wgd**: `wgd auth provider infomaniak|google` (client id then secret on
-  stdin -> gopass `<prefix>/auth/<p>/client_id|client_secret`),
+  stdin -> gopass `<prefix>/auth/<p>`, fields `client_id`, `client_secret`),
   `wgd auth up --remote` (image, env 0600, users, networks, edge);
   `deploy` and `sync-users` keep users and networks up to date. OAuth
   redirect URI to register: `https://auth.<domain>/callback/<p>`.

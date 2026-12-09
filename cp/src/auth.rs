@@ -11,14 +11,14 @@
 //!   IronClaw account. Re-read by wgd-auth when it changes: removing a user
 //!   from customer.toml then `wgd sync-users` signs them out.
 //! - Secrets in gopass: `<prefix>/auth/key` (signing key, made once),
-//!   `<prefix>/auth/<provider>/client_id|client_secret` (`wgd auth provider`).
+//!   `<prefix>/auth/<provider>` (fields `client_id`, `client_secret`; `wgd auth provider`).
 //!
 //! Deployed stacks use it when [auth] mode = "sso"; local stacks keep basic
 //! auth unless WGD_AUTH=sso (tests), with a local wgd-auth whose providers
 //! come from WGD_AUTH_PROVIDERS (base64 JSON, e.g. a fake provider).
 
 use crate::remote;
-use crate::util::{gopass_get, gopass_put, random_hex, run, Cmd};
+use crate::util::{gopass_get, gopass_put, random_hex, run, run_out, Cmd};
 use crate::{read_env_var, Ctx};
 use anyhow::{bail, Context, Result};
 use base64::Engine;
@@ -122,9 +122,9 @@ fn providers(ctx: &Ctx) -> Result<String> {
     let mut list = vec![];
     for p in &ctx.cfg.auth.providers {
         let Some((name, issuer)) = known(p) else { bail!("[auth] providers: unknown {p:?} (infomaniak, google)") };
-        let base = format!("{}/auth/{p}", ctx.cfg.gopass.prefix);
-        let (Ok(id), Ok(secret)) = (gopass_get(&format!("{base}/client_id")), gopass_get(&format!("{base}/client_secret"))) else {
-            println!("  auth: skip {p} (no client in gopass {base}: wgd auth provider {p})");
+        let path = format!("{}/auth/{p}", ctx.cfg.gopass.prefix);
+        let (Some(id), Some(secret)) = client(&path) else {
+            println!("  auth: skip {p} (no client_id/client_secret in gopass {path}: wgd auth provider {p})");
             continue;
         };
         list.push(json!({"id": p, "name": name, "issuer": issuer, "client_id": id, "client_secret": secret}));
@@ -133,6 +133,18 @@ fn providers(ctx: &Ctx) -> Result<String> {
         bail!("no sign-in provider configured (wgd auth provider infomaniak)");
     }
     Ok(base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&list)?))
+}
+
+/// A provider's OAuth client: the fields `client_id` and `client_secret` of
+/// the gopass entry <prefix>/auth/<provider>.
+fn client(path: &str) -> (Option<String>, Option<String>) {
+    let Ok(full) = run_out(Cmd::new("gopass").args(["show", path]).null_stdin().quiet_stderr()) else { return (None, None) };
+    let field = |k: &str| {
+        full.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix(':').map(|v| v.trim().to_string()))
+            .filter(|v| !v.is_empty())
+    };
+    (field("client_id"), field("client_secret"))
 }
 
 /// `wgd auth provider <name>`: the OAuth client (id, then secret: two lines on stdin).
@@ -146,10 +158,9 @@ pub fn set_provider(ctx: &Ctx, name: &str) -> Result<()> {
     if id.is_empty() || secret.is_empty() {
         bail!("stdin: the client id, then the client secret (one per line)");
     }
-    let base = format!("{}/auth/{name}", ctx.cfg.gopass.prefix);
-    gopass_put(&format!("{base}/client_id"), &id)?;
-    gopass_put(&format!("{base}/client_secret"), &secret)?;
-    println!("{name}: client in gopass {base}/; redirect URI to register: {}/callback/{name}", ctx.auth_url());
+    let path = format!("{}/auth/{name}", ctx.cfg.gopass.prefix);
+    gopass_put(&path, &format!("\nclient_id: {id}\nclient_secret: {secret}\n"))?;
+    println!("{name}: client in gopass {path}; redirect URI to register: {}/callback/{name}", ctx.auth_url());
     println!("apply: wgd auth up --remote");
     Ok(())
 }
