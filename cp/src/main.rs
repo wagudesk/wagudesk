@@ -12,6 +12,7 @@
 mod gh;
 mod ironclaw;
 mod llm;
+mod mail;
 mod remote;
 mod util;
 
@@ -99,6 +100,9 @@ enum Command {
     /// Create or update the OpenRouter preset of wagudesk.toml
     /// [llm.openrouter.preset].
     LlmPreset,
+    /// A mailbox's password (customer.toml [[mail.accounts]] id), on stdin;
+    /// stored in gopass <id>/mail/<account>. Gmail: an app password.
+    MailPassword { id: String, account: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
 }
@@ -166,6 +170,8 @@ pub struct CustomerFile {
     #[serde(default)]
     pub compta: ComptaSettings,
     #[serde(default)]
+    pub mail: mail::MailSettings,
+    #[serde(default)]
     pub git: GitSettings,
     #[serde(default)]
     pub llm: llm::CustomerLlm,
@@ -220,7 +226,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, compta: false }
+        Modules { code: true, compta: false, mail: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -233,6 +239,9 @@ pub struct Modules {
     /// Accounting: the customer's Dolibarr through mcp-compta.
     #[serde(default)]
     pub compta: bool,
+    /// Mail: the team's mailboxes through mcp-mail (customer.toml [[mail.accounts]]).
+    #[serde(default)]
+    pub mail: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -365,6 +374,11 @@ impl Ctx {
             c = c.env(k, v);
         }
         c = c.env("DOLIBARR_API_KEY", key.unwrap_or_default());
+        let (mail, accounts) = self.mail_env(id)?;
+        for (k, v) in mail {
+            c = c.env(k, v);
+        }
+        c = c.env("MAIL_ACCOUNTS", accounts);
         Ok(c)
     }
     /// The code workspace's settings for compose (mcp-vm, gateway): VM=on|off
@@ -570,6 +584,7 @@ fn main() -> Result<()> {
         Command::Site { id } => remote::push_site(&ctx, &id),
         Command::Llm { id } => llm::llm(&ctx, &id),
         Command::LlmPreset => llm::llm_preset(&ctx),
+        Command::MailPassword { id, account } => mail::set_password(&ctx, &id, &account),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
@@ -970,6 +985,19 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
                 Err(e) => println!("  {login}: compta setup: {e}"),
             }
         }
+        // Mail (module `mail`): mcp-mail, same users.json, same bearer.
+        if cf.modules.mail {
+            let ep = ctx.mail_mcp_endpoint(id);
+            match as_user.register_hosted_mcp("mail", "Mail", &ep) {
+                Ok(()) => println!("  {login}: registered {ep}"),
+                Err(e) => println!("  {login}: register mail: {e} (continuing: may already exist)"),
+            }
+            as_user.install_extension("mcp-mail")?;
+            match as_user.extension_setup("mcp-mail", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
+                Ok(phase) => println!("  {login}: mail bearer submitted, phase {phase}"),
+                Err(e) => println!("  {login}: mail setup: {e}"),
+            }
+        }
     }
     Ok(())
 }
@@ -1018,7 +1046,7 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         // (and those of the modules that are on: code workspace, accounting).
         .replace("{{CAPACITES}}", &{
             let mut caps = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim().to_string();
-            for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md")] {
+            for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md"), (cf.modules.mail, "capabilities-mail.md")] {
                 if on {
                     caps.push_str("\n\n");
                     caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona").join(file))?.trim());

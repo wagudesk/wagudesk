@@ -188,6 +188,25 @@ services:
       default:
         ipv4_address: ${COMPTA_IP:?COMPTA_IP (set by wgd)}
 
+  # Mail (module `mail`): the team's mailboxes (IMAP, SMTP) as MCP tools.
+  # Same users.json and bearers as mcp-site. MAIL_ACCOUNTS (secrets.env):
+  # the mailboxes, their servers and passwords (base64 JSON, from wgd).
+  # Without it it runs and answers "no mailbox".
+  mcp-mail:
+    <<: *restart
+    build: ../mcp/mail
+    environment:
+      RUST_LOG: info
+      LISTEN: 0.0.0.0:8000
+      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
+      MCP_USERS_FILE: /etc/wgd/users.json
+      MAIL_ACCOUNTS: ${MAIL_ACCOUNTS:-}
+    volumes:
+      - ${MCP_DIR:?}:/etc/wgd:ro
+    networks:
+      default:
+        ipv4_address: ${MAIL_IP:?MAIL_IP (set by wgd)}
+
   # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
   gateway:
     <<: *restart

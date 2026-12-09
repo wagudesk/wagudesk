@@ -1,8 +1,0 @@
-# Mail accounts read by the mail MCP server (IMAP/SMTP). Passwords:
-# secrets.sops.yaml (mail.imap_password, mail.smtp_password).
-# [[accounts]]
-# id = "info"
-# email = "info@{{WGD_SSO_DOMAIN}}"
-# imap = { host = "mail.infomaniak.com", port = 993, tls = true, user = "info@{{WGD_SSO_DOMAIN}}" }
-# smtp = { host = "mail.infomaniak.com", port = 465, tls = true, user = "info@{{WGD_SSO_DOMAIN}}" }
-# send_requires_approval = true

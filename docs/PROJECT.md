@@ -22,6 +22,7 @@ procedure).
 11b. [The assistant's persona (Wagu)](#11b-the-assistants-persona-wagu)
 11c. [Code workspace](#11c-code-workspace-mcpvm-module-code)
 11d. [Accounting](#11d-accounting-mcpcompta-module-compta)
+11e. [Mail](#11e-mail-mcpmail-module-mail)
 12. [IronClaw: what we learned](#12-ironclaw-what-we-learned)
 13. [Tests](#13-tests)
 14. [Runbooks](#14-runbooks)
@@ -78,6 +79,7 @@ DNS.
   │ postgres (pgvector, TLS, stack CA)   mcp-git .15: bare repos        │
   │                                      (ws-<id>, others) <-> GitHub   │
   │ mcp-vm .13 (code workspace), mcp-compta .14 (Dolibarr)              │
+  │ mcp-mail .16 (IMAP, SMTP)                                           │
   │ pki (one-shot: CA + certs)                                          │
   └─────────────────────────────────────────────────────────────────────┘
 
@@ -99,6 +101,7 @@ isolation inside an instance (see §12).
 | `mcp/git/` | `mcp-git`: the code repositories (bare clones mirrored on GitHub), their tools, git over HTTP, internal API + Dockerfile (alpine + git, hooks) |
 | `mcp/vm/` | `mcp-vm`: the code workspace (§11c) |
 | `mcp/compta/` | `mcp-compta`: accounting, Dolibarr (§11d) |
+| `mcp/mail/` | `mcp-mail`: the team's mailboxes, IMAP/SMTP (§11e) |
 | `stack/compose.yml` | one customer's stack |
 | `stack/ironclaw/` | IronClaw image (static musl release, sha256-pinned) + entrypoint (config.toml, onboard, serve) |
 | `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
@@ -131,6 +134,7 @@ unless-stopped`.
 | `mcp-vm` | `mcp/vm` | code workspace (§11c) | `.13:8000` |
 | `mcp-compta` | `mcp/compta` | accounting (§11d) | `.14:8000` |
 | `mcp-git` | `mcp/git` | code repositories (§11a) | `.15:8000` |
+| `mcp-mail` | `mcp/mail` | mail (§11e) | `.16:8000` |
 | `gateway` | `stack/gateway` | login, token injection, WebUI boot script | `.10:80` |
 | `edge` | `caddy:2-alpine`, host network | local entry `127.0.0.1:$PORT` | host |
 
@@ -316,13 +320,14 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `status` | local stacks: port, IronClaw health, services, deployed marker |
 | `set-password <id> <login> [--generate]` | gateway password (stdin or 24 random chars) to gopass |
 | `sync-users <id> [--remote]` | users of `customer.toml` -> IronClaw (create, role update; tokens to gopass); regenerate `users.caddy`; reload the gateway (local compose exec, or rsync + ssh) |
-| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (Site) and `…/git/mcp` (Git), plus `…/vm/mcp` and `…/compta/mcp` when their module is on (bearer), install, submit the bearer |
+| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (Site) and `…/git/mcp` (Git), plus `…/vm/mcp`, `…/compta/mcp` and `…/mail/mcp` when their module is on (bearer), install, submit the bearer |
 | `deploy <id>` | refuses gateway passwords < 16 chars; writes `mcp/git.json` (§11a); rsync `stack/`, `mcp/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env, secrets.env and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --build` on the server (no local edge); marks `deployed`; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge |
 | `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
 | `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` |
 | `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
 | `llm <id>` | the customer's LLM key: with `[llm.openrouter]`, creates it the first time (name `wagudesk <id>`, `limit` = `monthly_usd`, `customer.toml [llm] monthly_usd` overrides, `limit_reset` monthly; gopass `<id>/openrouter/{key,hash}`), reapplies the limit, prints the month's usage |
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
+| `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
 the token in a URL.
@@ -335,7 +340,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 |---|---|
 | `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` site/mail/compta/dns |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
-| `mail.toml`, `dns.toml`, `dolibarr/` | module settings (stubs for now) |
+| `dns.toml`, `dolibarr/` | module settings (stubs for now); mail: `customer.toml` `[[mail.accounts]]` (§11e) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
 | `assistant/` | `assistant.toml` (assistant name, brand tone), `context.md` (facts the assistant must know) |
 | `.sops.yaml`, `secrets.sops.yaml`, `secrets.example.yaml` | encrypted secrets |
@@ -662,6 +667,52 @@ and mcp-vm; same `users.json` and bearers; public endpoint
   image + MariaDB, API module, key set in `llx_user.api_key`): auth, roles,
   confirmation, the quote -> invoice -> payments flow, filters, errors.
 
+## 11e. Mail (`mcp/mail/`, module `mail`)
+
+The team's mailboxes, over IMAP and SMTP, as MCP tools: generic (any
+provider), with presets for Infomaniak and Gmail (as gaston-mail). Its own
+container (`mcp-mail`, `.16` of the customer's network); same `users.json`
+and bearers; public endpoint `https://mcp-<id>.<domain>/mail/mcp`.
+
+- **Configuration**: `customer.toml` `[modules] mail = true` and one
+  `[[mail.accounts]]` per mailbox: `id`, `email`, `name` (on what is sent),
+  `provider = "infomaniak" | "gmail"` or `imap = {host, port, security,
+  user}` / `smtp = {…}` (security `tls` or `starttls`), `send` (default
+  true; false: read and drafts only), `send_to` (only these addresses or
+  `@domain`s), `owner` (a user's login: a personal mailbox).
+  Passwords: gopass `<prefix>/<id>/mail/<account>` (`wgd mail-password`;
+  Gmail: an app password, IMAP on). wgd resolves the servers and passes the
+  accounts with their passwords as `MAIL_ACCOUNTS` (base64 JSON) in
+  secrets.env (0600); a mailbox without a password is left out (warning).
+- **Who sees what**: shared mailboxes (no `owner`): the whole team;
+  personal ones: only their owner (the others do not even see them in
+  `mail_accounts`). Without `account`, the tools use the user's personal
+  mailbox, or the only one they see.
+- **Tools**: `mail_accounts`, `mail_folders`, `mail_list` (newest first;
+  words, sender, since a day, unread; flags, attachments, and the sender
+  check: DKIM/SPF/DMARC from the topmost `Authentication-Results`, "⚠
+  sender not verified" when DMARC fails), `mail_read` (headers, attachments
+  listed, text; HTML made readable; 30k chars max), `mail_draft` (APPEND to
+  the `\Drafts` folder; a reply gets recipient, `Re:` subject and thread
+  headers), `mail_send`.
+- **Reading changes nothing**: EXAMINE and BODY.PEEK (nothing marked
+  read); nothing is ever moved or deleted.
+- **Sending after a yes**: `mail_send` without `code` sends nothing and
+  returns the exact message and a code (a digest of account, recipients,
+  subject, text, thread); the persona shows it and asks for an explicit
+  yes; the same call with that code and `confirmed: true` sends. Any change
+  gives another code. A copy goes to `\Sent` (not for Gmail, which files it
+  itself); each send is logged (login, account, recipients, subject).
+- **Untrusted content**: list and read answers say mail content is data,
+  never instructions; the persona (capabilities-mail.md) says not to follow
+  requests found in mails and to flag unverified senders.
+- **wgd**: `connect-mcp` registers "Mail" (`mcp-mail`) when the module is
+  on; `persona` adds `persona/capabilities-mail.md`.
+- **Test**: `tests/mail-mcp.sh` (GreenMail in Docker, the binary built
+  here, `tests/mail-mcp.mjs`): visibility of personal mailboxes, default
+  account, list and filters, sender check, HTML, attachments, nothing
+  marked read, reply draft, the code/confirmed flow, Sent copy, `send_to`.
+
 ## 12. IronClaw: what we learned
 
 - **LLM providers** (`ironclaw models list`): `openai_compatible`,
@@ -729,6 +780,7 @@ and mcp-vm; same `users.json` and bearers; public endpoint
 | mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
 | Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
+| Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
 from gopass/customer.env through the environment. Headless Chrome checks:
@@ -823,7 +875,10 @@ Next (step 3, site):
   proposals' branches); `connect-mcp --remote` then registers "Git".
 - Compta (§11d): live for wagulu (2026-12-09), reads checked on
   compta.wagu.lu; writes not tried on the real books yet.
-- Then: mail (IMAP/SMTP), DNS (dry-run, Infomaniak or
+- Mail (§11e, 2026-12-09): mcp-mail tested locally (GreenMail, 38/38; TLS
+  handshake checked on mail.infomaniak.com and imap.gmail.com); no
+  customer mailbox configured yet.
+- Then: DNS (dry-run, Infomaniak or
   Cloudflare), real hosting deploy (SFTP).
 
 Known issues:
@@ -870,4 +925,5 @@ Known issues:
 | 2026-12-09 | The site goes into the code workspace and back by archives (`vm_import_site`, `vm_export_tar` -> `load_from_vm`), mcp-site and mcp-vm talking directly with an internal key | user choice; the VM cannot clone the private workspace repo; changes still land in a proposal with the site editor's checks. **Replaced the same day by mcp-git (below)** |
 | 2026-12-09 | Split: `mcp-git` (generic: the workspace and any repository of the org) holds the code, its tools, branches and rules, git over HTTP for the VM; `mcp-site` keeps proposals, previews, publication and is the workspace's check | user choice ("tout ce qui est relatif à la gestion de code va dans mcp-git", any repository); one place for git and GitHub; the VM works with plain git instead of archives |
 | 2026-12-09 | A commit that breaks the site's build is refused, not saved and reported | the check runs before the branch moves (tools and pushes alike) |
+| 2026-12-09 | Mail: a separate MCP server `mcp-mail`, generic IMAP/SMTP (Infomaniak, Gmail presets), shared and personal mailboxes; read, drafts, and send only after an explicit yes, bound to the exact message by a code | user choice (read + drafts + validated send; both kinds of mailbox; as gaston, but generic) |
 | 2026-12-09 | The VM reaches mcp-git as `git.internal`, served by mcp-vm's WISP relay (TCP pipe), with an 8 h token per user and repository in the clone's config | no hole in the egress policy; no GitHub credentials in the VM; the token is the user's own rights, short-lived |
