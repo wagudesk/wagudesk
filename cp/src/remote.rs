@@ -124,7 +124,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     .context("ssh/docker compose on the server")?;
 
     println!("[2/6] app (stack/, mcp/) and customer files");
-    rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &[])?;
+    rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &["--exclude", "target/"])?;
     rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])?;
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])?;
