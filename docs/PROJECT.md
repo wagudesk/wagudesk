@@ -571,7 +571,11 @@ code = false`.
   at once; the VM starts at the first `vm_use`, in a same-origin iframe
   (`frame.html`: unkernel's workers are `blob:` URLs, which inherit the
   creating page's CSP, and the WebUI's forbids them and WebAssembly). The
-  "Terminal" button shows it. WebUI page and frame are cross-origin
+  "Terminal" button, put in the WebUI's top bar (first of its icons;
+  re-inserted when the app re-renders it, floating only without a top bar),
+  shows it in a drawer over the chat column (the drawer stays in `<body>`:
+  moving an iframe reloads it, and the machine with it), with its own bar
+  (state, close). WebUI page and frame are cross-origin
   isolated (COOP/COEP: shared memory for several CPUs).
 - **mcp-vm** (Rust, `.13`): MCP `/mcp` (bearer per user: mcp-site's
   `users.json` and bearers; public only as `mcp-<id>.<domain>/vm/mcp`), the

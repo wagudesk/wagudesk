@@ -4,7 +4,8 @@
 // - The VM itself in a same-origin iframe (frame.html: its own CSP, unkernel
 //   in workers), started in the background by vm_use (or by the Terminal
 //   button), thrown away by the next vm_use, vm_stop or leaving the page.
-// - A "Terminal" button shows or hides the drawer holding that iframe.
+// - A "Terminal" button in the WebUI's top bar shows or hides the drawer
+//   holding that iframe (over the chat column, with its own bar).
 (() => {
   const BASE = '/__wgd/vm/'
   let btn = null
@@ -20,34 +21,55 @@
   const calls = new Map()
   let state = 'off', stateText = ''
 
+  // The WebUI's own tokens (theme.css): the button looks like the top bar's.
   const css = `
-    #wgd-vm-btn { position: fixed; right: 16px; bottom: 16px; z-index: 2147483000; border: 1px solid #33375c;
-      background: #1a1d3a; color: #f3f1ec; border-radius: 10px; padding: 6px 12px; font: 500 13px Inter, system-ui, sans-serif; cursor: pointer; }
-    #wgd-vm-btn[data-state=booting]::after { content: " …"; }
-    #wgd-vm-btn[data-state=ready]::before { content: "● "; color: #5fd47a; }
-    #wgd-vm-btn[data-state=error]::before { content: "● "; color: #f85149; }
-    #wgd-vm-drawer { position: fixed; left: 0; right: 0; bottom: 0; height: 45vh; z-index: 2147482999;
-      border-top: 1px solid #33375c; box-shadow: 0 -8px 24px rgba(0,0,0,.3); background: #12142a; }
+    #wgd-vm-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 0;
+      border-radius: 8px; background: transparent; color: var(--v2-text-muted, #5b6075);
+      font: 500 13px var(--font-sans, system-ui), sans-serif; cursor: pointer; white-space: nowrap; }
+    #wgd-vm-btn:hover { background: var(--v2-surface-muted, #f0ebe3); color: var(--v2-text-strong, #1a1d3a); }
+    #wgd-vm-btn[aria-pressed=true] { background: var(--v2-accent-soft, #efebff); color: var(--v2-accent-text, #6d4ae8); }
+    #wgd-vm-btn:focus-visible { outline: 2px solid var(--v2-accent, #6d4ae8); outline-offset: 1px; }
+    #wgd-vm-btn svg { width: 16px; height: 16px; flex: none; }
+    #wgd-vm-btn .wgd-dot { width: 7px; height: 7px; border-radius: 50%; display: none; }
+    #wgd-vm-btn[data-state=booting] .wgd-dot { display: block; background: #e5a823; animation: wgd-pulse 1s infinite alternate; }
+    #wgd-vm-btn[data-state=ready] .wgd-dot { display: block; background: #3fb950; }
+    #wgd-vm-btn[data-state=error] .wgd-dot { display: block; background: #f85149; }
+    #wgd-vm-btn.wgd-float { position: fixed; right: 16px; bottom: 16px; z-index: 2147483000;
+      background: var(--v2-surface, #fff); border: 1px solid var(--v2-panel-border, #e6e1d8); }
+    @keyframes wgd-pulse { to { opacity: .35; } }
+    @media (prefers-reduced-motion: reduce) { #wgd-vm-btn .wgd-dot { animation: none !important; } }
+    @media (max-width: 640px) { #wgd-vm-btn .wgd-label { display: none; } }
+    #wgd-vm-drawer { position: fixed; left: 0; right: 0; bottom: 0; height: 45vh; z-index: 40; display: flex;
+      flex-direction: column; border-top: 1px solid var(--v2-panel-border, #33375c);
+      box-shadow: 0 -8px 24px rgba(0,0,0,.18); background: #12142a; }
     #wgd-vm-drawer[hidden] { display: none; }
-    #wgd-vm-drawer iframe { width: 100%; height: 100%; border: 0; display: block; }`
+    #wgd-vm-bar { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 14px; flex: none;
+      background: var(--v2-surface, #1a1d3a); color: var(--v2-text, #f3f1ec);
+      font: 500 13px var(--font-sans, system-ui), sans-serif; border-bottom: 1px solid var(--v2-panel-border, #33375c); }
+    #wgd-vm-bar .wgd-state { color: var(--v2-text-muted, #a9adc4); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #wgd-vm-bar button { margin-left: auto; display: grid; place-items: center; width: 28px; height: 28px; border: 0;
+      border-radius: 8px; background: transparent; color: var(--v2-text-muted, #a9adc4); cursor: pointer; }
+    #wgd-vm-bar button:hover { background: var(--v2-surface-muted, #262a4d); color: var(--v2-text-strong, #fff); }
+    #wgd-vm-drawer iframe { flex: 1; width: 100%; min-height: 0; border: 0; display: block; }`
+
+  const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg>'
+  const CLOSE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>'
+  const STATES = { off: 'Éteint', booting: 'Démarrage…', ready: 'Prêt', error: 'Erreur' }
 
   const send = (o) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)) }
 
   function setState(s, text = '') {
     state = s; stateText = text
-    if (btn) { btn.dataset.state = s; btn.title = text }
+    if (btn) { btn.dataset.state = s; btn.title = text ? `Terminal : ${text}` : 'Terminal' }
+    const st = drawer?.querySelector('.wgd-state')
+    if (st) st.textContent = text || STATES[s] || ''
     send({ event: 'state', state: s, text })
   }
 
   /** A fresh machine (the previous one, if any, is thrown away). */
   function startFrame() {
     stopFrame()
-    if (!drawer) {
-      drawer = document.createElement('div')
-      drawer.id = 'wgd-vm-drawer'
-      drawer.hidden = true
-      document.body.append(drawer)
-    }
+    ensureDrawer()
     frame = document.createElement('iframe')
     frame.src = BASE + 'frame.html'
     frame.title = 'Espace de code'
@@ -120,6 +142,69 @@
     }
   }
 
+  /** The drawer: in <body> for good (moving an iframe reloads it, and the
+   *  machine with it), placed over the chat column, not the sidebar. */
+  function ensureDrawer() {
+    if (drawer) return
+    drawer = document.createElement('div')
+    drawer.id = 'wgd-vm-drawer'
+    drawer.hidden = true
+    drawer.setAttribute('role', 'region')
+    drawer.setAttribute('aria-label', 'Terminal')
+    const bar = document.createElement('div')
+    bar.id = 'wgd-vm-bar'
+    const title = document.createElement('span')
+    title.textContent = 'Terminal'
+    const st = document.createElement('span')
+    st.className = 'wgd-state'
+    st.textContent = STATES[state] || ''
+    const close = document.createElement('button')
+    close.type = 'button'
+    close.setAttribute('aria-label', 'Fermer le terminal')
+    close.title = 'Fermer (la machine continue)'
+    close.innerHTML = CLOSE
+    close.addEventListener('click', () => show(false))
+    bar.append(title, st, close)
+    drawer.append(bar)
+    document.body.append(drawer)
+    place()
+  }
+
+  function show(on) {
+    ensureDrawer()
+    drawer.hidden = !on
+    btn?.setAttribute('aria-pressed', String(on))
+    place()
+  }
+
+  /** The button in the top bar's group of icons (the app re-renders it: put
+   *  it back each time), floating only when there is no top bar. */
+  let ro = null, watched = null, queued = false
+  function place() {
+    if (!btn) return
+    const header = document.querySelector('header')
+    const group = header?.querySelector(':scope > .ml-auto') || header?.lastElementChild
+    if (group && header) {
+      if (btn.parentElement !== group) group.prepend(btn)
+      btn.classList.remove('wgd-float')
+    } else if (btn.parentElement !== document.body) {
+      document.body.append(btn)
+      btn.classList.add('wgd-float')
+    }
+    if (header && header !== watched && 'ResizeObserver' in window) {
+      ro ??= new ResizeObserver(() => place())
+      if (watched) ro.unobserve(watched)
+      ro.observe(header)
+      watched = header
+    }
+    if (drawer) drawer.style.left = `${header ? Math.max(0, header.getBoundingClientRect().left) : 0}px`
+  }
+  function schedule() {
+    if (queued) return
+    queued = true
+    requestAnimationFrame(() => { queued = false; place() })
+  }
+
   function init() {
     const style = document.createElement('style')
     style.textContent = css
@@ -127,13 +212,17 @@
     btn = document.createElement('button')
     btn.id = 'wgd-vm-btn'
     btn.type = 'button'
-    btn.textContent = 'Terminal'
+    btn.title = 'Terminal'
+    btn.setAttribute('aria-pressed', 'false')
+    btn.innerHTML = `${ICON}<span class="wgd-label">Terminal</span><span class="wgd-dot" aria-hidden="true"></span>`
     btn.dataset.state = state
     btn.addEventListener('click', () => {
       if (!frame) startFrame()
-      drawer.hidden = !drawer.hidden
+      show(drawer.hidden)
     })
-    document.body.append(btn)
+    place()
+    new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true })
+    addEventListener('resize', schedule)
     addEventListener('message', (e) => {
       if (e.origin !== location.origin || !frame || e.source !== frame.contentWindow) return
       const d = e.data

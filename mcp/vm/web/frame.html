@@ -5,10 +5,12 @@
 <title>Espace de code</title>
 <link rel="stylesheet" href="xterm/xterm.css">
 <style>
-  html, body { margin: 0; height: 100%; background: #0d1117; color: #e6edf3; font: 13px ui-sans-serif, system-ui, sans-serif; }
+  html, body { margin: 0; height: 100%; background: #12142a; color: #f3f1ec; font: 13px ui-sans-serif, system-ui, sans-serif; }
   body { display: flex; flex-direction: column; }
-  #status { padding: 4px 10px; font-size: 12px; color: #8b949e; border-bottom: 1px solid #30363d; }
-  #term { flex: 1; min-height: 0; padding: 4px; }
+  #status { padding: 4px 10px; font-size: 12px; color: #a9adc4; border-bottom: 1px solid #33375c; }
+  /* In the chat page, the drawer's bar shows the state (vm.js). */
+  .framed #status { display: none; }
+  #term { flex: 1; min-height: 0; padding: 6px 8px; }
 </style>
 </head>
 <body>

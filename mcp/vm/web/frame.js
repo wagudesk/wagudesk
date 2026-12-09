@@ -17,6 +17,7 @@ const AS_ROOT = { user: 'root', env: { PATH, HOME: '/root' } }
 const MAX_READ = 256 * 1024
 const MAX_OUTPUT = 30_000
 
+if (window.top !== window) document.body.classList.add('framed')
 const statusEl = document.getElementById('status')
 const status = (state, text) => {
   statusEl.textContent = text
@@ -132,7 +133,7 @@ function ready(info) {
 
 function terminal(kernel) {
   const host = document.getElementById('term')
-  const term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 5000, theme: { background: '#0d1117' } })
+  const term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 5000, theme: { background: '#12142a', foreground: '#f3f1ec', cursor: '#a08bff', selectionBackground: 'rgba(160, 139, 255, 0.3)' } })
   term.open(host)
   let pty = null
   const fit = () => {
