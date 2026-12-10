@@ -51,12 +51,12 @@
 
 - [ ] Gérer les secrets de sa propre organisation (mail, DNS, hébergement ; écriture seule)
 - [ ] Ajouter un site (gratuit pour l'instant, limite par équipe)
-- [ ] BYOK pour le service LLM (cache la pastille de crédit IA) — codé (wgd byok, pages), reste l'installation de wgd-cp
-- [ ] Ajouter ou retirer des membres, changer les rôles — codé (wgd member, pages), reste l'installation de wgd-cp
+- [x] BYOK pour le service LLM (cache la pastille de crédit IA) — wgd byok, pages, wgd-cp installé
+- [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)
 - [ ] Config GitHub perso (et donc des projets perso)
 - [ ] Superadmin : créer, modifier, supprimer une organisation
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
-- [ ] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), ensemble
+- [x] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), 2026-12-10
 
 ## Side quest : remplacer IronClaw
 
