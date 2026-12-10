@@ -44,7 +44,7 @@ pub struct Image {
 pub const IMAGES: &[Image] = &[
     // The six MCP servers in one image (mcp/Dockerfile), a container each.
     Image { name: "mcp", env: "WGD_IMAGE_MCP", srcs: &["mcp"] },
-    Image { name: "agent", env: "WGD_IMAGE_AGENT", srcs: &["agent", "ui"] },
+    Image { name: "agent", env: "WGD_IMAGE_AGENT", srcs: &["agent", "ui", "stack/skills"] },
     // Context stack/, but only these (auth/Dockerfile.dockerignore).
     Image { name: "auth", env: "WGD_IMAGE_AUTH", srcs: &["stack/auth", "ui"] },
     Image { name: "llm", env: "WGD_IMAGE_LLM", srcs: &["stack/llm"] },

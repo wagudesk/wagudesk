@@ -789,6 +789,8 @@ try {
     'assistant/assistant.toml': 'name = "Wagou"\nbrand_tone = "joyeux"\n',
     'assistant/context.md': 'L\'Atelier fait des bijoux (ORG-CONTEXT).\n',
     'skills/devis/SKILL.md': '---\nname: devis\ndescription: Faire un devis propre\n---\n# Étapes\n1. DEVIS-STEPS\n',
+    'assistant/notes/fournisseurs.md': '# Fournisseurs d\'argent\nNOTE-ORG-BODY\n',
+    'assistant/notes/README.md': '# Notes de l\'équipe\nNOTE-README-BODY\n',
     'sites/main/hugo.toml': 'x',
   }
   const gitOps = []
@@ -842,10 +844,20 @@ try {
     { login: 'max', email: 'max@atelier.example', name: 'Max', role: 'member' },
     { login: 'lea', email: 'lea@atelier.example', name: 'Léa', role: 'member', bearer: 'wmcp_lea_0123456789' },
   ]))
+  // wagudesk's common skills (AGENT_SKILLS_DIR, stack/skills in the image):
+  // devis is the team's too (the team's wins), relance Ana's too (hers wins).
+  const common = join(dir, 'skills')
+  for (const [n, d, body] of [['devis', 'Devis commun', 'COMMON-DEVIS'], ['facture', 'Faire une facture', 'COMMON-FACTURE'], ['relance', 'Relance commune', 'COMMON-RELANCE']]) {
+    mkdirSync(join(common, n), { recursive: true })
+    writeFileSync(join(common, n, 'SKILL.md'), `---\nname: ${n}\ndescription: ${d}\n---\n${body}\n`)
+  }
+  writeFileSync(join(common, 'README.md'), 'not a skill')
   writeFileSync(join(dir, 'AGENT.md'), 'Tu es {{NOM}} (TEMPLATE), ton {{TON_MARQUE}}.\n\n{{MEMOIRE}}\n\n<!-- ameliorations -->\nIMPROVE-SECTION\n<!-- /ameliorations -->\n\nINVARIANTS-END')
   agent.kill(); await sleep(400)
-  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_SYSTEM: join(dir, 'AGENT.md') })
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_SYSTEM: join(dir, 'AGENT.md'), AGENT_SKILLS_DIR: common })
   repoOf('user-ana').main.files['context.md'] = 'Ana préfère le tutoiement (ANA-CONTEXT).\n'
+  repoOf('user-ana').main.files['notes/cadeaux.md'] = '\n## Idées cadeaux\nNOTE-ANA-BODY\n'
+  repoOf('user-ana').main.files['skills/relance/SKILL.md'] = '---\nname: relance\ndescription: Relancer à ma façon\n---\nANA-RELANCE\n'
   repoOf('user-ana').main.commit = newId('c')
   const sysOf = (i) => requests[i]?.messages?.[0]?.content ?? ''
   const T5 = randomUUID()
@@ -857,6 +869,11 @@ try {
   check(/Tu es Wagou \(TEMPLATE\), ton joyeux\./.test(s) && s.includes('INVARIANTS-END'), 'name and tone from the team\'s assistant.toml, live', s.slice(0, 200))
   check(/\n\nIMPROVE-SECTION\n\nINVARIANTS-END/.test(s) && !s.includes('ameliorations -->'), 'improvement section kept by default, its markers dropped', s.slice(-300))
   check(s.includes('ORG-CONTEXT') && s.includes('ANA-CONTEXT') && /- devis \(équipe\) : Faire un devis propre/.test(s) && s.indexOf('ORG-CONTEXT') < s.indexOf('INVARIANTS-END'), 'prompt: team context, Ana\'s own, the skills\' index, in the template\'s place', s)
+  // Lot 2 (docs/MEMORY.md §4): the notes' index (path and title), not
+  // their content; the skills of three levels, the member's first.
+  check(/- notes\/cadeaux\.md \(à Ana Lopes\) : Idées cadeaux/.test(s) && /- assistant\/notes\/fournisseurs\.md \(équipe\) : Fournisseurs d'argent/.test(s), 'prompt: the notes\' index, the member\'s and the team\'s', s)
+  check(!/NOTE-ORG-BODY|NOTE-ANA-BODY|NOTE-README/.test(s), 'prompt: no note\'s content, no README in the index', s)
+  check(/- relance \(à Ana Lopes\) : Relancer à ma façon/.test(s) && !/relance \(commun\)/.test(s) && !/devis \(commun\)/.test(s) && /- facture \(commun\) : Faire une facture/.test(s), 'skills: the member\'s over the team\'s over the common ones, common ones listed', s)
   const memTools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
   check(['memory__memory_write', 'memory__memory_read', 'memory__skill_read', 'memory__memory_accept'].every((n) => memTools.includes(n)), 'memory tools advertised as the server `memory`', memTools)
   check(/Ana Lopes est admin/.test(s), 'an admin is told her changes apply', s.slice(-900))
@@ -916,8 +933,12 @@ try {
   t = await turn(T5, { text: 'Note longue' })
   check(result(t)?.ok === true && !/warning/.test(result(t)?.text || ''), 'a long note: no budget warning (not in the prompt)', result(t))
   script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- ' + 'détail '.repeat(600) } }, { text: 'Je range.' })
+  reqs0 = requests.length
   t = await turn(T5, { text: 'Retiens tout ça' })
   check(result(t)?.ok === true && /warning: context\.md is 5 KiB, over its 4 KiB budget/.test(result(t)?.text || '') && /notes\/<topic>\.md/.test(result(t)?.text || ''), 'over the budget: written, with the warning', result(t))
+  s = sysOf(requests.length - 1)
+  const mineInPrompt = s.slice(s.indexOf('# Ce que tu sais de Ana Lopes'), s.indexOf('# Tes skills'))
+  check(requests.length - reqs0 === 2 && /\n… \(coupé : la suite avec memory_read\)/.test(mineInPrompt) && !mineInPrompt.includes('détail '.repeat(600)) && mineInPrompt.length < 4 * 1024 + 200, 'the next model call: her context.md cut at its 4 KiB budget, said so', [requests.length - reqs0, mineInPrompt.length, mineInPrompt.slice(-120)])
   script.push({ tool: 'memory__memory_edit', args: { scope: 'me', path: 'context.md', old: '- ' + 'détail '.repeat(600), new: '- Détails : notes/long.md' } }, { text: 'Rangé.' })
   t = await turn(T5, { text: 'Range' })
   check(result(t)?.ok === true && !/warning/.test(result(t)?.text || ''), 'tidied up: no warning', result(t))
@@ -932,7 +953,18 @@ try {
   check(result(t)?.ok === true && bgRun && gitOps.at(-1)?.message === `Mémoire : notes/veille.md\n\nWagu-Thread: ${TBG}\nWagu-Task: ${bgRun}`, 'a background task\'s commit: Wagu-Thread and Wagu-Task (its run)', [gitOps.at(-1)?.message, bgRun])
   script.push({ tool: 'memory__skill_read', args: { name: 'devis' } }, { text: 'Voilà.' })
   t = await turn(T5, { text: 'Fais un devis' })
-  check(/DEVIS-STEPS/.test(result(t)?.text || ''), 'skill_read: the team\'s skill', result(t))
+  check(/DEVIS-STEPS/.test(result(t)?.text || '') && !/COMMON-DEVIS/.test(result(t)?.text || ''), 'skill_read: the team\'s skill, over the common one', result(t))
+  script.push({ tool: 'memory__skill_read', args: { name: 'Facture' } }, { text: 'Voilà.' })
+  t = await turn(T5, { text: 'Fais une facture' })
+  check(/COMMON-FACTURE/.test(result(t)?.text || ''), 'skill_read: a common skill (wagudesk\'s)', result(t))
+  script.push({ tool: 'memory__skill_read', args: { name: 'relance' } }, { text: 'Voilà.' })
+  t = await turn(T5, { text: 'Relance' })
+  check(/ANA-RELANCE/.test(result(t)?.text || '') && !/COMMON-RELANCE/.test(result(t)?.text || ''), 'skill_read: the member\'s skill, over the common one', result(t))
+  // A team note: assistant/notes/ is writable (admin, after the gate).
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'assistant/notes/horaires.md', content: '# Horaires\nNOTE-H\n' }, id: 'call_note' }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Note les horaires' })
+  t = await turn(T5, { gate: 'call_note', allow: true })
+  check(result(t)?.ok === true && repos.workspace.main.files['assistant/notes/horaires.md']?.includes('NOTE-H'), 'team note: written in assistant/notes/ after the gate', result(t))
   script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'customer.toml', content: 'x' } }, { text: 'Non.' })
   t = await turn(T5, { text: 'Change la config' })
   // Gated (scope team) first: allow, then the tool refuses the path.

@@ -16,6 +16,8 @@
 //! the model has no vision, and the files users attach, files.rs: the
 //! volume it reads chat attachments from; unset: no files in the chat),
 //! AGENT_UI_DIR (the chat page, ui/build: served for any other path),
+//! AGENT_SKILLS_DIR (wagudesk's common skills, stack/skills in the image:
+//! memory.rs),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs).
 

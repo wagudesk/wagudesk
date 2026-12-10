@@ -1,7 +1,8 @@
 # wgd-agent: the team's agent server, its chat page (ui/, built here and
 # served by the server) and the code workspace's files (vm-web/, the VM
 # image, unkernel, xterm: src/vm). Build context: agent/; ui/ as the extra
-# context `uisrc` (compose additional_contexts). UI_BASE: the page's prefix
+# context `uisrc`, stack/skills/ (wagudesk's common skills) as `skills`
+# (compose additional_contexts). UI_BASE: the page's prefix
 # under its host ("": at the root). Everything is built
 # here (no Nix needed on the server); downloads pinned by sha256.
 FROM oven/bun:1-alpine AS ui
@@ -69,7 +70,8 @@ COPY --from=image /alpine-dev.erofs /srv/vm/alpine-dev.erofs
 COPY vm-web/ /srv/vm/
 COPY --from=build /wgd-agent /usr/local/bin/wgd-agent
 COPY --from=ui /ui/build /srv/ui
-ENV AGENT_UI_DIR=/srv/ui AGENT_VM_DIR=/srv/vm AGENT_LISTEN=0.0.0.0:3000
+COPY --from=skills . /srv/skills
+ENV AGENT_UI_DIR=/srv/ui AGENT_VM_DIR=/srv/vm AGENT_SKILLS_DIR=/srv/skills AGENT_LISTEN=0.0.0.0:3000
 USER agent
 EXPOSE 3000
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/wgd-agent"]

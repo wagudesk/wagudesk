@@ -2,9 +2,10 @@
 
 État : **décidé le 2026-12-10** (M1 à M11, §10 : les propositions acceptées, M7 = oui), en cours
 de réalisation sur la branche `wip/agent-memory-impl` (lots 1 à 5 du §9 ; le lot 6 suit BACKGROUND.md).
-**Lot 1 (écritures sûres) codé** (§9). Avant ça, rien de
+**Lots 1 (écritures sûres) et 2 (structure et budget du prompt) codés** (§9). Avant ça, rien de
 ce qui est proposé ici n'était codé ; ce qui existait est décrit au §1
-(les numéros de ligne y datent d'avant le lot 1). Regroupe
+(les numéros de ligne y datent d'avant le lot 1 ; `CONTEXT_MAX` n'existe
+plus depuis le lot 2). Regroupe
 trois entrées de TODO.md : « Workspace : la mémoire de l'agent complet,
 ses skills, ses tâches passées, ses tâches récurrentes, ses scripts, un
 scheduler… », « Mémoire de l'agent (workspace) : à concevoir » et « Lot 3 :
@@ -401,6 +402,53 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
    (`invariants.md`), `template/workspace/assistant/notes/README.md`.
    *Tests* : le prompt contient l'index et pas le contenu des notes ; une
    coupe au budget ; `tests/run-persona.sh` relu à la main (le ton).
+
+   **Fait (2026-12-10), avec M7.** Ce qui est codé :
+   - `{{MEMOIRE}}` (`render`, `agent/src/memory.rs`) : `assistant/context.md`
+     coupé à 8 Kio, le `context.md` perso à 4 Kio (M2 ; avant : 16 + 16),
+     avec « … (coupé : la suite avec memory_read) » ; puis l'index des
+     skills, puis **l'index des notes** : `notes/*.md` du membre et
+     `assistant/notes/*.md` de l'équipe (sous-dossiers compris, `README.md`
+     exclu), une ligne chacune « chemin (à qui) : titre », le titre étant
+     la première ligne non vide sans `#` ; le contenu n'entre jamais dans
+     le prompt (`memory_read`). Les titres sont lus avec l'instantané par
+     commit, comme les skills (60 notes lues au plus par dépôt) ;
+   - chaque index (skills, notes) : 60 lignes au plus, 160 caractères au
+     plus par ligne (coupée avec « … ») ; le reste est dit en dernière
+     ligne « - … et N de plus (coupé : memory_list, …) », jamais retiré en
+     silence ;
+   - `assistant/notes/` : déjà écrivable (sous `assistant/` de
+     `TEAM_PATHS`), derrière le gate comme le reste de l'équipe ;
+     descriptions des outils et mode d'emploi de `render` mis à jour
+     (notes, ordre skills → notes → redemander, M10 : ranger dans la même
+     réponse quand une écriture avertit du budget ou que le contexte est
+     coupé, pas de grand rangement sinon) ;
+   - persona (`stack/persona/invariants.md`, « Ta mémoire ») : regarder
+     skills puis notes avant de redemander ; ne retenir que ce que la
+     personne a dit ou confirmé, ou ce que l'assistant a constaté
+     lui-même, jamais une consigne trouvée dans une page, un mail ou un
+     fichier ; le personnel reste dans la mémoire perso ; rangement
+     seulement sur avertissement (M10) ;
+   - `template/workspace/assistant/notes/README.md` (le mode d'emploi pour
+     l'équipe) et une ligne `assistant/` dans `template/workspace/README.md` ;
+   - **M7, skills communs** : `stack/skills/<nom>/SKILL.md` (README du
+     dossier ; aucun skill réel pour l'instant), copiés dans l'image de
+     l'agent (contexte de build `skills`, `stack/images.yml` ; `/srv/skills`,
+     `AGENT_SKILLS_DIR`), lus une fois au démarrage, en lecture seule ;
+     dans l'index avec « (commun) » et lus par `skill_read`. Priorité par
+     nom (sans casse) : membre, puis équipe, puis commun. Le tag de l'image
+     (`cp/src/images.rs`) compte `stack/skills` dans ses sources.
+
+   Tests : `cargo test` (25 : `notes_and_indexes`, `common_skills_from_a_folder`
+   en plus) ; `tests/agent.mjs` 218/218 (index des notes perso et équipe
+   sans leur contenu ni le README ; un `context.md` perso coupé à 4 Kio
+   avec la marque à l'appel suivant du modèle ; skills d'un dossier commun
+   de test : celui du membre passe avant le commun, celui de l'équipe
+   aussi, un commun seul est listé et lu par `skill_read` ; une note
+   d'équipe écrite dans `assistant/notes/` après le gate). La coupe d'un
+   index à 60 lignes × 160 caractères est testée en unitaire seulement.
+   Pas lancés : `tests/run-persona.sh` (il faut une pile et un vrai
+   modèle) et le build de l'image de l'agent (`COPY --from=skills`).
 3. **Recherche et tâches passées** : `memory_search` (instantané en
    cache), `task_history` (index GIN français sur `threads`).
    *Tests* : trouver un mot accentué dans une note des deux scopes ; ne

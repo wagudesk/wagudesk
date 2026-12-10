@@ -12,13 +12,18 @@
 //!   once the user allowed it (the gate: tools.rs ALWAYS_ASK).
 //! - Each member's own: their personal repository `user-<login>` (only
 //!   they see it): `context.md` (what the assistant knows of them, their
-//!   preferences), `skills/`, notes. Written without asking.
+//!   preferences), `skills/`, `notes/`. Written without asking.
+//! - wagudesk's common skills, for every team (docs/MEMORY.md M7):
+//!   `stack/skills/<name>/SKILL.md`, shipped in the image
+//!   (AGENT_SKILLS_DIR), read once at start; read-only. A member's skill
+//!   wins over the team's of the same name, the team's over a common one.
 //!
 //! The system prompt (`render`): the persona template (AGENT_SYSTEM, from
 //! `wgd persona`) with {{NOM}} and {{TON_MARQUE}} from assistant.toml and
-//! {{MEMOIRE}}: both contexts, the skills' index, how to use the memory.
-//! Snapshots are kept per commit: one small request per repository and
-//! answer to see whether it moved.
+//! {{MEMOIRE}}: both contexts (cut at their budget, M2), the skills' and
+//! the notes' indexes (one line each: notes are read on demand), how to use
+//! the memory. Snapshots are kept per commit: one small request per
+//! repository and answer to see whether it moved.
 //!
 //! Tools (`/mcp/memory`, the server `memory`, called on loopback with the
 //! member's bearer like `code`): memory_list, memory_read, memory_edit,
@@ -49,18 +54,24 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Read into the prompt at most this much of each context.md.
-const CONTEXT_MAX: usize = 16 * 1024;
+/// Skills and notes read per repository (their titles, for the indexes).
 const SKILLS_MAX: usize = 60;
+const NOTES_MAX: usize = 60;
 const FILE_MAX: usize = 256 * 1024;
-/// The prompt budget of each context.md (docs/MEMORY.md M2): over it, the
-/// write's result says so (the agent tidies up in the same answer).
+/// The prompt budget of each context.md (docs/MEMORY.md M2): cut there in
+/// the prompt (said so), and over it the write's result says so (the agent
+/// tidies up in the same answer, M10).
 const TEAM_CONTEXT_BUDGET: usize = 8 * 1024;
 const MY_CONTEXT_BUDGET: usize = 4 * 1024;
+/// Each index in the prompt (skills, notes): at most this many lines of at
+/// most this many characters (M2), the rest said so.
+const INDEX_LINES: usize = 60;
+const INDEX_WIDTH: usize = 160;
 /// memory_edit and memory_append try again this many times when the branch
 /// moved between their read and their commit.
 const TRIES: usize = 3;
-/// What the assistant may write in the team's repository.
+/// What the assistant may write in the team's repository (assistant/
+/// holds its notes, assistant/notes/).
 const TEAM_PATHS: [&str; 2] = ["assistant/", "skills/"];
 /// A member's proposal for the team's memory: `wagu/memoire-<login>`.
 const PROPOSAL: &str = "wagu/memoire-";
@@ -72,12 +83,25 @@ struct Skill {
     path: String,
 }
 
+/// A note: its path and title (its first line), for the index.
+#[derive(Clone, Default)]
+struct Note {
+    path: String,
+    title: String,
+}
+
 /// One repository's memory at one commit.
 #[derive(Clone, Default)]
 struct Snapshot {
     commit: String,
     context: String,
     skills: Vec<Skill>,
+    /// SKILL.md files past SKILLS_MAX (not read).
+    skills_more: usize,
+    /// notes/ (the member's) or assistant/notes/ (the team's).
+    notes: Vec<Note>,
+    /// Notes past NOTES_MAX (not read).
+    notes_more: usize,
     /// assistant.toml (the team's only).
     name: Option<String>,
     tone: Option<String>,
@@ -118,6 +142,8 @@ pub struct Memory {
     key: String,
     org: String,
     cache: Mutex<HashMap<String, Snapshot>>,
+    /// wagudesk's common skills (AGENT_SKILLS_DIR) and their content.
+    common: Vec<(Skill, String)>,
     /// This server's own MCP endpoint, for its client (tools.rs).
     pub mcp_url: String,
 }
@@ -184,6 +210,49 @@ fn skill_meta(path: &str, text: &str) -> Skill {
     Skill { name, description: description.chars().take(300).collect(), path: path.to_string() }
 }
 
+/// wagudesk's common skills: `<dir>/<name>/SKILL.md` (anything else
+/// ignored), by name. All readable by skill_read; the prompt's index cuts
+/// them like the others (and says so).
+fn common_skills(dir: &std::path::Path) -> Vec<(Skill, String)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut v: Vec<(Skill, String)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok().filter(|n| !n.starts_with('.'))?;
+            let t = std::fs::read_to_string(e.path().join("SKILL.md")).ok().filter(|t| t.len() <= FILE_MAX)?;
+            Some((skill_meta(&format!("{name}/SKILL.md"), &t), t))
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    v
+}
+
+/// A note of `dir` for the index: Markdown, not its README.
+fn is_note(path: &str, dir: &str) -> bool {
+    path.starts_with(dir) && path.ends_with(".md") && !path.rsplit('/').next().unwrap_or_default().eq_ignore_ascii_case("README.md")
+}
+
+/// A note's title: its first line that is not empty, without `#`.
+fn note_title(text: &str) -> String {
+    text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("(sans titre)").chars().take(INDEX_WIDTH).collect()
+}
+
+/// An index for the prompt: at most INDEX_LINES lines of INDEX_WIDTH
+/// characters; what does not fit is said, never dropped silently (M2).
+/// `more`: entries not even read; `hint`: where to find the rest.
+fn index(lines: &[String], more: usize, hint: &str) -> String {
+    let mut out: Vec<String> = lines
+        .iter()
+        .take(INDEX_LINES)
+        .map(|l| if l.chars().count() > INDEX_WIDTH { format!("{}…", l.chars().take(INDEX_WIDTH - 1).collect::<String>()) } else { l.clone() })
+        .collect();
+    let rest = lines.len() - out.len() + more;
+    if rest > 0 {
+        out.push(format!("- … et {rest} de plus (coupé : {hint})"));
+    }
+    out.join("\n")
+}
+
 fn cut(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.trim().to_string();
@@ -208,6 +277,11 @@ impl Memory {
             key,
             org: std::env::var("AGENT_ORG_REPO").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "workspace".into()),
             cache: Mutex::new(HashMap::new()),
+            common: std::env::var("AGENT_SKILLS_DIR").ok().filter(|d| !d.is_empty()).map_or_else(Vec::new, |d| {
+                let v = common_skills(std::path::Path::new(&d));
+                tracing::info!(dir = d, count = v.len(), "common skills");
+                v
+            }),
             mcp_url: format!("http://127.0.0.1:{port}/mcp/memory"),
         }))
     }
@@ -350,9 +424,19 @@ impl Memory {
                     }
                 }
             }
-            for f in all.files.iter().filter(|f| f.path.starts_with("skills/") && f.path.ends_with("/SKILL.md")).take(SKILLS_MAX) {
+            let skills: Vec<&FileEntry> = all.files.iter().filter(|f| f.path.starts_with("skills/") && f.path.ends_with("/SKILL.md")).collect();
+            s.skills_more = skills.len().saturating_sub(SKILLS_MAX);
+            for f in skills.into_iter().take(SKILLS_MAX) {
                 if let Some(t) = self.file(repo, &f.path).await? {
                     s.skills.push(skill_meta(&f.path, &t));
+                }
+            }
+            let dir = if team { "assistant/notes/" } else { "notes/" };
+            let notes: Vec<&FileEntry> = all.files.iter().filter(|f| is_note(&f.path, dir)).collect();
+            s.notes_more = notes.len().saturating_sub(NOTES_MAX);
+            for f in notes.into_iter().take(NOTES_MAX) {
+                if let Some(t) = self.file(repo, &f.path).await? {
+                    s.notes.push(Note { path: f.path.clone(), title: note_title(&t) });
                 }
             }
         }
@@ -373,30 +457,47 @@ impl Memory {
         let who = if m.name.is_empty() { m.login.clone() } else { m.name.clone() };
         let mut mem = String::new();
         if !org.context.trim().is_empty() {
-            mem.push_str(&format!("# Ce que tu sais de l'équipe (mémoire de l'équipe : assistant/context.md)\n\n{}\n\n", cut(&org.context, CONTEXT_MAX)));
+            mem.push_str(&format!("# Ce que tu sais de l'équipe (mémoire de l'équipe : assistant/context.md)\n\n{}\n\n", cut(&org.context, TEAM_CONTEXT_BUDGET)));
         }
         mem.push_str(&format!(
             "# Ce que tu sais de {who} (sa mémoire personnelle : context.md, lui seul la voit)\n\n{}\n\n",
-            if mine.context.trim().is_empty() { "(rien encore)".to_string() } else { cut(&mine.context, CONTEXT_MAX) }
+            if mine.context.trim().is_empty() { "(rien encore)".to_string() } else { cut(&mine.context, MY_CONTEXT_BUDGET) }
         ));
-        let skills: Vec<String> = mine
-            .skills
-            .iter()
-            .map(|s| format!("- {} (à {who}) : {}", s.name, s.description))
-            .chain(org.skills.iter().filter(|s| !mine.skills.iter().any(|x| x.name == s.name)).map(|s| format!("- {} (équipe) : {}", s.name, s.description)))
-            .collect();
+        // Skills: the member's, then the team's, then wagudesk's common
+        // ones; a name already listed hides the next levels' (M7).
+        let mut seen: Vec<&str> = Vec::new();
+        let mut skills = Vec::new();
+        let common = self.common.iter().map(|(s, _)| s);
+        for (s, whose) in mine.skills.iter().map(|s| (s, format!("à {who}"))).chain(org.skills.iter().map(|s| (s, "équipe".into()))).chain(common.map(|s| (s, "commun".into()))) {
+            if !seen.iter().any(|n| n.eq_ignore_ascii_case(&s.name)) {
+                seen.push(&s.name);
+                skills.push(format!("- {} ({whose}) : {}", s.name, s.description));
+            }
+        }
         if !skills.is_empty() {
             mem.push_str(&format!(
                 "# Tes skills\n\nDes façons de faire déjà écrites. Avant une tâche qui correspond, lis le skill avec skill_read et suis-le.\n\n{}\n\n",
-                skills.join("\n")
+                index(&skills, mine.skills_more + org.skills_more, "memory_list, dossier skills/")
+            ));
+        }
+        let notes: Vec<String> = mine
+            .notes
+            .iter()
+            .map(|n| format!("- {} (à {who}) : {}", n.path, n.title))
+            .chain(org.notes.iter().map(|n| format!("- {} (équipe) : {}", n.path, n.title)))
+            .collect();
+        if !notes.is_empty() || mine.notes_more + org.notes_more > 0 {
+            mem.push_str(&format!(
+                "# Tes notes\n\nLe détail rangé par sujet, ici le titre seulement : quand le sujet revient, lis la note avec memory_read (scope \"me\" pour celles de {who}, \"team\" pour celles de l'équipe) avant de redemander.\n\n{}\n\n",
+                index(&notes, mine.notes_more + org.notes_more, "memory_list, dossiers notes/ et assistant/notes/")
             ));
         }
         mem.push_str(&format!(
             "# Ta mémoire\n\n\
              Tu as deux mémoires, des fichiers que tu lis et écris avec memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete :\n\
-             - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; skills/<nom>/SKILL.md ; notes/. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
-             - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise, et skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
-             Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Garde chaque fichier court et rangé, et ne mets jamais de mot de passe ni de secret en mémoire.",
+             - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
+             - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise ; assistant/notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
+             Dans l'ordre : un skill qui correspond, puis tes notes, avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.",
             team_rule = if is_admin(m) {
                 "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
                     .replace("{who}", &who)
@@ -664,7 +765,7 @@ enum Scope {
 
 #[derive(Deserialize, JsonSchema)]
 struct ScopeArgs {
-    /// "me" (your memory of this user, private to them) or "team" (the team's: assistant/, skills/).
+    /// "me" (your memory of this user, private to them) or "team" (the team's: assistant/ with its notes/, skills/).
     scope: Scope,
 }
 
@@ -672,7 +773,7 @@ struct ScopeArgs {
 struct ReadArgs {
     /// "me" or "team".
     scope: Scope,
-    /// File path in that memory, e.g. "context.md" (me), "assistant/context.md" (team), "skills/devis/SKILL.md".
+    /// File path in that memory, e.g. "context.md" or "notes/fournisseurs.md" (me), "assistant/context.md" or "assistant/notes/horaires.md" (team), "skills/devis/SKILL.md".
     path: String,
     /// Team only: read it as a member's proposal has it (e.g. "wagu/memoire-ana", see memory_proposals). Default: as it applies now.
     #[serde(default)]
@@ -853,7 +954,7 @@ impl Tools {
 
 #[tool_router]
 impl Tools {
-    #[tool(description = "List the files of a memory: \"me\" (what you keep about this user: context.md, skills/, notes/; private to them) or \"team\" (the team's: assistant/context.md, skills/).")]
+    #[tool(description = "List the files of a memory: \"me\" (what you keep about this user: context.md, notes/, skills/; private to them) or \"team\" (the team's: assistant/context.md, assistant/notes/, skills/).")]
     async fn memory_list(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ScopeArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let dirs: &[&str] = if a.scope == Scope::Team { &TEAM_PATHS } else { &[""] };
@@ -901,7 +1002,7 @@ impl Tools {
         self.rewrite(&m, a.scope, &p, &msg, |now| Ok(appended(now.unwrap_or_default(), &a.text))).await
     }
 
-    #[tool(description = "Write a file of a memory, whole (Markdown): a new file, or a rewrite (then pass the commit memory_read gave as expect; to add or change a passage, memory_append and memory_edit are safer). \"me\": what you keep about this user (context.md: facts and preferences; skills/<name>/SKILL.md; notes/…), saved at once, without asking. \"team\": what holds for the whole team (assistant/context.md, skills/<name>/SKILL.md only), after the user confirms; from an admin it applies at once, from a member it becomes their proposal (wagu/memoire-<login>) that an admin accepts.")]
+    #[tool(description = "Write a file of a memory, whole (Markdown): a new file, or a rewrite (then pass the commit memory_read gave as expect; to add or change a passage, memory_append and memory_edit are safer). \"me\": what you keep about this user (context.md: facts and preferences; skills/<name>/SKILL.md; notes/…), saved at once, without asking. \"team\": what holds for the whole team (assistant/context.md, assistant/notes/…, skills/<name>/SKILL.md only), after the user confirms; from an admin it applies at once, from a member it becomes their proposal (wagu/memoire-<login>) that an admin accepts.")]
     async fn memory_write(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<WriteArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
@@ -999,7 +1100,7 @@ impl Tools {
         Ok(format!("rejected: {b} dropped"))
     }
 
-    #[tool(description = "Read one of your skills (the list is in your instructions): the user's own first, then the team's.")]
+    #[tool(description = "Read one of your skills (the list is in your instructions): the user's own first, then the team's, then wagudesk's common ones.")]
     async fn skill_read(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<SkillArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         for (repo, team) in [(personal(&m.login), false), (self.mem.org.clone(), true)] {
@@ -1007,6 +1108,9 @@ impl Tools {
             if let Some(k) = s.skills.iter().find(|k| k.name.eq_ignore_ascii_case(a.name.trim())) {
                 return self.mem.file(&repo, &k.path).await?.ok_or_else(|| format!("skill `{}` not found", a.name));
             }
+        }
+        if let Some((_, t)) = self.mem.common.iter().find(|(k, _)| k.name.eq_ignore_ascii_case(a.name.trim())) {
+            return Ok(t.clone());
         }
         Err(format!("no skill `{}`: see the list in your instructions", a.name))
     }
@@ -1098,5 +1202,43 @@ mod tests {
         assert!(budget(Scope::Team, "assistant/context.md", 9000).unwrap().contains("assistant/notes/"));
         assert!(budget(Scope::Team, "assistant/context.md", 8 * 1024).is_none());
         assert!(budget(Scope::Me, "notes/x.md", 99_999).is_none());
+    }
+
+    #[test]
+    fn notes_and_indexes() {
+        assert!(is_note("notes/fournisseurs.md", "notes/"));
+        assert!(is_note("assistant/notes/a/b.md", "assistant/notes/"));
+        assert!(!is_note("assistant/notes/README.md", "assistant/notes/"));
+        assert!(!is_note("notes/photo.png", "notes/"));
+        assert!(!is_note("assistant/context.md", "assistant/notes/"));
+        assert_eq!(note_title("\n## Fournisseurs d'argent\nNOTE-BODY\n"), "Fournisseurs d'argent");
+        assert_eq!(note_title(""), "(sans titre)");
+        let lines: Vec<String> = (0..70).map(|i| format!("- n{i} : {}", "é".repeat(200))).collect();
+        let out = index(&lines, 5, "memory_list");
+        let rows: Vec<&str> = out.lines().collect();
+        assert_eq!(rows.len(), INDEX_LINES + 1);
+        assert!(rows[..INDEX_LINES].iter().all(|l| l.chars().count() == INDEX_WIDTH && l.ends_with('…')));
+        assert_eq!(rows[INDEX_LINES], "- … et 15 de plus (coupé : memory_list)");
+        assert_eq!(index(&["- a".to_string()], 0, "x"), "- a");
+        let ctx = "x".repeat(MY_CONTEXT_BUDGET + 10);
+        assert!(cut(&ctx, MY_CONTEXT_BUDGET).ends_with("(coupé : la suite avec memory_read)"));
+        assert_eq!(cut("court", MY_CONTEXT_BUDGET), "court");
+    }
+
+    #[test]
+    fn common_skills_from_a_folder() {
+        let dir = std::env::temp_dir().join(format!("wgd-skills-{}", uuid::Uuid::new_v4()));
+        for (n, t) in [("relance", "---\nname: relance\ndescription: Relancer un client\n---\nCOMMON-RELANCE\n"), ("devis", "# Faire un devis\n")] {
+            std::fs::create_dir_all(dir.join(n)).unwrap();
+            std::fs::write(dir.join(n).join("SKILL.md"), t).unwrap();
+        }
+        std::fs::write(dir.join("README.md"), "not a skill").unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        let v = common_skills(&dir);
+        let names: Vec<(&str, &str)> = v.iter().map(|(s, _)| (s.name.as_str(), s.description.as_str())).collect();
+        assert_eq!(names, [("devis", "Faire un devis"), ("relance", "Relancer un client")]);
+        assert!(v[1].1.contains("COMMON-RELANCE"));
+        assert!(common_skills(&dir.join("none")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

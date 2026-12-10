@@ -41,6 +41,8 @@ services:
       context: ../agent
       additional_contexts:
         uisrc: ../ui
+        # wagudesk's common skills, for every team (AGENT_SKILLS_DIR).
+        skills: ./skills
       args:
         UI_BASE: ""
         PROFILE: ${WGD_PROFILE:-release}
