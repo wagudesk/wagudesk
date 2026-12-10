@@ -129,7 +129,26 @@ fn tag(ctx: &Ctx, img: &Image, platform: &str) -> Result<String> {
     h.update(platform.as_bytes());
     let mut paths: Vec<&str> = img.srcs.iter().map(String::as_str).collect();
     paths.push("stack/images.yml");
-    for p in &paths {
+    let dirty = hash_paths(ctx, &mut h, &paths)?;
+    if debug() {
+        h.update(b"\0profile=dev");
+    }
+    let hex = hex::encode(h.finalize());
+    Ok(format!("{}{}{}", &hex[..12], if dirty { "-dirty" } else { "" }, if debug() { "-debug" } else { "" }))
+}
+
+/// What these paths are (from the repo root), committed and not: a hash
+/// (`wgd release`: what a step was deployed from).
+pub fn sources_hash(ctx: &Ctx, paths: &[&str]) -> Result<String> {
+    let mut h = Sha256::new();
+    hash_paths(ctx, &mut h, paths)?;
+    Ok(hex::encode(h.finalize()))
+}
+
+/// Into `h`: the paths' committed trees, and their uncommitted changes and
+/// untracked files; true when there are such changes.
+fn hash_paths(ctx: &Ctx, h: &mut Sha256, paths: &[&str]) -> Result<bool> {
+    for p in paths {
         // The committed tree (or blob); none for a path not committed yet.
         let obj = run_out(git(ctx, &["rev-parse", &format!("HEAD:{p}")]).quiet_stderr()).unwrap_or_default();
         h.update(format!("\0{p}\0{}", obj.trim()).as_bytes());
@@ -148,11 +167,7 @@ fn tag(ctx: &Ctx, img: &Image, platform: &str) -> Result<String> {
             h.update(fs::read(ctx.root.join(p)).unwrap_or_default());
         }
     }
-    if debug() {
-        h.update(b"\0profile=dev");
-    }
-    let hex = hex::encode(h.finalize());
-    Ok(format!("{}{}{}", &hex[..12], if dirty { "-dirty" } else { "" }, if debug() { "-debug" } else { "" }))
+    Ok(dirty)
 }
 
 /// The images of `services`, with their tags for the platform.

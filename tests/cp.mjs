@@ -722,6 +722,10 @@ try {
   check(d.cp.history.some((h) => h.action === 'github.add' && h.by === 'ana@acme.test'), "App: in the team's history")
 
   // ---------- wgd release (dry run: only what can be done here) ----------
+  // The operator's machine is the repository (stack/ and wagudesk.toml hashed: what a step is deployed from).
+  mkdirSync(join(LAPTOP, 'stack'), { recursive: true })
+  for (const f of ['shards.toml', 'images.yml']) writeFileSync(join(LAPTOP, 'stack', f), readFileSync(resolve('stack', f)))
+  sh(`cd '${LAPTOP}' && git init -q && git add stack wagudesk.toml && git commit -qm release`, { env })
   r = await laptopAsync(['release', '--teams', 'nope', '--dry-run'])
   check(!r.ok && /nope: not deployed on the server/.test(r.out), 'release: an unknown team refused before anything', r.out)
   const relBefore = readFileSync(p('docker.log'), 'utf8')

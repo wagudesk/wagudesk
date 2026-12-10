@@ -13,8 +13,14 @@
 //!    and its chat answer (no 5xx).
 //! 4. A summary: each step, what it changed, what was checked, its time.
 //!
-//! `wgd eager-release`: the same, wgd-cp installed and restarted even when
-//! nothing changed.
+//! What did not change since the last release is skipped (its checks still
+//! run): wgd-cp when its binary, config and unit are the server's; wgd-auth
+//! and each team when their stamp (on the server, written once the step
+//! passed) is the same: the images, stack/, wagudesk.toml, the wgd the
+//! server runs (it renders the stacks) and, for a team, its workspace's
+//! commit (pulled first) or, for wgd-auth, the deployed teams.
+//!
+//! `wgd eager-release`: everything again, changed or not.
 //!
 //! `--dry-run` changes nothing on the server: it builds wgd here, compares,
 //! and prints what would be done.
@@ -141,9 +147,10 @@ fn wait_team(ctx: &Ctx, id: &str, secs: u32) -> Result<usize> {
 }
 
 /// Step 1: wgd-cp as built here.
-fn cp(ctx: &Ctx, dry_run: bool, eager: bool) -> Result<(String, String)> {
+fn cp(ctx: &Ctx, dry_run: bool, eager: bool, sha: &mut String) -> Result<(String, String)> {
     let bin = server::build_binary(ctx)?;
-    let new_bin = server::sha256(&bin)? != server::installed_sha(ctx)?;
+    *sha = server::sha256(&bin)?;
+    let new_bin = *sha != server::installed_sha(ctx)?;
     let toml = server::server_toml(ctx)?;
     let new_toml = toml != server::installed_toml(ctx)?;
     let (unit_there, unit) = server::units(ctx)?;
@@ -182,32 +189,110 @@ fn cp(ctx: &Ctx, dry_run: bool, eager: bool) -> Result<(String, String)> {
     Ok((format!("installed {}, restarted", changed.join(", ")), "/health".into()))
 }
 
-/// Step 2: wgd-auth up, and answering.
-fn auth(ctx: &Ctx, dry_run: bool) -> Result<(String, String)> {
-    let base = ctx.auth_url();
-    if dry_run {
-        println!("would run: auth up --remote; then check {base}/login and {base}/health/cp");
-        return Ok(("would run auth up".into(), String::new()));
+/// What a step is deployed from, here: a step whose stamp (on the server,
+/// written once it passed) is the same is skipped by `release` (its checks
+/// still run); `eager-release` does it anyway.
+struct Inputs {
+    /// The server's platform (the images' tags).
+    platform: String,
+    /// stack/ and wagudesk.toml, committed and not.
+    sources: String,
+    /// The wgd the server runs once step 1 passed (it renders the stacks).
+    wgd: String,
+    eager: bool,
+    dry_run: bool,
+}
+
+fn stamp(parts: &[&str]) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for p in parts {
+        h.update(p.as_bytes());
+        h.update(b"\0");
     }
-    crate::auth::up(ctx, true)?;
+    hex::encode(h.finalize())
+}
+
+fn stamp_path(ctx: &Ctx, what: Option<&str>) -> String {
+    let root = ctx.cfg.deploy.cp_root.trim_end_matches('/');
+    match what {
+        Some(id) => format!("{root}/.data/customers/{id}/release.stamp"),
+        None => format!("{root}/.data/release-auth.stamp"),
+    }
+}
+
+fn read_stamp(ctx: &Ctx, path: &str) -> Result<String> {
+    Ok(run_out(ssh(ctx, &format!("cat '{path}' 2>/dev/null || true")))?.trim().to_string())
+}
+
+fn write_stamp(ctx: &Ctx, path: &str, v: &str) -> Result<()> {
+    crate::util::run(ssh(ctx, &format!("printf '%s\\n' '{v}' > '{path}.tmp' && mv '{path}.tmp' '{path}'")))
+}
+
+fn refs_text(refs: &[crate::images::Ref]) -> String {
+    refs.iter().map(|r| r.reference.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+/// Step 2: wgd-auth up (unless as at the last release), and answering.
+fn auth(ctx: &Ctx, inp: &Inputs, teams: &[String]) -> Result<(String, String)> {
+    let base = ctx.auth_url();
+    let mut names: Vec<&str> = crate::images::AUTH.to_vec();
+    if ctx.llm_central() {
+        names.extend(crate::images::LLM);
+    }
+    let refs = crate::images::refs(ctx, &inp.platform, &names)?;
+    // The teams: wgd-auth joins their networks.
+    let st = stamp(&[&refs_text(&refs), &inp.sources, &inp.wgd, &teams.join(",")]);
+    let path = stamp_path(ctx, None);
+    let same = !inp.eager && read_stamp(ctx, &path)? == st;
+    if inp.dry_run {
+        let what = if same { "unchanged: would skip auth up" } else { "would run auth up" };
+        println!("{what}; then check {base}/login and {base}/health/cp");
+        return Ok((what.into(), String::new()));
+    }
+    if same {
+        println!("wgd-auth: as at the last release ({}): auth up skipped, checked", refs_text(&refs));
+    } else {
+        crate::auth::up(ctx, true)?;
+    }
     wait_status(&format!("{base}/login"), 90, |c| c == 200).context("wgd-auth's sign-in page")?;
     // Before this release's wgd-auth, /health/cp did not exist: 404 is a
     // failure here too (the new image is what should be running).
     wait_status(&format!("{base}/health/cp"), 30, |c| c == 200).context("wgd-auth reaching wgd-cp (/health/cp)")?;
-    Ok(("auth up".into(), "/login 200, /health/cp 200".into()))
+    if !same {
+        write_stamp(ctx, &path, &st)?;
+    }
+    Ok((if same { "unchanged, skipped" } else { "auth up" }.into(), "/login 200, /health/cp 200".into()))
 }
 
-/// Step 3, for one team.
-fn team(ctx: &Ctx, id: &str, dry_run: bool) -> Result<(String, String)> {
-    if dry_run {
-        println!("would run: deploy {id}; then check its containers, its agent, {} and {}", ctx.site_url(id), ctx.chat_url(id));
-        return Ok(("would deploy".into(), String::new()));
+/// Step 3, for one team: deployed (unless as at the last release), checked.
+fn team(ctx: &Ctx, id: &str, inp: &Inputs, refs: &str) -> Result<(String, String)> {
+    let ws = format!("{}/.data/customers/{id}/ws", ctx.cfg.deploy.cp_root.trim_end_matches('/'));
+    if !inp.dry_run {
+        // Its workspace as on GitHub (a change pushed there is a change).
+        crate::util::run(ssh(ctx, &format!("wgd pull {id}")))?;
     }
-    crate::team::forward_deploy(ctx, id)?;
-    let n = wait_team(ctx, id, 180)?;
+    let head = run_out(ssh(ctx, &format!("git -C '{ws}' rev-parse HEAD 2>/dev/null || true")))?.trim().to_string();
+    let st = stamp(&[refs, &inp.sources, &inp.wgd, &head]);
+    let path = stamp_path(ctx, Some(id));
+    let same = !inp.eager && read_stamp(ctx, &path)? == st;
+    if inp.dry_run {
+        let what = if same { "unchanged: would skip" } else { "would deploy" };
+        println!("{id}: {what} (workspace {}, not pulled); then check its containers, its agent, {} and {}", &head[..head.len().min(7)], ctx.site_url(id), ctx.chat_url(id));
+        return Ok((what.into(), String::new()));
+    }
+    if same {
+        println!("{id}: as at the last release (workspace {}): deploy skipped, checked", &head[..head.len().min(7)]);
+    } else {
+        crate::team::forward_deploy(ctx, id)?;
+    }
+    let n = wait_team(ctx, id, if same { 20 } else { 180 })?;
     let site = wait_status(&ctx.site_url(id), 60, |c| (1..500).contains(&c)).context("the site")?;
     let chat = wait_status(&ctx.chat_url(id), 60, |c| (1..500).contains(&c)).context("the chat")?;
-    Ok(("deployed".into(), format!("{n} containers running, agent ready, site {site}, chat {chat}")))
+    if !same {
+        write_stamp(ctx, &path, &st)?;
+    }
+    Ok((if same { "unchanged, skipped" } else { "deployed" }.into(), format!("{n} containers running, agent ready, site {site}, chat {chat}")))
 }
 
 pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool, eager: bool) -> Result<()> {
@@ -229,10 +314,20 @@ pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool, eager: bool) -> Resul
     println!("{}release{}: wgd-cp, wgd-auth, then {}", if eager { "eager " } else { "" }, if dry_run { " (dry run: nothing changes on the server)" } else { "" }, if ids.is_empty() { "no team".into() } else { ids.join(", ") });
     let mut rep = Report::default();
     let r = (|| -> Result<()> {
-        rep.step("wgd-cp", || cp(ctx, dry_run, eager))?;
-        rep.step("wgd-auth", || auth(ctx, dry_run))?;
+        let mut wgd = String::new();
+        rep.step("wgd-cp", || cp(ctx, dry_run, eager, &mut wgd))?;
+        let toml = std::fs::read(ctx.root.join("wagudesk.toml")).unwrap_or_default();
+        let inp = Inputs {
+            platform: crate::images::server_target(ctx)?.platform,
+            sources: stamp(&[&crate::images::sources_hash(ctx, &["stack"])?, &String::from_utf8_lossy(&toml)]),
+            wgd,
+            eager,
+            dry_run,
+        };
+        rep.step("wgd-auth", || auth(ctx, &inp, &there))?;
+        let refs = refs_text(&crate::images::refs(ctx, &inp.platform, crate::images::CUSTOMER)?);
         for id in &ids {
-            rep.step(id, || team(ctx, id, dry_run))?;
+            rep.step(id, || team(ctx, id, &inp, &refs))?;
         }
         Ok(())
     })();

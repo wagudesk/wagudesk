@@ -134,6 +134,17 @@ wgd --debug eager-release             # everything, changed or not (wgd-cp reins
    the chat answer without a 5xx.
 4. A summary: each step, what it changed, what was checked, its time.
 
+What did not change since the last release is skipped, its checks still
+run ("unchanged, skipped"): wgd-cp when its binary, config and unit are
+the server's; wgd-auth and each team when their stamp is the same (on
+the server, `.data/release-auth.stamp` and
+`.data/customers/<id>/release.stamp`, written once the step passed): the
+images, `stack/`, `wagudesk.toml`, the wgd the server runs (it renders the
+stacks: a new wgd redeploys every team) and, for a team, its workspace's
+commit (pulled first), for wgd-auth the deployed teams. A change made
+from the pages is deployed by wgd-cp itself and needs no release.
+`eager-release` does everything again.
+
 A first deploy of a team stays `wgd deploy <id>` (`--teams` only takes
 deployed teams).
 
