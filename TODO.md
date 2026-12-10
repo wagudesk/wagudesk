@@ -53,7 +53,7 @@
   - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), branche `wip/self-service`, à installer
   - [ ] Hébergement : rien ne lit ce secret aujourd'hui (pas de déploiement vers un hébergement externe)
   - [ ] D3 avant les sauvegardes en ligne : `migrate` a mis `<id>/age` (clé des sauvegardes) dans le coffre du serveur (docs/CONTROL-PLANE.md §9)
-- [ ] Ajouter un site (gratuit pour l'instant, limite par équipe) — conçu, choix à faire (limite, DNS joker, retrait) : docs/CONTROL-PLANE.md §12.2 ; mcp-site est mono-site aujourd'hui
+- [ ] Ajouter un site — décidé : 3 par équipe (changeable par le superadmin), DNS joker, template basique ; reste : retrait, domaine propre (docs/CONTROL-PLANE.md §12) ; mcp-site est mono-site aujourd'hui
 - [x] BYOK pour le service LLM (cache la pastille de crédit IA) — wgd byok, pages, wgd-cp installé
 - [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)
 - [ ] Config GitHub perso (et donc des projets perso)
@@ -61,8 +61,10 @@
   - [ ] Le GitHub de l'équipe — l'App wagudesk, wgd github, page d'équipe ; codé et testé en local (faux GitHub), reste à créer l'App sur GitHub (docs/CONTROL-PLANE.md §11) puis installer
 - [ ] Superadmin : créer, modifier, supprimer une organisation
   - [x] Créer, modifier (nom, modules, forfait IA) : `wgd team`, page superadmin — testé en local, branche `wip/self-service`, à installer
-  - [ ] Supprimer : choix à faire (crédit restant, purge à 30 jours, S3, qui peut) — docs/CONTROL-PLANE.md §12.1
-- [ ] Accès invité (SSO, une organisation à soi, 0,10 $ sur la première) — conçu, choix à faire (coût d'une stack par invité, abus du crédit et du site) : docs/CONTROL-PLANE.md §12.4
+  - [ ] Supprimer — décidé : le crédit restant reste, l'admin peut fermer la sienne (double validation), 404 ensuite, purge par le scheduler (plus tard) ; reste : archive finale, S3 (docs/CONTROL-PLANE.md §12)
+- [ ] Accès invité — décidé : 0,10 $ puis 0,05 $/mois, 1 site remis à zéro chaque jour, jetables refusées, client = abonnement (mini ~17 CHF avec 11 $ d'IA) ; reste : budget total, inactivité (docs/CONTROL-PLANE.md §12)
+- [ ] Pages légales (conditions d'utilisation, confidentialité) : à écrire avant l'accès invité
+- [ ] Abonnements : à définir (idée du plus petit : 17 CHF/mois, 11 $ de crédit IA)
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
 - [x] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), 2026-12-10
 

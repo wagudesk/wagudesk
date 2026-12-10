@@ -435,6 +435,44 @@ redémarrer wgd-cp, `wgd --debug auth up --remote`, et redéployer les
 Pour chaque point : les options, la recommandation, les questions à
 trancher. Rien de ceci n'est codé.
 
+### Décisions d'Esteban (2026-12-10)
+
+Elles priment sur les recommandations plus bas. **(?)** = mon interprétation,
+à confirmer.
+
+- **Secrets, boîte perso** : un membre peut poser le mot de passe de sa
+  propre boîte sans être admin. C'est à lui de savoir s'il l'a déclarée
+  comme boîte d'équipe ou boîte perso.
+- **Supprimer une équipe (§12.1)** :
+  - le crédit acheté et non consommé **reste**, il n'est jamais retiré
+    (pas de remboursement, pas d'effacement de la ligne) ;
+  - la purge à 30 jours passera par le **système de tâches planifiées**
+    prévu (docs/BACKGROUND.md, lot 3), plus tard ;
+  - un **admin peut fermer sa propre équipe**, avec au moins une **double
+    validation** ;
+  - pas de page « fermé » : un **404** suffit.
+- **Ajouter un site (§12.2)** :
+  - **3 sites par équipe** par défaut, limite changeable par le superadmin ;
+  - **DNS joker** `*.<domaine>` : oui, pour aider Caddy et Let's Encrypt
+    (chaque nom pointe déjà sur l'hôte, certificat obtenu à la demande) ;
+  - contenu de départ : **un template basique**.
+- **Accès invité (§12.4)** :
+  - **1 site par invité, remis à zéro chaque jour** (?) : limite le
+    phishing sous notre domaine ;
+  - crédit : **0,10 $ au départ, puis 0,05 $ par mois** (?) ;
+  - devenir client = **prendre un abonnement**, pas encore défini ; idée
+    du plus petit : **17 CHF par mois avec 11 $ de crédit IA** (?) ;
+  - **adresses jetables connues refusées** (liste de domaines) ;
+  - **pas de pages légales** (conditions d'utilisation, confidentialité)
+    aujourd'hui : à écrire avant d'ouvrir l'accès invité.
+
+Encore ouvert : vérifier une valeur de secret avant de l'enregistrer
+(IMAP, API DNS) ; l'archive finale d'une équipe supprimée (recommandé :
+chiffrée pour la seule clé de l'opérateur) ; effacer aussi ses
+sauvegardes S3 ; retirer un site ; domaine propre pour un site ; budget
+invité total par mois ; délais d'inactivité d'une équipe invitée (arrêt,
+suppression).
+
 ### 12.1 Supprimer une équipe (superadmin)
 
 Le §5 dit : sauvegarde d'abord, arrêt, retrait du Caddy de l'hôte et des
