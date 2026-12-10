@@ -1,8 +1,9 @@
 # Étape 3 : le control plane sur le serveur
 
 État au 2026-12-10 : **D1 à D6 décidées** (les recommandations, §8).
-**Phases 1 et 2 codées et testées sur cette machine** (`tests/cp.mjs`),
-**rien d'installé sur quizz-vps** : l'installation (§9) se fait ensemble.
+**Phases 1 et 2 codées, testées et installées sur quizz-vps** (§10).
+Branche `wip/self-service` : phase 3 (secrets de l'équipe) codée et testée
+ici (`tests/cp.mjs`), pas installée ; la suite est au §9 et au §11.
 
 ## 1. Pourquoi
 
@@ -147,7 +148,7 @@ devra modifier depuis le serveur.
 | Ajouter ou retirer un membre, changer un rôle | admin d'équipe, superadmin | commit dans `customer.toml`, puis `sync-users` et `connect-mcp` pour ce membre, puis le fichier de wgd-auth |
 | Mot de passe de la passerelle | le membre lui-même | `set-password` + `sync-users` |
 | BYOK : poser ou retirer sa clé OpenRouter | admin d'équipe | vérifie la clé (un appel à OpenRouter), la range dans le coffre, réécrit `secrets.env`, redémarre l'agent ; dit à wgd-llm « BYOK » (plus de gestion de limite, pastille de crédit cachée, packs non proposés) |
-| Secrets de l'équipe (mail, DNS, hébergement) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné |
+| Secrets de l'équipe (mail, DNS, compta ; hébergement plus tard) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné (§9, phase 3) |
 | Ajouter un site | admin d'équipe, dans la limite de l'équipe | dossier Hugo dans le workspace (commit), nom d'hôte `<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build |
 | GitHub de l'équipe | admin d'équipe | l'App GitHub de wagudesk installée sur l'org (ou le compte) de l'équipe ; ses dépôts choisis deviennent des `[[git.repos]]` (`owner`), joints par mcp-git en HTTPS avec un jeton d'installation (`cp/src/gh_app.rs`) |
 | Créer une équipe | superadmin | `new-customer` + `deploy` + `sync-users` + `connect-mcp`, en une tâche |
@@ -171,7 +172,9 @@ Chaque phase est livrable et testable seule.
    stack qu'avant.*
 2. **Membres et BYOK** : sur la page d'équipe et la page superadmin.
 3. **Secrets de l'équipe en libre-service**, avec la séparation de la
-   clé de sauvegarde (D3).
+   clé de sauvegarde (D3). *Fait sans toucher sops : les secrets lus par
+   la stack sont dans le coffre (§9, phase 3) ; D3 reste à faire avant de
+   mettre les sauvegardes en ligne.*
 4. **Équipes depuis la page superadmin** : créer, modifier, supprimer.
 5. **Ajouter un site**, avec une limite par équipe (gratuit pour
    l'instant).
@@ -206,7 +209,7 @@ CLI et en service.
 | D5 | le laptop | client via `ssh quizz-vps wgd …` |
 | D6 | GitHub sur le serveur | GitHub App plutôt que le PAT de l'org |
 
-## 9. Ce qui est codé (phases 1 et 2)
+## 9. Ce qui est codé
 
 - **Secrets** (`cp/src/secrets.rs`) : gopass sur le laptop, coffre age sur le
   serveur (`[server] vault`), mêmes chemins. Chaque fichier est chiffré pour
@@ -251,6 +254,85 @@ CLI et en service.
   superadmin, bandeau de tâche redemandé toutes les 2 s.
 - **wgd-llm** : une équipe `byok` n'a ni limite, ni crédit, ni packs, ni
   preset ; le chat cache la jauge.
+
+### Phase 3 : secrets de l'équipe (codée, testée ici)
+
+- **Ce qui est réellement lu.** Les secrets que la stack utilise ne sont
+  pas dans `secrets.sops.yaml` (créé par `new-customer`, jamais relu par
+  aucun code) mais dans le coffre, aux chemins de gopass :
+  `<id>/mail/<compte>`, `<id>/dns/<fournisseur>`, `<id>/dolibarr-api-key`.
+  Le libre-service écrit donc là, comme `wgd mail-password` et
+  `wgd dns-token`. **sops n'est pas touché**, le serveur n'a pas besoin de
+  la clé age du workspace pour ça : D3 n'est pas un prérequis de cette
+  phase (voir la remarque plus bas).
+- `wgd team-secret <id> set|remove <mail <compte>|dns|compta>` (valeur sur
+  stdin, une ligne, 4096 caractères au plus, espaces gardés) : rangé dans
+  le coffre, puis `secrets.env` réécrit et **seul** le service concerné
+  recréé (`mcp-mail`, `mcp-dns`, `mcp-compta`) ; si ça échoue, la valeur
+  d'avant est remise. Historique `secret.set` / `secret.remove` (quel
+  secret, par qui, jamais la valeur).
+- Les emplacements viennent de `customer.toml` : une ligne par boîte
+  `[[mail.accounts]]`, DNS si le module est actif (ou des zones listées),
+  compta de même. Le libre-service ne crée ni boîte ni zone : il remplit
+  les secrets de ce que l'opérateur a configuré.
+- API : `POST /v1/teams/<id>/secrets {by, kind, account, value}` et
+  `/secrets/remove` (admin d'équipe ou superadmin) ; `GET` donne pour chaque
+  emplacement `set: true|false`, jamais la valeur. Page d'équipe et page
+  superadmin : panneau « Secrets de l'équipe » (renseigner, remplacer,
+  supprimer). wgd-auth ne journalise pas la valeur.
+- **Pas fait : « hébergement ».** `secrets.example.yaml` prévoit
+  `site.deploy` (SFTP/FTP/rsync vers un hébergement externe), mais rien ne
+  le lit : il n'y a pas de déploiement vers un hébergement externe. À
+  ajouter quand cette fonction existera (même mécanisme, un emplacement de
+  plus).
+- **Questions ouvertes (non bloquantes).** (1) Une boîte personnelle
+  (`owner`) : son propriétaire devrait-il pouvoir poser son propre mot de
+  passe sans être admin ? Aujourd'hui, seuls les admins (comme écrit au
+  §5). (2) Vérifier la valeur avant de la garder (connexion IMAP, appel à
+  l'API DNS), comme pour BYOK ? Pas fait : une valeur fausse se voit à
+  l'usage (l'outil répond « non connecté »).
+- **Remarque sécurité (D3), voir aussi la phase 4.** `wgd secrets migrate` copie tout
+  `<prefix>/` dans le coffre, donc aussi `<id>/age`, la clé qui chiffre les
+  sauvegardes. Le serveur peut donc déjà lire les sauvegardes, ce que D3
+  voulait éviter. Les sauvegardes ne sont pas encore en ligne : à régler
+  avant (nouvelle clé de sauvegarde par équipe, hors coffre, et
+  `migrate` qui l'exclut), indépendamment du libre-service.
+
+### Phase 4 : équipes depuis la page superadmin (créer, modifier : codé, testé ici ; supprimer : §12.1)
+
+- **Créer** : `wgd team <id> create --name … --domain … [--admin <e-mail>
+  --admin-name <nom>]` = `new-customer` (le premier admin écrit dans
+  `customer.toml` avant le premier push, commit au nom du superadmin),
+  puis avec `--remote` : `deploy`, `sync-users`, `connect-mcp`, en une
+  tâche. API `POST /v1/teams {by, id, name, domain, admin_email,
+  admin_name}` (superadmins), vérifiée d'abord (identifiant, équipe déjà
+  là, nom, domaine, adresse du premier admin) ; une seule création à la
+  fois (chacune prend le réseau et le port suivants). Page superadmin :
+  bouton « Nouvelle équipe », la tâche suivie (`GET /api/admin?task=`)
+  jusqu'à la nouvelle équipe affichée.
+- **Images** : wgd-cp ne construit jamais. Il déploie avec les images que
+  l'équipe tourne déjà (son `customer.env` sur le serveur) ou, pour une
+  nouvelle équipe, celles de l'équipe déployée en dernier. Une version
+  plus récente arrive au prochain `wgd deploy` lancé depuis le laptop.
+- **Sur le serveur** : la clé age de l'équipe est faite par wgd (plus
+  besoin d'`age-keygen`) ; sans `sops`, `secrets.sops.yaml` est sauté
+  (rien ne le lit). Les clés de la nouvelle équipe sont dans le coffre ; le
+  laptop les a après `wgd secrets export`, et son état local avec
+  `wgd restore <id>` s'il en a besoin.
+- **Modifier** : `wgd team <id> set [--name] [--module code|mail|compta|dns=on|off]…
+  [--monthly-usd <n>|default]` : commit dans `customer.toml`, puis
+  redéploiement avec les mêmes images. « Forfait » = l'allocation IA
+  mensuelle `[llm] monthly_usd` (de plus de 0 à 1000 $ ; vide = celle de
+  `wagudesk.toml`). API `POST /v1/teams/<id>/settings` (superadmins), page
+  superadmin : panneau « Réglages de l'équipe ». Les boîtes mail et zones
+  DNS restent réglées par l'opérateur dans `customer.toml`.
+- **Échec en route** : si la création échoue après `new-customer` (dépôt
+  et état faits), la recréer est refusée (l'équipe existe) ; on finit par
+  un « Réglages » (qui redéploie) ou `wgd deploy <id>` depuis le laptop.
+- Historique `team.create`, `team.settings` ; `GET /v1/teams/<id>` donne
+  aussi `modules`, `monthly_usd`, `superadmin`.
+- **Pas codé : supprimer.** La conception laisse des choix ouverts
+  (§12.1).
 
 ## 10. Installation sur quizz-vps (à faire ensemble)
 
@@ -347,3 +429,209 @@ client_secret_gopass = "wagudesk/github-app/client-secret"
 Ensuite `wgd secrets migrate`, `wgd server install binary` puis `config`,
 redémarrer wgd-cp, `wgd --debug auth up --remote`, et redéployer les
 équipes (l'image mcp-git sait le HTTPS à jeton).
+
+## 12. À concevoir : ce qui reste ouvert (2026-12-10, branche `wip/self-service`)
+
+Pour chaque point : les options, la recommandation, les questions à
+trancher. Rien de ceci n'est codé.
+
+### Décisions d'Esteban (2026-12-10)
+
+Elles priment sur les recommandations plus bas. **(?)** = mon interprétation,
+à confirmer.
+
+- **Secrets, boîte perso** : un membre peut poser le mot de passe de sa
+  propre boîte sans être admin. C'est à lui de savoir s'il l'a déclarée
+  comme boîte d'équipe ou boîte perso.
+- **Supprimer une équipe (§12.1)** :
+  - le crédit acheté et non consommé **reste**, il n'est jamais retiré
+    (pas de remboursement, pas d'effacement de la ligne) ;
+  - la purge à 30 jours passera par le **système de tâches planifiées**
+    prévu (docs/BACKGROUND.md, lot 3), plus tard ;
+  - un **admin peut fermer sa propre équipe**, avec au moins une **double
+    validation** ;
+  - pas de page « fermé » : un **404** suffit.
+- **Ajouter un site (§12.2)** :
+  - **3 sites par équipe** par défaut, limite changeable par le superadmin ;
+  - **DNS joker** `*.<domaine>` : oui, pour aider Caddy et Let's Encrypt
+    (chaque nom pointe déjà sur l'hôte, certificat obtenu à la demande) ;
+  - contenu de départ : **un template basique**.
+- **Accès invité (§12.4)** :
+  - **1 site par invité, remis à zéro chaque jour** (?) : limite le
+    phishing sous notre domaine ;
+  - crédit : **0,10 $ au départ, puis 0,05 $ par mois** (?) ;
+  - devenir client = **prendre un abonnement**, pas encore défini ; idée
+    du plus petit : **17 CHF par mois avec 11 $ de crédit IA** (?) ;
+  - **adresses jetables connues refusées** (liste de domaines) ;
+  - **pas de pages légales** (conditions d'utilisation, confidentialité)
+    aujourd'hui : à écrire avant d'ouvrir l'accès invité.
+
+Encore ouvert : vérifier une valeur de secret avant de l'enregistrer
+(IMAP, API DNS) ; l'archive finale d'une équipe supprimée (recommandé :
+chiffrée pour la seule clé de l'opérateur) ; effacer aussi ses
+sauvegardes S3 ; retirer un site ; domaine propre pour un site ; budget
+invité total par mois ; délais d'inactivité d'une équipe invitée (arrêt,
+suppression).
+
+### 12.1 Supprimer une équipe (superadmin)
+
+Le §5 dit : sauvegarde d'abord, arrêt, retrait du Caddy de l'hôte et des
+clés (OpenRouter, wgd-llm, GitHub), dépôt archivé, données gardées 30 jours
+puis effacées. Ce qui manque pour le coder :
+
+1. **« Sauvegarde d'abord » alors que les sauvegardes ne sont pas en
+   ligne.** Options : (a) refuser la suppression tant que `[backup]
+   enabled` est faux ; (b) une archive finale sur le serveur, faite comme
+   une sauvegarde (pg_dump, volumes, `customers/<id>/`) mais chiffrée pour
+   la **seule clé de l'opérateur** (le serveur ne peut pas la relire),
+   gardée 30 jours ; (c) supprimer sans archive. **Recommandé : (b)**, et
+   en plus l'envoi S3 quand les sauvegardes seront en ligne.
+2. **Qui efface au bout de 30 jours ?** Rien ne tourne périodiquement dans
+   wgd-cp. Options : un timer systemd quotidien `wgd team purge-expired`
+   (comme celui des sauvegardes) ; ou une commande manuelle. **Recommandé :
+   le timer**, avec une ligne d'audit par purge.
+3. **Annuler pendant les 30 jours ?** Recommandé : oui, `wgd team <id>
+   undelete` (superadmin), puisque rien n'est encore effacé (volumes
+   gardés, `compose down` sans `-v`, état déplacé dans
+   `.data/customers/.deleted/<id>-<date>/`).
+4. **L'argent.** Le crédit acheté (packs Stripe) non consommé : perdu,
+   remboursé, ou bloquant la suppression ? La clé OpenRouter gérée :
+   désactivée tout de suite (plus aucune dépense), supprimée à la purge.
+   L'historique des achats dans wgd-llm : gardé (comptabilité), l'équipe
+   marquée fermée. **À trancher : le crédit restant.**
+5. **Les données personnelles.** Les conversations (Postgres), les
+   fichiers, les sauvegardes S3 déjà faites (rétention jusqu'à
+   `keep_monthly` mois) : effacer aussi le préfixe S3 de l'équipe à la
+   purge ? **Recommandé : oui** (droit à l'effacement), à confirmer.
+6. **Réseau et port.** `new-customer` prend le réseau `n` = nombre
+   d'équipes : après une suppression, la création suivante reprendrait le
+   réseau d'une équipe encore là. **Prérequis technique** : prendre le
+   premier `n` libre (lu dans les `customer.env`). Pas une question, à
+   coder avant la suppression.
+7. **L'identifiant.** Le dépôt `ws-<id>` archivé existe toujours : un
+   nouvel `<id>` identique échouerait. Options : identifiant pris pour
+   toujours ; ou dépôt renommé `ws-<id>-deleted-<date>` à la purge.
+   **Recommandé : renommé à la purge**, identifiant libre ensuite.
+8. **Qui peut supprimer.** Le §5 dit superadmin seulement. Un admin
+   d'équipe peut-il fermer sa propre équipe (utile pour les équipes
+   invitées, §12.4) ? **À trancher.**
+9. **Ce que voient les visiteurs.** Le site et le chat disparaissent du
+   Caddy de l'hôte tout de suite (erreur TLS/404), ou une page « espace
+   fermé » pendant 30 jours ? Recommandé : la page « fermé ».
+
+Ordre proposé une fois tranché : allocation du réseau (6), archive finale
+(1b), `team <id> delete` (arrêt, edge, clés, dépôt archivé, état déplacé),
+`undelete`, timer de purge, page superadmin (taper l'identifiant).
+
+### 12.2 Ajouter un site (admin d'équipe, limite par équipe)
+
+Le §5 dit : dossier Hugo dans le workspace (commit), hôte
+`<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build. **Ce qu'il
+ne dit pas, et qui fait l'essentiel du travail** : tout le reste suppose un
+seul site. `mcp-site` a `sites/main` en dur (`repo.rs`, `SITE`), comme ses
+propositions (`wagu/<id>`), ses aperçus (`www/preview/<jeton>`), sa mise en
+ligne (`www/live/current`), la vérification de `mcp-git`
+(`check_path = sites/main`), les descriptions des outils et la persona.
+
+Options :
+
+- **A. Plusieurs sites dans le workspace** (`sites/<nom>/`, ce que dit le
+  §5) : chaque outil de `mcp-site` prend un `site` (défaut `main`),
+  `www/<nom>/live|preview`, une branche de proposition par site
+  (`wagu/<nom>/<id>`), `mcp-git` vérifie le dossier touché, le Caddy de
+  l'hôte a un bloc (et un bloc d'aperçu) par site, la persona liste les
+  sites. **Recommandé** : un seul dépôt, un seul conteneur, les droits
+  existants.
+- B. Un dépôt et un `mcp-site` par site : isolation plus forte, mais un
+  conteneur de plus par site sur un petit serveur.
+- C. Un site « statique » sans l'assistant (dossier servi tel quel) : peu
+  utile, l'intérêt de wagudesk est que l'assistant édite le site.
+
+Questions à trancher :
+
+1. **La limite** : combien de sites par équipe par défaut (en plus de
+   `main`) ? Où la ranger (`customer.toml [sites] max`, réglable dans
+   « Réglages » par un superadmin) ? « Gratuit pour l'instant » : la
+   garder modifiable pour un futur prix.
+2. **Les noms** : `[a-z0-9-]`, et réservés `chat`, `preview`, `auth`,
+   `www`, `main` ; l'hôte `<site>-<id>.<domaine>` doit avoir un DNS : y
+   a-t-il un enregistrement joker `*.<domaine>` (sinon un enregistrement
+   par site, via l'API DNS d'Infomaniak) ?
+3. **Le contenu de départ** : un squelette Hugo (lequel ? une copie du
+   thème de `main` ?) ou vide.
+4. **Retirer un site** : pas prévu au §5. Dossier supprimé par un commit
+   et hôte retiré ? Par qui ?
+5. **Domaine propre** (`www.client.ch` vers un site) : plus tard, ou en
+   même temps ? (certificat, preuve de propriété du domaine.)
+
+Ordre une fois tranché : `mcp-site` multi-site (le gros morceau, avec ses
+tests), `mcp-git` et la persona, puis `wgd site-add` + API + page.
+
+### 12.3 Le GitHub de l'équipe
+
+Fait entre-temps sur main (2026-12-10) : l'App wagudesk, §11. La
+conception qui était ici (clé de déploiement d'abord, App ensuite) n'a plus
+lieu d'être.
+
+### 12.4 Accès invité (nouveau)
+
+Demande : une personne connectée par un des SSO (Infomaniak, Google)
+obtient une organisation liée à son compte, avec **0,10 $ de crédit** sur
+sa première organisation.
+
+Ce qui existe : n'importe quelle adresse vérifiée par le fournisseur peut
+déjà se connecter à wgd-auth (`email_verified` exigé) ; elle ne voit
+simplement aucune équipe. La création d'équipe (phase 4) sait tout faire,
+le crédit offert aussi (`/v1/admin/credit` de wgd-llm).
+
+Parcours proposé : page d'accueil sans équipe → « Essayer wagudesk » →
+acceptation des conditions → `POST /api/guest` → wgd-cp crée l'équipe
+(`team create` avec la personne comme admin, `[customer] guest = true`,
+identifiant tiré de l'adresse + suffixe aléatoire, ex. `g-ana-7f3k`),
+allocation mensuelle 0, 0,10 $ offerts une fois → la page suit la tâche,
+puis ouvre le chat.
+
+Options sur le coût, le vrai sujet (une équipe = une stack complète :
+Postgres, agent, six MCP, passerelle ; et 254 réseaux au plus) :
+
+- **A. Une stack par invité** (le code d'aujourd'hui) avec des plafonds :
+  N équipes invitées au plus sur le serveur, arrêt des stacks inactives
+  depuis X jours, suppression après Y jours (dépend de §12.1).
+  **Recommandé pour commencer**, N petit.
+- B. Une stack « invités » partagée, chaque invité un membre : bien moins
+  cher, mais pas « son » organisation (pas de site, de membres, de
+  réglages à lui).
+- C. Stacks à la demande (démarrées à la première connexion, arrêtées au
+  repos) : le bon modèle à terme, plus de code (réveil par la passerelle).
+
+Risques et garde-fous proposés :
+
+- **Abus du crédit** : un compte Google se crée en une minute, donc
+  0,10 $ × autant de comptes. Garde-fous : une seule équipe invitée par
+  adresse (« première orga » = la première jamais créée, même supprimée),
+  plafond global (équipes invitées par jour, budget invité par mois),
+  modèle bon marché imposé, pas de BYOK… ou si ? Limite par IP sur
+  `/api/guest`.
+- **Abus de l'hébergement** : un site invité publié sur
+  `<id>.<domaine-wagudesk>` peut servir du phishing sous notre domaine.
+  Recommandé : pas de mise en ligne pour une équipe invitée (aperçus
+  seulement, `noindex`), ou mise en ligne après validation.
+- **Ressources** : modules `mail`, `dns`, `compta` éteints ; espace de
+  code (la VM tourne dans le navigateur : peu de coût serveur) ; un dépôt
+  `ws-<id>` par invité dans l'org GitHub.
+- **Données** : conditions et confidentialité acceptées et horodatées ;
+  durée de vie d'une équipe invitée inactive (suppression : §12.1).
+
+Questions à trancher :
+
+1. Les 0,10 $ : une fois (crédit en plus) ou par mois ? « Première orga » :
+   d'autres organisations ensuite, payantes ?
+2. Combien d'équipes invitées au plus, et quel budget invité par mois ?
+3. Mise en ligne du site pour un invité : interdite, ou sur validation ?
+4. Durée de vie : arrêt après combien de jours sans connexion, suppression
+   après combien ?
+5. Passage invité → client : acheter un pack suffit (packs proposés aux
+   invités ?), et qui peut ajouter des membres à une équipe invitée ?
+6. Fournisseurs acceptés : Infomaniak et Google seulement (pas le mot de
+   passe) ? Domaines refusés (adresses jetables) ?
+7. Les conditions d'utilisation et la page de confidentialité existent-elles ?

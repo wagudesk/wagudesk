@@ -208,3 +208,14 @@ form.ghedit { flex-direction: row; align-items: center; gap: 4px; }
 form.ghedit input { height: 32px; width: 140px; padding: 0 8px; font-size: 13px; }
 label small { color: var(--faint); font-weight: 500; }
 .hint.warn { color: var(--wg-warn); }
+/* Superadmin: a team's settings, a new team. */
+form.settings .row label, form.newteam .row label { font-size: 12px; flex: 1 1 180px; }
+form.settings .row label.grow { flex: 1 1 260px; }
+form.settings .row input, form.newteam .row input { height: 40px; width: 100%; }
+form.settings > button, form.newteam > button { align-self: flex-start; }
+fieldset.mods { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin: 0; display: grid; gap: 6px; }
+fieldset.mods legend { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px; }
+label.check { display: flex; flex-direction: row; align-items: baseline; gap: 8px; font-size: 14px; }
+label.check input { width: auto; height: auto; }
+label.check small { color: var(--faint); }
+td.acts form.ghedit input { width: 180px; }

@@ -22,6 +22,10 @@
 //!   POST /v1/teams/<id>/github/disconnect    {by}
 //!   POST /v1/teams/<id>/byok                {by, key}
 //!   POST /v1/teams/<id>/byok/remove         {by}
+//!   POST /v1/teams/<id>/secrets             {by, kind, account, value} (write only)
+//!   POST /v1/teams/<id>/secrets/remove      {by, kind, account}
+//!   POST /v1/teams                          {by, id, name, domain, admin_email, admin_name} (superadmins)
+//!   POST /v1/teams/<id>/settings            {by, name?, modules?: {code, mail, compta, dns}, monthly_usd? (null: default)} (superadmins)
 //!   GET  /v1/tasks/<n>?by=<email>
 
 use anyhow::{Context, Result};
@@ -162,6 +166,7 @@ fn route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, url: &str, body: 
                 _ => err(404, "no such task"),
             }
         }
+        ("POST", ["v1", "teams"]) => create_route(ctx, st, body),
         (_, ["v1", "teams", id, rest @ ..]) => {
             if crate::valid_id(id).is_err() || !ctx.ws(id).join("customer.toml").exists() {
                 return err(404, "no such team");
@@ -175,6 +180,42 @@ fn route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, url: &str, body: 
         }
         _ => err(404, "not found"),
     }
+}
+
+/// A new team (superadmins): checked here, then new-customer, the first
+/// deploy, sign-ins and MCP bearers as one task.
+fn create_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, b: &Value) -> Reply {
+    let by = s(b, "by").to_lowercase();
+    if !team::is_superadmin(ctx, &by) {
+        eprintln!("wgd-cp: {by:?} may not create a team");
+        return err(403, "superadmins only");
+    }
+    let (id, name, domain) = (s(b, "id").to_lowercase(), s(b, "name"), s(b, "domain").trim_start_matches('@').to_lowercase());
+    let (admin, admin_name) = (s(b, "admin_email").to_lowercase(), s(b, "admin_name"));
+    if let Err(e) = crate::valid_id(&id) {
+        return err(422, format!("{e:#}"));
+    }
+    if ctx.cdir(&id).exists() {
+        return err(422, format!("team {id} already exists"));
+    }
+    if let Err(e) = team::valid_name(name) {
+        return err(422, format!("{e:#}"));
+    }
+    if !team::valid_email(&format!("x@{domain}")) {
+        return err(422, format!("invalid domain {domain:?}"));
+    }
+    // One creation at a time (each takes the next network and port).
+    if st.lock().unwrap().tasks.values().any(|t| t.action == "team.create" && t.state == "running") {
+        return err(409, "another team is being created: wait for it to end");
+    }
+    let mut args = vec!["team".to_string(), id.clone(), "create".into(), format!("--name={name}"), format!("--domain={domain}")];
+    if !admin.is_empty() {
+        if let Err(e) = team::edit_members("[customer]\nid = \"x\"\nname = \"x\"\n", &Change::Add { email: &admin, name: admin_name, role: "admin", login: None, github: None }) {
+            return err(422, format!("admin: {e:#}"));
+        }
+        args.extend([format!("--admin={admin}"), format!("--admin-name={admin_name}")]);
+    }
+    start(ctx, st, &id, "team.create", &by, args, None)
 }
 
 fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, rest: &[&str], by: &str, b: &Value) -> Reply {
@@ -198,11 +239,15 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 })
                 .collect();
             let last = st.lock().unwrap().tasks.values().rev().find(|t| t.team == id).map(Task::json);
+            // Whether each is set, never its value.
+            let secrets: Vec<Value> = team::slots(ctx, id).unwrap_or_default().iter().map(team::Slot::json).collect();
             Reply(
                 200,
                 json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
-                        "history": team::history(ctx, id, 30), "task": last,
+                        "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
+                        "modules": { "code": cf.modules.code, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns },
+                        "monthly_usd": cf.llm.monthly_usd, "superadmin": team::is_superadmin(ctx, by),
                         "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error },
                         "github_app": crate::gh_app::view(ctx, &cf) }),
             )
@@ -216,7 +261,7 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
             if let Err(r) = github_exists(ctx, &github) {
                 return r;
             }
-            let mut args = vec!["member".into(), id.into(), "add".into(), email, "--name".into(), name.into(), "--role".into(), role.into()];
+            let mut args = vec!["member".into(), id.into(), "add".into(), email, format!("--name={name}"), format!("--role={role}")];
             if !github.is_empty() {
                 args.extend(["--github".to_string(), github]);
             }
@@ -334,6 +379,67 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 return err(422, "no key of the team's own");
             }
             start(ctx, st, id, "byok.remove", by, vec!["byok".into(), id.into(), "remove".into()], None)
+        }
+        ("POST", ["settings"]) => {
+            if !team::is_superadmin(ctx, by) {
+                return err(403, "superadmins only");
+            }
+            let mut set = team::Settings::default();
+            let mut args = vec!["team".to_string(), id.into(), "set".into()];
+            if let Some(n) = b.get("name").and_then(Value::as_str) {
+                set.name = Some(n.trim().to_string());
+                args.extend([format!("--name={}", n.trim())]);
+            }
+            if let Some(m) = b.get("modules").and_then(Value::as_object) {
+                for (k, v) in m {
+                    let Some(on) = v.as_bool() else { return err(422, format!("module {k:?}: true or false")) };
+                    set.modules.push((k.clone(), on));
+                    args.extend(["--module".into(), format!("{k}={}", if on { "on" } else { "off" })]);
+                }
+            }
+            match b.get("monthly_usd") {
+                None => {}
+                Some(Value::Null) => {
+                    set.monthly_usd = Some(None);
+                    args.extend(["--monthly-usd".into(), "default".into()]);
+                }
+                Some(Value::Number(n)) => {
+                    let x = n.as_f64().unwrap_or(f64::NAN);
+                    set.monthly_usd = Some(Some(x));
+                    args.extend(["--monthly-usd".into(), x.to_string()]);
+                }
+                Some(_) => return err(422, "monthly: a number, or null for the default"),
+            }
+            if let Err(e) = team::edit_settings(&text(), &set) {
+                return err(422, format!("{e:#}"));
+            }
+            start(ctx, st, id, "team.settings", by, args, None)
+        }
+        ("POST", ["secrets"]) | ("POST", ["secrets", "remove"]) => {
+            let set = rest.len() == 1;
+            let (kind, account) = (s(b, "kind"), s(b, "account"));
+            let slot = match team::slot(ctx, id, kind, account) {
+                Ok(x) => x,
+                Err(e) => return err(422, format!("{e:#}")),
+            };
+            let value = if set {
+                // Not trimmed: a password may end with a space.
+                let raw = b.get("value").and_then(Value::as_str).unwrap_or("");
+                match team::valid_secret(raw) {
+                    Ok(v) => Some(v.to_string()),
+                    Err(e) => return err(422, format!("{e:#}")),
+                }
+            } else {
+                if !slot.is_set() {
+                    return err(422, "not set");
+                }
+                None
+            };
+            let mut args = vec!["team-secret".to_string(), id.into(), if set { "set" } else { "remove" }.into(), kind.into()];
+            if !account.is_empty() {
+                args.push(account.into());
+            }
+            start(ctx, st, id, if set { "secret.set" } else { "secret.remove" }, by, args, value)
         }
         _ => err(404, "not found"),
     }

@@ -11,6 +11,7 @@
   import Loading from '#auth/Loading.svelte'
   import Refused from '#auth/Refused.svelte'
   import OkFlash from '#auth/OkFlash.svelte'
+  import Flash from '#auth/Flash.svelte'
   import Task from '#auth/Task.svelte'
   import TeamView from '#auth/TeamView.svelte'
 
@@ -18,8 +19,24 @@
   let data = $state(null), refused = $state(''), busy = $state(false)
   let ok = $state(''), err = $state(''), asked = $state(null)
 
+  // A team being created (wgd-cp's task): followed until it ends.
+  let creating = $state(null), newTeam = $state(false), created = $state('')
+  let nid = $state(''), nname = $state(''), ndomain = $state(''), nadmin = $state(''), nadminName = $state('')
+
   async function load(team = wanted) {
-    try { data = await get(`/api/admin?team=${encodeURIComponent(team)}`) } catch (e) {
+    const task = creating?.task ? `&task=${creating.task}` : ''
+    try {
+      data = await get(`/api/admin?team=${encodeURIComponent(team)}${task}`)
+      if (creating && data.task?.id === creating.task) {
+        creating = { ...creating, state: data.task.state, error: data.task.error, log: data.task.log }
+        if (data.task.state === 'done') {
+          const id = creating.team
+          creating = null
+          created = id
+          goto(`/admin?team=${encodeURIComponent(id)}`, { keepFocus: true, noScroll: true })
+        }
+      }
+    } catch (e) {
       if (e.status === 401) return signin()
       if (!data) refused = e.code
     }
@@ -31,10 +48,26 @@
     load(w)
   })
   $effect(() => {
-    if (data?.team?.cp?.task?.state !== 'running') return
-    const t = setTimeout(() => load(data.team.id), 2000)
+    if (data?.team?.cp?.task?.state !== 'running' && creating?.state !== 'running') return
+    const t = setTimeout(() => load(data.team?.id ?? ''), 2000)
     return () => clearTimeout(t)
   })
+
+  async function create(e) {
+    e.preventDefault()
+    busy = true; ok = ''; err = ''
+    try {
+      const r = await post('/api/admin/create', { id: nid.trim().toLowerCase(), name: nname, domain: ndomain, admin_email: nadmin, admin_name: nadminName }, data.token)
+      creating = { task: r.task, team: r.team, state: 'running', log: [] }
+      newTeam = false
+      nid = ''; nname = ''; ndomain = ''; nadmin = ''; nadminName = ''
+    } catch (e) {
+      if (e.status === 401) signin()
+      err = e.code
+    } finally {
+      busy = false
+    }
+  }
 
   const total = $derived.by(() => {
     const s = { used: 0, left: 0, chf: 0, members: 0 }
@@ -46,7 +79,7 @@
     const id = data.team.id
     busy = true; ok = ''; err = ''
     try {
-      const own = action === 'credit' || action === 'model'
+      const own = action === 'credit' || action === 'model' || action === 'settings'
       const r = own
         ? await post(`/api/admin/${action}`, { ...body, team: id }, data.token)
         : await post(`/api/team/${encodeURIComponent(id)}/${action}`, body, data.team.token)
@@ -74,6 +107,7 @@
       <div class="adm">
         <nav class="side" aria-label="Équipes">
           <h2>Équipes <span>{data.teams.length}</span></h2>
+          {#if data.cp_on}<button class="btn sm new" type="button" disabled={busy || creating?.state === 'running'} onclick={() => (newTeam = !newTeam)}>Nouvelle équipe</button>{/if}
           {#each data.teams as t (t.id)}
             {@const on = data.team?.id === t.id}
             <a class="si" class:on href="/admin?team={encodeURIComponent(t.id)}" aria-current={on ? 'page' : undefined} onclick={(e) => { e.preventDefault(); goto(`/admin?team=${encodeURIComponent(t.id)}`, { keepFocus: true, noScroll: true }) }}>
@@ -90,8 +124,28 @@
           </div>
         </nav>
         <div class="main">
+          {#if creating}<Task task={{ id: creating.task, action: 'team.create', state: creating.state, error: creating.error, log: creating.log }} asked={creating.task} />{/if}
+          {#if newTeam}
+            <section class="panel full" id="nouvelle">
+              <h2>Nouvelle équipe</h2>
+              <form class="newteam" onsubmit={create}>
+                <div class="row">
+                  <label>Identifiant<input type="text" name="id" required maxlength="40" pattern="[a-z0-9][a-z0-9-]*" placeholder="atelier" autocomplete="off" spellcheck="false" bind:value={nid} /></label>
+                  <label>Nom<input type="text" name="name" required maxlength="80" placeholder="L'Atelier" autocomplete="off" bind:value={nname} /></label>
+                  <label>Domaine e-mail habituel<input type="text" name="domain" required maxlength="253" placeholder="atelier.ch" autocomplete="off" spellcheck="false" bind:value={ndomain} /></label>
+                </div>
+                <div class="row">
+                  <label>Premier admin : e-mail<input type="email" name="admin_email" maxlength="254" placeholder="prenom@atelier.ch" autocomplete="off" bind:value={nadmin} /></label>
+                  <label>Premier admin : nom<input type="text" name="admin_name" maxlength="80" placeholder="Prénom Nom" autocomplete="off" required={nadmin.trim() !== ''} bind:value={nadminName} /></label>
+                </div>
+                <button class="btn sm primary" type="submit" disabled={busy}>Créer et déployer</button>
+              </form>
+              <p class="hint">Crée le dépôt <code>ws-&lt;identifiant&gt;</code> depuis le modèle, la configuration et les clés, puis déploie la stack avec les images déjà sur le serveur (quelques minutes). Le chat sera <code>chat-&lt;identifiant&gt;</code>. L'identifiant ne change plus ensuite.</p>
+            </section>
+          {/if}
           {#if data.team}<Task task={data.team.cp?.task} {asked} />{/if}
           <OkFlash {ok} />
+          {#if created && data.team?.id === created}<Flash>Équipe créée et déployée. Ses admins peuvent s'y connecter.</Flash>{/if}
           {#if err}<Alert>{err === 'llm' ? "L'action n'a pas abouti (wgd-llm) : rien n'a changé, ou le changement suivra dans les 15 minutes. Voir les logs de wgd-llm." : errorText(err, data.team?.cp?.domains, Math.round(data.max))}</Alert>{/if}
           {#if data.llm_error}<Alert>Crédit IA indisponible : {data.llm_error}.</Alert>{/if}
           {#if !data.team}

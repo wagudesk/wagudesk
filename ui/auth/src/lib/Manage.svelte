@@ -34,6 +34,19 @@
     e.preventDefault()
     if (await act('members/github', { email: m.email, github: gh.trim() })) editing = ''
   }
+  // The team's secrets (write only): the slot being replaced, its value.
+  const secrets = $derived(cp.secrets ?? [])
+  const slotId = (x) => `${x.kind}:${x.account ?? ''}`
+  let replacing = $state(''), secret = $state('')
+  async function saveSecret(e, x) {
+    e.preventDefault()
+    const value = secret
+    secret = ''
+    if (await act('secrets', { kind: x.kind, account: x.account ?? '', value })) replacing = ''
+  }
+  const slotName = (x) => x.kind === 'mail' ? `Boîte ${x.account}` : x.kind === 'dns' ? 'Jeton DNS' : 'Clé Dolibarr (compta)'
+  const slotWhat = (x) => x.kind === 'mail' ? (x.label + (x.owner ? ` · de ${x.owner}` : " · de l'équipe")) : x.label
+
   async function setKey(e) {
     e.preventDefault()
     const k = key
@@ -115,6 +128,40 @@
       </form>
     </section>
   {/if}
+{/if}
+
+{#if secrets.length}
+  <section class="panel full" id="secrets">
+    <h2>Secrets de l'équipe <span class="n">écriture seule</span></h2>
+    <div class="tbl"><table>
+      <thead><tr><th>Secret</th><th class="hide-sm">Pour</th><th>État</th><th></th></tr></thead>
+      <tbody>
+        {#each secrets as x (slotId(x))}
+          <tr>
+            <td>{slotName(x)}</td>
+            <td class="hide-sm">{slotWhat(x)}</td>
+            <td>{#if x.set}<span class="pill pos">enregistré</span>{:else}<span class="pill grey">absent</span>{/if}</td>
+            <td class="acts">
+              {#if replacing === slotId(x)}
+                <form class="ghedit" onsubmit={(e) => saveSecret(e, x)}>
+                  <input type="password" name="secret" aria-label="Nouvelle valeur" required maxlength="4096" autocomplete="new-password" spellcheck="false" bind:value={secret} />
+                  <button class="link" type="submit" disabled={off}>Enregistrer</button>
+                  <button class="link" type="button" onclick={() => { replacing = ''; secret = '' }}>Annuler</button>
+                </form>
+              {:else}
+                <button class="link" type="button" disabled={off} onclick={() => { replacing = slotId(x); secret = '' }}>{x.set ? 'Remplacer' : 'Renseigner'}</button>
+                {#if x.set}
+                  <button class="link danger" type="button" disabled={off}
+                    onclick={() => confirm(`Supprimer « ${slotName(x)} » ? L'assistant n'y aura plus accès.`) && act('secrets/remove', { kind: x.kind, account: x.account ?? '' })}>Supprimer</button>
+                {/if}
+              {/if}
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table></div>
+    <p class="hint">Mots de passe des boîtes mail (Gmail : un mot de passe d'application), jeton de l'API DNS, clé de l'API Dolibarr. Gardés chiffrés et jamais réaffichés : on peut seulement les remplacer ou les supprimer. Le service concerné redémarre ensuite (quelques secondes). Les boîtes et le domaine eux-mêmes se règlent avec wagudesk.</p>
+  </section>
 {/if}
 
 <section class="panel full">

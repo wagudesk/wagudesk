@@ -50,13 +50,21 @@
 ### Libre-service (control plane : docs/CONTROL-PLANE.md ; D1–D6 décidées, phases 1–2 codées et testées en local, à installer sur le serveur)
 
 - [ ] Gérer les secrets de sa propre organisation (mail, DNS, hébergement ; écriture seule)
-- [ ] Ajouter un site (gratuit pour l'instant, limite par équipe)
+  - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), branche `wip/self-service`, à installer
+  - [ ] Hébergement : rien ne lit ce secret aujourd'hui (pas de déploiement vers un hébergement externe)
+  - [ ] D3 avant les sauvegardes en ligne : `migrate` a mis `<id>/age` (clé des sauvegardes) dans le coffre du serveur (docs/CONTROL-PLANE.md §9)
+- [ ] Ajouter un site — décidé : 3 par équipe (changeable par le superadmin), DNS joker, template basique ; reste : retrait, domaine propre (docs/CONTROL-PLANE.md §12) ; mcp-site est mono-site aujourd'hui
 - [x] BYOK pour le service LLM (cache la pastille de crédit IA) — wgd byok, pages, wgd-cp installé
 - [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)
 - [ ] Config GitHub perso (et donc des projets perso)
   - [x] Le compte GitHub de chaque membre, invité sur le dépôt de l'équipe (écriture) et retiré quand il part — wgd member github, pages ; installé, essayé sur wagulu (westixy)
   - [ ] Le GitHub de l'équipe — l'App wagudesk, wgd github, page d'équipe ; codé et testé en local (faux GitHub), reste à créer l'App sur GitHub (docs/CONTROL-PLANE.md §11) puis installer
 - [ ] Superadmin : créer, modifier, supprimer une organisation
+  - [x] Créer, modifier (nom, modules, forfait IA) : `wgd team`, page superadmin — testé en local, branche `wip/self-service`, à installer
+  - [ ] Supprimer — décidé : le crédit restant reste, l'admin peut fermer la sienne (double validation), 404 ensuite, purge par le scheduler (plus tard) ; reste : archive finale, S3 (docs/CONTROL-PLANE.md §12)
+- [ ] Accès invité — décidé : 0,10 $ puis 0,05 $/mois, 1 site remis à zéro chaque jour, jetables refusées, client = abonnement (mini ~17 CHF avec 11 $ d'IA) ; reste : budget total, inactivité (docs/CONTROL-PLANE.md §12)
+- [ ] Pages légales (conditions d'utilisation, confidentialité) : à écrire avant l'accès invité
+- [ ] Abonnements : à définir (idée du plus petit : 17 CHF/mois, 11 $ de crédit IA)
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
 - [x] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), 2026-12-10
 
@@ -79,4 +87,3 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [x] Route publique `mcp-<id>.<domaine>` retirée (n'existait que pour IronClaw) : les MCP ne sont joignables que dans la stack
 - [ ] Lot 3 : OpenTelemetry, pièces jointes
 - [x] Migration des équipes (wagulu, lagouttedor : 2026-12-10 ; les conversations IronClaw ne sont pas reprises dans le nouveau chat)
-- [ ] avoit une option guest qui donne acces a une org liee a son user, il doit etre connecte avec un des sso, et recoit 0.10 $ de credits sur la premiere orga. 

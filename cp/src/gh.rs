@@ -28,8 +28,10 @@ impl Github {
     pub fn token(&self) -> &str {
         &self.token
     }
+    /// The repo's git URL (WGD_GITHUB_GIT: another base, for tests).
     pub fn remote(&self, repo: &str) -> String {
-        format!("https://github.com/{}/{repo}.git", self.org)
+        let base = std::env::var("WGD_GITHUB_GIT").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "https://github.com".into());
+        format!("{base}/{}/{repo}.git", self.org)
     }
     fn req(&self, method: &str, path: &str) -> ureq::Request {
         ureq::request(method, &format!("{}{path}", api()))

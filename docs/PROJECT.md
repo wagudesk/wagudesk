@@ -530,7 +530,9 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | Command | What it does |
 |---|---|
 | `publish-template` | force-pushes `template/workspace` to `<org>/workspace-template` (creates it, private, marked template) |
-| `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass), placeholders `{{WGD_*}}`, `secrets.sops.yaml`, push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
+| `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
+| `team <id> create --name --domain [--admin <email> --admin-name <name>] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--remote] [--by]` | the team's name, modules (code, mail, compta, dns) and monthly AI allowance (`[llm] monthly_usd`) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -547,6 +549,7 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
+| `team-secret <id> set\|remove <mail <account>\|dns\|compta> [--remote] [--by]` | the same secrets (and the Dolibarr key), write only, as the team page sets them (docs/CONTROL-PLANE.md §9): kept, then with `--remote` secrets.env rewritten and only the service that uses it recreated (mcp-mail, mcp-dns, mcp-compta); the value as it was if that fails; recorded in the team's history |
 | `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
 | `stripe-setup` | payments for extra AI credit: Stripe event destination (API v2, thin events, Checkout Sessions) to `https://auth.<domain>/stripe/events`, its signing secret into gopass `wagudesk/stripe-webhook` (once; then `auth up --remote`) |
 | `backup install` | backups on the server (below): timer, S3 keys and each deployed team's public key in `/etc/wagudesk-backup`, tools image; checks the bucket (run by `deploy` when `[backup] enabled`) |

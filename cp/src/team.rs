@@ -281,6 +281,266 @@ pub fn byok(ctx: &Ctx, id: &str, set: bool, remote_stack: bool) -> Result<String
     Ok(detail)
 }
 
+// ---- Teams, for the superadmins (create, settings) ------------------------
+
+pub fn is_superadmin(ctx: &Ctx, email: &str) -> bool {
+    let email = email.trim();
+    !email.is_empty() && ctx.cfg.auth.superadmins.iter().any(|s| s.trim().eq_ignore_ascii_case(email))
+}
+
+/// The modules a superadmin turns on or off (customer.toml [modules]).
+pub const MODULES: [&str; 4] = ["code", "mail", "compta", "dns"];
+/// The highest monthly AI allowance (customer.toml [llm] monthly_usd).
+pub const MAX_MONTHLY_USD: f64 = 1000.0;
+
+/// A team's settings changed by a superadmin; None: unchanged.
+#[derive(Default)]
+pub struct Settings {
+    pub name: Option<String>,
+    pub modules: Vec<(String, bool)>,
+    /// Some(None): back to wagudesk.toml's default.
+    pub monthly_usd: Option<Option<f64>>,
+}
+
+impl Settings {
+    pub fn describe(&self) -> String {
+        let mut v = Vec::new();
+        if let Some(n) = &self.name {
+            v.push(format!("name {n:?}"));
+        }
+        for (m, on) in &self.modules {
+            v.push(format!("{m} {}", if *on { "on" } else { "off" }));
+        }
+        match self.monthly_usd {
+            Some(Some(x)) => v.push(format!("monthly {x} $")),
+            Some(None) => v.push("monthly: default".into()),
+            None => {}
+        }
+        v.join(", ")
+    }
+}
+
+pub fn valid_name(n: &str) -> Result<&str> {
+    let n = n.trim();
+    if n.is_empty() || n.chars().count() > 80 || n.chars().any(|c| c.is_control()) {
+        bail!("name: 1 to 80 characters");
+    }
+    Ok(n)
+}
+
+/// customer.toml with the settings (formatting and comments kept), or why not.
+pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().context("customer.toml")?;
+    if let Some(n) = &s.name {
+        doc["customer"]["name"] = toml_edit::value(valid_name(n)?);
+    }
+    for (m, on) in &s.modules {
+        if !MODULES.contains(&m.as_str()) {
+            bail!("module {m:?}: {}", MODULES.join(", "));
+        }
+        if doc.get("modules").is_none() {
+            doc["modules"] = toml_edit::table();
+        }
+        doc["modules"][m.as_str()] = toml_edit::value(*on);
+    }
+    match s.monthly_usd {
+        Some(Some(x)) => {
+            if !(x > 0.0 && x <= MAX_MONTHLY_USD) || !x.is_finite() {
+                bail!("monthly: more than 0, {MAX_MONTHLY_USD} $ at most");
+            }
+            if doc.get("llm").is_none() {
+                doc["llm"] = toml_edit::table();
+            }
+            doc["llm"]["monthly_usd"] = toml_edit::value(x);
+        }
+        Some(None) => {
+            if let Some(t) = doc.get_mut("llm").and_then(|l| l.as_table_like_mut()) {
+                t.remove("monthly_usd");
+            }
+        }
+        None => {}
+    }
+    let out = doc.to_string();
+    if out == text {
+        bail!("nothing changes");
+    }
+    Ok(out)
+}
+
+/// The images wgd deploys with on the server (it never builds them): the
+/// team's own, else those of the team deployed last. None elsewhere (the
+/// operator's machine builds them).
+fn server_images(ctx: &Ctx, id: &str) -> Result<Option<String>> {
+    if ctx.cfg.server.local {
+        return remote::images_in_use(ctx, id).map(Some);
+    }
+    Ok(None)
+}
+
+/// `wgd team <id> set …`: customer.toml by a commit, then the stack
+/// deployed again (the name for wgd-auth and the persona, the modules,
+/// wgd-llm's allowance).
+pub fn settings(ctx: &Ctx, id: &str, s: &Settings, by: &str, remote_stack: bool) -> Result<()> {
+    commit_customer(ctx, id, by, &format!("settings: {}", s.describe()), |t| edit_settings(t, s))?;
+    println!("  customer.toml: {} (committed, pushed)", s.describe());
+    if remote_stack {
+        let images = server_images(ctx, id)?;
+        remote::deploy(ctx, id, false, false, images.as_deref())?;
+    } else {
+        println!("  local stack: `wgd up {id}` applies it");
+    }
+    Ok(())
+}
+
+/// `wgd team <id> create …`: new-customer (its first admin in
+/// customer.toml), then with --remote the first deploy, sign-ins and MCP
+/// bearers, in one go.
+pub fn create(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str, remote_stack: bool) -> Result<()> {
+    crate::new_customer_with(ctx, id, name, domain, admin, by)?;
+    if !remote_stack {
+        return Ok(());
+    }
+    let images = server_images(ctx, id)?;
+    remote::deploy(ctx, id, false, false, images.as_deref())?;
+    crate::sync_users(ctx, id, true)?;
+    crate::connect_mcp(ctx, id, true)?;
+    Ok(())
+}
+
+pub fn settings_cmd(ctx: &Ctx, id: &str, s: &Settings, by: &str, remote_stack: bool) -> Result<()> {
+    let r = settings(ctx, id, s, by, remote_stack);
+    record(ctx, id, by, "team.settings", &s.describe(), r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+    r
+}
+
+pub fn create_cmd(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str, remote_stack: bool) -> Result<()> {
+    let r = create(ctx, id, name, domain, admin, by, remote_stack);
+    let detail = format!("{name}{}", admin.map(|(e, _)| format!(", admin {e}")).unwrap_or_default());
+    record(ctx, id, by, "team.create", &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+    r
+}
+
+// ---- The team's own secrets (write only) ---------------------------------
+
+/// One of the team's secrets the stack uses: a mailbox's password
+/// (customer.toml [[mail.accounts]]), the DNS provider's token ([dns]),
+/// the Dolibarr API key ([compta]). Kept where `wgd mail-password`,
+/// `wgd dns-token` put them (the vault on the server); never shown again.
+pub struct Slot {
+    pub kind: &'static str,
+    /// The mailbox's id ("" for the others).
+    pub account: String,
+    /// What it is for, shown on the pages (an address, a provider).
+    pub label: String,
+    /// The mailbox's owner (a login), "" when the team's.
+    pub owner: String,
+    path: String,
+    service: &'static str,
+}
+
+impl Slot {
+    pub fn is_set(&self) -> bool {
+        secrets::get(&self.path).is_ok_and(|v| !v.trim().is_empty())
+    }
+    pub fn json(&self) -> Value {
+        json!({ "kind": self.kind, "account": self.account, "label": self.label, "owner": self.owner, "set": self.is_set() })
+    }
+    fn describe(&self) -> String {
+        if self.account.is_empty() { self.kind.to_string() } else { format!("{} {}", self.kind, self.account) }
+    }
+}
+
+/// The team's secret slots, from customer.toml: every mailbox, DNS when
+/// the module is on or zones are listed, accounting likewise.
+pub fn slots(ctx: &Ctx, id: &str) -> Result<Vec<Slot>> {
+    let cf = ctx.customer_file(id)?;
+    let mut v: Vec<Slot> = cf
+        .mail
+        .accounts
+        .iter()
+        .map(|a| Slot {
+            kind: "mail",
+            account: a.id.clone(),
+            label: a.email.clone(),
+            owner: a.owner.clone().unwrap_or_default(),
+            path: ctx.secret(id, &format!("mail/{}", a.id)),
+            service: "mcp-mail",
+        })
+        .collect();
+    if cf.modules.dns || !cf.dns.zones.is_empty() {
+        v.push(Slot { kind: "dns", account: String::new(), label: cf.dns.provider.clone(), owner: String::new(), path: ctx.secret(id, &format!("dns/{}", cf.dns.provider)), service: "mcp-dns" });
+    }
+    if cf.modules.compta || !cf.compta.url.is_empty() {
+        v.push(Slot { kind: "compta", account: String::new(), label: cf.compta.url.clone(), owner: String::new(), path: ctx.secret(id, "dolibarr-api-key"), service: "mcp-compta" });
+    }
+    Ok(v)
+}
+
+/// The slot `kind` (`account` for a mailbox), or why not.
+pub fn slot(ctx: &Ctx, id: &str, kind: &str, account: &str) -> Result<Slot> {
+    if !["mail", "dns", "compta"].contains(&kind) {
+        bail!("secret kind: mail, dns or compta");
+    }
+    slots(ctx, id)?
+        .into_iter()
+        .find(|s| s.kind == kind && (kind != "mail" || s.account == account))
+        .with_context(|| if kind == "mail" { format!("no such secret: no mailbox {account:?} in customer.toml") } else { format!("no such secret: {kind} is not set up for the team") })
+}
+
+/// A value given for a secret: one line, 1 to 4096 characters.
+pub fn valid_secret(v: &str) -> Result<&str> {
+    let v = v.trim_end_matches(['\n', '\r']);
+    if v.trim().is_empty() {
+        bail!("empty secret");
+    }
+    if v.len() > 4096 || v.contains(['\n', '\r', '\0']) {
+        bail!("secret: one line, 4096 characters at most");
+    }
+    Ok(v)
+}
+
+/// `wgd secret <id> set <kind> [account]` (the value on stdin) or `remove`:
+/// kept (or removed), then the service that uses it gets it (deployed
+/// stack: secrets.env rewritten, that service recreated; the secret as it
+/// was if that fails).
+pub fn secret(ctx: &Ctx, id: &str, kind: &str, account: &str, set: bool, remote_stack: bool) -> Result<String> {
+    let s = slot(ctx, id, kind, account)?;
+    let before = secrets::get_full(&s.path).ok();
+    if set {
+        let mut v = String::new();
+        std::io::stdin().read_to_string(&mut v)?;
+        let v = valid_secret(&v)?;
+        secrets::put(&s.path, v)?;
+        println!("  {id}: {} kept (never shown again)", s.describe());
+    } else {
+        if before.is_none() {
+            bail!("{} is not set", s.describe());
+        }
+        secrets::remove(&s.path)?;
+        println!("  {id}: {} removed", s.describe());
+    }
+    if remote_stack {
+        if let Err(e) = remote::push_secrets(ctx, id, s.service) {
+            let _ = match &before {
+                Some(v) => secrets::put(&s.path, v),
+                None => secrets::remove(&s.path),
+            };
+            return Err(e.context("not applied: the secret is back as it was"));
+        }
+    } else {
+        println!("  local stack: `wgd up {id}` applies it");
+    }
+    Ok(s.describe())
+}
+
+pub fn secret_cmd(ctx: &Ctx, id: &str, kind: &str, account: &str, set: bool, by: &str, remote_stack: bool) -> Result<()> {
+    let action = if set { "secret.set" } else { "secret.remove" };
+    let r = secret(ctx, id, kind, account, set, remote_stack);
+    let detail = if account.is_empty() { kind.to_string() } else { format!("{kind} {account}") };
+    record(ctx, id, by, action, &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+    r.map(|_| ())
+}
+
 /// One line of the team's history (and of the audit, on stderr).
 pub fn record(ctx: &Ctx, id: &str, by: &str, action: &str, detail: &str, ok: Result<(), String>) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -554,6 +814,33 @@ site = true
         let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
         assert_eq!(cf.users.len(), 1);
         assert_eq!(cf.users[0].role, "admin");
+    }
+
+    #[test]
+    fn settings() {
+        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)) };
+        let out = edit_settings(CT, &s).unwrap();
+        assert!(out.contains("name = \"Bob\" # Bob from sales") && out.starts_with("# The team\n"));
+        let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
+        assert_eq!(cf.customer.name, "Acme SA");
+        assert!(cf.modules.mail && cf.modules.dns && !cf.modules.compta);
+        assert_eq!(cf.llm.monthly_usd, Some(15.0));
+        let back = edit_settings(&out, &Settings { monthly_usd: Some(None), ..Default::default() }).unwrap();
+        assert!(!back.contains("monthly_usd"));
+        let e = |s: Settings| edit_settings(CT, &s).unwrap_err().to_string();
+        assert!(e(Settings { modules: vec![("site".into(), true)], ..Default::default() }).contains("module"));
+        assert!(e(Settings { monthly_usd: Some(Some(0.0)), ..Default::default() }).contains("monthly"));
+        assert!(e(Settings { monthly_usd: Some(Some(f64::NAN)), ..Default::default() }).contains("monthly"));
+        assert!(e(Settings { name: Some(" ".into()), ..Default::default() }).contains("name"));
+        assert!(e(Settings { name: Some("Acme".into()), ..Default::default() }).contains("nothing changes"));
+    }
+
+    #[test]
+    fn secret_values() {
+        assert_eq!(valid_secret("pw with space \n").unwrap(), "pw with space ");
+        assert!(valid_secret(" \n").is_err());
+        assert!(valid_secret("a\nb").is_err());
+        assert!(valid_secret(&"x".repeat(4097)).is_err());
     }
 
     #[test]

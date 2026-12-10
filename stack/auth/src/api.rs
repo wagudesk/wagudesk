@@ -12,9 +12,10 @@
 //!   it has passwords, the form's token; `POST /api/password`.
 //! - `GET /api/team/<id>`, `POST /api/team/<id>/<action>` (buy, model,
 //!   members, members/remove, members/role, members/github, byok,
-//!   byok/remove): the team's
+//!   byok/remove, secrets, secrets/remove): the team's
 //!   admins and the superadmins.
-//! - `GET /api/admin?team=`, `POST /api/admin/{credit,model}`: superadmins.
+//! - `GET /api/admin?team=&task=`, `POST /api/admin/{credit,model,settings,create}`:
+//!   superadmins (settings and create through wgd-cp, as tasks).
 
 use crate::token::{Expiring, now};
 use crate::{App, Customer, FormToken, MAX_FAILS, FAIL_WINDOW, SSO_COOKIE, SSO_TTL, St, Sso, enc, first_name, host_of, session, set_cookie};
@@ -238,6 +239,7 @@ async fn cp_team(app: &App, id: &str, email: &str) -> Option<Value> {
 fn code_of(status: u16, v: &Value) -> &'static str {
     let m = v.get("error").and_then(Value::as_str).unwrap_or("");
     match status {
+        409 if m.contains("being created") => "creating",
         409 => "busy",
         403 if m.contains("not yours") => "ghnotyours",
         403 => "denied",
@@ -252,6 +254,7 @@ fn code_of(status: u16, v: &Value) -> &'static str {
         422 if m.contains("wagudesk's repositories") => "ghorg",
         422 if m.starts_with("no repository") => "ghnorepo",
         422 if m.starts_with("branch") => "ghbranch",
+        422 if m.starts_with("admin:") => "admin",
         422 if m.contains("GitHub account") && m.contains("not found") => "ghuser",
         422 if m.contains("hyphens") => "ghlogin",
         422 if m.contains("no GitHub account") => "noghaccount",
@@ -262,6 +265,15 @@ fn code_of(status: u16, v: &Value) -> &'static str {
         422 if m.contains("taken") => "login",
         422 if m.contains("is already") => "same",
         422 if m.contains("OpenRouter key") => "key",
+        422 if m.contains("customer id must be") => "teamid",
+        422 if m.contains("already exists") => "teamexists",
+        422 if m.contains("invalid domain") => "domain",
+        422 if m.starts_with("module") => "module",
+        422 if m.starts_with("monthly") => "monthly",
+        422 if m == "nothing changes" => "nochange",
+        422 if m.starts_with("no such secret") || m.starts_with("secret kind") => "slot",
+        422 if m.contains("empty secret") || m.starts_with("secret:") => "value",
+        422 if m == "not set" => "noset",
         422 if m.contains("own") => "nokey",
         _ => "cp",
     }
@@ -421,6 +433,16 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
             tracing::info!(email, team = id, "manage: team key (BYOK) removed");
             cp_act(&app, &id, "/byok/remove", json!({ "by": email })).await
         }
+        "secrets" => {
+            // The value is never logged, nor trimmed (a password may end with a space).
+            let value = b.get("value").and_then(Value::as_str).unwrap_or("");
+            tracing::info!(email, team = id, kind = s(&b, "kind"), account = s(&b, "account"), "manage: team secret set");
+            cp_act(&app, &id, "/secrets", json!({ "by": email, "kind": s(&b, "kind"), "account": s(&b, "account"), "value": value })).await
+        }
+        "secrets/remove" => {
+            tracing::info!(email, team = id, kind = s(&b, "kind"), account = s(&b, "account"), "manage: team secret removed");
+            cp_act(&app, &id, "/secrets/remove", json!({ "by": email, "kind": s(&b, "kind"), "account": s(&b, "account") })).await
+        }
         _ => err(404, "action"),
     }
 }
@@ -523,10 +545,13 @@ fn superadmin(app: &App, h: &HeaderMap) -> Result<String, Response> {
 pub struct AdminQ {
     #[serde(default)]
     team: String,
+    /// A task of wgd-cp to follow (a team being created: not listed yet).
+    #[serde(default)]
+    task: Option<u64>,
 }
 
 /// Every team (name, members, credit at a glance) and the selected one in
-/// full (`team`, else the first).
+/// full (`team`, else the first); `task`: that task too.
 pub async fn admin(State(app): St, h: HeaderMap, Query(q): Query<AdminQ>) -> Response {
     let email = match superadmin(&app, &h) {
         Ok(e) => e,
@@ -568,11 +593,18 @@ pub async fn admin(State(app): St, h: HeaderMap, Query(q): Query<AdminQ>) -> Res
         };
         team_view(&app, id, c, &email, l, cp)
     });
+    let task = match q.task {
+        Some(n) if app.cp.is_some() => match self::cp(&app, reqwest::Method::GET, &format!("/v1/tasks/{n}?by={}", enc(&email)), None).await {
+            Ok((200, v)) => v,
+            _ => Value::Null,
+        },
+        _ => Value::Null,
+    };
     ok(json!({
         "email": email,
         "token": app.signer.sign("admin", &AdminToken { e: email.clone(), exp: now() + 3600 }),
         "teams": list, "llm_error": error, "max": max,
-        "team": team,
+        "team": team, "task": task, "cp_on": app.cp.is_some(),
     }))
 }
 
@@ -584,11 +616,35 @@ pub async fn admin_act(State(app): St, h: HeaderMap, Path(action): Path<String>,
     if app.signer.verify::<AdminToken>("admin", token(&h)).is_none_or(|x| !x.e.eq_ignore_ascii_case(&email)) {
         return err(403, "expired");
     }
+    if action == "create" {
+        // A new team: wgd-cp checks it again and makes it (a task).
+        tracing::info!(email, team = s(&b, "id"), admin = s(&b, "admin_email"), "superadmin page: create team");
+        let body = json!({ "by": email, "id": s(&b, "id"), "name": s(&b, "name"), "domain": s(&b, "domain"),
+                           "admin_email": s(&b, "admin_email"), "admin_name": s(&b, "admin_name") });
+        return match cp(&app, reqwest::Method::POST, "/v1/teams", Some(body)).await {
+            Ok((202, v)) => reply(StatusCode::ACCEPTED, json!({ "task": v.get("task").and_then(Value::as_u64).unwrap_or(0), "team": s(&b, "id").to_lowercase() })),
+            Ok((code, v)) => {
+                let c = code_of(code, &v);
+                err(if c == "cp" { 502 } else { code }, c)
+            }
+            Err(_) => err(502, "cp"),
+        };
+    }
     let team = s(&b, "team");
     if !app.users.get().customers.contains_key(&team) {
         return err(404, "unknown");
     }
     match action.as_str() {
+        "settings" => {
+            tracing::info!(email, team, "superadmin page: team settings");
+            let mut body = json!({ "by": email });
+            for k in ["name", "modules", "monthly_usd"] {
+                if let Some(v) = b.get(k) {
+                    body[k] = v.clone();
+                }
+            }
+            cp_act(&app, &team, "/settings", body).await
+        }
         "credit" => {
             let usd = match b.get("usd") {
                 Some(Value::Number(n)) => n.as_f64(),

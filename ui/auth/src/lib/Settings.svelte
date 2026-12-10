@@ -1,0 +1,56 @@
+<script>
+  // A team's settings, for the superadmins (wgd-cp): its name, its modules
+  // and its monthly AI allowance. Saved by a commit in customer.toml, then
+  // the team's stack deployed again (a task of a few minutes).
+  let { team, cp, act, busy = false } = $props()
+
+  const MODULES = [
+    ['code', 'Espace de code', 'la VM dans le chat (Terminal, Fichiers)'],
+    ['mail', 'Mail', 'les boîtes de customer.toml (mots de passe : « Secrets »)'],
+    ['dns', 'DNS', 'les zones de customer.toml (jeton : « Secrets »)'],
+    ['compta', 'Compta', 'le Dolibarr de l\'équipe (clé : « Secrets »)'],
+  ]
+  const running = $derived(cp.task?.state === 'running')
+  const off = $derived(busy || running)
+
+  let name = $state(''), mods = $state({}), monthly = $state(null)
+  // The form follows the team (another one picked, or saved).
+  $effect(() => {
+    name = cp.name ?? team.name
+    mods = { ...(cp.modules ?? {}) }
+    monthly = cp.monthly_usd ?? null
+  })
+
+  async function save(e) {
+    e.preventDefault()
+    const body = {}
+    if (name.trim() !== (cp.name ?? team.name)) body.name = name.trim()
+    const changed = Object.fromEntries(Object.entries(mods).filter(([k, v]) => v !== cp.modules?.[k]))
+    if (Object.keys(changed).length) body.modules = changed
+    // A number input binds a number (or null when empty).
+    const m = monthly == null ? '' : String(monthly).trim()
+    const cur = cp.monthly_usd != null ? String(cp.monthly_usd) : ''
+    if (m !== cur) body.monthly_usd = m === '' ? null : Number(m)
+    if (!Object.keys(body).length) return
+    if (!confirm(`Enregistrer et redéployer ${team.name} ? Le chat de l'équipe redémarre (une à trois minutes).`)) return
+    await act('settings', body)
+  }
+</script>
+
+<section class="panel full" id="reglages">
+  <h2>Réglages de l'équipe <span class="n">superadmin</span></h2>
+  <form class="settings" onsubmit={save}>
+    <div class="row">
+      <label class="grow">Nom<input type="text" name="name" required maxlength="80" bind:value={name} /></label>
+      <label>Forfait IA mensuel ($)<input type="number" name="monthly" min="1" max="1000" step="any" placeholder="par défaut" bind:value={monthly} /></label>
+    </div>
+    <fieldset class="mods">
+      <legend>Modules</legend>
+      {#each MODULES as [k, label, what] (k)}
+        <label class="check"><input type="checkbox" name={k} bind:checked={mods[k]} /> <b>{label}</b> <small>{what}</small></label>
+      {/each}
+    </fieldset>
+    <button class="btn sm primary" type="submit" disabled={off}>Enregistrer et redéployer</button>
+  </form>
+  <p class="hint">Changé par un commit dans <code>customer.toml</code> (dépôt de l'équipe), puis la stack est redéployée avec les images qu'elle a déjà. Forfait vide : celui de wagudesk.toml.</p>
+</section>
