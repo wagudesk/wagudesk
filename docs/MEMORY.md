@@ -1,7 +1,8 @@
 # Mémoire de l'agent (conception)
 
-État : **proposition, à discuter** (2026-12-10). Rien de ce qui est
-proposé ici n'est codé ; ce qui existe déjà est décrit au §1. Regroupe
+État : **décidé le 2026-12-10** (M1 à M11, §10 : les propositions acceptées, M7 = oui), en cours
+de réalisation sur la branche `wip/agent-memory-impl` (lots 1 à 5 du §9 ; le lot 6 suit BACKGROUND.md). Avant ça, rien de
+ce qui est proposé ici n'était codé ; ce qui existe déjà est décrit au §1. Regroupe
 trois entrées de TODO.md : « Workspace : la mémoire de l'agent complet,
 ses skills, ses tâches passées, ses tâches récurrentes, ses scripts, un
 scheduler… », « Mémoire de l'agent (workspace) : à concevoir » et « Lot 3 :
@@ -372,9 +373,11 @@ Ordre : 1 et 2 d'abord (petits, utiles tout de suite, prérequis des
 écritures concurrentes du lot 2 de BACKGROUND), 3, puis 4. 5 quand on veut.
 6 suit BACKGROUND.
 
-## 10. Décisions à prendre
+## 10. Décisions (prises le 2026-12-10)
 
-| | Question | Proposition |
+Toutes les propositions sont acceptées ; pour M7, **oui**.
+
+| | Question | Décision |
 |---|---|---|
 | M1 | quelle option | **B** (§8) ; C plus tard comme index si besoin |
 | M2 | budget du prompt | contexte équipe 8 Kio, perso 4 Kio (aujourd'hui 16 + 16), index ≤ 60 lignes × 160 caractères (skills, notes, tâches) ; avertir au-delà, ne jamais tronquer en silence |
@@ -382,7 +385,7 @@ Ordre : 1 et 2 d'abord (petits, utiles tout de suite, prérequis des
 | M4 | qui voit les tâches passées | chacun les siennes ; les runs d'une **tâche planifiée d'équipe** : son `owner` et les admins |
 | M5 | recherche | lexicale (dans l'agent pour git, SQL pour les fils) ; pas d'embeddings tant qu'elle suffit |
 | M6 | départ d'un membre | mémoire perso archivée, effacée après 30 jours (et dans les sauvegardes selon leur rétention) ; la personne peut demander l'export (clone) avant |
-| M7 | skills communs à toutes les équipes (`stack/skills/`, lecture seule) | oui, troisième niveau après membre et équipe (le README du gabarit les annonce déjà, ils n'existent pas) ; ou non pour l'instant |
+| M7 | skills communs à toutes les équipes (`stack/skills/`, lecture seule) **oui**, troisième niveau après membre et équipe, en lecture seule (le README du gabarit les annonce déjà ; aucun n'existe encore) |
 | M8 | refus des secrets côté serveur | oui, filet par motifs connus, en plus de la règle du persona |
 | M9 | sous-agents et mémoire | lecture seule ; le parent retient |
 | M10 | rangement de la mémoire | à la demande, quand l'écriture dépasse le budget ; pas de tâche planifiée par défaut (coût) |
