@@ -111,6 +111,9 @@ prefix = "wagudesk"
 domain = "desk.wagu.lu"
 
 [deploy]
+# wgd-cp on the server (docs/CONTROL-PLANE.md §10): this machine is a client;
+# most commands run there (ssh <ssh> wgd …).
+cp = true
 # A Host of ~/.ssh/config (user in the docker group; rsync on the server).
 ssh = "quizz-vps"
 dir = "/opt/wagudesk"
