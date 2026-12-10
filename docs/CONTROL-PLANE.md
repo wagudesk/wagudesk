@@ -91,8 +91,7 @@ stacks locales) restent locales. **Décision D5.**
 **Les tâches longues.** Un déploiement prend une à trois minutes. L'API
 répond tout de suite avec un numéro de tâche. La tâche tourne en
 arrière-plan, une à la fois par équipe, avec ses lignes de log gardées.
-La page affiche l'état et se recharge seule (`<meta http-equiv=refresh>` :
-la CSP sans script le permet) jusqu'à la fin.
+La page affiche l'état et le redemande toutes les 2 s jusqu'à la fin.
 
 ## 4. Les secrets
 
@@ -230,9 +229,9 @@ CLI et en service.
   et une ligne `audit {…}` sur stderr.
 - **API** (`wgd serve`, `cp/src/serve.rs`) : clé + adresse source, droits
   revérifiés, une tâche à la fois par équipe (409), log de la tâche.
-- **Pages** (wgd-auth `manage.rs`, `CP_URL`/`CP_KEY`) : membres modifiables
-  et clé de l'équipe sur la page d'équipe et la page superadmin, bandeau de
-  tâche rechargé toutes les 2 s.
+- **Pages** (`ui/auth`, l'API de wgd-auth `api.rs`, `CP_URL`/`CP_KEY`) :
+  membres modifiables et clé de l'équipe sur la page d'équipe et la page
+  superadmin, bandeau de tâche redemandé toutes les 2 s.
 - **wgd-llm** : une équipe `byok` n'a ni limite, ni crédit, ni packs, ni
   preset ; le chat cache la jauge.
 

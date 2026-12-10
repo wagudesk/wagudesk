@@ -47,9 +47,10 @@ services:
   auth:
     image: ${WGD_IMAGE_AUTH:-wagudesk/auth:local}
     build:
-      # stack/: the pages embed gateway/brand (logo, fonts).
-      context: .
-      dockerfile: auth/Dockerfile
+      # The pages: ui/auth (SvelteKit), built in the image.
+      context: ./auth
+      additional_contexts:
+        uisrc: ../ui
       args:
         PROFILE: ${WGD_PROFILE:-release}
   llm:

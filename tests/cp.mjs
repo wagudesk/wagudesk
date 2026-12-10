@@ -319,7 +319,7 @@ try {
     env: {
       ...process.env, AUTH_LISTEN: `127.0.0.1:${authPort}`, AUTH_PUBLIC_URL: AUTH, AUTH_KEY: AUTH_KEY.toString('hex'),
       AUTH_PROVIDERS: Buffer.from(JSON.stringify([{ id: 'test', name: 'Test', issuer: 'http://127.0.0.1:9', client_id: 'x', client_secret: 'y' }])).toString('base64'),
-      AUTH_USERS_FILE: join(DIR, 'auth/users.json'), CP_URL: CP, CP_KEY: KEY, RUST_LOG: 'warn',
+      AUTH_UI_DIR: resolve('ui/auth/build'), AUTH_USERS_FILE: join(DIR, 'auth/users.json'), CP_URL: CP, CP_KEY: KEY, RUST_LOG: 'warn',
     },
     stdio: ['ignore', 'inherit', 'inherit'],
   })
@@ -329,37 +329,40 @@ try {
     return `wgd_sso=${payload}.${createHmac('sha256', AUTH_KEY).update(`sso.${payload}`).digest('base64url')}`
   }
   const ANA = sso('ana@acme.test', 'Ana'), ZOE = sso('zoe@acme.test', 'Zoé'), BOSS = sso('boss@wagudesk.example', 'Boss')
-  const get = (path, cookie) => fetch(AUTH + path, { redirect: 'manual', headers: { Cookie: cookie } })
-  const post = (path, cookie, fields) => fetch(AUTH + path, { method: 'POST', redirect: 'manual', headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() })
-  const tokenOf = (html) => html.match(/name="t" value="([^"]+)"/)?.[1]?.replace(/&amp;/g, '&')
-  let html = await (await get('/team/acme', ANA)).text()
-  check(/action="\/team\/acme\/members"/.test(html) && /action="\/team\/acme\/members\/remove"/.test(html) && /zoe@acme\.test/.test(html) && /Votre propre clé OpenRouter/.test(html) && /Changements de l&#39;équipe|Changements de l'équipe/.test(html), 'team page: members editable, BYOK form, history', html.slice(0, 400))
-  check(/Ajout d&#39;un membre|Ajout d'un membre/.test(html), 'team page: the history from wgd-cp')
-  const t = tokenOf(html)
-  let res = await post('/team/acme/members', ZOE, { t, email: 'dan@acme.test', name: 'Dan', role: 'member' })
-  check(res.status === 403, `a member: 403 on the form (${res.status})`)
-  res = await post('/team/acme/members', ANA, { t, email: 'dan@other.test', name: 'Dan', role: 'member' })
-  check(res.headers.get('location') === '/team/acme?err=domain', 'outside the domain: back with a fixed code', res.headers.get('location'))
-  html = await (await get('/team/acme?err=domain', ANA)).text()
-  check(/Seules les adresses @acme\.test/.test(html), 'the code: its French message')
+  const getJ = async (path, cookie) => { const r = await fetch(AUTH + path, { headers: { Cookie: cookie } }); return { status: r.status, v: await r.json().catch(() => null) } }
+  const act = async (path, cookie, token, body) => {
+    const r = await fetch(AUTH + path, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-Wgd-Token': token ?? '' }, body: JSON.stringify(body) })
+    return { status: r.status, v: await r.json().catch(() => null) }
+  }
+  let d = (await getJ('/api/team/acme', ANA)).v
+  check(d?.cp_on && d.cp?.members?.some((m) => m.email === 'zoe@acme.test') && d.cp.byok_possible === true && d.cp.byok === false && d.cp.domains === '@acme.test', 'team page: members from wgd-cp, BYOK possible, the domains', JSON.stringify(d).slice(0, 400))
+  check(d.cp.history?.some((h) => h.action === 'member.add'), 'team page: the history from wgd-cp')
+  const t = d.token
+  let res = await act('/api/team/acme/members', ZOE, t, { email: 'dan@acme.test', name: 'Dan', role: 'member' })
+  check(res.status === 403, `a member: 403 (${res.status})`)
+  res = await act('/api/team/acme/members', ANA, t, { email: 'dan@other.test', name: 'Dan', role: 'member' })
+  check(res.status === 422 && res.v?.error === 'domain', 'outside the domain: a fixed code', JSON.stringify(res))
   writeFileSync(p('slow'), '')
-  res = await post('/team/acme/members', ANA, { t, email: 'dan@acme.test', name: 'Dan', role: 'member' })
-  const loc = res.headers.get('location') || ''
-  check(/^\/team\/acme\?task=\d+$/.test(loc), 'add: back to the page with the task', loc)
-  html = await (await get(loc, ANA)).text()
-  check(/<meta http-equiv="refresh" content="2">/.test(html) && /Ajout d(&#39;|')un membre en cours/.test(html) && /<button class="btn sm primary" type="submit" disabled>Ajouter/.test(html), 'while it runs: banner, reloads itself, forms off')
+  res = await act('/api/team/acme/members', ANA, t, { email: 'dan@acme.test', name: 'Dan', role: 'member' })
+  const added = res.v?.task
+  check(res.status === 202 && added > 0, 'add: accepted, a task', JSON.stringify(res))
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(d.cp.task?.id === added && d.cp.task.state === 'running' && d.cp.task.action === 'member.add', 'while it runs: the task, running')
+  res = await act('/api/team/acme/members/remove', ANA, t, { email: 'zoe@acme.test' })
+  check(res.status === 409 && res.v?.error === 'busy', `one change at a time: busy (${res.status})`)
   rmSync(p('slow'))
-  for (let i = 0; i < 60 && /http-equiv="refresh"/.test(html); i++) { await sleep(200); html = await (await get(loc, ANA)).text() }
-  check(!/http-equiv="refresh"/.test(html) && /Ajout d(&#39;|')un membre : fait/.test(html) && /dan@acme\.test/.test(html), 'done: no more reload, the member listed')
-  res = await post('/team/acme/byok', ANA, { t, key: BAD })
-  html = await (await get(res.headers.get('location'), ANA)).text()
-  for (let i = 0; i < 60 && /http-equiv="refresh"/.test(html); i++) { await sleep(200); html = await (await get(res.headers.get('location'), ANA)).text() }
-  check(/OpenRouter n(&#39;|')a pas accepté la clé/.test(html) && !html.includes(BAD), 'BYOK refused: said in French, the key not shown')
-  html = await (await get('/admin?team=acme', BOSS)).text()
-  check(/name="from" value="admin"/.test(html) && /action="\/team\/acme\/members\/role"/.test(html), 'superadmin page: the same panels (back to /admin)')
-  const ta = [...html.matchAll(/name="t" value="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&')).find((x, i, all) => i > 0 && x !== all[0]) || tokenOf(html)
-  res = await post('/team/acme/members/role', BOSS, { t: ta, from: 'admin', email: 'dan@acme.test', role: 'admin' })
-  check(/^\/admin\?team=acme&task=\d+$/.test(res.headers.get('location') || ''), 'superadmin: role change, back to /admin with the task', res.headers.get('location'))
+  for (let i = 0; i < 60 && d.cp.task?.state === 'running'; i++) { await sleep(200); d = (await getJ('/api/team/acme', ANA)).v }
+  check(d.cp.task?.state === 'done' && d.cp.members.some((m) => m.email === 'dan@acme.test'), 'done: the member listed')
+  res = await act('/api/team/acme/byok', ANA, t, { key: BAD })
+  check(res.status === 202, `BYOK: accepted (${res.status})`)
+  for (let i = 0; i < 60 && d.cp.task?.id !== res.v.task || d.cp.task?.state === 'running'; i++) { await sleep(200); d = (await getJ('/api/team/acme', ANA)).v }
+  check(d.cp.task?.state === 'failed' && /OpenRouter/.test(d.cp.task.error) && !JSON.stringify(d).includes(BAD) && d.cp.byok === false, 'BYOK refused: OpenRouter said no, the key not shown', JSON.stringify(d.cp.task))
+  d = (await getJ('/api/admin?team=acme', BOSS)).v
+  check(d.team?.cp?.members?.length >= 3 && d.team.token && d.token !== d.team.token, 'superadmin page: the same data, a team token too')
+  res = await act('/api/team/acme/members/role', BOSS, d.token, { email: 'dan@acme.test', role: 'admin' })
+  check(res.v?.error === 'expired', "superadmin: the admin token is not a team's")
+  res = await act('/api/team/acme/members/role', BOSS, d.team.token, { email: 'dan@acme.test', role: 'admin' })
+  check(res.status === 202 && res.v?.task > 0, 'superadmin: role change, a task', JSON.stringify(res))
 } catch (e) {
   check(false, 'no exception', e.stack)
 } finally {

@@ -137,22 +137,27 @@ try {
   check(p3.url().startsWith(`${AUTH}/login?`) && /error=1/.test(p3.url()) && !(await c3.cookies(AUTH)).some((c) => c.name === 'wgd_sso'), 'unverified email: refused, not signed in', p3.url())
   await c3.close()
 
-  // --- the team's login and password, next to the providers (a form here)
+  // --- the team's login and password, next to the providers (a form here,
+  // sent by the page: a wrong one stays on the page, a right one goes on)
+  const pwSubmit = async (p, login, password, ok) => {
+    if (!(await p.$eval('details', (d) => d.open))) await p.click('details summary')
+    await p.$eval('input[name=login]', (e) => { e.value = '' })
+    await p.type('input[name=login]', login)
+    await p.type('input[name=password]', password)
+    const done = ok
+      ? p.waitForNavigation({ waitUntil: 'load' })
+      : p.waitForResponse((r) => r.url().endsWith('/api/password')).then(() => new Promise((r) => setTimeout(r, 150)))
+    await Promise.all([done, p.click('form button[type=submit]')])
+  }
   const c4 = await browser.createBrowserContext()
   const p4 = await c4.newPage()
-  const pwForm = async (login, password) => {
-    if (!(await p4.$eval('details', (d) => d.open))) await p4.click('details summary')
-    await p4.$eval('input[name=login]', (e) => { e.value = '' })
-    await p4.type('input[name=login]', login)
-    await p4.type('input[name=password]', password)
-    await Promise.all([p4.waitForNavigation({ waitUntil: 'load' }), p4.click('form button[type=submit]')])
-  }
   await p4.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
+  await p4.waitForSelector('details summary', { timeout: 5000 }).catch(() => {})
   check(!!(await p4.$('details summary')) && /mot de passe/.test(await p4.$eval('details summary', (s) => s.textContent)), 'sign-in page: a password option (folded)')
-  await pwForm(LOGIN, 'wrong-password-xxxxxxxx')
+  await pwSubmit(p4, LOGIN, 'wrong-password-xxxxxxxx', false)
   const err4 = await p4.$eval('main', (m) => m.textContent)
   check(/incorrect/.test(err4) && (await p4.$eval('details', (d) => d.open)) && (await p4.$eval('input[name=login]', (e) => e.value)) === LOGIN, 'wrong password: said, form open, login kept', err4.slice(0, 200))
-  await pwForm(LOGIN, process.env.PASSWORD)
+  await pwSubmit(p4, LOGIN, process.env.PASSWORD, true)
   const who4 = await p4.evaluate(() => fetch('/api/v1/me').then((r) => r.json()).then((j) => j.login).catch(() => null))
   check(new URL(p4.url()).origin === CHAT && who4 === LOGIN, `password sign-in: in the chat as ${who4}`, p4.url())
   check((await c4.cookies(CHAT)).some((c) => c.name === 'wgd_session'), 'password sign-in: the same session cookie')
@@ -161,22 +166,16 @@ try {
   const c5 = await browser.createBrowserContext()
   const p5 = await c5.newPage()
   await p5.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
-  const form5 = async (login, password) => {
-    if (!(await p5.$eval('details', (d) => d.open))) await p5.click('details summary')
-    await p5.$eval('input[name=login]', (e) => { e.value = '' })
-    await p5.type('input[name=login]', login)
-    await p5.type('input[name=password]', password)
-    await Promise.all([p5.waitForNavigation({ waitUntil: 'load' }), p5.click('form button[type=submit]')])
-  }
-  for (let i = 0; i < 5; i++) await form5('nobody', 'x')
-  await form5('nobody', 'x')
+  await p5.waitForSelector('details summary', { timeout: 5000 }).catch(() => {})
+  for (let i = 0; i < 5; i++) await pwSubmit(p5, 'nobody', 'x', false)
+  await pwSubmit(p5, 'nobody', 'x', false)
   check(/Trop d'essais/.test(await p5.$eval('main', (m) => m.textContent)), 'too many tries for a login: refused for a while')
-  await form5(MEMBER, process.env.PASSWORD)
+  await pwSubmit(p5, MEMBER, process.env.PASSWORD, true)
   check(new URL(p5.url()).origin === CHAT, 'password sign-in with the email as login', p5.url())
   await c5.close()
   // A form token from elsewhere, or none: refused.
-  r = await fetch(`${AUTH}/password`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ rd: `${CHAT}/`, t: 'forged.x', login: LOGIN, password: process.env.PASSWORD }) })
-  check(r.status === 302 && /error=1/.test(r.headers.get('location') || '') && !r.headers.get('set-cookie'), 'password form without its token: refused', `${r.status} ${r.headers.get('location')}`)
+  r = await fetch(`${AUTH}/api/password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rd: `${CHAT}/`, t: 'forged.x', login: LOGIN, password: process.env.PASSWORD }) })
+  check(r.status === 400 && !r.headers.get('set-cookie'), 'password without its token: refused', r.status)
 
   // --- screenshots of the pages (SHOTS: a directory)
   if (process.env.SHOTS) {
@@ -202,7 +201,7 @@ try {
 
   // --- public paths of the sign-in only
   r = await get(`${AUTH}/start/nope`)
-  check(r.status === 404, 'unknown provider: 404', r.status)
+  check(r.status === 302 && /error=1/.test(r.headers.get('location') || ''), 'unknown provider: back to the sign-in', r.status)
   r = await get(`${AUTH}/callback/test?code=x&state=y`)
   check(r.status === 302 && (r.headers.get('location') || '').startsWith('/login?error'), 'callback without its state cookie: refused', r.headers.get('location'))
   check(errors.length === 0, `no page errors ${JSON.stringify(errors.slice(0, 3))}`)

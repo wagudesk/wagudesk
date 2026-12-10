@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "imports": {
-    "#lib/*": "./src/lib/*"
+    "#lib/*": "./src/lib/*",
+    "#auth/*": "./auth/src/lib/*"
   },
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "build:auth": "cd auth && vite build",
+    "dev:auth": "cd auth && vite dev",
     "preview": "vite preview"
   },
   "devDependencies": {

@@ -1,9 +1,10 @@
-// The superadmin page (wgd-auth /admin) with wgd-llm's admin API, end to end
+// The superadmin page (wgd-auth /admin, its API /api/admin) with wgd-llm's admin API, end to end
 // against a fake OpenRouter (in this script). Starts both binaries itself;
 // the session cookie is signed here like wgd-auth does (token.rs).
-// env: WGD_AUTH_BIN (default stack/auth/target/release/wgd-auth),
-//      WGD_LLM_BIN (default stack/llm/target/release/wgd-llm),
-//      CHROMIUM + PUPPETEER + SHOTS=<dir> (optional): screenshots, light and dark.
+// env: WGD_AUTH_BIN (default stack/auth/target/debug/wgd-auth; the pages:
+//      ui/auth/build, `bun run build:auth` in ui/),
+//      WGD_LLM_BIN (default stack/llm/target/debug/wgd-llm),
+//      CHROMIUM + PUPPETEER + SHOTS=<dir> (optional): screenshots.
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
@@ -61,7 +62,7 @@ writeFileSync(join(dir, 'llm.json'), JSON.stringify({
   superadmins: ['boss@wagudesk.example'],
 }))
 const llmPort = 19000 + Math.floor(Math.random() * 400)
-const llm = spawn(process.env.WGD_LLM_BIN ?? 'stack/llm/target/release/wgd-llm', [], {
+const llm = spawn(process.env.WGD_LLM_BIN ?? 'stack/llm/target/debug/wgd-llm', [], {
   env: { ...process.env, LLM_LISTEN: `127.0.0.1:${llmPort}`, LLM_CONFIG: join(dir, 'llm.json'), LLM_STATE_DIR: dir, OPENROUTER_URL: apiUrl, OPENROUTER_MANAGEMENT_KEY: MK, LLM_ADMIN_KEY: ADMIN_KEY, LLM_ADMIN_FROM: '127.0.0.1', RUST_LOG: 'warn' },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
@@ -80,11 +81,11 @@ writeFileSync(join(dir, 'users.json'), JSON.stringify({
 }))
 const authPort = llmPort + 400
 const AUTH = `http://127.0.0.1:${authPort}`
-const auth = spawn(process.env.WGD_AUTH_BIN ?? 'stack/auth/target/release/wgd-auth', [], {
+const auth = spawn(process.env.WGD_AUTH_BIN ?? 'stack/auth/target/debug/wgd-auth', [], {
   env: {
     ...process.env, AUTH_LISTEN: `127.0.0.1:${authPort}`, AUTH_PUBLIC_URL: AUTH, AUTH_KEY: AUTH_KEY.toString('hex'),
     AUTH_PROVIDERS: Buffer.from(JSON.stringify([{ id: 'test', name: 'Test', issuer: 'http://127.0.0.1:9', client_id: 'x', client_secret: 'y' }])).toString('base64'),
-    AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, RUST_LOG: 'warn',
+    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, RUST_LOG: 'warn',
   },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
@@ -99,58 +100,68 @@ const sso = (e, n) => {
 }
 const BOSS = sso('boss@wagudesk.example', 'Boss'), ANA = sso('ana@atelier.example', 'Ana Lopes')
 const get = (path, cookie) => fetch(AUTH + path, { redirect: 'manual', headers: cookie ? { Cookie: cookie } : {} })
-const post = (path, cookie, fields) => fetch(AUTH + path, { method: 'POST', redirect: 'manual', headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() })
-const tokenOf = (html) => html.match(/name="t" value="([^"]+)"/)?.[1]?.replace(/&amp;/g, '&')
+const getJ = async (path, cookie) => { const r = await get(path, cookie); return { status: r.status, v: await r.json().catch(() => null) } }
+const act = async (path, cookie, token, body) => {
+  const r = await fetch(AUTH + path, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-Wgd-Token': token ?? '' }, body: JSON.stringify(body) })
+  return { status: r.status, v: await r.json().catch(() => null) }
+}
 
 try {
   let r = await get('/admin')
   check(r.status === 302 && r.headers.get('location') === '/login', `no session: to the sign-in (${r.status})`)
-  r = await get('/admin', ANA)
-  check(r.status === 403 && /réservée aux superadmins/.test(await r.text()), `team admin, not superadmin: 403 (${r.status})`)
-  r = await post('/admin/credit', ANA, { t: 'x', team: 'atelier', usd: '10' })
-  check(r.status === 403 && keys.ha.limit === 10, 'team admin cannot post either')
+  let j = await getJ('/api/admin', ANA)
+  check(j.status === 403 && j.v?.error === 'superadmin', `team admin, not superadmin: 403 (${j.status})`)
+  j = await act('/api/admin/credit', ANA, 'x', { team: 'atelier', usd: 10 })
+  check(j.status === 403 && keys.ha.limit === 10, 'team admin cannot post either')
 
-  r = await get('/', BOSS)
-  check(/<a class="tl sa" href="\/admin">/.test(await r.text()), 'home: an "Administration" row for a superadmin')
+  j = await getJ('/api/me', BOSS)
+  check(j.v?.superadmin === true && j.v.count === 2, 'home: superadmin, every team')
+  check((await getJ('/api/me', ANA)).v?.superadmin === false, 'home: a team admin is not')
   r = await get('/admin', BOSS)
-  let html = await r.text()
-  const csp = r.headers.get('content-security-policy') || ''
-  check(r.status === 200 && /form-action 'self'/.test(csp) && !/script-src/.test(csp), 'admin page: 200, strict CSP', csp)
-  check(/class="si on" href="\/admin\?team=atelier" aria-current="page"/.test(html) && /href="\/admin\?team=bistrot"/.test(html) && /<i class="dot low"[^>]*><\/i>0\.20 \$ restants/.test(html), 'left panel: both teams, first selected, credit at a glance')
-  check(/<h1>L&#39;Atelier<\/h1>/.test(html) && /ana@atelier\.example/.test(html) && !/zoe@bistrot\.example/.test(html) && /href="https:\/\/chat-atelier\.example\/"/.test(html) && /href="https:\/\/atelier\.example\/"/.test(html), 'one team only: its members, chat and site links')
-  check(/6\.50 \$/.test(html) && /50\.00 \$/.test(html) && /<option value="sonnet">Claude Sonnet 5\.5/.test(html) && /<option value="deepseek" selected>/.test(html) && /Ventes Stripe<b>0\.00 CHF/.test(html), 'figures (left 6.50, total spent 50), model select, totals', html.match(/<div class="stats">.*?<\/div><\/div>/s)?.[0])
-  check(/<td><code>ana<\/code><\/td><td><span class="pill">admin<\/span><\/td><td class="hide-sm">oui<\/td>/.test(html) && /<td><code>max<\/code><\/td><td>membre<\/td><td class="hide-sm">—<\/td>/.test(html) && /2 · 1 admin · 1 avec mot de passe/.test(html), 'members: login, role, password set or not, counts')
-  html = await (await get('/admin?team=bistrot', BOSS)).text()
-  check(/<h1>Bistrot<\/h1>/.test(html) && /zoe@bistrot\.example/.test(html) && !/ana@atelier/.test(html) && /lv-low/.test(html), 'team picked in the panel')
-  html = await (await get('/admin?team=%3Cnope%3E', BOSS)).text()
-  check(/<h1>L&#39;Atelier<\/h1>/.test(html) && !/<nope>/.test(html), 'unknown team: the first one, nothing echoed')
-  const t = tokenOf(html)
+  check(r.status === 200 && /frame-ancestors 'none'/.test(r.headers.get('content-security-policy') || '') && /<meta http-equiv="content-security-policy"/.test(await r.text()), 'admin page: the shell, CSP')
 
-  r = await post('/admin/credit', BOSS, { t: 'forged.token', team: 'atelier', usd: '15' })
-  check(r.status === 302 && /err=expired/.test(r.headers.get('location')) && keys.ha.limit === 10, 'forged form token: nothing, "expired"', r.headers.get('location'))
-  r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: '500' })
-  check(r.status === 302 && /err=amount/.test(r.headers.get('location')) && keys.ha.limit === 10, 'more than max: "amount"', r.headers.get('location'))
-  r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: 'abc' })
-  check(/err=amount/.test(r.headers.get('location')), 'not a number: "amount"')
-  r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: '10' })
-  check(r.status === 302 && r.headers.get('location') === '/admin?team=atelier&ok=credit' && keys.ha.limit === 20, `quick button (+10): limit 20 (${keys.ha.limit})`, r.headers.get('location'))
-  r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: '5' })
-  check(keys.ha.limit === 25, `second gift (+5): limit 25 (${keys.ha.limit})`)
-  html = await (await get('/admin?team=atelier&ok=credit', BOSS)).text()
-  check(/Crédit offert\./.test(html) && /<span class="pill">offert<\/span> <b>\+5\.00 \$<\/b><\/td><td class="hide-sm">boss@wagudesk\.example/.test(html) && /21\.50 \$/.test(html) && /Crédit offert<\/span><b>15\.00 \$/.test(html), 'flash, history rows, new figures, total given')
-  html = await (await get('/admin?ok=%3Cscript%3E&err=%3Cb%3Ex', BOSS)).text()
-  check(!/<script>/.test(html) && !/<b>x/.test(html), 'query text never shown')
+  j = await getJ('/api/admin', BOSS)
+  let d = j.v
+  const at = d.teams.find((t) => t.id === 'atelier'), bi = d.teams.find((t) => t.id === 'bistrot')
+  check(j.status === 200 && d.teams.length === 2 && d.team?.id === 'atelier' && bi?.remaining === 0.2 && at.members === 2, 'left panel: both teams, first selected, credit at a glance', JSON.stringify(d.teams))
+  check(d.team.name === "L'Atelier" && d.team.members.some((m) => m.email === 'ana@atelier.example') && !JSON.stringify(d.team).includes('zoe@bistrot') && d.team.chat === 'https://chat-atelier.example/' && d.team.site === 'https://atelier.example/', 'one team only: its members, chat and site links')
+  const lt = () => d.team.llm?.team ?? {}
+  check(lt().remaining === 6.5 && lt().used_total === 50 && d.team.llm.models.some((m) => m.name === 'sonnet') && lt().model?.name === 'deepseek', 'figures (left 6.50, total spent 50), models', JSON.stringify(lt()).slice(0, 300))
+  const ana = d.team.members.find((m) => m.login === 'ana'), max = d.team.members.find((m) => m.login === 'max')
+  check(ana?.role === 'admin' && ana.password === true && max?.role === 'member' && max.password === false && !JSON.stringify(d).includes('$2'), 'members: login, role, password set or not, no hash')
+  d = (await getJ('/api/admin?team=bistrot', BOSS)).v
+  check(d.team?.name === 'Bistrot' && d.team.members.some((m) => m.email === 'zoe@bistrot.example') && !JSON.stringify(d.team).includes('ana@atelier'), 'team picked in the panel')
+  d = (await getJ('/api/admin?team=%3Cnope%3E', BOSS)).v
+  check(d.team?.id === 'atelier', 'unknown team: the first one')
+  const t = d.token
 
-  r = await post('/admin/model', BOSS, { t, team: 'bistrot', name: 'sonnet' })
+  j = await act('/api/admin/credit', BOSS, 'forged.token', { team: 'atelier', usd: 15 })
+  check(j.status === 403 && j.v?.error === 'expired' && keys.ha.limit === 10, 'forged token: nothing, "expired"')
+  j = await act('/api/admin/credit', BOSS, d.team.token, { team: 'atelier', usd: 15 })
+  check(j.v?.error === 'expired' && keys.ha.limit === 10, "a team page's token: not the superadmin's")
+  j = await act('/api/admin/credit', BOSS, t, { team: 'atelier', usd: 500 })
+  check(j.v?.error === 'amount' && keys.ha.limit === 10, 'more than max: "amount"', JSON.stringify(j))
+  j = await act('/api/admin/credit', BOSS, t, { team: 'atelier', usd: 'abc' })
+  check(j.v?.error === 'amount', 'not a number: "amount"')
+  j = await act('/api/admin/credit', BOSS, t, { team: 'nope', usd: 5 })
+  check(j.status === 404, 'unknown team: 404')
+  j = await act('/api/admin/credit', BOSS, t, { team: 'atelier', usd: 10 })
+  check(j.status === 200 && keys.ha.limit === 20, `quick button (+10): limit 20 (${keys.ha.limit})`)
+  j = await act('/api/admin/credit', BOSS, t, { team: 'atelier', usd: '5' })
+  check(keys.ha.limit === 25, `second gift (+5, typed): limit 25 (${keys.ha.limit})`)
+  d = (await getJ('/api/admin?team=atelier', BOSS)).v
+  check(lt().history?.some((h) => h.credit_usd === 5 && h.paid_chf == null && h.by === 'boss@wagudesk.example') && lt().remaining === 21.5 && lt().given_usd_total === 15, 'history rows, new figures, total given', JSON.stringify(lt()).slice(0, 400))
+
+  j = await act('/api/admin/model', BOSS, t, { team: 'bistrot', name: 'sonnet' })
   const preset = calls.filter((c) => c.startsWith('POST /presets/wagudesk-team-bistrot/')).at(-1) || ''
-  check(r.headers.get('location') === '/admin?team=bistrot&ok=model' && preset.includes('anthropic/claude-sonnet-5.5'), "model changed: bistrot's preset", preset)
-  html = await (await get('/admin?team=bistrot', BOSS)).text()
-  check(/<p class="mname">Claude Sonnet 5\.5<\/p>/.test(html) && /<span class="pill grey">modèle<\/span> → <b>sonnet<\/b>/.test(html), 'model panel and history follow')
-  r = await post('/admin/model', BOSS, { t, team: 'bistrot', name: 'gpt-x' })
-  check(/err=llm/.test(r.headers.get('location')), 'unknown model: refused')
+  check(j.status === 200 && preset.includes('anthropic/claude-sonnet-5.5'), "model changed: bistrot's preset", preset)
+  d = (await getJ('/api/admin?team=bistrot', BOSS)).v
+  check(lt().model?.label === 'Claude Sonnet 5.5' && lt().history?.some((h) => h.model === 'sonnet'), 'model panel and history follow')
+  j = await act('/api/admin/model', BOSS, t, { team: 'bistrot', name: 'gpt-x' })
+  check(j.v?.error === 'llm', 'unknown model: refused')
 
   // wgd-llm's admin API itself.
-  let d = await fetch(`http://127.0.0.1:${llmPort}/v1/admin/teams`, { headers: { 'x-wgd-admin-key': 'x'.repeat(64) } })
+  d = await fetch(`http://127.0.0.1:${llmPort}/v1/admin/teams`, { headers: { 'x-wgd-admin-key': 'x'.repeat(64) } })
   check(d.status === 403, `wgd-llm admin API, wrong key: 403 (${d.status})`)
   d = await fetch(`http://127.0.0.1:${llmPort}/v1/admin/teams`)
   check(d.status === 403, `wgd-llm admin API, no key: 403 (${d.status})`)
@@ -161,8 +172,8 @@ try {
   if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
     const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
-    for (const [name, scheme, width, path] of [['admin-light', 'light', 1280, '/admin?team=atelier&ok=credit'], ['admin-dark', 'dark', 1280, '/admin?team=bistrot'], ['admin-phone', 'light', 390, '/admin?team=atelier'], ['home', 'light', 1280, '/']]) {
-      const page = await browser.newPage()
+    for (const [name, scheme, width, path] of [['admin', 'dark', 1280, '/admin?team=atelier'], ['admin-bistrot', 'dark', 1280, '/admin?team=bistrot'], ['admin-phone', 'dark', 390, '/admin?team=atelier'], ['home', 'dark', 1280, '/']]) {
+      const page = await (await browser.createBrowserContext()).newPage()
       await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
       await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: scheme }])
       await page.setCookie({ name: 'wgd_sso', value: BOSS.slice('wgd_sso='.length), url: AUTH })

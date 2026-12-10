@@ -46,7 +46,7 @@ pub const IMAGES: &[Image] = &[
     Image { name: "mcp", env: "WGD_IMAGE_MCP", srcs: &["mcp"] },
     Image { name: "agent", env: "WGD_IMAGE_AGENT", srcs: &["agent", "ui"] },
     // Context stack/, but only these (auth/Dockerfile.dockerignore).
-    Image { name: "auth", env: "WGD_IMAGE_AUTH", srcs: &["stack/auth", "stack/brand"] },
+    Image { name: "auth", env: "WGD_IMAGE_AUTH", srcs: &["stack/auth", "ui"] },
     Image { name: "llm", env: "WGD_IMAGE_LLM", srcs: &["stack/llm"] },
     Image { name: "backup", env: "WGD_IMAGE_BACKUP", srcs: &["stack/backup"] },
 ];

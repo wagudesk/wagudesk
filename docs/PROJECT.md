@@ -115,7 +115,7 @@ servers, bearers). The MCP servers are reachable only inside the stack.
 | `mcp/llm/` | `mcp-llm`: the team's LLM credit and model (§11g) |
 | `stack/compose.yml` | one customer's stack |
 | `stack/persona/` | the assistant's persona: `base.md`, `capabilities*.md`, `invariants.md` (§11b) |
-| `stack/brand/` | logo, icons (SVG), fonts (Inter, Space Grotesk, OFL): wgd-auth's pages |
+| `ui/auth/` | wgd-auth's pages (SvelteKit, the chat's Nord look: `ui/src/app.css`, `#lib/*`, `ui/static/brand`) |
 | `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
 | `stack/gateway/` | login gateway: Caddyfile (stock `caddy:2-alpine`), `default/users.caddy` (no users) |
 | `stack/auth/` | `wgd-auth`, the central sign-in, superadmin and team pages (§6, §11g) + its compose file |
@@ -408,14 +408,19 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
   users.json (from gopass `<id>/login/<login>`, 16 chars min. when
   public; the login or the email), 5 failures per login in 15 min at most,
   the same time for an unknown login; then the same hand-off as a
-  provider. Its page allows the team's chat in `form-action` (browsers
-  check every redirect after a submit). For people without an Infomaniak
-  or Google account under their address.
-- **Look** (`stack/auth/src/ui.rs`): the app's brand (logo, Inter, Space
-  Grotesk, light and dark tokens; embedded from `stack/brand`, build
-  context `stack/`), no script; pages:
-  sign-in, "Bonjour" + the user's teams (superadmins: all teams), "Pas
-  d'accès" (the account, "Utiliser un autre compte"), signed out, errors.
+  provider (the page posts JSON to `/api/password`, then goes to `/go`).
+  For people without an Infomaniak or Google account under their address.
+- **Look** (`ui/auth/`, SvelteKit, built into the image and served by
+  `web.rs` from memory; data from `api.rs`): the chat's Nord look
+  (`ui/src/app.css`, its icons, `ui/static/brand`); pages: sign-in,
+  "Bonjour" + the user's teams (superadmins: all teams), "Pas d'accès"
+  (the account, "Utiliser un autre compte"), signed out, the team page,
+  the superadmin page. Every page is the same shell (`index.html`): its
+  CSP is a meta tag with the hash of SvelteKit's inline script
+  (`script-src 'self'`), the header adds `frame-ancestors 'none'`. The
+  server still decides before the shell: no session, to the sign-in;
+  `/go` refused, the shell with a 403. API errors are fixed codes, the
+  pages hold the messages.
 - **Pages** (French): sign-in buttons, "Pas d'accès" (the account shown,
   "Changer de compte"), the user's teams, sign-out. The chat page shows a
   sign-out icon in its top bar (`/__wgd/auth/mode` = `sso`);
@@ -441,11 +446,10 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
 **Branding** (logo "w présent": a lowercase w and a purple dot on an ink
 tile; palette ink `#1A1D3A`, purple `#7C5CFF` (dot) / `#6D4AE8` (buttons,
 links; `#A08BFF` on dark), paper `#FBFAF7`, sand `#F3EEE6`; Inter for text,
-Space Grotesk for titles and the wordmark, self-hosted (`stack/brand/fonts/`,
-`ui/src/assets/fonts/`), OFL). The chat page (`ui/`) is ours, in French, with these
+Space Grotesk for titles and the wordmark, self-hosted (`ui/src/assets/fonts/`), OFL). The chat page (`ui/`) is ours, in French, with these
 tokens built in (light and dark); its icons and manifest in
-`ui/static/brand/` (served at `/brand/*`); wgd-auth's pages embed
-`stack/brand/`. The assistant's name: `$BRAND_NAME` (compose, default
+`ui/static/brand/` (served at `/brand/*`); wgd-auth's pages are
+`ui/auth` (the same app's CSS, icons and brand). The assistant's name: `$BRAND_NAME` (compose, default
 `Wagu`, the agent's `AGENT_NAME`).
 - The team's LLM credit left this month in the page's top bar ("Crédit
   IA", a gauge, the amount) from `/__wgd/credit` (signed in) -> mcp-llm
@@ -1304,7 +1308,7 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   wgd-llm's env file; without them wgd-llm sells nothing (503, said so).
   The operator keeps OpenRouter's balance funded: a key's limit only
   allows spending from wagudesk's prepaid OpenRouter credit.
-- **Superadmin page** (`auth.<domain>/admin`, wgd-auth `admin.rs`): a panel
+- **Superadmin page** (`auth.<domain>/admin`, `ui/auth`, data from `GET /api/admin`): a panel
   on the left lists the teams (credit left, a coloured dot when low or out)
   and totals (used this month, credit left, Stripe sales, members); one team
   at a time on the right (`/admin?team=<id>`, the first by default): links
@@ -1314,27 +1318,27 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   in CHF, credit bought, credit given, pending sessions, Stripe account or
   not); members (login, role, password set); history (last 30). Only for
   `superadmins` (403 otherwise, logged); the home page shows them an
-  "Administration" row. Forms carry a signed token
-  (kind `admin`, 1 h); query text is never shown. wgd-auth
+  "Administration" row. Its actions (`POST /api/admin/{credit,model}`, JSON) carry a signed token
+  in `X-Wgd-Token` (kind `admin`, 1 h); members and the key use the team page's API with the team's token. wgd-auth
   calls wgd-llm's admin API (`GET /v1/admin/teams`, `POST /v1/admin/credit`,
   `POST /v1/admin/model`) with `X-Wgd-Admin-Key` (gopass
   `<prefix>/auth/llm-admin-key`, in both env files) and only from
   wgd-auth's address (`LLM_ADMIN_FROM`, 172.30.250.10). Test:
   `tests/admin-page.mjs`.
-- **Team page** (`auth.<domain>/team/<id>`, wgd-auth `team.rs`): for the
+- **Team page** (`auth.<domain>/team/<id>`, `ui/auth`, `GET /api/team/<id>`): for the
   team's admins (and superadmins); members get a 403 page saying to ask an
   admin, other accounts a plain 403. Same view as the superadmin page for
   one team, but: buy a pack (a card per pack, credit and CHF price) instead
   of free credit, "Achats" (paid, bought, given by wagudesk, pending)
   instead of the Stripe details, no left panel. Buying: wgd-auth asks
   wgd-llm's `POST /v1/admin/checkout` ({team, pack, by, email, back}) and
-  redirects to Stripe Checkout (`https://checkout.stripe.com/…` only; the
-  page's form-action allows that origin); Stripe sends the payer back to
+  answers its URL; the page goes there (`https://checkout.stripe.com/…`
+  only); Stripe sends the payer back to
   `/team/<id>?ok=back` (paid or not), the credit follows Stripe's event.
-  Forms carry a token of kind `team` bound to the email and the team. The
+  Actions (`POST /api/team/<id>/<action>`, JSON) carry a token of kind `team` in `X-Wgd-Token`, bound to the email and the team. The
   home page shows each admin a "Gérer <team>" row; the superadmin page links
-  each team's page. Members are read only (adding or removing people stays
-  with `wgd`, step 3). Test: `tests/team-page.mjs`.
+  each team's page. Members and the team's own key: through wgd-cp
+  (docs/CONTROL-PLANE.md). Test: `tests/team-page.mjs`.
 - **Test**: `tests/llm-mcp.mjs` (a fake OpenRouter and a fake Stripe in the
   script, both binaries started by it).
 
