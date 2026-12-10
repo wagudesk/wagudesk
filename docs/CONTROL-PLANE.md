@@ -484,3 +484,116 @@ puis effacées. Ce qui manque pour le coder :
 Ordre proposé une fois tranché : allocation du réseau (6), archive finale
 (1b), `team <id> delete` (arrêt, edge, clés, dépôt archivé, état déplacé),
 `undelete`, timer de purge, page superadmin (taper l'identifiant).
+
+### 12.2 Ajouter un site (admin d'équipe, limite par équipe)
+
+Le §5 dit : dossier Hugo dans le workspace (commit), hôte
+`<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build. **Ce qu'il
+ne dit pas, et qui fait l'essentiel du travail** : tout le reste suppose un
+seul site. `mcp-site` a `sites/main` en dur (`repo.rs`, `SITE`), comme ses
+propositions (`wagu/<id>`), ses aperçus (`www/preview/<jeton>`), sa mise en
+ligne (`www/live/current`), la vérification de `mcp-git`
+(`check_path = sites/main`), les descriptions des outils et la persona.
+
+Options :
+
+- **A. Plusieurs sites dans le workspace** (`sites/<nom>/`, ce que dit le
+  §5) : chaque outil de `mcp-site` prend un `site` (défaut `main`),
+  `www/<nom>/live|preview`, une branche de proposition par site
+  (`wagu/<nom>/<id>`), `mcp-git` vérifie le dossier touché, le Caddy de
+  l'hôte a un bloc (et un bloc d'aperçu) par site, la persona liste les
+  sites. **Recommandé** : un seul dépôt, un seul conteneur, les droits
+  existants.
+- B. Un dépôt et un `mcp-site` par site : isolation plus forte, mais un
+  conteneur de plus par site sur un petit serveur.
+- C. Un site « statique » sans l'assistant (dossier servi tel quel) : peu
+  utile, l'intérêt de wagudesk est que l'assistant édite le site.
+
+Questions à trancher :
+
+1. **La limite** : combien de sites par équipe par défaut (en plus de
+   `main`) ? Où la ranger (`customer.toml [sites] max`, réglable dans
+   « Réglages » par un superadmin) ? « Gratuit pour l'instant » : la
+   garder modifiable pour un futur prix.
+2. **Les noms** : `[a-z0-9-]`, et réservés `chat`, `preview`, `auth`,
+   `www`, `main` ; l'hôte `<site>-<id>.<domaine>` doit avoir un DNS : y
+   a-t-il un enregistrement joker `*.<domaine>` (sinon un enregistrement
+   par site, via l'API DNS d'Infomaniak) ?
+3. **Le contenu de départ** : un squelette Hugo (lequel ? une copie du
+   thème de `main` ?) ou vide.
+4. **Retirer un site** : pas prévu au §5. Dossier supprimé par un commit
+   et hôte retiré ? Par qui ?
+5. **Domaine propre** (`www.client.ch` vers un site) : plus tard, ou en
+   même temps ? (certificat, preuve de propriété du domaine.)
+
+Ordre une fois tranché : `mcp-site` multi-site (le gros morceau, avec ses
+tests), `mcp-git` et la persona, puis `wgd site-add` + API + page.
+
+### 12.3 Le GitHub de l'équipe
+
+Fait entre-temps sur main (2026-12-10) : l'App wagudesk, §11. La
+conception qui était ici (clé de déploiement d'abord, App ensuite) n'a plus
+lieu d'être.
+
+### 12.4 Accès invité (nouveau)
+
+Demande : une personne connectée par un des SSO (Infomaniak, Google)
+obtient une organisation liée à son compte, avec **0,10 $ de crédit** sur
+sa première organisation.
+
+Ce qui existe : n'importe quelle adresse vérifiée par le fournisseur peut
+déjà se connecter à wgd-auth (`email_verified` exigé) ; elle ne voit
+simplement aucune équipe. La création d'équipe (phase 4) sait tout faire,
+le crédit offert aussi (`/v1/admin/credit` de wgd-llm).
+
+Parcours proposé : page d'accueil sans équipe → « Essayer wagudesk » →
+acceptation des conditions → `POST /api/guest` → wgd-cp crée l'équipe
+(`team create` avec la personne comme admin, `[customer] guest = true`,
+identifiant tiré de l'adresse + suffixe aléatoire, ex. `g-ana-7f3k`),
+allocation mensuelle 0, 0,10 $ offerts une fois → la page suit la tâche,
+puis ouvre le chat.
+
+Options sur le coût, le vrai sujet (une équipe = une stack complète :
+Postgres, agent, six MCP, passerelle ; et 254 réseaux au plus) :
+
+- **A. Une stack par invité** (le code d'aujourd'hui) avec des plafonds :
+  N équipes invitées au plus sur le serveur, arrêt des stacks inactives
+  depuis X jours, suppression après Y jours (dépend de §12.1).
+  **Recommandé pour commencer**, N petit.
+- B. Une stack « invités » partagée, chaque invité un membre : bien moins
+  cher, mais pas « son » organisation (pas de site, de membres, de
+  réglages à lui).
+- C. Stacks à la demande (démarrées à la première connexion, arrêtées au
+  repos) : le bon modèle à terme, plus de code (réveil par la passerelle).
+
+Risques et garde-fous proposés :
+
+- **Abus du crédit** : un compte Google se crée en une minute, donc
+  0,10 $ × autant de comptes. Garde-fous : une seule équipe invitée par
+  adresse (« première orga » = la première jamais créée, même supprimée),
+  plafond global (équipes invitées par jour, budget invité par mois),
+  modèle bon marché imposé, pas de BYOK… ou si ? Limite par IP sur
+  `/api/guest`.
+- **Abus de l'hébergement** : un site invité publié sur
+  `<id>.<domaine-wagudesk>` peut servir du phishing sous notre domaine.
+  Recommandé : pas de mise en ligne pour une équipe invitée (aperçus
+  seulement, `noindex`), ou mise en ligne après validation.
+- **Ressources** : modules `mail`, `dns`, `compta` éteints ; espace de
+  code (la VM tourne dans le navigateur : peu de coût serveur) ; un dépôt
+  `ws-<id>` par invité dans l'org GitHub.
+- **Données** : conditions et confidentialité acceptées et horodatées ;
+  durée de vie d'une équipe invitée inactive (suppression : §12.1).
+
+Questions à trancher :
+
+1. Les 0,10 $ : une fois (crédit en plus) ou par mois ? « Première orga » :
+   d'autres organisations ensuite, payantes ?
+2. Combien d'équipes invitées au plus, et quel budget invité par mois ?
+3. Mise en ligne du site pour un invité : interdite, ou sur validation ?
+4. Durée de vie : arrêt après combien de jours sans connexion, suppression
+   après combien ?
+5. Passage invité → client : acheter un pack suffit (packs proposés aux
+   invités ?), et qui peut ajouter des membres à une équipe invitée ?
+6. Fournisseurs acceptés : Infomaniak et Google seulement (pas le mot de
+   passe) ? Domaines refusés (adresses jetables) ?
+7. Les conditions d'utilisation et la page de confidentialité existent-elles ?

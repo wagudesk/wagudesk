@@ -53,7 +53,7 @@
   - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), branche `wip/self-service`, à installer
   - [ ] Hébergement : rien ne lit ce secret aujourd'hui (pas de déploiement vers un hébergement externe)
   - [ ] D3 avant les sauvegardes en ligne : `migrate` a mis `<id>/age` (clé des sauvegardes) dans le coffre du serveur (docs/CONTROL-PLANE.md §9)
-- [ ] Ajouter un site (gratuit pour l'instant, limite par équipe)
+- [ ] Ajouter un site (gratuit pour l'instant, limite par équipe) — conçu, choix à faire (limite, DNS joker, retrait) : docs/CONTROL-PLANE.md §12.2 ; mcp-site est mono-site aujourd'hui
 - [x] BYOK pour le service LLM (cache la pastille de crédit IA) — wgd byok, pages, wgd-cp installé
 - [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)
 - [ ] Config GitHub perso (et donc des projets perso)
@@ -62,6 +62,7 @@
 - [ ] Superadmin : créer, modifier, supprimer une organisation
   - [x] Créer, modifier (nom, modules, forfait IA) : `wgd team`, page superadmin — testé en local, branche `wip/self-service`, à installer
   - [ ] Supprimer : choix à faire (crédit restant, purge à 30 jours, S3, qui peut) — docs/CONTROL-PLANE.md §12.1
+- [ ] Accès invité (SSO, une organisation à soi, 0,10 $ sur la première) — conçu, choix à faire (coût d'une stack par invité, abus du crédit et du site) : docs/CONTROL-PLANE.md §12.4
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
 - [x] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), 2026-12-10
 
@@ -85,4 +86,3 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [x] Route publique `mcp-<id>.<domaine>` retirée (n'existait que pour IronClaw) : les MCP ne sont joignables que dans la stack
 - [ ] Lot 3 : OpenTelemetry, pièces jointes, mémoire
 - [x] Migration des équipes (wagulu, lagouttedor : 2026-12-10 ; les conversations IronClaw ne sont pas reprises dans le nouveau chat)
-- [ ] avoit une option guest qui donne acces a une org liee a son user, il doit etre connecte avec un des sso, et recoit 0.10 $ de credits sur la premiere orga. 
