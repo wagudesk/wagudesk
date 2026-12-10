@@ -8,7 +8,7 @@ template_repo = "workspace-template"
 repo_prefix = "ws-"
 token_gopass = "westixy/github-wagudesk"
 
-# The customers' LLM (IronClaw provider). OpenRouter: one key per customer
+# The customers' LLM (the agent's). OpenRouter: one key per customer
 # (gopass <prefix>/<id>/openrouter/key, made by wgd), monthly_usd a month
 # (customer.toml [llm] monthly_usd overrides it); the model is a preset that
 # pins the provider and turns reasoning on (`wgd llm-preset` pushes it).
@@ -96,7 +96,7 @@ base_port = 3100
 
 [gopass]
 # Per customer: <prefix>/<id>/age (workspace age key),
-# <prefix>/<id>/users/<email> (IronClaw API token).
+# <prefix>/<id>/mcp/<login> (the member's MCP bearer), login/<login>.
 prefix = "wagudesk"
 
 [public]

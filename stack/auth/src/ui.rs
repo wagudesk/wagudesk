@@ -1,14 +1,14 @@
-//! The sign-in's pages: the app's look (stack/gateway/brand: logo, Inter,
+//! The sign-in's pages: the app's look (stack/brand: logo, Inter,
 //! Space Grotesk, the WebUI's colour tokens, light and dark), served from
 //! this binary (/assets/*), no script.
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-pub const LOGO: &[u8] = include_bytes!("../../gateway/brand/logo.svg");
-pub const FAVICON: &[u8] = include_bytes!("../../gateway/brand/favicon.svg");
-pub const INTER: &[u8] = include_bytes!("../../gateway/brand/fonts/inter-latin.woff2");
-pub const GROTESK: &[u8] = include_bytes!("../../gateway/brand/fonts/space-grotesk-latin.woff2");
+pub const LOGO: &[u8] = include_bytes!("../../brand/logo.svg");
+pub const FAVICON: &[u8] = include_bytes!("../../brand/favicon.svg");
+pub const INTER: &[u8] = include_bytes!("../../brand/fonts/inter-latin.woff2");
+pub const GROTESK: &[u8] = include_bytes!("../../brand/fonts/space-grotesk-latin.woff2");
 
 pub fn asset(name: &str) -> Response {
     let (body, ty): (&'static [u8], &str) = match name {

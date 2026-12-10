@@ -12,7 +12,7 @@
 //! - Never: NS, SOA, DS, DNSKEY records, nor the names in DNS_PROTECTED
 //!   ("desk.wagu.lu", "*.desk.wagu.lu": what wagudesk itself runs on).
 //!
-//! - `/mcp`    MCP (streamable HTTP) for IronClaw, behind the public edge
+//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), also behind the public edge
 //!             (`mcp-<id>.<domain>/dns/mcp`). Auth as mcp-site: a bearer
 //!             per user, its SHA-256 in MCP_USERS_FILE.
 //! - `/health` open.

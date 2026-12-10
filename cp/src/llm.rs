@@ -4,7 +4,7 @@
 //! (monthly_usd, customer.toml [llm] monthly_usd overrides it), kept in
 //! gopass <prefix>/<id>/openrouter/{key,hash}. The model is an OpenRouter
 //! preset (@preset/<slug>): it pins the provider and turns reasoning on,
-//! which IronClaw's openrouter protocol cannot put in a request itself.
+//! which the agent's OpenAI-compatible requests do not carry themselves.
 
 use crate::util::{gopass_get, gopass_put};
 use crate::Ctx;
@@ -20,7 +20,8 @@ fn default_provider() -> String {
 
 #[derive(Deserialize)]
 pub struct LlmCfg {
-    /// IronClaw provider id: openai_compatible, openrouter, …
+    /// The provider's kind (openai_compatible, openrouter): the agent speaks
+    /// OpenAI-compatible chat/completions to base_url either way.
     #[serde(default = "default_provider")]
     pub provider: String,
     #[serde(default)]
@@ -137,7 +138,7 @@ impl Ctx {
     fn monthly_usd(&self, id: &str, or: &OpenRouterCfg) -> f64 {
         self.customer_file(id).ok().and_then(|cf| cf.llm.monthly_usd).unwrap_or(or.monthly_usd)
     }
-    /// IronClaw's LLM slot (customer.env / compose): from wagudesk.toml, not
+    /// The agent's LLM slot (customer.env / compose): from wagudesk.toml, not
     /// from the customer's portable env, so a change reaches every customer.
     /// On the server with wgd-llm: the team's own preset (its chosen
     /// model); image reading (mcp-site) stays on [llm] model.
@@ -264,9 +265,6 @@ impl Ctx {
         let key = if on { self.llm_service_key(id)? } else { String::new() };
         Ok((vec![("LLM_MCP_IP", format!("{net}.18")), ("WGD_LLM_URL", url)], key))
     }
-    pub fn llm_mcp_endpoint(&self, id: &str) -> String {
-        format!("https://mcp-{id}.{}/llm/mcp", self.cfg.public.domain)
-    }
 }
 
 /// wgd-llm's config: every deployed team (and `also`, being deployed).
@@ -328,7 +326,7 @@ pub fn central_env(ctx: &Ctx) -> Result<String> {
 }
 
 /// The config on the server; then, for a team being deployed, wait until
-/// wgd-llm has set its preset (IronClaw's model) — at most a minute.
+/// wgd-llm has set its preset (the agent's model) — at most a minute.
 pub fn central_push(ctx: &Ctx, wait_for: Option<&str>) -> Result<()> {
     crate::remote::put_private(ctx, "auth/llm/config.json", &central_config(ctx, wait_for)?)?;
     if let Some(id) = wait_for {

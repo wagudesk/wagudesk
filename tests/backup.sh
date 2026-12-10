@@ -2,7 +2,7 @@
 # Backups end to end (stack/backup, cp/src/backup.rs), nothing real touched:
 # a real S3 server (SeaweedFS, keys AK/SK, its own containers) on
 # 127.0.0.1:19000, a synthetic team "bkt" (Postgres with pgvector, an
-# "ironclaw" container, its home volume, customers/bkt/ files) in a
+# "agent" container, its attach volume, customers/bkt/ files) in a
 # temporary wgd root, a throwaway age key.
 #
 #   backup.sh -> the object is age-encrypted, nothing readable without the
@@ -23,7 +23,7 @@ pass=0
 ok() { echo "ok - $*"; pass=$((pass + 1)); }
 die() { echo "FAIL - $*" >&2; exit 1; }
 cleanup() {
-	docker rm -f wgd-bkt-s3 $P-postgres-1 $P-ironclaw-1 >/dev/null 2>&1 || true
+	docker rm -f wgd-bkt-s3 $P-postgres-1 $P-agent-1 >/dev/null 2>&1 || true
 	docker volume rm -f ${P}_home >/dev/null 2>&1 || true
 	rm -rf "$T"
 }
@@ -97,13 +97,13 @@ echo "CUSTOMER=bkt" >"$C/customer.env"; chmod 600 "$C/customer.env"
 echo "LLM_API_KEY=x" >"$C/secrets.env"; chmod 600 "$C/secrets.env"
 cp -a "$C" "$T/original"
 
-# The stack: Postgres (pgvector), an "ironclaw", the home volume.
+# The stack: Postgres (pgvector), an "agent", the attach volume.
 L="--label com.docker.compose.project=$P"
 docker run -d --name $P-postgres-1 $L --label com.docker.compose.service=postgres \
 	-e POSTGRES_USER=ironclaw -e POSTGRES_DB=ironclaw -e POSTGRES_PASSWORD=x pgvector/pgvector:pg16 >/dev/null
 docker volume create ${P}_home >/dev/null
-docker run --rm -v ${P}_home:/h alpine:3.20 sh -c 'mkdir -p /h/.ironclaw && echo memory-v1 > /h/.ironclaw/notes && chown -R 1000:1000 /h/.ironclaw'
-docker run -d --name $P-ironclaw-1 $L --label com.docker.compose.service=ironclaw -v ${P}_home:/home/ironclaw alpine:3.20 sleep infinity >/dev/null
+docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'mkdir -p /h/tenants && echo memory-v1 > /h/tenants/notes && chown -R 1000:1000 /h/tenants'
+docker run -d --name $P-agent-1 $L --label com.docker.compose.service=agent -v ${P}_attach:/attach alpine:3.20 sleep infinity >/dev/null
 for _ in $(seq 60); do docker exec $P-postgres-1 pg_isready -U ironclaw -q 2>/dev/null && break; sleep 1; done
 sleep 2
 psql() { docker exec -i $P-postgres-1 psql -U ironclaw -qtAX -d ironclaw "$@"; }
@@ -157,7 +157,7 @@ W backup restore bkt latest --to "$T/out" --identity "$T/key.txt" >/dev/null
 diff -r --no-dereference "$T/original" "$T/out/files" || die "files differ"
 [ "$(stat -c %a "$T/out/files/git/deploy_key")" = 600 ] || die "mode of deploy_key"
 grep -qx customer=bkt "$T/out/MANIFEST" || die MANIFEST
-tar -xOf "$T/out/home.tar" ./.ironclaw/notes | grep -qx memory-v1 || die "home volume"
+tar -xOf "$T/out/home.tar" ./tenants/notes | grep -qx memory-v1 || die "attach volume"
 docker exec -i $P-postgres-1 pg_restore -l <"$T/out/postgres.dump" | grep -q "TABLE DATA public notes" || die "dump"
 ok "wgd backup restore --to: identical files (modes, links), dump, home volume"
 W backup restore bkt latest --to "$T/out2" --identity "$T/other.txt" >/dev/null 2>&1 && die "restore with another key"
@@ -166,21 +166,21 @@ ok "wgd backup restore with another key fails"
 # 5. Changes, then restore --apply.
 psql -c "update notes set body = 'changed'; insert into notes values (3, 'new', '[0,0,0]'); create table extra(x int);"
 rm -rf "$C/work/p1"; echo "changed" >"$C/ws/customer.toml"; echo junk >"$C/newfile"
-docker run --rm -v ${P}_home:/h alpine:3.20 sh -c 'echo memory-v2 > /h/.ironclaw/notes; echo x > /h/stray'
+docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'echo memory-v2 > /h/tenants/notes; echo x > /h/stray'
 out=$(W backup restore bkt latest --apply --identity "$T/key.txt" 2>&1) || die "apply: $out"
-echo "$out" | grep -q "stopping 1 containers" || die "ironclaw not stopped: $out"
+echo "$out" | grep -q "stopping 1 containers" || die "agent not stopped: $out"
 [ "$(psql -c "select string_agg(id || ':' || body || ':' || emb::text, ',' order by id) from notes")" = "1:hello:[1,2,3],2:world:[4,5,6]" ] || die "database not restored"
 [ -z "$(psql -c "select 1 from pg_tables where tablename = 'extra'")" ] || die "extra table left"
 [ -n "$(psql -d postgres -c "select 1 from pg_database where datname like 'ironclaw_pre_restore_%'")" ] || die "previous database not kept"
 ok "--apply: database as backed up (pgvector)"
-docker run --rm -v ${P}_home:/h alpine:3.20 sh -c 'cat /h/.ironclaw/notes; ls /h; stat -c %u /h/.ironclaw/notes' | tr '\n' ' ' | grep -qx 'memory-v1 1000 ' || die "home volume not restored"
+docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'cat /h/tenants/notes; ls /h; stat -c %u /h/tenants/notes' | tr '\n' ' ' | grep -qx 'memory-v1 1000 ' || die "attach volume not restored"
 ok "--apply: home volume as backed up (owner kept, stray file gone)"
 for f in work/p1/index.md ws/customer.toml; do cmp -s "$T/original/$f" "$C/$f" || die "$f not restored"; done
 pre=$(ls -d "$C"/.pre-restore-*)
 [ "$(cat "$pre/ws/customer.toml")" = changed ] || die "previous files not kept"
 [ -f "$C/newfile" ] || die "a file not in the backup was removed"
 ok "--apply: files as backed up, the previous ones in $(basename "$pre"), others untouched"
-[ "$(docker inspect -f '{{.State.Running}}' $P-ironclaw-1)" = true ] || die "ironclaw not started again"
+[ "$(docker inspect -f '{{.State.Running}}' $P-agent-1)" = true ] || die "agent not started again"
 ok "--apply: containers started again"
 
 # 6. Retention: 2026-11-01 .. 2026-12-10 at 03:30, plus 2026-12-10 01:00;

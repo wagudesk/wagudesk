@@ -72,10 +72,6 @@ impl Ctx {
         vars.extend([("DNS_PROVIDER", d.provider.clone()), ("DNS_ZONES", zones.join(",")), ("DNS_PROTECTED", protected.join(","))]);
         Ok((vars, token))
     }
-
-    pub fn dns_mcp_endpoint(&self, id: &str) -> String {
-        format!("https://mcp-{id}.{}/dns/mcp", self.cfg.public.domain)
-    }
 }
 
 /// `wgd dns-token <id>`: the provider's API token on stdin, into gopass.

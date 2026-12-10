@@ -3,4 +3,4 @@
 !auth/Cargo.toml
 !auth/Cargo.lock
 !auth/src
-!gateway/brand
+!brand

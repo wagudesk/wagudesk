@@ -8,8 +8,8 @@
 #   WGD_DIR=<dir> [IMAGE=wagudesk-backup] restore.sh <id>  < archive.tar
 #
 # 1. checks the archive is this team's; 2. stops the team's containers but
-# Postgres; 3. pg_restore (--clean, one transaction); 4. the `home` volume
-# emptied and filled; 5. customers/<id>/'s files: the current ones moved
+# Postgres; 3. pg_restore (--clean, one transaction); 4. the `attach`
+# volume (the chat's images, home.tar) emptied and filled; 5. customers/<id>/'s files: the current ones moved
 # to customers/<id>/.pre-restore-<UTC time>/ (kept, to compare or undo),
 # then the archive's; 6. the containers started again.
 set -euo pipefail
@@ -54,9 +54,9 @@ docker exec -i "$pg" pg_restore -U ironclaw -d ironclaw_restore --no-owner --sin
 sql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'ironclaw' AND pid <> pg_backend_pid()" >/dev/null
 sql -c "ALTER DATABASE ironclaw RENAME TO \"$old\"" -c "ALTER DATABASE ironclaw_restore RENAME TO ironclaw"
 
-if docker volume inspect "${p}_home" >/dev/null 2>&1; then
-	echo "restore $id: home volume"
-	docker run --rm -i --network none -v "${p}_home:/v" "$IMAGE" tar-in <"$st/home.tar"
+if docker volume inspect "${p}_attach" >/dev/null 2>&1; then
+	echo "restore $id: attach volume"
+	docker run --rm -i --network none -v "${p}_attach:/v" "$IMAGE" tar-in <"$st/home.tar"
 fi
 
 keep="$c/.pre-restore-$(date -u +%Y%m%dT%H%M%SZ)"

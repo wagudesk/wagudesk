@@ -12,7 +12,8 @@
 #   keys/<id>     the team's age recipient(s)
 #
 # The archive (a tar, zstd, age): MANIFEST, postgres.dump (pg_dump -Fc of
-# IronClaw's database), home.tar (the ironclaw `home` volume), files.tar
+# the stack's database: the agent's conversations), home.tar (the `attach`
+# volume: the chat's images; the name is the archive format's), files.tar
 # (customers/<id>/: repos work www ws mcp git persona gateway customer.env
 # secrets.env). The pki volume is not in it (made again at start).
 # One line per team in the journal: ok (object, size, time, pruned) or
@@ -44,9 +45,9 @@ one() {
 	[ -n "$pg" ] || { err "backup $id: FAILED (postgres of $p not running)"; return 1; }
 	docker exec "$pg" pg_dump -U ironclaw -d ironclaw -Fc >"$st/postgres.dump" \
 		|| { err "backup $id: FAILED (pg_dump)"; return 1; }
-	if docker volume inspect "${p}_home" >/dev/null 2>&1; then
-		docker run --rm --network none -v "${p}_home:/v:ro" "$IMAGE" tar-out >"$st/home.tar" \
-			|| { err "backup $id: FAILED (home volume)"; return 1; }
+	if docker volume inspect "${p}_attach" >/dev/null 2>&1; then
+		docker run --rm --network none -v "${p}_attach:/v:ro" "$IMAGE" tar-out >"$st/home.tar" \
+			|| { err "backup $id: FAILED (attach volume)"; return 1; }
 	else
 		tar -cf "$st/home.tar" -T /dev/null
 	fi

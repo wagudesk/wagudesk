@@ -1,4 +1,4 @@
-//! wgd-agent: one team's agent server, in place of IronClaw (docs/AGENT.md).
+//! wgd-agent: one team's agent server and its chat page (docs/AGENT.md).
 //! The gateway signs people in and tells us who speaks (X-Wgd-User, with
 //! the stack's X-Wgd-Gateway-Key); threads and messages live in the stack's
 //! Postgres (schema wgd_agent); each run is an oi-kit state machine whose

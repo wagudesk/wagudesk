@@ -13,7 +13,7 @@
 //!   code; the user says yes; the same call with that code and
 //!   `confirmed: true` applies it.
 //!
-//! - `/mcp`    MCP (streamable HTTP) for IronClaw, behind the public edge
+//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), also behind the public edge
 //!             (`mcp-<id>.<domain>/llm/mcp`). Auth as mcp-site: a bearer per
 //!             user, its SHA-256 in MCP_USERS_FILE.
 //! - `/internal/credit` for the gateway (the chat page's credit): INTERNAL_KEY.

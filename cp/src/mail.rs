@@ -149,10 +149,6 @@ impl Ctx {
         let accounts = if out.is_empty() { String::new() } else { base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&out)?) };
         Ok((vars, accounts))
     }
-
-    pub fn mail_mcp_endpoint(&self, id: &str) -> String {
-        format!("https://mcp-{id}.{}/mail/mcp", self.cfg.public.domain)
-    }
 }
 
 /// `wgd mail-password <id> <account>`: the password on stdin, into gopass.

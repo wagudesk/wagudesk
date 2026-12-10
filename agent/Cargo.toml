@@ -2,7 +2,7 @@
 name = "wgd-agent"
 version = "0.1.0"
 edition = "2021"
-description = "wagudesk's agent server (replaces IronClaw), built on oi-kit"
+description = "wagudesk's agent server, built on oi-kit"
 publish = false
 
 [dependencies]

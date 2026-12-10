@@ -10,7 +10,7 @@
 //!   what is left of its extra credit. At each new month, what the team
 //!   spent last month beyond its monthly amount comes off the extra.
 //! - Model: one OpenRouter preset per team (@preset/<PRESET_PREFIX><id>,
-//!   IronClaw's model), set to one of the curated models (wagudesk.toml
+//!   the agent's model), set to one of the curated models (wagudesk.toml
 //!   [[llm.openrouter.models]]); the first is the default.
 //!
 //! API (header X-Wgd-Llm-Key: the team's service key):

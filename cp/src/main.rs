@@ -1,7 +1,8 @@
 //! wgd — wagudesk control plane.
 //!
 //! One customer = one private workspace repo (`<org>/ws-<id>`, generated from
-//! `<org>/workspace-template`) + one IronClaw stack (`wagudesk-<id>`).
+//! `<org>/workspace-template`) + one stack (`wagudesk-<id>`: the team's agent,
+//! wgd-agent, and its MCP servers).
 //! Local state lives in `.data/customers/<id>/` (gitignored): the workspace
 //! clone, `customer.env` (stack config, 0600), the gateway logins and the MCP
 //! users. Long-lived secrets live in gopass (`<prefix>/<id>/…`), including
@@ -13,7 +14,6 @@ mod agent;
 mod auth;
 mod backup;
 mod gh;
-mod ironclaw;
 mod llm;
 mod dns;
 mod mail;
@@ -57,14 +57,14 @@ enum Command {
     Restore { id: String },
     /// Save the portable part of customer.env to gopass (`stack-env`).
     BackupEnv { id: String },
-    /// Start a customer's stack locally and wait for IronClaw.
+    /// Start a customer's stack locally and wait for its agent.
     Up { id: String },
     /// Stop a customer's local stack (volumes kept).
     Down { id: String },
     /// State of every local customer stack.
     Status,
-    /// Create the users of customer.toml in IronClaw and regenerate the
-    /// gateway logins (basic auth -> the user's token).
+    /// Apply the users of customer.toml: the gateway's sign-in (and
+    /// wgd-auth's), the agent's members.
     SyncUsers {
         id: String,
         /// Against the deployed stack (SSH tunnel) instead of the local one.
@@ -79,15 +79,16 @@ enum Command {
         #[arg(long)]
         generate: bool,
     },
-    /// Give each user a bearer for the site MCP server and register the
-    /// server in each user's IronClaw (https://mcp-<id>.<public domain>/mcp).
+    /// Give each user a bearer for the team's MCP servers (the agent calls
+    /// them with it): users.json for the servers, members.json for the agent.
     ConnectMcp {
         id: String,
         #[arg(long)]
         remote: bool,
     },
-    /// Render the assistant's persona (SYSTEM.md: wagudesk base + the
-    /// workspace's assistant/) and install it in the running IronClaw.
+    /// Render the assistant's persona for the agent (AGENT.md: wagudesk's
+    /// base with the team and its modules; the agent adds the name, the tone
+    /// and the memory at each answer).
     Persona {
         id: String,
         #[arg(long)]
@@ -154,7 +155,7 @@ enum BackupCommand {
     Status,
     /// Download and decrypt a backup here (the team's key from gopass), then
     /// extract it (--to) and/or put it in place (--apply: stops the team's
-    /// containers, database, home volume, files; the current files are kept
+    /// containers, database, attach volume, files; the current files are kept
     /// in customers/<id>/.pre-restore-<time>/).
     Restore {
         id: String,
@@ -317,7 +318,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, compta: false, mail: false, dns: false, agent: true }
+        Modules { code: true, compta: false, mail: false, dns: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -336,10 +337,6 @@ pub struct Modules {
     /// DNS: the team's zones through mcp-dns (customer.toml [dns]).
     #[serde(default)]
     pub dns: bool,
-    /// The team's own agent and chat page (wgd-agent), at /v2/ of the chat
-    /// next to IronClaw. On unless `agent = false`.
-    #[serde(default = "yes")]
-    pub agent: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -451,7 +448,7 @@ impl Ctx {
             .arg("--env-file")
             .arg(&env);
         // Compose interpolates every service: commands that do not (re)create
-        // IronClaw get a placeholder instead of the real key.
+        // the agent get a placeholder instead of the real key.
         let key = if with_llm_key { self.llm_key(id)? } else { "unused".into() };
         c = c.env("LLM_API_KEY", key);
         // The LLM slot of wagudesk.toml (the shell env wins over --env-file).
@@ -491,7 +488,7 @@ impl Ctx {
         for (k, v) in self.auth_env(id, false)? {
             c = c.env(k, v);
         }
-        // wgd-agent at /v2/ (module agent): on/off, the gateway's key, its files.
+        // wgd-agent: the gateway's key, its files.
         for (k, v) in self.agent_env(id)? {
             c = c.env(k, v);
         }
@@ -533,12 +530,6 @@ impl Ctx {
         let key = if on { gopass_get(&self.secret(id, "dolibarr-api-key")).ok() } else { None };
         Ok((vec![("COMPTA_IP", format!("{net}.14")), ("COMPTA_URL", url)], key))
     }
-    fn compta_mcp_endpoint(&self, id: &str) -> String {
-        format!("https://mcp-{id}.{}/compta/mcp", self.cfg.public.domain)
-    }
-    fn git_mcp_endpoint(&self, id: &str) -> String {
-        format!("https://mcp-{id}.{}/git/mcp", self.cfg.public.domain)
-    }
     /// mcp-git's repositories (MCP_DIR/git.json): the workspace (the site;
     /// proposals = branches wagu/*, checked by mcp-site), then customer.toml
     /// [[git.repos]], and each member's personal repository (`user-<login>`,
@@ -579,22 +570,6 @@ impl Ctx {
         fs::create_dir_all(self.mcp_dir(id))?;
         fs::write(self.mcp_dir(id).join("git.json"), self.git_config(id)?)?;
         Ok(())
-    }
-    fn api(&self, id: &str) -> Result<ironclaw::Api> {
-        let port = read_env_var(&self.env_file(id), "PORT")?;
-        let token = read_env_var(&self.env_file(id), "IRONCLAW_WEBUI_TOKEN")?;
-        ironclaw::Api::locate(&format!("{}-ironclaw-1", Self::project(id)), &port, token)
-    }
-    /// The operator API of the local stack, or of the deployed one through an
-    /// SSH tunnel (kept open while the returned guard lives).
-    fn api_for(&self, id: &str, remote: bool) -> Result<(ironclaw::Api, Option<remote::Tunnel>)> {
-        if !remote {
-            return Ok((self.api(id)?, None));
-        }
-        let ip = read_env_var(&self.env_file(id), "IRONCLAW_IP")?;
-        let token = read_env_var(&self.env_file(id), "IRONCLAW_WEBUI_TOKEN")?;
-        let t = remote::Tunnel::open(&self.cfg.deploy.ssh, &ip, 3000)?;
-        Ok((ironclaw::Api::at(&t.base(), token), Some(t)))
     }
     fn customer_file(&self, id: &str) -> Result<CustomerFile> {
         let file = self.ws(id).join("customer.toml");
@@ -783,7 +758,7 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     run(git(&["push", "-q", "origin", "HEAD"]).gh_auth(&gh))?;
 
     // 5. Stack config: customer n gets port base+n and network 172.30.<n>.0/24
-    //    (gateway .10, mcp-site .11, ironclaw .12). Portable part to gopass.
+    //    (gateway .10, mcp-site .11). Portable part to gopass.
     let n = fs::read_dir(ctx.customers())?
         .filter(|e| e.as_ref().map(|e| e.path().join("customer.env").exists()).unwrap_or(false))
         .count();
@@ -793,12 +768,10 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     }
     let port = ctx.cfg.stack.base_port + net as u16;
     let portable = format!(
-        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\nIRONCLAW_MASTER_KEY={}\nIRONCLAW_WEBUI_TOKEN={}\n\
+        "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\n\
          SUBNET=172.30.{net}.0/24\nGATEWAY_IP=172.30.{net}.10\n\
-         MCP_IP=172.30.{net}.11\nIRONCLAW_IP=172.30.{net}.12\nPUBLIC_DOMAIN={}\n",
+         MCP_IP=172.30.{net}.11\nPUBLIC_DOMAIN={}\n",
         random_hex(24),
-        random_hex(32),
-        random_hex(32),
         ctx.cfg.public.domain,
     );
     gopass_put(&ctx.secret(id, "stack-env"), &portable)?;
@@ -859,12 +832,13 @@ fn backup_env(ctx: &Ctx, id: &str) -> Result<()> {
 fn up(ctx: &Ctx, id: &str) -> Result<()> {
     init_local_dirs(ctx, id)?;
     ctx.write_git_config(id)?;
-    // wgd-agent's members (with their MCP bearers) and MCP servers.
+    // wgd-agent's members (with their MCP bearers), MCP servers, persona.
     ctx.write_agent_files(id)?;
+    persona(ctx, id, false)?;
     // The gateway's users and sign-in for this mode (basic or wgd-auth),
     // before it starts: its Caddyfile imports them.
     if let Ok(cf) = ctx.customer_file(id) {
-        render_gateway(ctx, id, &cf.users, false)?;
+        render_gateway(ctx, id, &cf, false)?;
     }
     run(ctx.compose(id, true)?.args(["up", "-d", "--build", "--quiet-pull", "--remove-orphans"]))?;
     if ctx.sso(false) {
@@ -872,10 +846,24 @@ fn up(ctx: &Ctx, id: &str) -> Result<()> {
         auth::connect(ctx, id, false).context("no local wgd-auth? `wgd auth up` first")?;
         auth::push_users(ctx, false)?;
     }
-    let api = ctx.api(id)?;
-    api.wait_ready(std::time::Duration::from_secs(300))?;
-    println!("{id}: IronClaw ready at http://127.0.0.1:{}", read_env_var(&ctx.env_file(id), "PORT")?);
+    let t0 = std::time::Instant::now();
+    while agent_health(ctx, id) != "ready" {
+        if t0.elapsed() > std::time::Duration::from_secs(300) {
+            bail!("{id}: the agent is not ready after 5 min (docker compose logs agent)");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    println!("{id}: ready at http://127.0.0.1:{}", read_env_var(&ctx.env_file(id), "PORT")?);
     Ok(())
+}
+
+/// The local agent's /health, from inside its container (not published).
+fn agent_health(ctx: &Ctx, id: &str) -> String {
+    let Ok(c) = ctx.compose(id, false) else { return "no stack".into() };
+    match run_out(c.args(["exec", "-T", "agent", "wget", "-qO-", "-T", "3", "http://127.0.0.1:3000/health"]).quiet_stderr()) {
+        Ok(_) => "ready".into(),
+        Err(_) => "down".into(),
+    }
 }
 
 fn status(ctx: &Ctx) -> Result<()> {
@@ -895,7 +883,7 @@ fn status(ctx: &Ctx) -> Result<()> {
         let ps = run_out(ctx.compose(&id, false)?.args(["ps", "-a", "--format", "{{.Service}}={{.State}}"]))
             .unwrap_or_default();
         let svc = ps.split_whitespace().collect::<Vec<_>>().join(" ");
-        let health = ctx.api(&id).map(|a| a.health()).unwrap_or_else(|e| format!("{e}"));
+        let health = agent_health(ctx, &id);
         let deployed = if ctx.cdir(&id).join("deployed").exists() { " (deployed)" } else { "" };
         println!("{id:<16} :{port:<5} {health:<12} {svc}{deployed}");
     }
@@ -904,35 +892,14 @@ fn status(ctx: &Ctx) -> Result<()> {
 
 fn sync_users(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     let cf = ctx.customer_file(id)?;
-    let (api, _tunnel) = ctx.api_for(id, remote_stack)?;
-    let existing = api.list_users()?;
     for u in &cf.users {
-        if !cf.customer.sso_domain.allows(&u.email) {
-            println!("  skip {} (not {})", u.email, cf.customer.sso_domain.list());
-            continue;
-        }
-        match existing.iter().find(|e| e.email.as_deref() == Some(&u.email)) {
-            Some(e) if e.role == u.role => println!("  ok      {} ({})", u.email, u.role),
-            Some(e) => {
-                api.set_role(&e.user_id, &u.role)?;
-                println!("  role    {} {} -> {}", u.email, e.role, u.role);
-            }
-            None => {
-                let (uid, token) = api.create_user(&u.email, &u.name, &u.role)?;
-                let path = ctx.secret(id, &format!("users/{}", u.email));
-                gopass_put(&path, &token)?;
-                println!("  created {} ({}) {uid}, token in gopass {path}", u.email, u.role);
-            }
+        if cf.customer.sso_domain.allows(&u.email) {
+            println!("  ok      {} ({})", u.email, u.role);
+        } else {
+            println!("  skip    {} (not {})", u.email, cf.customer.sso_domain.list());
         }
     }
-    for e in &existing {
-        if let Some(mail) = &e.email {
-            if !cf.users.iter().any(|u| &u.email == mail) {
-                println!("  extra   {mail} ({}) not in customer.toml (left as is)", e.role);
-            }
-        }
-    }
-    let n = render_gateway(ctx, id, &cf.users, remote_stack)?;
+    let n = render_gateway(ctx, id, &cf, remote_stack)?;
     if ctx.sso(remote_stack) {
         auth::push_users(ctx, remote_stack)?;
     }
@@ -942,6 +909,11 @@ fn sync_users(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         run(ctx.compose(id, false)?.args(["exec", "-T", "gateway", "caddy", "reload", "--config", "/etc/caddy/Caddyfile"]))?;
     }
     println!("  gateway: {n} login(s), reloaded");
+    // The agent's members (it re-reads members.json when it changes).
+    ctx.write_agent_files(id)?;
+    if remote_stack {
+        ctx.push_agent_files(id)?;
+    }
     Ok(())
 }
 
@@ -967,30 +939,26 @@ fn set_password(ctx: &Ctx, id: &str, login: &str, generate: bool) -> Result<()> 
 }
 
 /// users.caddy for the gateway (stack/gateway/Caddyfile): the sign-in
-/// (wgd_auth), {wgd_user} (the signed-in login), login -> IronClaw token,
-/// login -> gateway key, key -> token.
+/// (wgd_auth) and {wgd_user} (the signed-in login, wgd_maps), for the users
+/// of customer.toml whose email the team's domain allows.
 /// - Sign-in by wgd-auth (Ctx::sso): Caddy forward_auth to it, which sets
-///   X-Wgd-User; users with a token in gopass get in (wgd-auth checks the
-///   email against the team; with [auth] password, also the team's own
-///   passwords: render_users).
-/// - Basic auth: bcrypt; only users with both a password and a token in
-///   gopass; for a deployed stack, only passwords of at least
-///   MIN_PUBLIC_PASSWORD chars.
-/// Gateway keys (`wgk_…`, what the browser holds) are created once, in gopass.
-fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Result<usize> {
+///   X-Wgd-User (wgd-auth checks the email against the team; with [auth]
+///   password, also the team's own passwords: auth::render_users).
+/// - Basic auth: bcrypt; only users with a password in gopass; for a
+///   deployed stack, only passwords of at least MIN_PUBLIC_PASSWORD chars.
+fn render_gateway(ctx: &Ctx, id: &str, cf: &CustomerFile, public: bool) -> Result<usize> {
     let sso = ctx.sso(public);
-    let (mut auth, mut tok, mut key, mut key_tok) = (String::new(), String::new(), String::new(), String::new());
+    let mut auth = String::new();
     let mut n = 0;
-    for u in users {
+    for u in &cf.users {
         let login = u.login();
         if !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
             println!("  gateway: skip {login} (login must be [A-Za-z0-9._-])");
             continue;
         }
-        let Ok(token) = gopass_get(&ctx.secret(id, &format!("users/{}", u.email))) else {
-            println!("  gateway: skip {login} (no IronClaw token in gopass)");
+        if !cf.customer.sso_domain.allows(&u.email) {
             continue;
-        };
+        }
         // Basic auth: the passwords are the sign-in (wgd-auth checks its own).
         if !sso {
             let Ok(pw) = gopass_get(&ctx.secret(id, &format!("login/{login}"))) else {
@@ -1011,18 +979,6 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Res
             }
             auth.push_str(&format!("\t\t{login} {hash}\n"));
         }
-        let key_path = ctx.secret(id, &format!("gwkey/{login}"));
-        let gk = match gopass_get(&key_path) {
-            Ok(k) if k.starts_with("wgk_") => k,
-            _ => {
-                let k = format!("wgk_{}", random_hex(32));
-                gopass_put(&key_path, &k)?;
-                k
-            }
-        };
-        tok.push_str(&format!("\t\t{login} \"{token}\"\n"));
-        key.push_str(&format!("\t\t{login} \"{gk}\"\n"));
-        key_tok.push_str(&format!("\t\t\"Bearer {gk}\" \"{token}\"\n"));
         n += 1;
     }
     let (wgd_auth, user_src) = if sso {
@@ -1047,9 +1003,6 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Res
              {wgd_auth}\
              (wgd_maps) {{\n\
              \tmap {user_src} {{wgd_user}} {{\n\t\t~^([A-Za-z0-9._-]+)$ \"${{1}}\"\n\t}}\n\
-             \tmap {{wgd_user}} {{wgd_token}} {{\n{tok}\t}}\n\
-             \tmap {{wgd_user}} {{wgd_key}} {{\n{key}\t}}\n\
-             \tmap {{http.request.header.Authorization}} {{wgd_key_token}} {{\n{key_tok}\t}}\n\
              }}\n"
         )
     };
@@ -1059,122 +1012,40 @@ fn render_gateway(ctx: &Ctx, id: &str, users: &[UserEntry], public: bool) -> Res
     Ok(n)
 }
 
-/// One bearer per user for mcp-site (gopass `mcp/<login>`); the server only
-/// gets their SHA-256 (mcp/users.json, with login and role: who is calling).
-/// Then, as each user, register https://mcp-<id>.<domain>/mcp in IronClaw
-/// with that bearer. IronClaw only calls hosted MCP servers on public IPs
-/// (https, default port): this works against a deployed stack.
+/// One bearer per user for the team's MCP servers (gopass `mcp/<login>`):
+/// the servers only get their SHA-256 (mcp/users.json, with login and role:
+/// who is calling), the agent the bearers themselves (members.json), to
+/// call them as that user. The same bearers work on the public edge
+/// (https://mcp-<id>.<domain>/mcp).
 fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     use sha2::{Digest, Sha256};
     let cf = ctx.customer_file(id)?;
-    let (api, _tunnel) = ctx.api_for(id, remote_stack)?;
-    let endpoint = ctx.mcp_endpoint(id);
     let mut records = Vec::new();
-    let mut users = Vec::new();
     for u in &cf.users {
         let login = u.login();
-        let Ok(itoken) = gopass_get(&ctx.secret(id, &format!("users/{}", u.email))) else {
-            println!("  skip {login} (no IronClaw token: wgd sync-users {id})");
+        if !cf.customer.sso_domain.allows(&u.email) {
+            println!("  skip {login} (not {})", cf.customer.sso_domain.list());
             continue;
-        };
+        }
         let path = ctx.secret(id, &format!("mcp/{login}"));
         let bearer = match gopass_get(&path) {
             Ok(b) if b.starts_with("wmcp_") => b,
             _ => {
                 let b = format!("wmcp_{}", random_hex(32));
                 gopass_put(&path, &b)?;
+                println!("  {login}: new bearer in gopass {path}");
                 b
             }
         };
         let sha = hex::encode(Sha256::digest(bearer.as_bytes()));
         records.push(serde_json::json!({"sha256": sha, "login": login, "email": u.email, "role": u.role}));
-        users.push((login, itoken, bearer));
     }
     init_local_dirs(ctx, id)?;
     fs::write(ctx.mcp_dir(id).join("users.json"), serde_json::to_string_pretty(&records)? + "\n")?;
     if remote_stack {
         remote::push_mcp_users(ctx, id)?;
     }
-    println!("  mcp-site: {} user(s) in {}", records.len(), ctx.mcp_dir(id).join("users.json").display());
-    for (login, itoken, bearer) in users {
-        let as_user = api.with_token(itoken);
-        match as_user.register_hosted_mcp("site", "Site", &endpoint) {
-            Ok(()) => println!("  {login}: registered {endpoint}"),
-            Err(e) => println!("  {login}: register: {e} (continuing: may already exist)"),
-        }
-        as_user.install_extension("mcp-site")?;
-        match as_user.extension_setup("mcp-site", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
-            Ok(phase) => println!("  {login}: bearer submitted, phase {phase}"),
-            Err(e) => println!("  {login}: setup: {e}"),
-        }
-        // The code repositories (the site's templates, styles, scripts, and
-        // the team's other repositories): mcp-git, for everyone.
-        let git = ctx.git_mcp_endpoint(id);
-        match as_user.register_hosted_mcp("git", "Git", &git) {
-            Ok(()) => println!("  {login}: registered {git}"),
-            Err(e) => println!("  {login}: register git: {e} (continuing: may already exist)"),
-        }
-        as_user.install_extension("mcp-git")?;
-        match as_user.extension_setup("mcp-git", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
-            Ok(phase) => println!("  {login}: git bearer submitted, phase {phase}"),
-            Err(e) => println!("  {login}: git setup: {e}"),
-        }
-        // The code workspace (module `code`) is the agent's own (agent/src/vm):
-        // not registered in IronClaw.
-        // Accounting (module `compta`): mcp-compta, same users.json, same bearer.
-        if cf.modules.compta {
-            let ep = ctx.compta_mcp_endpoint(id);
-            match as_user.register_hosted_mcp("compta", "Compta", &ep) {
-                Ok(()) => println!("  {login}: registered {ep}"),
-                Err(e) => println!("  {login}: register compta: {e} (continuing: may already exist)"),
-            }
-            as_user.install_extension("mcp-compta")?;
-            match as_user.extension_setup("mcp-compta", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
-                Ok(phase) => println!("  {login}: compta bearer submitted, phase {phase}"),
-                Err(e) => println!("  {login}: compta setup: {e}"),
-            }
-        }
-        // Mail (module `mail`): mcp-mail, same users.json, same bearer.
-        if cf.modules.mail {
-            let ep = ctx.mail_mcp_endpoint(id);
-            match as_user.register_hosted_mcp("mail", "Mail", &ep) {
-                Ok(()) => println!("  {login}: registered {ep}"),
-                Err(e) => println!("  {login}: register mail: {e} (continuing: may already exist)"),
-            }
-            as_user.install_extension("mcp-mail")?;
-            match as_user.extension_setup("mcp-mail", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
-                Ok(phase) => println!("  {login}: mail bearer submitted, phase {phase}"),
-                Err(e) => println!("  {login}: mail setup: {e}"),
-            }
-        }
-        // The team's LLM (usage; credit and model for admins): mcp-llm, same
-        // users.json, same bearer. Only with OpenRouter.
-        if ctx.cfg.llm.openrouter.is_some() {
-            let ep = ctx.llm_mcp_endpoint(id);
-            match as_user.register_hosted_mcp("llm", "LLM", &ep) {
-                Ok(()) => println!("  {login}: registered {ep}"),
-                Err(e) => println!("  {login}: register llm: {e} (continuing: may already exist)"),
-            }
-            as_user.install_extension("mcp-llm")?;
-            match as_user.extension_setup("mcp-llm", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
-                Ok(phase) => println!("  {login}: llm bearer submitted, phase {phase}"),
-                Err(e) => println!("  {login}: llm setup: {e}"),
-            }
-        }
-        // DNS (module `dns`): mcp-dns, same users.json, same bearer.
-        if cf.modules.dns {
-            let ep = ctx.dns_mcp_endpoint(id);
-            match as_user.register_hosted_mcp("dns", "DNS", &ep) {
-                Ok(()) => println!("  {login}: registered {ep}"),
-                Err(e) => println!("  {login}: register dns: {e} (continuing: may already exist)"),
-            }
-            as_user.install_extension("mcp-dns")?;
-            match as_user.extension_setup("mcp-dns", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
-                Ok(phase) => println!("  {login}: dns bearer submitted, phase {phase}"),
-                Err(e) => println!("  {login}: dns setup: {e}"),
-            }
-        }
-    }
+    println!("  MCP servers: {} user(s) in {}", records.len(), ctx.mcp_dir(id).join("users.json").display());
     // wgd-agent: the same bearers (members.json).
     ctx.write_agent_files(id)?;
     if remote_stack {
@@ -1183,32 +1054,15 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct AssistantFile {
-    #[serde(default = "default_assistant_name")]
-    name: String,
-    #[serde(default = "default_brand_tone")]
-    brand_tone: String,
-}
-fn default_assistant_name() -> String {
-    "Wagu".into()
-}
-fn default_brand_tone() -> String {
-    "professionnel et chaleureux".into()
-}
-
-/// SYSTEM.md (IronClaw) = wagudesk's persona (stack/ironclaw/persona/base.md, with the
-/// customer's name, team, assistant name, brand tone) + the customer's
-/// context (workspace assistant/context.md) + IronClaw's own invariant
-/// sections (persona/invariants.md: computation, tool continuation, files,
-/// safety). IronClaw re-reads it every turn: installing it is enough.
+/// AGENT.md, the agent's persona: wagudesk's (stack/persona/base.md) with
+/// the customer's name, the team and what the assistant can do (the modules
+/// that are on), then its invariant sections (persona/invariants.md). The
+/// agent fills the rest at each answer from the workspace's main and the
+/// member's own repository (agent/src/memory.rs): the assistant's name and
+/// brand tone ({{NOM}}, {{TON_MARQUE}}), the memory ({{MEMOIRE}}). It
+/// re-reads the file when it changes: writing it is enough.
 fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     let cf = ctx.customer_file(id)?;
-    let adir = ctx.ws(id).join("assistant");
-    let a: AssistantFile = match fs::read_to_string(adir.join("assistant.toml")) {
-        Ok(s) => toml::from_str(&s).context("parse assistant/assistant.toml")?,
-        Err(_) => toml::from_str("")?,
-    };
     let team = if cf.users.is_empty() {
         "l'équipe".to_string()
     } else {
@@ -1218,50 +1072,31 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let dir = ctx.root.join("stack/persona");
     // What the assistant can do today: kept in step with the MCP tools (and
-    // those of the modules that are on: code workspace, accounting).
-    let mut caps = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim().to_string();
+    // those of the modules that are on: code workspace, accounting…).
+    let mut caps = fs::read_to_string(dir.join("capabilities.md"))?.trim().to_string();
     for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md"), (cf.modules.mail, "capabilities-mail.md"), (cf.modules.dns, "capabilities-dns.md"), (ctx.cfg.llm.openrouter.is_some(), "capabilities-llm.md")] {
         if on {
             caps.push_str("\n\n");
-            caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona").join(file))?.trim());
+            caps.push_str(fs::read_to_string(dir.join(file))?.trim());
         }
     }
-    let template = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/base.md"))?
+    let template = fs::read_to_string(dir.join("base.md"))?
         .replace("{{CLIENT}}", &cf.customer.name)
         .replace("{{EQUIPE}}", &team)
         .replace("{{CAPACITES}}", &caps);
-    let base = template.replace("{{NOM}}", &a.name).replace("{{TON_MARQUE}}", &a.brand_tone);
-    let context = fs::read_to_string(adir.join("context.md")).unwrap_or_default();
-    let invariants = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/invariants.md"))?;
-    // wgd-agent's (AGENT.md): the same persona, with the name, the brand
-    // tone and the memory left for it to fill at each answer, from the
-    // workspace's main and the member's own repository (agent/src/memory.rs).
-    fs::create_dir_all(ctx.persona_dir(id))?;
+    let invariants = fs::read_to_string(dir.join("invariants.md"))?;
     let agent = format!("{}\n\n{{{{MEMOIRE}}}}\n\n{}\n", template.trim_end(), invariants.trim());
-    fs::write(ctx.persona_dir(id).join("AGENT.md"), &agent)?;
-    println!("persona for wgd-agent: AGENT.md ({} bytes, memory read live)", agent.len());
-    let mut out = base.trim_end().to_string();
-    if !context.trim().is_empty() {
-        out.push_str(&format!("\n\n# Ce que tu sais de {}\n\n{}", cf.customer.name, context.trim()));
-    }
-    out.push_str("\n\n");
-    out.push_str(invariants.trim());
-    out.push('\n');
-    if out.len() > 60 * 1024 {
-        bail!("SYSTEM.md is {} bytes (IronClaw's limit is 64 KiB)", out.len());
-    }
     fs::create_dir_all(ctx.persona_dir(id))?;
-    let file = ctx.persona_dir(id).join("SYSTEM.md");
-    fs::write(&file, &out)?;
-    println!("persona {} ({} bytes): {}, team {team}", file.display(), out.len(), a.name);
-    let install = "f=/etc/wgd/persona/SYSTEM.md; d=$HOME/.ironclaw/reborn/${IRONCLAW_REBORN_PROFILE:-hosted-single-tenant}/system/prompts/default-system.md; \
-                   cp \"$f\" \"$d.tmp\" && mv \"$d.tmp\" \"$d\"";
+    let file = ctx.persona_dir(id).join("AGENT.md");
+    fs::write(&file, &agent)?;
+    // IronClaw's, from before wgd-agent: gone.
+    let _ = fs::remove_file(ctx.persona_dir(id).join("SYSTEM.md"));
+    println!("persona {} ({} bytes), team {team}; name, tone and memory read live", file.display(), agent.len());
     if remote_stack {
-        remote::push_persona(ctx, id, install)?;
-    } else {
-        run(ctx.compose(id, false)?.args(["exec", "-T", "ironclaw", "sh", "-c", install]))?;
+        remote::push_persona(ctx, id)?;
+        println!("on the server (applies from the next answer)");
     }
-    println!("installed in {id}'s IronClaw (applies from the next turn)");
     Ok(())
 }

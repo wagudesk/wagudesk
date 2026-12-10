@@ -8,8 +8,8 @@
 //!   (root, 0700: backup.conf, s3.env with the S3 keys, keys/<id> with the
 //!   team's recipients) and builds the tools image (wagudesk-backup: age,
 //!   zstd, rclone). Deploy runs it again when [backup] enabled.
-//! - Archive: MANIFEST, postgres.dump (pg_dump -Fc), home.tar (the ironclaw
-//!   `home` volume), files.tar (customers/<id>/ but the pki volume), tar ->
+//! - Archive: MANIFEST, postgres.dump (pg_dump -Fc), home.tar (the `attach`
+//!   volume: the chat's images; before wgd-agent, IronClaw's `home`), files.tar (customers/<id>/ but the pki volume), tar ->
 //!   zstd -> age -> <bucket>/<prefix>/<id>/<UTC time>.tar.zst.age.
 //!   Retention: the newest of each of the last keep_daily days,
 //!   keep_weekly ISO weeks and keep_monthly months.
@@ -522,7 +522,7 @@ pub fn restore(ctx: &Ctx, a: RestoreArgs) -> Result<()> {
         }
         run(Cmd::new("tar").arg("-C").arg(to.join("files")).arg("-xf").arg(plain.join("files.tar")))?;
         println!(
-            "{id}: extracted to {} (MANIFEST, postgres.dump: pg_restore; home.tar: the ironclaw volume; files/: customers/{id}/)",
+            "{id}: extracted to {} (MANIFEST, postgres.dump: pg_restore; home.tar: the attach volume; files/: customers/{id}/)",
             to.display()
         );
     }

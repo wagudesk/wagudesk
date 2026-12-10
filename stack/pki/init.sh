@@ -1,8 +1,8 @@
 #!/bin/sh
 # Once per customer stack: a private CA and server certs for the services
-# IronClaw talks to over TLS (it verifies them: rustls + SSL_CERT_FILE):
-#   postgres  (DB; IronClaw refuses cleartext)
-#   mcp-site  (hosted MCP endpoints must be https on the default port)
+# reached over TLS:
+#   postgres  (DB; the agent connects with sslmode=require)
+#   mcp-site  (from IronClaw's time; kept: a new name means a new volume)
 # Files: /pki/<name>.crt|.key, ca.crt, bundle.pem (system roots + CA).
 # The CA key is deleted once the certs are signed; adding a service means a
 # new pki volume (all certs reissued).

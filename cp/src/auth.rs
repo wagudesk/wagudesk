@@ -7,8 +7,7 @@
 //!   network at <net>.250: that customer's gateway asks it about every
 //!   request (Caddy forward_auth, users.caddy) and sets X-Wgd-Customer.
 //! - users.json: per customer, its chat's origin and its users (email ->
-//!   login, role): those of customer.toml allowed by sso_domain and with an
-//!   IronClaw account. Re-read by wgd-auth when it changes: removing a user
+//!   login, role): those of customer.toml allowed by sso_domain. Re-read by wgd-auth when it changes: removing a user
 //!   from customer.toml then `wgd sync-users` signs them out.
 //! - Secrets in gopass: `<prefix>/auth/key` (signing key, made once),
 //!   `<prefix>/auth/<provider>` (fields `client_id`, `client_secret`; `wgd auth provider`).
@@ -118,7 +117,7 @@ pub fn render_users(ctx: &Ctx, remote: bool) -> Result<String> {
         };
         let mut users = vec![];
         for u in &cf.users {
-            if !cf.customer.sso_domain.allows(&u.email) || gopass_get(&ctx.secret(&id, &format!("users/{}", u.email))).is_err() {
+            if !cf.customer.sso_domain.allows(&u.email) {
                 continue;
             }
             let login = u.login();

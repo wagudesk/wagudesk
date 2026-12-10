@@ -2,14 +2,14 @@
 # served by the server) and the code workspace's files (vm-web/, the VM
 # image, unkernel, xterm: src/vm). Build context: agent/; ui/ as the extra
 # context `uisrc` (compose additional_contexts). UI_BASE: the page's prefix
-# ("/v2" next to IronClaw, "" once it replaces it). Everything is built
+# under its host ("": at the root). Everything is built
 # here (no Nix needed on the server); downloads pinned by sha256.
 FROM oven/bun:1-alpine AS ui
 WORKDIR /ui
 COPY --from=uisrc package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY --from=uisrc . .
-ARG UI_BASE=/v2
+ARG UI_BASE=""
 RUN UI_BASE="$UI_BASE" bun run build
 
 FROM rust:1-alpine AS build
@@ -57,9 +57,11 @@ RUN mkdir -p /srv/vm/unkernel /srv/vm/xterm /tmp/u /tmp/x \
  && tar -xzf /tmp/xterm.tgz -C /tmp/x && cp /tmp/x/package/lib/xterm.mjs /tmp/x/package/css/xterm.css /srv/vm/xterm/
 
 FROM alpine:3.20
-# uid 1000, as IronClaw: it writes chat images in its workspace volume
-# (AGENT_ATTACH_DIR) for mcp-site's image_read.
-RUN apk add --no-cache tini ca-certificates && adduser -D -u 1000 agent
+# Chat images for mcp-site's image_read go in /attach (AGENT_ATTACH_DIR, the
+# stack's `attach` volume): the directory is the agent's here, so the volume
+# is too when Docker first fills it.
+RUN apk add --no-cache tini ca-certificates && adduser -D -u 1000 agent \
+ && mkdir /attach && chown agent:agent /attach
 COPY --from=assets /srv/vm /srv/vm
 COPY --from=image /alpine-dev.erofs /srv/vm/alpine-dev.erofs
 COPY vm-web/ /srv/vm/

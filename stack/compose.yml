@@ -1,8 +1,8 @@
-# One customer's stack: IronClaw + Postgres (TLS) + mcp-site + the login
-# gateway + a local edge. Driven by `wgd up|down <customer>` locally and
-# `wgd deploy <customer>` on the server (env: customer.env [+ secrets.env]).
-# Fixed addresses on the stack network: gateway .10, mcp-site .11,
-# ironclaw .12 (targets of the edges and of wgd's SSH tunnel).
+# One customer's stack: the team's agent (wgd-agent) and its chat page,
+# Postgres (TLS), the MCP servers, the login gateway and a local edge.
+# Driven by `wgd up|down <customer>` locally and `wgd deploy <customer>` on
+# the server (env: customer.env [+ secrets.env]). Fixed addresses on the
+# stack network: gateway .10, mcp-site .11 (targets of the edges).
 name: wagudesk-${CUSTOMER:-demo}
 
 x-restart: &restart
@@ -35,7 +35,8 @@ services:
       POSTGRES_DB: ironclaw
       POSTGRES_USER: ironclaw
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in customer.env}
-    # IronClaw refuses cleartext Postgres and verifies the server cert.
+    # TLS only (the agent connects with sslmode=require). The database and
+    # role keep their first name (`ironclaw`, from before wgd-agent).
     command: >-
       postgres -c ssl=on
       -c ssl_cert_file=/pki/postgres.crt
@@ -48,41 +49,10 @@ services:
       interval: 5s
       retries: 20
 
-  ironclaw:
-    <<: *restart
-    build: ./ironclaw
-    depends_on:
-      postgres: { condition: service_healthy }
-    environment:
-      IRONCLAW_REBORN_PROFILE: ${IRONCLAW_PROFILE:-hosted-single-tenant}
-      IRONCLAW_REBORN_POSTGRES_URL: postgres://ironclaw:${POSTGRES_PASSWORD}@postgres:5432/ironclaw?sslmode=require
-      IRONCLAW_REBORN_SECRET_MASTER_KEY: ${IRONCLAW_MASTER_KEY:?set in customer.env}
-      IRONCLAW_REBORN_WEBUI_TOKEN: ${IRONCLAW_WEBUI_TOKEN:?set in customer.env}
-      # The only process on this customer's database (single-writer home).
-      IRONCLAW_REBORN_POSTGRES_RESOURCE_GOVERNOR_SINGLETON: "true"
-      # System roots + the stack's CA (Postgres cert).
-      SSL_CERT_FILE: /pki/bundle.pem
-      # wagudesk.toml [llm] (wgd: customer.env on the server, env locally).
-      LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
-      LLM_BASE_URL: ${LLM_BASE_URL:-}
-      LLM_MODEL: ${LLM_MODEL:?set by wgd}
-      LLM_API_KEY: ${LLM_API_KEY:?from gopass (local) or secrets.env (server)}
-    volumes:
-      - home:/home/ironclaw
-      - pki:/pki:ro
-      # The assistant's persona (SYSTEM.md from `wgd persona`).
-      - ${PERSONA_DIR:?}:/etc/wgd/persona:ro
-    # Not published: users go through the gateway, the operator (wgd) uses
-    # this fixed address (directly, or through an SSH tunnel).
-    networks:
-      default:
-        ipv4_address: ${IRONCLAW_IP:-172.30.0.12}
-
   # The customer's site: proposals (branches of the workspace in mcp-git),
   # preview, publish; the check of every commit of the workspace (build).
-  # IronClaw only calls hosted MCP servers on public IPs over https: it
-  # reaches this one through the public edge (https://mcp-<id>.<domain>/mcp,
-  # Let's Encrypt), which proxies here in plain HTTP. Bearer per user
+  # The agent calls it on this network; the public edge also serves it
+  # (https://mcp-<id>.<domain>/mcp, Let's Encrypt). Bearer per user
   # (users.json from `wgd connect-mcp`, SHA-256 only).
   mcp-site:
     <<: *restart
@@ -104,18 +74,11 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       # (the operator's model; the team's own may not read images).
       VISION_MODEL: ${VISION_MODEL:-${LLM_MODEL:-}}
-      ATTACH_ROOT: /ironclaw-workspace
-    # IronClaw creates its workspace (the volume subpath below) first.
-    depends_on: [ironclaw]
+      ATTACH_ROOT: /attach
     volumes:
       - ${MCP_DIR:?}:/etc/wgd:ro
-      # The chat attachments (image_read): IronClaw's workspace only, not
-      # its home (token file, config), read-only.
-      - type: volume
-        source: home
-        target: /ironclaw-workspace
-        read_only: true
-        volume: { subpath: workspace }
+      # The chat's images (image_read), saved by the agent; read-only here.
+      - attach:/attach:ro
       # Builds served by the edge: live/current, preview/<token>.
       - ${WWW_DIR:?}:/www
       # Proposals index, snapshots of commits (trees/), Hugo cache.
@@ -236,12 +199,11 @@ services:
         ipv4_address: ${LLM_MCP_IP:?LLM_MCP_IP (set by wgd)}
 
   # The team's own agent server (wgd-agent, docs/AGENT.md) and its chat
-  # page, in place of IronClaw: next to it at /v2/ of the chat while both
-  # run (module `agent`; the gateway routes and signs people in). Tables in
-  # the stack's Postgres (schema wgd_agent). The MCP servers directly on
-  # this network with each member's bearer (AGENT_DIR: members.json and
-  # tools.json from wgd). Chat images for a model without vision: in
-  # IronClaw's workspace, where mcp-site's image_read reads attachments.
+  # page, at the root of the chat (the gateway routes and signs people in).
+  # Tables in the stack's Postgres (schema wgd_agent). The MCP servers
+  # directly on this network with each member's bearer (AGENT_DIR:
+  # members.json and tools.json from wgd). Chat images for a model without
+  # vision: in the `attach` volume, where mcp-site's image_read reads them.
   # The code workspace too (module `code`, agent/src/vm): the frame's files,
   # the VM's network (WISP) and the vm_* tools, for the VM in each user's
   # page.
@@ -252,11 +214,9 @@ services:
       additional_contexts:
         uisrc: ../ui
       args:
-        UI_BASE: /v2
+        UI_BASE: ""
     depends_on:
       postgres: { condition: service_healthy }
-      # Its workspace (the volume subpath below) exists once IronClaw ran.
-      ironclaw: { condition: service_started }
     environment:
       RUST_LOG: info,wgd_agent=info
       DATABASE_URL: postgres://ironclaw:${POSTGRES_PASSWORD}@postgres:5432/ironclaw?sslmode=require
@@ -281,28 +241,22 @@ services:
     volumes:
       - ${AGENT_DIR:?}:/etc/wgd-agent:ro
       - ${PERSONA_DIR:?}:/etc/wgd/persona:ro
-      - type: volume
-        source: home
-        target: /attach
-        volume: { subpath: workspace }
+      - attach:/attach
 
-  # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
+  # Sign-in (wgd-auth, or basic auth locally), then the agent
+  # (gateway/Caddyfile).
   gateway:
     <<: *restart
-    build: ./gateway
-    depends_on: [ironclaw]
+    image: caddy:2-alpine
+    depends_on: [agent]
     environment:
-      # Name in the browser tab / installed app (Caddyfile, {$WGD_BRAND_NAME}).
-      WGD_BRAND_NAME: ${BRAND_NAME:-Wagu}
       # The LLM credit left (/__wgd/credit -> mcp-llm /internal/credit).
       WGD_INTERNAL_KEY: ${INTERNAL_KEY:-}
       # Sign-in: the central wgd-auth on this network (empty: basic auth,
       # users.caddy), and this customer's id, sent to it.
       WGD_AUTH_URL: ${AUTH_URL:-}
       WGD_CUSTOMER: ${CUSTOMER_ID:-}
-      # The new chat at /v2/ (module agent: on/off) and the key the gateway
-      # adds to what it forwards to wgd-agent.
-      WGD_AGENT: ${AGENT:-off}
+      # The key the gateway adds to what it forwards to wgd-agent.
       WGD_AGENT_KEY: ${AGENT_GATEWAY_KEY:-}
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
@@ -333,5 +287,5 @@ networks:
 
 volumes:
   pg: {}
-  home: {}
+  attach: {}
   pki: {}

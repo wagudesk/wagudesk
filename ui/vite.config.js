@@ -4,8 +4,8 @@ import { readFileSync, existsSync } from 'node:fs'
 
 // SvelteKit 3: no svelte.config.js, everything through the plugin.
 //
-// UI_BASE: where the page lives under its host ("" at the root; "/v2" next
-// to IronClaw while both run, agent/Dockerfile).
+// UI_BASE: where the page lives under its host ("" at the root, as in
+// agent/Dockerfile).
 //
 // Dev: /api goes to a local wgd-agent with what the gateway adds in
 // production (X-Wgd-Gateway-Key, X-Wgd-User). AGENT_URL (default

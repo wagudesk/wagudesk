@@ -12,7 +12,7 @@
 //!   a code (a digest of it); the user says yes; the same call again with
 //!   that code and `confirmed: true` sends it. Any change gives a new code.
 //!
-//! - `/mcp`    MCP (streamable HTTP) for IronClaw, behind the public edge
+//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), also behind the public edge
 //!             (`mcp-<id>.<domain>/mail/mcp`). Auth as mcp-site: a bearer
 //!             per user, its SHA-256 in MCP_USERS_FILE.
 //! - `/health` open.

@@ -1,16 +1,14 @@
-//! wgd-agent (docs/AGENT.md), the team's own agent server, next to IronClaw
-//! at /v2/ of the chat while both run (customer.toml [modules] agent).
+//! wgd-agent (docs/AGENT.md), the team's own agent server and its chat page.
 //!
 //! Its files (AGENT_DIR = <customer>/agent, 0600: the bearers):
 //! - members.json: [{login, email, name, role, bearer}], the team's users
 //!   with their MCP bearer (gopass <id>/mcp/<login>, `wgd connect-mcp`);
 //! - tools.json: the stack's MCP servers by their names on its network,
-//!   per module, the same names as the extensions IronClaw registers (the
-//!   code workspace: the agent's own, agent/src/vm).
+//!   per module (the code workspace and the memory: the agent's own,
+//!   agent/src/vm, agent/src/memory.rs).
 //!
-//! Its env: AGENT (on|off, for the gateway), AGENT_GATEWAY_KEY (gopass
-//! <id>/agent-gateway-key, made once: the gateway adds it, the agent
-//! checks it), AGENT_DIR.
+//! Its env: AGENT_GATEWAY_KEY (gopass <id>/agent-gateway-key, made once:
+//! the gateway adds it, the agent checks it), AGENT_DIR.
 
 use crate::util::{gopass_get, gopass_put, random_hex, write_private_replace};
 use crate::Ctx;
@@ -23,9 +21,8 @@ impl Ctx {
         self.cdir(id).join("agent")
     }
 
-    /// AGENT, AGENT_GATEWAY_KEY, AGENT_DIR for compose.
+    /// AGENT_GATEWAY_KEY, AGENT_DIR for compose.
     pub fn agent_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
-        let on = self.customer_file(id).map(|cf| cf.modules.agent).unwrap_or(true);
         let path = self.secret(id, "agent-gateway-key");
         let key = match gopass_get(&path) {
             Ok(k) if k.len() >= 32 => k,
@@ -35,7 +32,7 @@ impl Ctx {
                 k
             }
         };
-        Ok(vec![("AGENT", if on { "on" } else { "off" }.into()), ("AGENT_GATEWAY_KEY", key), ("AGENT_DIR", self.agent_dir(id).display().to_string())])
+        Ok(vec![("AGENT_GATEWAY_KEY", key), ("AGENT_DIR", self.agent_dir(id).display().to_string())])
     }
 
     /// members.json and tools.json (contents).

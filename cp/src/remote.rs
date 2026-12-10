@@ -10,7 +10,7 @@
 //!   edge/Caddyfile       public edge (Let's Encrypt):
 //!                        <id>.<domain> -> www/live/current (the site),
 //!                        preview-<id>.<domain> -> www/preview/<token>,
-//!                        chat-<id>.<domain> -> gateway (WebUI),
+//!                        chat-<id>.<domain> -> gateway (the chat: wgd-agent),
 //!                        mcp-<id>.<domain> -> mcp-site,
 //!                        auth.<domain> -> wgd-auth (sign-in, [auth] mode = "sso")
 //!   auth/                wgd-auth: auth.env (0600), users.json (cp/src/auth.rs)
@@ -18,10 +18,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::fs;
-use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
 use crate::util::{gopass_get, gopass_get_full, gopass_put, run, Cmd};
 use crate::{read_env_var, Ctx, MIN_PUBLIC_PASSWORD};
@@ -153,12 +150,14 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     ctx.write_git_config(id)?;
     // The gateway's users and sign-in for this mode (basic or wgd-auth),
     // rsynced below: its Caddyfile imports them.
-    crate::render_gateway(ctx, id, &cf.users, true)?;
+    crate::render_gateway(ctx, id, &cf, true)?;
+    // The agent's persona (AGENT.md), rsynced below.
+    crate::persona(ctx, id, false)?;
     println!("[2/6] app (stack/, mcp/) and customer files");
     rsync_app(ctx)?;
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])?;
-    rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &[])?;
+    rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &["--delete"])?;
 
     println!("[3/6] customer.env, secrets.env, deploy key (0600, over ssh stdin)");
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
@@ -199,8 +198,8 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in ctx.auth_env(id, true)? {
         env.push_str(&format!("{k}={v}\n"));
     }
-    // wgd-agent at /v2/ (module on/off, the gateway's key; AGENT_DIR is
-    // the server's, from env_with_dirs).
+    // wgd-agent (the gateway's key; AGENT_DIR is the server's, from
+    // env_with_dirs).
     for (k, v) in ctx.agent_env(id)?.into_iter().filter(|(k, _)| *k != "AGENT_DIR") {
         env.push_str(&format!("{k}={v}\n"));
     }
@@ -223,8 +222,8 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
 
     println!("[4/6] stack up (build on the server)");
     if ctx.llm_central() {
-        // The team in wgd-llm's config, its preset (IronClaw's model) set
-        // before IronClaw starts on it.
+        // The team in wgd-llm's config, its preset (the agent's model) set
+        // before the agent starts on it.
         crate::llm::central_push(ctx, Some(id)).context("wgd-llm not running? `wgd auth up --remote` first")?;
     }
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
@@ -267,7 +266,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         crate::backup::install(ctx)?;
     }
     println!(
-        "deployed {id}: {} (site), {} (WebUI), {} (MCP)",
+        "deployed {id}: {} (site), {} (chat), {} (MCP)",
         ctx.site_url(id),
         ctx.chat_url(id),
         ctx.mcp_endpoint(id)
@@ -434,50 +433,7 @@ pub fn push_mcp_users(ctx: &Ctx, id: &str) -> Result<()> {
     rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])
 }
 
-/// `ssh -N -L 127.0.0.1:<free port>:<ip>:<port>`, closed on drop.
-pub struct Tunnel {
-    child: Child,
-    port: u16,
-}
-
-impl Tunnel {
-    pub fn open(host: &str, ip: &str, port: u16) -> Result<Self> {
-        let local = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-        let child = Command::new("ssh")
-            .args(["-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-L"])
-            .arg(format!("127.0.0.1:{local}:{ip}:{port}"))
-            .arg(host)
-            .stdin(Stdio::null())
-            .spawn()
-            .context("ssh tunnel")?;
-        let mut t = Tunnel { child, port: local };
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(20) {
-            if std::net::TcpStream::connect(("127.0.0.1", local)).is_ok() {
-                return Ok(t);
-            }
-            if let Some(st) = t.child.try_wait()? {
-                bail!("ssh tunnel to {host} exited: {st}");
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        let _ = t.child.kill();
-        bail!("ssh tunnel to {host} not ready after 20 s")
-    }
-    pub fn base(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
-    }
-}
-
-impl Drop for Tunnel {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-pub fn push_persona(ctx: &Ctx, id: &str, install: &str) -> Result<()> {
-    rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &[])?;
-    let quoted = install.replace('\'', "'\\''");
-    run(ssh(ctx, &format!("docker exec wagudesk-{id}-ironclaw-1 sh -c '{quoted}'")))
+/// The persona (AGENT.md) on the server; the agent re-reads it.
+pub fn push_persona(ctx: &Ctx, id: &str) -> Result<()> {
+    rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &["--delete"])
 }

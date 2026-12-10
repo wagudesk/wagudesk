@@ -1,12 +1,11 @@
-//! image_read: what an image shows, as text. IronClaw keeps a user's chat
-//! attachments as files (/workspace/attachments/<date>/<batch>/<file> for
-//! the model) but its model path cannot carry images (read_file refuses
-//! them; its OpenRouter adapter has no image support). This tool reads the
-//! file and asks the vision model itself (OpenAI-compatible
+//! image_read: what an image shows, as text. The agent keeps a user's chat
+//! images as files (/workspace/attachments/<thread>/<file> for the model)
+//! when the team's model cannot read images. This tool reads the file and
+//! asks the vision model itself (OpenAI-compatible
 //! chat/completions, the customer's LLM key), then returns the answer.
 //!
-//! Attachments: ATTACH_ROOT is IronClaw's workspace (its volume, read-only,
-//! subpath `workspace`): <root>/tenants/<tenant>/users/<user>/attachments/….
+//! Attachments: ATTACH_ROOT is the stack's `attach` volume (the agent's,
+//! read-only here): <root>/tenants/<tenant>/users/<user>/attachments/….
 //! The batch directory is a random UUID: knowing the path is having the
 //! attachment. Site photos come from the site (repo::media).
 
@@ -39,7 +38,7 @@ pub fn attachment(path: &str) -> Result<Option<PathBuf>> {
     if rest.is_empty() || Path::new(rest).components().any(|c| !matches!(c, Component::Normal(_))) {
         bail!("invalid path `{path}`");
     }
-    let root = PathBuf::from(std::env::var("ATTACH_ROOT").unwrap_or_else(|_| "/ironclaw-workspace".into()));
+    let root = PathBuf::from(std::env::var("ATTACH_ROOT").unwrap_or_else(|_| "/attach".into()));
     let tenants = root.join("tenants");
     let mut found = Vec::new();
     for t in std::fs::read_dir(&tenants).with_context(|| "the chat attachments are not reachable here")?.flatten() {

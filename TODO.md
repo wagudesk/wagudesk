@@ -1,0 +1,73 @@
+# TODO
+
+## Fait (2026-12-10)
+
+- [x] Login refait : wgd-auth central (SSO Infomaniak, Google, mot de passe en parallèle), superadmin esteban@sotil.io
+- [x] Metrics et logs (otel -> Grafana Cloud) : logs des conteneurs, metrics Caddy par hôte
+- [x] MCP LLM (mcp-llm + wgd-llm) : usage, liste des modèles, changer de modèle, crédit en plus gardé jusqu'à épuisement
+- [x] Crédit IA en plus payant : packs Stripe en CHF (superadmins gratuits)
+- [x] Titre de la fenêtre du chat : `<équipe> - WaguDesk`
+- [x] Page superadmin (`auth.<domaine>/admin`) : équipes à gauche, une équipe à droite, offrir du crédit, changer le modèle
+- [x] Page d'équipe (`auth.<domaine>/team/<id>`) pour les admins : acheter un pack, changer le modèle, achats, membres (lecture), historique
+- [x] Sauvegardes : code fait (age par équipe, S3 Infomaniak, timer quotidien), **pas en ligne**
+
+## À faire
+
+- [ ] Rendre le system.md (directive globales), utiles et donner des pistes pour utiliser au mieux les tool de base a dispo de l agent
+  - ajouter une section continus improvments qui est un directive de relever les points douloureux de l'agents et de propser des idee pour ameliorer l'agent en cointinu (desactivable si besoin), L'agent mentionne quand il y a des chemins difficile ou manqunt ou ameliorable
+  > a mettre dans une box particuliere et proposer a l'utilisateur de le publier sous forme d issue github.
+- [ ] ui/ui-respecs.md
+- [ ] list_tools() donne la liste des tools une description et le chemin pour acceder a leur doc d utilisation
+- [ ] ajouter les fonctions d'ergonomie du chat:
+  - reqwest wrappe pour l'agent direct
+  - laisser tourner en fond
+  - envoyer le texte maintenat
+  - mode ouvert tout le temps (details de tools toujours ouvert)
+  - mode normal (comme actuel)
+  - mode compact (ne montre qu'une ligne, avec actions et reflexions faites d'affilee jusquau prochain message)
+  - panneau lateral montrant des info utiles comme des etats, des liens clickable (par ex. assets)
+  - ajout de fichier binaire dans le chat (en plus de fichier image)
+  - vm_put(binaryfile, path)
+  - vm_get(path, name)
+  - vm_exec_background(description ,command, outpath, ?timeout=300s, ?filter: regex)
+- [ ] vm config, petit interface ui pour configurer cpu ram et disk de la vm inbrowser
+- [ ] docker build une fois local et deploye en poussant les images sur le disque distant
+- interface de gestion des pemrission des outils agents
+- background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
+- [ ] Workspace: la memoire de l'agent complet, ses skills, ses taches passees, ses taches recurrentes, ses scripts, un scheduler pour executer des taches predefinies, bref sa memoire globale.
+- [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
+- [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`
+- [ ] Premier vrai achat d'un pack (12 CHF) de bout en bout
+- [ ] Lien depuis le chat (pastille de crédit) vers la page d'équipe pour les admins
+- [ ] Traces OpenTelemetry (à revoir avec la réimplémentation d'IronClaw)
+- [ ] ajouter un vscode (web version) dans la meme idee que le terminal qui permet d'editer les fichiers de la vm.
+- [ ] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (peut-etre rester simple ici, vu que l'agent a deja la main mise dessus)
+
+### Libre-service (attend le control plane, voir docs/CONTROL-PLANE.md, pas encore validé)
+
+- [ ] Gérer les secrets de sa propre organisation (mail, DNS, hébergement ; écriture seule)
+- [ ] Ajouter un site (gratuit pour l'instant, limite par équipe)
+- [ ] BYOK pour le service LLM (cache la pastille de crédit IA)
+- [ ] Ajouter ou retirer des membres, changer les rôles
+- [ ] Config GitHub perso (et donc des projets perso)
+- [ ] Superadmin : créer, modifier, supprimer une organisation
+- [ ] Choisir : control plane complet ou agent léger sur le serveur
+
+## Side quest : remplacer IronClaw
+
+IronClaw a peu de chances d'être maintenu : on le réimplémente à notre façon, en Rust, en s'inspirant de la pile de goose (rmcp, agent-client-protocol, axum, tokio, reqwest, schemars, opentelemetry).
+
+- [x] Inventaire et conception (docs/AGENT.md)
+- [x] Lot 1 : le tuyau (fils, SSE, persona, Postgres) — 33/33
+- [x] Lot 2 : outils MCP avec le bearer du membre, gate persisté, images — 68/68, essayé en local sur wagulu
+- [x] Interface `ui/` sur `/api/v1` (fils, flux, outils, gates, images ; markdown repris de chat-ui)
+- [x] Terminal (espace de code) dans `ui/`
+- [x] mcp-vm intégré à wgd-agent (`agent/src/vm/`, toujours en MCP, plus de conteneur)
+- [ ] Retester sur la nouvelle page : fichiers gardés après rechargement, règles de push git (anciens tests vm-persist, vm-git supprimés)
+- [ ] Mémoire de l'agent (workspace) : à concevoir
+- [x] Côte à côte sous `/v2/` (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
+- [ ] Déployer `/v2/` en prod (wagulu)
+- [ ] Persona sans « tu confirmes ? » en double
+- [ ] Bascule : `/` passe à l'agent
+- [ ] Lot 3 : OpenTelemetry, pièces jointes, mémoire
+- [ ] Migration des équipes (wagulu, lagouttedor)

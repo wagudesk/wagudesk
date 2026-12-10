@@ -1,6 +1,6 @@
-# The customer's assistant (rendered into IronClaw's SYSTEM.md by
-# `wgd persona <id>`; personality: wagudesk's stack/ironclaw/persona/base.md,
-# customer facts: context.md next to this file).
+# The customer's assistant: read by the agent at each answer from main
+# (personality: wagudesk's stack/persona/base.md; what the team knows:
+# context.md next to this file, the team's memory).
 
 # Name the assistant gives itself.
 name = "Wagu"
