@@ -248,8 +248,11 @@ propositions, D6), et corriger les trois trous du §1 :
   règle, lot 4).
 - **Secrets** (M8) : `memory_write/edit/append` refusent un contenu qui
   ressemble à un secret (clés d'API connues, `-----BEGIN … KEY-----`,
-  IBAN, mots de passe en `clé=valeur`) avec un message clair. Filet, pas
-  garantie.
+  IBAN, mots de passe en `clé=valeur`) avec un message clair ; le
+  fichier tel qu'il sera et le message du commit sont vérifiés aussi
+  (revue, §9). Filet, pas garantie : les outils de mcp-git
+  (`file_write`… sur `user-<login>`) écrivent la mémoire perso sans ce
+  filtre (voir la revue au §9).
 - **Taille et rangement** :
   - limites dures inchangées (256 Kio par fichier) ; limites douces =
     le budget du prompt (§4) : le résultat d'une écriture qui dépasse dit
@@ -275,7 +278,13 @@ propositions, D6), et corriger les trois trous du §1 :
     `skill_read` ; `task_history` est au serveur `agent`, lecture aussi) ;
     `tools::Source::set_for(owner, false)` pointe le serveur `memory` sur
     lui et ne liste que ces lectures (`available_tools`, même nom de
-    serveur : `memory__memory_read`). Le jour des sous-agents : appeler
+    serveur : `memory__memory_read`). **Tout le jeu**, pas seulement le
+    serveur `memory` (revue, §9) : la mémoire perso est aussi le dépôt
+    `user-<login>` de mcp-git, donc le serveur `git` n'y garde que ses
+    lectures (`tools::GIT_READS`) et l'espace de code n'y est pas
+    (`vm_git_clone` et le `git push` d'un clone y écrivent) ;
+    `tools::sub_agent_keeps` le dit serveur par serveur, oi-kit refuse un
+    outil qu'il n'a pas listé. Le jour des sous-agents : appeler
     `set_for(owner, false)` pour leur jeu d'outils ;
   - une **tâche planifiée** écrit la mémoire perso de son `owner` (ex. une
     veille qui tient `notes/veille.md`) ; une écriture d'équipe attend le
@@ -568,11 +577,12 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
        propriétaire (`Db::owned_threads`), les autres voient
        `other_thread: true` ;
      - `POST /{scope}/revert {commit}` → `{commit, reverted, files}` ;
-     - `GET /proposals` → `{proposals:[{login, branch, mine, files, log,
-       diff}], can_decide}` : un admin voit tout, un membre **voit sa
+     - `GET /proposals` → `{proposals:[{login, branch, head, mine, files,
+       log, diff}], can_decide}` : un admin voit tout, un membre **voit sa
        propre proposition**, en lecture (petite extension voulue du §7) ;
-     - `POST /proposals/{login}/{accept|reject}` (admins ; sinon 403) →
-       `{ok, message}` ; l'acceptation passe par le même `Memory::accept`
+     - `POST /proposals/{login}/{accept|reject} {expect}` (admins ; sinon
+       403 ; `expect` = le `head` montré, 400 sans, 409 si la proposition
+       a changé depuis : revue, §9) → `{ok, message}` ; l'acceptation passe par le même `Memory::accept`
        que l'outil, sans `Wagu-Thread` (pas de fil) ;
      - les POST veulent un corps JSON (`application/json`, sinon 415) :
        un formulaire d'un autre site ne passe pas avec le cookie de la
@@ -691,6 +701,48 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
 6. **Avec le lot 3 de BACKGROUND.md** : `tasks/` et `scripts/` dans
    `TEAM_PATHS` (et perso), validation des en-têtes, index des tâches dans
    le prompt. *Tests* : avec ceux du planificateur.
+
+**Revue des lots 1 à 5 (2026-12-10).** Corrigé après une relecture :
+- `memory_write` : `expect` doit être un id de commit (7 à 40 chiffres
+  hex) ; un nom de branche (`main`, `HEAD`) donnait la pointe, donc
+  « inchangé » à coup sûr, et un préfixe d'un caractère passait : l'écrasement
+  que §5 empêche ;
+- propositions tranchées **telles que montrées** : `memory_proposals` et
+  `GET /proposals` donnent la `head` de chaque proposition (fichiers,
+  messages et diff lus à ce commit-là) ; `memory_accept/reject` (argument
+  `head`) et la page (`{expect}`) la renvoient ; un autre commit sur la
+  branche depuis : refus (409 dans la page, « la proposition a changé
+  depuis : rechargez »). L'acceptation fusionne ce commit-là (mcp-git
+  `merge` prend `commit`), puis efface la branche seulement si elle y est
+  encore (`branch-delete` prend `expect`) : un ajout fait entre les deux
+  reste proposé, jamais perdu ;
+- chemins : une virgule est refusée dans un chemin de mémoire (mcp-git lit
+  `path` comme une liste séparée par des virgules : `assistant/x,sites`
+  montrait l'historique du site) ; mcp-git passe chaque chemin en
+  `:(literal)` (ni glob ni « magic » de pathspec) ;
+- sous-agents (M9) : le jeu de `set_for(owner, false)` entier (voir §5),
+  testé dans `tools.rs` (`sub_agent_set_never_writes_memory`) ;
+- secrets (M8) : en plus du passage écrit, le fichier tel qu'il sera
+  (`memory_edit` qui complète une ligne `mdp: …` ; pas si le fichier en
+  contenait déjà un, pour ne pas bloquer toute écriture) et le `message`
+  du commit (gardé dans l'historique, et sur GitHub pour l'équipe).
+
+**Laissé** : les outils d'écriture de mcp-git (`file_write`,
+`file_replace`, `file_delete`, `src_apply`) restent ouverts au membre sur
+son dépôt `user-<login>` dans le jeu normal : la mémoire perso peut y être
+écrite sans le filtre M8, sans trailers ni carte « Retenu ». Les fermer
+(ou y appliquer le même filtre dans mcp-git) change ce que le membre peut
+faire de son dépôt : décision à prendre, pas faite ici. Le persona dit
+déjà de ne jamais garder de secret.
+
+Tests : `cargo test` de l'agent 34/34 (`sub_agent_set_never_writes_memory` en plus, la virgule dans `undo_rules`) ; `tests/agent.mjs` 279/279
+(`expect` « main », « HEAD » ou trop court refusé ; un mot de passe dans
+le message, un `memory_edit` qui complète un mot de passe, refusés ;
+`memory_accept` avec une autre `head` refusé ; la page : sans `expect`
+400, une autre `head` 409, une proposition qui a bougé après avoir été
+montrée 409 puis acceptée à sa nouvelle `head` ; un chemin avec une
+virgule 422) ; `tests/git-mcp.mjs` 79/79 (chemins littéraux, `merge`
+d'un commit donné, `branch-delete` avec `expect`).
 
 Ordre : 1 et 2 d'abord (petits, utiles tout de suite, prérequis des
 écritures concurrentes du lot 2 de BACKGROUND), 3, puis 4. 5 quand on veut.

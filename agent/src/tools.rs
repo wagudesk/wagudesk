@@ -200,15 +200,34 @@ fn only(mut c: ExtensionConfig, tools: &[&str]) -> ExtensionConfig {
     c
 }
 
+/// mcp-git's tools that only read: a sub-agent's (M9). Its writes reach
+/// the member's personal repository `user-<login>`, i.e. her memory.
+pub const GIT_READS: &[&str] = &["repo_list", "branch_list", "git_log", "git_diff", "file_list", "file_read", "src_get"];
+
+/// What a sub-agent keeps of a server (docs/MEMORY.md M9: it reads the
+/// memory, never writes it): None, not the server at all (the code
+/// workspace: vm_git_clone and a clone's push reach `user-<login>`);
+/// Some(&[]), all of it (nothing there writes the memory).
+pub(crate) fn sub_agent_keeps(server: &str) -> Option<&'static [&'static str]> {
+    match server {
+        "memory" => Some(crate::memory::READ_ONLY),
+        "git" => Some(GIT_READS),
+        "code" => None,
+        _ => Some(&[]),
+    }
+}
+
 impl Source {
     pub(crate) fn set(&self, owner: &str) -> Result<ExtensionSet<ExtensionConfig>> {
         self.set_for(owner, true)
     }
 
     /// The member's servers; without `memory_writes` (a sub-agent's,
-    /// docs/MEMORY.md M9) the memory server is its read-only endpoint and
-    /// lists memory::READ_ONLY only (same name: `memory__memory_read`).
-    /// No sub-agent yet (BACKGROUND.md lot 2): only the tests call it so.
+    /// docs/MEMORY.md M9) nothing that writes the memory
+    /// (`sub_agent_keeps`): the memory server is its read-only endpoint
+    /// and lists memory::READ_ONLY only (same name: `memory__memory_read`),
+    /// mcp-git lists GIT_READS only, no code workspace (oi-kit refuses a
+    /// tool it did not list). No sub-agent yet (BACKGROUND.md lot 2).
     pub(crate) fn set_for(&self, owner: &str, memory_writes: bool) -> Result<ExtensionSet<ExtensionConfig>> {
         let file = self.0.tools.get();
         let members = self.0.members.get();
@@ -224,28 +243,31 @@ impl Source {
         .flatten()
         .map(|(name, url, t)| Server { name: name.into(), url, description: String::new(), headers: HashMap::new(), timeout: Some(t) })
         .collect();
-        let configs = if bearer.is_empty() {
-            vec![]
-        } else {
-            file.servers
-                .iter()
-                .filter(|s| !own.iter().any(|o| o.name == s.name))
-                .chain(own.iter())
-                .map(|s| {
-                    let mut c = ExtensionConfig::streamable_http(s.name.clone(), s.url.clone(), s.description.clone(), s.timeout.unwrap_or(300));
-                    if let ExtensionConfig::StreamableHttp { headers, .. } = &mut c {
-                        headers.extend(s.headers.clone());
-                        headers.insert("Authorization".into(), format!("Bearer {bearer}"));
-                    }
-                    if !memory_writes && s.name == "memory" {
-                        c = only(c, crate::memory::READ_ONLY);
-                    }
-                    c
-                })
-                .collect()
-        };
-        Ok(ExtensionSet::new(owner, None, configs)?)
+        let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter());
+        Ok(ExtensionSet::new(owner, None, configs(servers, &bearer, memory_writes))?)
     }
+}
+
+/// The servers' configs with the member's bearer (none without one);
+/// without `memory_writes`, a sub-agent's (`sub_agent_keeps`).
+fn configs<'a>(servers: impl Iterator<Item = &'a Server>, bearer: &str, memory_writes: bool) -> Vec<ExtensionConfig> {
+    if bearer.is_empty() {
+        return vec![];
+    }
+    servers
+        .filter(|s| memory_writes || sub_agent_keeps(&s.name).is_some())
+        .map(|s| {
+            let mut c = ExtensionConfig::streamable_http(s.name.clone(), s.url.clone(), s.description.clone(), s.timeout.unwrap_or(300));
+            if let ExtensionConfig::StreamableHttp { headers, .. } = &mut c {
+                headers.extend(s.headers.clone());
+                headers.insert("Authorization".into(), format!("Bearer {bearer}"));
+            }
+            if let Some(keep) = sub_agent_keeps(&s.name).filter(|k| !memory_writes && !k.is_empty()) {
+                c = only(c, keep);
+            }
+            c
+        })
+        .collect()
 }
 
 #[async_trait]
@@ -319,7 +341,7 @@ impl ToolApproval<Session> for Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks, names, only, valid_rule, ALWAYS_ASK, DEFAULT_ASK};
+    use super::{asks, configs, names, only, valid_rule, Server, ALWAYS_ASK, DEFAULT_ASK};
     use oi_kit_agent::extension::ExtensionConfig;
     use serde_json::{json, Map, Value};
 
@@ -361,6 +383,32 @@ mod tests {
         let c = only(ExtensionConfig::streamable_http("memory", "http://127.0.0.1:1/mcp/memory-ro", "", 180u64), crate::memory::READ_ONLY);
         assert!(c.is_tool_available("memory_read") && c.is_tool_available("memory_search"));
         assert!(!c.is_tool_available("memory_write") && !c.is_tool_available("memory_accept"));
+    }
+
+    #[test]
+    fn sub_agent_set_never_writes_memory() {
+        // M9: the whole set, not only the memory server. mcp-git's writes
+        // reach `user-<login>` (the personal memory), the code workspace
+        // pushes there (vm_git_clone).
+        let s = |n: &str| Server { name: n.into(), url: format!("http://127.0.0.1:1/{n}"), description: String::new(), headers: Default::default(), timeout: None };
+        let all = [s("site"), s("git"), s("agent"), s("code"), s("memory")];
+        let full = configs(all.iter(), "wmcp_x", true);
+        assert_eq!(full.len(), 5);
+        assert!(full.iter().all(|c| c.is_tool_available("file_write") && c.is_tool_available("memory_write")));
+        let sub = configs(all.iter(), "wmcp_x", false);
+        let names: Vec<String> = sub.iter().map(|c| c.name()).collect();
+        assert_eq!(names, ["site", "git", "agent", "memory"], "no code workspace");
+        let of = |n: &str| sub.iter().find(|c| c.name() == n).unwrap();
+        for w in ["file_write", "file_replace", "file_delete", "src_apply", "branch_create"] {
+            assert!(!of("git").is_tool_available(w), "git {w}");
+        }
+        assert!(of("git").is_tool_available("file_read") && of("git").is_tool_available("git_log"));
+        for w in crate::memory::WRITES {
+            assert!(!of("memory").is_tool_available(w), "memory {w}");
+        }
+        assert!(of("memory").is_tool_available("memory_read"));
+        assert!(of("site").is_tool_available("page_edit") && of("agent").is_tool_available("task_history"));
+        assert!(configs(all.iter(), "", false).is_empty());
     }
 
     #[test]

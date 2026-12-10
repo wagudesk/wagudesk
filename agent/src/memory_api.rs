@@ -11,8 +11,9 @@
 //! GET  /api/v1/memory/{scope}/file?path=     -> {path, commit, content}
 //! GET  /api/v1/memory/{scope}/log[?path=&n=] -> {entries:[{commit, short, date, author, subject, thread, other_thread, task, reverts, undone}]}
 //! POST /api/v1/memory/{scope}/revert {commit} -> {commit, reverted, files}
-//! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, mine, files, log, diff}], can_decide}
-//! POST /api/v1/memory/proposals/{login}/{accept|reject} {} -> {ok, message}
+//! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, head, mine, files, log, diff}], can_decide}
+//! POST /api/v1/memory/proposals/{login}/{accept|reject} {expect} -> {ok, message}
+//!      (expect: the head shown; 409 when the proposal changed since)
 //!
 //! The POSTs take a JSON body (application/json): a form from another
 //! site cannot send one through the gateway's cookie.
@@ -171,10 +172,11 @@ async fn proposals(State(app): St, h: HeaderMap) -> Response {
     };
     let mut out = Vec::new();
     for p in list {
-        let diff = mem.proposal_diff(&p.branch).await;
+        let diff = mem.proposal_diff(&p.head).await;
         out.push(json!({
             "login": p.login,
             "branch": p.branch,
+            "head": p.head,
             "mine": p.login == m.login,
             "files": p.changes.iter().map(|(s, path)| json!({ "status": s, "path": path })).collect::<Vec<_>>(),
             "log": p.log.iter().map(|l| json!({ "commit": l.get("commit"), "date": l.get("date"), "author": l.get("author"), "subject": l.get("subject") })).collect::<Vec<_>>(),
@@ -184,7 +186,7 @@ async fn proposals(State(app): St, h: HeaderMap) -> Response {
     Json(json!({ "proposals": out, "can_decide": admin })).into_response()
 }
 
-async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h: HeaderMap, Json(_): Json<Value>) -> Response {
+async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h: HeaderMap, Json(body): Json<Value>) -> Response {
     let (m, mem, _) = open!(app, h, None);
     if action != "accept" && action != "reject" {
         return err(StatusCode::NOT_FOUND, "accept ou reject");
@@ -192,14 +194,25 @@ async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h
     if !is_admin(&m) {
         return err(StatusCode::FORBIDDEN, "réservé aux admins de l'équipe");
     }
-    let r = if action == "accept" { mem.accept(&m, &login, &Trace::default()).await } else { mem.reject(&m, &login).await };
+    // The head the page showed: the decision is about what the admin saw.
+    let Some(expect) = body.get("expect").and_then(Value::as_str) else {
+        return err(StatusCode::BAD_REQUEST, "expect : la version montrée de la proposition");
+    };
+    let r = if action == "accept" { mem.accept(&m, &login, expect, &Trace::default()).await } else { mem.reject(&m, &login, expect).await };
     match r {
-        Ok(_) => {
+        Ok(r) => {
             tracing::info!(login = m.login, proposal = login, action, "memory proposal decided");
-            let message = if action == "accept" { format!("Proposition de {login} acceptée : elle est dans la mémoire de l'équipe.") } else { format!("Proposition de {login} refusée.") };
+            let message = if action == "reject" {
+                format!("Proposition de {login} refusée.")
+            } else if r.contains("stay proposed") {
+                format!("Proposition de {login} acceptée telle que montrée : elle est dans la mémoire de l'équipe. Elle a reçu d'autres changements depuis : ils restent proposés.")
+            } else {
+                format!("Proposition de {login} acceptée : elle est dans la mémoire de l'équipe.")
+            };
             Json(json!({ "ok": true, "message": message })).into_response()
         }
         Err(e) if e.starts_with("not a proposal") => err(StatusCode::BAD_REQUEST, "proposition inconnue"),
+        Err(e) if e.starts_with("changed:") => err(StatusCode::CONFLICT, "la proposition a changé depuis : rechargez pour voir la nouvelle version"),
         Err(e) if e.starts_with("no proposal") => err(StatusCode::NOT_FOUND, "proposition inconnue (déjà tranchée ?)"),
         Err(e) => {
             tracing::warn!(proposal = login, "memory proposal: {e}");

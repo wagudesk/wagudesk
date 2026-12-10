@@ -41,7 +41,7 @@ export const api = {
   memoryLog: (s, p) => call('GET', `/memory/${s}/log${p ? `?path=${encodeURIComponent(p)}` : ''}`).then((r) => r.entries),
   memoryRevert: (s, commit) => call('POST', `/memory/${s}/revert`, { commit }),
   proposals: () => call('GET', '/memory/proposals'),
-  decide: (login, accept) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${accept ? 'accept' : 'reject'}`, {}),
+  decide: (login, accept, expect) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${accept ? 'accept' : 'reject'}`, { expect }),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
   files: (id) => call('GET', `/threads/${id}/files`).then((r) => r.files),
   file: (thread, file) => `${base}/api/v1/threads/${thread}/files/${encodeURIComponent(file)}`,

@@ -111,7 +111,7 @@
     error = ''
     notice = ''
     try {
-      notice = (await api.decide(p.login, accept)).message
+      notice = (await api.decide(p.login, accept, p.head)).message
       await loadFiles(scope)
       await loadSel(scope, sel)
     } catch (err) { error = err.message } finally { busy = false }

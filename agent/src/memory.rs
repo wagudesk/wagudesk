@@ -144,6 +144,8 @@ pub(crate) struct Entry {
 pub(crate) struct Proposal {
     pub login: String,
     pub branch: String,
+    /// Its newest commit: what is shown, and what accept/reject decide on.
+    pub head: String,
     /// (status A/M/D, path)
     pub changes: Vec<(String, String)>,
     /// mcp-git's log entries (commit, date, author, subject).
@@ -1046,12 +1048,13 @@ impl Memory {
         let org = self.org.clone();
         let mine = format!("{PROPOSAL}{}", m.login);
         let mut out = Vec::new();
-        for (b, _) in self.branches(&org).await?.into_iter().filter(|(b, _)| b.starts_with(PROPOSAL) && (all || *b == mine)) {
-            // From where it left main (main may have moved since).
-            let r = self.get("merge-base", &[("repo", &org), ("from", "main"), ("to", &b)]).await?;
+        for (b, head) in self.branches(&org).await?.into_iter().filter(|(b, _)| b.starts_with(PROPOSAL) && (all || *b == mine)) {
+            // At its head as listed (it may move meanwhile: what is shown is
+            // what accept/reject decide on), from where it left main.
+            let r = self.get("merge-base", &[("repo", &org), ("from", "main"), ("to", &head)]).await?;
             let from = if r.status().is_success() { r.text().await.unwrap_or_default().trim().to_string() } else { "main".into() };
-            let changes = self.get("changes", &[("repo", &org), ("from", &from), ("to", &b)]).await?.text().await.unwrap_or_default();
-            let log = self.get("log", &[("repo", &org), ("range", &format!("main..{b}")), ("n", "20")]).await?.text().await.unwrap_or_default();
+            let changes = self.get("changes", &[("repo", &org), ("from", &from), ("to", &head)]).await?.text().await.unwrap_or_default();
+            let log = self.get("log", &[("repo", &org), ("range", &format!("main..{head}")), ("n", "20")]).await?.text().await.unwrap_or_default();
             let changes: Vec<Value> = serde_json::from_str(&changes).unwrap_or_default();
             let changes: Vec<(String, String)> = changes
                 .iter()
@@ -1060,49 +1063,62 @@ impl Memory {
             if changes.is_empty() {
                 continue;
             }
-            out.push(Proposal { login: b.trim_start_matches(PROPOSAL).to_string(), branch: b.clone(), changes, log: serde_json::from_str(&log).unwrap_or_default() });
+            out.push(Proposal { login: b.trim_start_matches(PROPOSAL).to_string(), branch: b.clone(), head, changes, log: serde_json::from_str(&log).unwrap_or_default() });
         }
         Ok(out)
     }
 
-    /// What a proposal changes, as a unified diff ("" when mcp-git cannot say).
-    pub(crate) async fn proposal_diff(&self, branch: &str) -> String {
+    /// What a proposal changes (at `head`, its newest commit as listed),
+    /// as a unified diff ("" when mcp-git cannot say).
+    pub(crate) async fn proposal_diff(&self, head: &str) -> String {
         let org = self.org.as_str();
-        let Ok(r) = self.get("merge-base", &[("repo", org), ("from", "main"), ("to", branch)]).await else { return String::new() };
+        let Ok(r) = self.get("merge-base", &[("repo", org), ("from", "main"), ("to", head)]).await else { return String::new() };
         let from = if r.status().is_success() { r.text().await.unwrap_or_default().trim().to_string() } else { "main".into() };
-        match self.get("diff", &[("repo", org), ("from", &from), ("to", branch)]).await {
+        match self.get("diff", &[("repo", org), ("from", &from), ("to", head)]).await {
             Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
             _ => String::new(),
         }
     }
 
-    /// An admin accepts a proposal ("wagu/memoire-ana" or "ana"): merged
-    /// into main (if main did not move meanwhile), the branch dropped.
-    pub(crate) async fn accept(&self, m: &Member, proposal: &str, trace: &Trace) -> Result<String, String> {
-        admin_only(m)?;
+    /// A proposal's branch and its head, checked against `expect` (the
+    /// head the admin was shown): a change since is refused ("changed:").
+    async fn proposal_at(&self, proposal: &str, expect: &str) -> Result<(String, String, Vec<(String, String)>), String> {
         let b = proposal_branch(proposal)?;
-        let org = self.org.clone();
-        let heads = self.branches(&org).await?;
-        let main = heads.iter().find(|(n, _)| n == "main").map(|(_, c)| c.clone()).ok_or("no main")?;
-        if !heads.iter().any(|(n, _)| *n == b) {
-            return Err(format!("no proposal {b} (memory_proposals)"));
+        let heads = self.branches(&self.org).await?;
+        let head = heads.iter().find(|(n, _)| *n == b).map(|(_, c)| c.clone()).ok_or_else(|| format!("no proposal {b} (memory_proposals)"))?;
+        let e = expect.trim();
+        if !commit_id(e) || !head.starts_with(e) {
+            return Err(format!("changed: {b} is not at {e:?} (its head now: {head}): see it again (memory_proposals) before deciding"));
         }
-        let msg = message(None, format!("Mémoire : proposition de {} acceptée", b.trim_start_matches(PROPOSAL)), trace);
-        let v = self.post("merge", json!({ "repo": org, "branch": b, "into": "main", "who": who_json(m), "message": msg })).await?;
-        let merged = v.get("commit").and_then(Value::as_str).ok_or("merge: no commit")?.to_string();
-        self.post("update", json!({ "repo": org, "branch": "main", "commit": merged, "expect": main })).await?;
-        self.post("branch-delete", json!({ "repo": org, "name": b })).await?;
-        Ok(format!("accepted: {b} is in the team's memory now"))
+        Ok((b, head, heads))
     }
 
-    /// An admin rejects a proposal: its branch goes.
-    pub(crate) async fn reject(&self, m: &Member, proposal: &str) -> Result<String, String> {
+    /// An admin accepts a proposal ("wagu/memoire-ana" or "ana") as it was
+    /// shown (`expect`: its head then): that commit merged into main (if
+    /// main did not move meanwhile), the branch dropped if nothing came
+    /// since (else what came since stays proposed).
+    pub(crate) async fn accept(&self, m: &Member, proposal: &str, expect: &str, trace: &Trace) -> Result<String, String> {
         admin_only(m)?;
-        let b = proposal_branch(proposal)?;
-        if !self.branches(&self.org).await?.iter().any(|(n, _)| *n == b) {
-            return Err(format!("no proposal {b} (memory_proposals)"));
+        let (b, head, heads) = self.proposal_at(proposal, expect).await?;
+        let org = self.org.clone();
+        let main = heads.iter().find(|(n, _)| n == "main").map(|(_, c)| c.clone()).ok_or("no main")?;
+        let msg = message(None, format!("Mémoire : proposition de {} acceptée", b.trim_start_matches(PROPOSAL)), trace);
+        let v = self.post("merge", json!({ "repo": org, "branch": b, "commit": head, "into": "main", "who": who_json(m), "message": msg })).await?;
+        let merged = v.get("commit").and_then(Value::as_str).ok_or("merge: no commit")?.to_string();
+        self.post("update", json!({ "repo": org, "branch": "main", "commit": merged, "expect": main })).await?;
+        match self.post("branch-delete", json!({ "repo": org, "name": b, "expect": head })).await {
+            Ok(_) => Ok(format!("accepted: {b} is in the team's memory now")),
+            Err(e) if moved(&e) => Ok(format!("accepted: {b} as shown is in the team's memory now; it changed since, and those newer changes stay proposed (memory_proposals)")),
+            Err(e) => Err(e),
         }
-        self.post("branch-delete", json!({ "repo": self.org, "name": b })).await?;
+    }
+
+    /// An admin rejects a proposal as it was shown (`expect`: its head
+    /// then): its branch goes, unless it changed since.
+    pub(crate) async fn reject(&self, m: &Member, proposal: &str, expect: &str) -> Result<String, String> {
+        admin_only(m)?;
+        let (b, head, _) = self.proposal_at(proposal, expect).await?;
+        self.post("branch-delete", json!({ "repo": self.org, "name": b, "expect": head })).await.map_err(|e| if moved(&e) { format!("changed: {b} changed meanwhile: see it again (memory_proposals)") } else { e })?;
         Ok(format!("rejected: {b} dropped"))
     }
 
@@ -1403,6 +1419,8 @@ struct AppendArgs {
 struct ProposalArgs {
     /// The proposal, as memory_proposals lists it (e.g. "wagu/memoire-ana").
     proposal: String,
+    /// Its head, as memory_proposals gives it: the decision is about what was seen (refused if it changed since).
+    head: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1484,8 +1502,9 @@ fn caller(parts: &Parts) -> Result<Member, String> {
 /// A relative path, without .. or git's own files.
 fn clean(p: &str) -> Result<String, String> {
     let r = p.trim().trim_start_matches("./").trim_start_matches('/').to_string();
-    if r.is_empty() || r.split('/').any(|s| s.is_empty() || s == "." || s == ".." || s == ".git") || r.contains('\\') || r.contains('\0') {
-        return Err(format!("invalid path {p:?}: relative, without .. (e.g. context.md, skills/devis/SKILL.md)"));
+    // No ',' either: mcp-git's log and diff take a comma-separated list.
+    if r.is_empty() || r.split('/').any(|s| s.is_empty() || s == "." || s == ".." || s == ".git") || r.contains(['\\', '\0', ',']) {
+        return Err(format!("invalid path {p:?}: relative, without .. nor commas (e.g. context.md, skills/devis/SKILL.md)"));
     }
     Ok(r)
 }
@@ -1528,6 +1547,11 @@ impl Tools {
         for _ in 0..TRIES {
             let (now, at) = self.mem.read(&repo, &branch, p).await?;
             let content = f(now.as_deref())?;
+            // The file as it will be, not only the passage: a secret can be
+            // made of a change and what is around it (unless one was there).
+            if now.as_deref().is_none_or(|t| secret(t).is_none()) {
+                no_secret(&content)?;
+            }
             if content.len() > FILE_MAX {
                 return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
             }
@@ -1624,6 +1648,7 @@ impl Tools {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
         no_secret(&a.new)?;
+        no_secret(a.message.as_deref().unwrap_or_default())?;
         let msg = message(a.message.as_deref(), format!("Mémoire : {p}"), &self.trace(&m, &meta));
         self.rewrite(&m, a.scope, &p, &msg, |now| replace_once(now.ok_or_else(|| format!("no file `{p}` (memory_list)"))?, &a.old, &a.new)).await
     }
@@ -1636,6 +1661,7 @@ impl Tools {
             return Err("text is empty".into());
         }
         no_secret(&a.text)?;
+        no_secret(a.message.as_deref().unwrap_or_default())?;
         let msg = message(a.message.as_deref(), format!("Mémoire : {p}"), &self.trace(&m, &meta));
         self.rewrite(&m, a.scope, &p, &msg, |now| Ok(appended(now.unwrap_or_default(), &a.text))).await
     }
@@ -1648,6 +1674,7 @@ impl Tools {
             return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
         }
         no_secret(&a.content)?;
+        no_secret(a.message.as_deref().unwrap_or_default())?;
         let (repo, branch) = self.mem.target(a.scope, &m).await?;
         let (now, at) = self.mem.read(&repo, &branch, &p).await?;
         let reread = || {
@@ -1657,7 +1684,10 @@ impl Tools {
         if let Some(now) = &now {
             match a.expect.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
                 None => return Err(format!("`{p}` exists: read it first (memory_read) and pass the commit it gives as expect, or use memory_append / memory_edit")),
-                Some(e) if e == at || at.starts_with(e) => {}
+                // A commit id only: a branch name ("main", "HEAD") is the tip,
+                // always "unchanged" (the lost update §5 prevents).
+                Some(e) if !commit_id(e) => return Err(format!("expect {e:?} is not a commit: read `{p}` again (memory_read) and pass the commit it gives")),
+                Some(e) if at.starts_with(e) => {}
                 Some(e) => match self.mem.file_at(&repo, e, &p).await {
                     Ok(Some(then)) if then == *now => {}
                     Ok(_) => return Err(reread()),
@@ -1677,6 +1707,8 @@ impl Tools {
     async fn memory_delete(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<DeleteArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
+        // The message stays in the history (and on GitHub for the team's).
+        no_secret(a.message.as_deref().unwrap_or_default())?;
         let msg = message(a.message.as_deref(), format!("Mémoire : {p} supprimé"), &self.trace(&m, &meta));
         match self.mem.change(a.scope, &m, &msg, vec![json!({ "path": p, "content": null })], None).await? {
             r if r == "unchanged" => Err(format!("no file `{p}`")),
@@ -1690,7 +1722,7 @@ impl Tools {
         admin_only(&m)?;
         let mut out = String::new();
         for p in self.mem.proposals(&m, true).await? {
-            out.push_str(&format!("## {} (de {})\n", p.branch, p.login));
+            out.push_str(&format!("## {} (de {}, head {})\n", p.branch, p.login, p.head));
             for (st, path) in &p.changes {
                 out.push_str(&format!("- {st} {path}\n"));
             }
@@ -1702,16 +1734,16 @@ impl Tools {
         Ok(if out.is_empty() { "No proposal for the team's memory.".into() } else { out })
     }
 
-    #[tool(description = "Accept a member's proposal for the team's memory (admins; the user confirms): its changes apply to the team's memory (main).")]
+    #[tool(description = "Accept a member's proposal for the team's memory (admins; the user confirms), as memory_proposals showed it (its head): its changes apply to the team's memory (main).")]
     async fn memory_accept(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
-        self.mem.accept(&m, &a.proposal, &self.trace(&m, &meta)).await
+        self.mem.accept(&m, &a.proposal, &a.head, &self.trace(&m, &meta)).await
     }
 
-    #[tool(description = "Reject a member's proposal for the team's memory (admins; the user confirms): it is dropped.")]
+    #[tool(description = "Reject a member's proposal for the team's memory (admins; the user confirms), as memory_proposals showed it (its head): it is dropped.")]
     async fn memory_reject(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
-        self.mem.reject(&m, &a.proposal).await
+        self.mem.reject(&m, &a.proposal, &a.head).await
     }
 
     #[tool(description = "Read one of your skills (the list is in your instructions): the user's own first, then the team's, then wagudesk's common ones.")]
@@ -1925,6 +1957,9 @@ mod tests {
         assert!(Memory::readable(Scope::Team, "assistant/permissions.toml").is_ok());
         assert!(Memory::readable(Scope::Team, "skills/devis/SKILL.md").is_ok());
         assert!(Memory::readable(Scope::Me, "../x").is_err());
+        // mcp-git's path is a comma-separated list: no comma in a path.
+        assert!(Memory::readable(Scope::Team, "assistant/x,sites").is_err());
+        assert!(Tools::writable(Scope::Me, "notes/clients, fournisseurs.md").is_err());
         assert_eq!(Memory::readable(Scope::Me, "./notes/a.md").unwrap(), "notes/a.md");
         assert!(commit_id("c0ffee1") && commit_id(&"a".repeat(40)));
         assert!(!commit_id("m123456") && !commit_id("abc") && !commit_id(&"a".repeat(41)) && !commit_id("-c0ffee1"));

@@ -266,7 +266,22 @@ try {
   i = await internal('GET', 'log?repo=workspace&rev=main&path=../x')
   const i2 = await internal('GET', `diff?repo=workspace&from=${trail0}&to=wagu/trail&path=a/../../x`)
   check(i.status === 422 && i2.status === 422, `log and diff: a path out of the repository refused (${i.status}, ${i2.status})`)
-  await internal('POST', 'branch-delete', { repo: 'workspace', name: 'wagu/trail' })
+  // Paths are literal: a glob or pathspec magic matches nothing.
+  i = await internal('GET', 'log?repo=workspace&rev=wagu/trail&path=notes/*&n=5')
+  const i3 = await internal('GET', `diff?repo=workspace&from=${trail0}&to=wagu/trail&path=${encodeURIComponent(':(glob)**')}`)
+  check(i.status === 200 && JSON.parse(i.text).length === 0 && i3.status === 200 && i3.text === '', 'log and diff: paths literal (no glob, no magic)', [i.text, i3.text])
+  // A proposal decided as it was shown: merge that commit, delete only if
+  // the branch did not move since.
+  i = await internal('POST', 'commit', { repo: 'workspace', branch: 'wagu/trail', who: { login: 'ana', role: 'admin' }, message: 'T2', changes: [{ path: 'notes/t2.md', content: 'LATER\n' }] })
+  const trail2 = JSON.parse(i.text).commit
+  i = await internal('POST', 'merge', { repo: 'workspace', branch: 'wagu/trail', commit: trail, into: 'main', who: { login: 'ana', role: 'admin' }, message: 'Pinned' })
+  const pinned = JSON.parse(i.text).commit
+  const tree = sh(join(T, 'repos/workspace.git'), 'ls-tree', '-r', '--name-only', pinned)
+  check(i.status === 200 && /notes\/t\.md/.test(tree) && !/notes\/t2\.md/.test(tree), 'merge of a given commit of the branch: not what came after', i.text)
+  i = await internal('POST', 'branch-delete', { repo: 'workspace', name: 'wagu/trail', expect: trail })
+  check(i.status === 422 && /changed meanwhile/.test(i.text) && (await internal('GET', 'rev?repo=workspace&rev=wagu/trail')).text === trail2, 'branch delete with an old expect: refused, kept', i.text)
+  i = await internal('POST', 'branch-delete', { repo: 'workspace', name: 'wagu/trail', expect: trail2 })
+  check(i.status === 200 && (await internal('GET', 'rev?repo=workspace&rev=wagu/trail')).status === 404, 'branch delete with its head as expect', i.text)
 
   // GitHub moved (the operator): sync fast-forwards.
   const op = join(T, 'op'); sh(T, 'clone', '-q', gh, op)

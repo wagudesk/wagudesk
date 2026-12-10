@@ -867,10 +867,13 @@ try {
         return send(200, { commit: x.commit })
       }
       if (what === 'merge') {
-        const id = newId(), ch = diff(r[b.branch].base, r[b.branch].files)
-        pending[id] = { ...r[b.into].files, ...Object.fromEntries(ch.map((c) => [c.path, r[b.branch].files[c.path]])) }
+        // Of the branch, or of one of its commits (`commit`: the one reviewed).
+        const src = b.commit ? commitOf(name, b.commit) : r[b.branch]
+        if (!src) return send(422, `no commit \`${b.commit}\``)
+        const id = newId(), ch = diff(r[b.branch].base, src.files)
+        pending[id] = { ...r[b.into].files, ...Object.fromEntries(ch.map((c) => [c.path, src.files[c.path]])) }
         for (const c of ch) if (c.status === 'D') delete pending[id][c.path]
-        pending[id].$meta = entryOf(b, ch.map((c) => c.path), [r[b.into].commit, r[b.branch].commit])
+        pending[id].$meta = entryOf(b, ch.map((c) => c.path), [r[b.into].commit, src.commit])
         return send(200, { commit: id })
       }
       if (what === 'update') {
@@ -880,7 +883,10 @@ try {
         keep(r[b.branch], name, $meta.parents, $meta)
         return send(200, { note: 'ok' })
       }
-      if (what === 'branch-delete') { delete r[b.name]; return send(200, {}) }
+      if (what === 'branch-delete') {
+        if (b.expect && r[b.name]?.commit !== b.expect) return send(422, `\`${b.name}\` changed meanwhile`)
+        delete r[b.name]; return send(200, {})
+      }
       if (what === 'revert') {
         // Against its first parent; a file changed since: git's conflict.
         const x = r[b.branch], t = resolve(name, b.target), p = commits[t?.parents?.[0]]
@@ -972,6 +978,14 @@ try {
   script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: repos['user-ana'].main.files['context.md'] + '- Aime le PDF.\n', expect: readAt } }, { text: 'Non.' })
   t = await turn(T5, { text: 'Réécris' })
   check(result(t)?.ok === false, 'stale expect refused again after the edit', result(t))
+  // expect is a commit id: a branch name is the tip (always "unchanged"),
+  // a 3-character prefix matches too much. Refused, nothing written.
+  for (const e of ['main', 'HEAD', repos['user-ana'].main.commit.slice(0, 3)]) {
+    const before = repos['user-ana'].main.commit
+    script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'Ana (EXPECT-BRANCH).\n', expect: e } }, { text: 'Non.' })
+    t = await turn(T5, { text: 'Réécris' })
+    check(result(t)?.ok === false && /is not a commit/.test(result(t)?.text || '') && repos['user-ana'].main.commit === before, `memory_write with expect ${JSON.stringify(e)}: refused, nothing written`, result(t))
+  }
   script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: repos['user-ana'].main.files['context.md'] + '- Aime le PDF.\n', expect: repos['user-ana'].main.commit } }, { text: 'Noté.' })
   t = await turn(T5, { text: 'Réécris' })
   check(result(t)?.ok === true && /- Aime le PDF\.\n$/.test(repos['user-ana'].main.files['context.md']), 'memory_write with the current commit as expect: written', result(t))
@@ -986,6 +1000,15 @@ try {
   script.push({ tool: 'memory__memory_edit', args: { scope: 'me', path: 'context.md', old: '- Aime le PDF.', new: '- IBAN : CH93 0076 2011 6238 5295 7' } }, { text: 'Non.' })
   t = await turn(T5, { text: 'Mon IBAN' })
   check(result(t)?.ok === false && /looks like an IBAN/.test(result(t)?.text || '') && repos['user-ana'].main.commit === anaBefore, 'an IBAN in memory_edit: refused', result(t))
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- ok', message: 'mdp: Bijoux2024!' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Retiens' })
+  check(result(t)?.ok === false && /looks like a password/.test(result(t)?.text || '') && repos['user-ana'].main.commit === anaBefore, 'a password in the commit message: refused, nothing written', result(t))
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'notes/wifi.md', text: 'Wi-Fi mdp: (à demander)' } }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Le Wi-Fi' })
+  const wifiAt = repos['user-ana'].main.commit
+  script.push({ tool: 'memory__memory_edit', args: { scope: 'me', path: 'notes/wifi.md', old: '(à demander)', new: 'Atelier#42' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Le mot de passe du Wi-Fi est Atelier#42' })
+  check(result(t)?.ok === false && /looks like a password/.test(result(t)?.text || '') && repos['user-ana'].main.commit === wifiAt && wifiAt !== anaBefore, 'memory_edit: a secret made of the change and its line, refused', result(t))
   // Over the prompt budget (4 KiB for a member's context.md): said in the result.
   script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'notes/long.md', text: 'x'.repeat(5000) } }, { text: 'Noté.' })
   t = await turn(T5, { text: 'Note longue' })
@@ -1062,7 +1085,7 @@ try {
   check(!s.includes('ANA-2') && /Léa n'est pas admin/.test(s), 'Léa\'s prompt: not Ana\'s memory; told she proposes', s.slice(-900))
   t = await turn(T6, { gate: 'call_mem2', allow: true }, 'lea')
   check(repos.workspace['wagu/memoire-lea']?.files['skills/emballage/SKILL.md']?.includes('LEA-SKILL') && !('skills/emballage/SKILL.md' in repos.workspace.main.files) && /proposed on wagu\/memoire-lea/.test(result(t)?.text || ''), 'member: the change goes on her proposal, not on main', result(t))
-  script.push({ tool: 'memory__memory_accept', args: { proposal: 'wagu/memoire-lea' } }, { text: 'Non.' })
+  script.push({ tool: 'memory__memory_accept', args: { proposal: 'wagu/memoire-lea', head: repos.workspace['wagu/memoire-lea']?.commit ?? '' } }, { text: 'Non.' })
   t = await turn(T6, { text: 'Accepte ma proposition' }, 'lea')
   t = await turn(T6, { gate: t.end?.gates?.[0]?.id, allow: true }, 'lea')
   check(result(t)?.ok === false && /not an admin/.test(result(t)?.text || '') && repos.workspace['wagu/memoire-lea'], 'a member cannot accept (even her own)', result(t))
@@ -1070,8 +1093,12 @@ try {
   // Ana sees it and accepts it.
   script.push({ tool: 'memory__memory_proposals', args: {} }, { text: 'Une proposition.' })
   t = await turn(T5, { text: 'Des propositions ?' })
-  check(/wagu\/memoire-lea \(de lea\)/.test(result(t)?.text || '') && /A skills\/emballage\/SKILL.md/.test(result(t)?.text || ''), 'admin: the proposals, with their changes', result(t))
-  script.push({ tool: 'memory__memory_accept', args: { proposal: 'lea' }, id: 'call_acc' }, { text: 'Acceptée.' })
+  check(result(t)?.text?.includes(`wagu/memoire-lea (de lea, head ${repos.workspace['wagu/memoire-lea'].commit})`) && /A skills\/emballage\/SKILL.md/.test(result(t)?.text || ''), 'admin: the proposals, with their changes and head', result(t))
+  script.push({ tool: 'memory__memory_accept', args: { proposal: 'lea', head: '0'.repeat(40) } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Accepte-la' })
+  t = await turn(T5, { gate: t.end?.gates?.[0]?.id, allow: true })
+  check(result(t)?.ok === false && /^changed:/.test(result(t)?.text || '') && repos.workspace['wagu/memoire-lea'] && !repos.workspace.main.files['skills/emballage/SKILL.md'], 'memory_accept with another head than the proposal\'s: refused, nothing merged', result(t))
+  script.push({ tool: 'memory__memory_accept', args: { proposal: 'lea', head: repos.workspace['wagu/memoire-lea'].commit }, id: 'call_acc' }, { text: 'Acceptée.' })
   t = await turn(T5, { text: 'Accepte-la' })
   check(t.end?.gates?.[0]?.id === 'call_acc', 'accepting asks first', t.end)
   t = await turn(T5, { gate: 'call_acc', allow: true })
@@ -1254,6 +1281,9 @@ try {
   const sitePost = await fetch(`http://127.0.0.1:${git.address().port}/internal/commit`, { method: 'POST', headers: { 'x-wgd-internal-key': GKEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: 'workspace', branch: 'main', who: { login: 'ana' }, message: 'Site', changes: [{ path: 'sites/main/hugo.toml', content: 'y' }, { path: 'assistant/context.md', content: repos.workspace.main.files['assistant/context.md'] + '- SITE-AND-MEMORY\n' }] }) }).then((r) => r.json())
   const x5 = await call('POST', '/api/v1/memory/team/revert', 'ana', { commit: sitePost.commit })
   check(permCommit && x.status === 422 && /permissions\.toml/.test(x.json?.error || '') && x5.status === 422 && /sites\/main\/hugo\.toml/.test(x5.json?.error || '') && repos.workspace.main.files['sites/main/hugo.toml'] === 'y', `team revert: not the confirmations (${x.status}), not a change touching the website (${x5.status})`, [x.json, x5.json])
+  // A comma would split mcp-git's path list: the website's history.
+  x = await call('GET', `/api/v1/memory/team/log?path=${encodeURIComponent('assistant/x,sites')}`)
+  check(x.status === 422 && !x.json?.entries, `team history of a path with a comma: 422, not the website's (${x.status})`, x.json)
   x = await call('GET', '/api/v1/memory/me/files', 'ana', undefined, 'wrong-key')
   check(x.status === 401, `memory page without the gateway's key: 401 (${x.status})`)
 
@@ -1272,15 +1302,32 @@ try {
   check(x.json?.proposals?.[0]?.files?.[0]?.path === 'assistant/context.md' && x.json.proposals[0].files[0].status === 'M' && x.json.proposals[0].mine === false && x.json.proposals[0].log?.[0]?.subject === 'Mémoire : assistant/context.md' && x.json.can_decide === true, 'proposals: an admin sees it, with its files and messages', x.json)
   x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'lea', {})
   check(x.status === 403 && repos.workspace['wagu/memoire-lea'], `a member cannot reject (even her own): 403 (${x.status})`, x.json)
+  const shown = (await call('GET', '/api/v1/memory/proposals', 'ana')).json?.proposals?.[0]?.head
+  check(shown === repos.workspace['wagu/memoire-lea'].commit, 'proposals: the head shown', [shown])
   x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', {})
+  check(x.status === 400 && repos.workspace['wagu/memoire-lea'], `reject without the head shown: 400 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', { expect: '0'.repeat(40) })
+  check(x.status === 409 && /a changé/.test(x.json?.error || '') && repos.workspace['wagu/memoire-lea'], `reject with another head: 409, kept (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', { expect: shown })
   check(x.status === 200 && x.json.ok === true && !repos.workspace['wagu/memoire-lea'] && !repos.workspace.main.files['assistant/context.md'].includes('LEA-PROP'), 'an admin rejects: the proposal gone, main unchanged', x.json)
-  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', {})
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', { expect: shown })
   check(x.status === 404, `rejecting it again: 404 (${x.status})`, x.json)
   await propose('- Fermé en août (LEA-PROP-2).')
-  x = await call('POST', '/api/v1/memory/proposals/lea/accept', 'ana', {})
+  x = await call('GET', '/api/v1/memory/proposals', 'ana')
+  const seen = x.json?.proposals?.[0]?.head
+  // Léa's assistant adds to it after the admin saw it: what was decided
+  // on is no longer what is there. Refused, nothing merged nor dropped.
+  await propose('- Ouvert le 15 août (LEA-PROP-3).')
+  const merges = gitOps.filter((o) => o.what === 'merge').length
+  x = await call('POST', '/api/v1/memory/proposals/lea/accept', 'ana', { expect: seen })
+  check(x.status === 409 && /a changé/.test(x.json?.error || '') && gitOps.filter((o) => o.what === 'merge').length === merges && !repos.workspace.main.files['assistant/context.md'].includes('LEA-PROP-2') && repos.workspace['wagu/memoire-lea']?.files['assistant/context.md'].includes('LEA-PROP-3'), `accept of a proposal changed since it was shown: 409, nothing merged, kept (${x.status})`, x.json)
+  x = await call('GET', '/api/v1/memory/proposals', 'ana')
+  const head = x.json?.proposals?.[0]?.head
+  check(head && head !== seen && /\+- Ouvert le 15 août \(LEA-PROP-3\)/.test(x.json.proposals[0].diff), 'reloaded: the new head, its diff with the line added', x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/accept', 'ana', { expect: head })
   const merge = gitOps.filter((o) => o.what === 'merge').at(-1)
-  check(x.status === 200 && repos.workspace.main.files['assistant/context.md'].includes('LEA-PROP-2') && !repos.workspace['wagu/memoire-lea'] && merge?.message === 'Mémoire : proposition de lea acceptée' && merge.who?.login === 'ana', 'an admin accepts in the page: on main, in her name, no conversation named', [x.json, merge])
-  x = await call('POST', '/api/v1/memory/proposals/a..b/accept', 'ana', {})
+  check(x.status === 200 && ['LEA-PROP-2', 'LEA-PROP-3'].every((l) => repos.workspace.main.files['assistant/context.md'].includes(l)) && !repos.workspace['wagu/memoire-lea'] && merge?.commit === head && merge?.message === 'Mémoire : proposition de lea acceptée' && merge.who?.login === 'ana', 'an admin accepts in the page what she saw (that commit): on main, in her name, no conversation named, proposal gone', [x.json, merge])
+  x = await call('POST', '/api/v1/memory/proposals/a..b/accept', 'ana', { expect: seen })
   const x6 = await call('POST', '/api/v1/memory/proposals/lea/merge', 'ana', {})
   check([400, 404].includes(x.status) && x6.status === 404, `proposals: a made-up one (${x.status}) and an unknown action (${x6.status}) refused`)
 

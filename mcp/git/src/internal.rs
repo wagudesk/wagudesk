@@ -8,16 +8,16 @@
 //! GET  /internal/archive?repo&rev[&path]       -> .tar.gz
 //! GET  /internal/changes?repo&from&to          -> [{status, path}]
 //! GET  /internal/log?repo&rev[&first_parent][&n][&range][&path] -> [{commit, date, author, subject, parents, trailers:{Key: value}}]
-//!      (path: comma-separated, the commits touching them)
+//!      (path: comma-separated, the commits touching them; literal, no glob)
 //! GET  /internal/diff?repo&from&to[&path]      -> unified diff, text (cut at 64 KiB)
 //! GET  /internal/branches?repo                 -> [{name, commit}]
 //! GET  /internal/file?repo[&rev]&path          -> the file (404: none), x-commit
 //! GET  /internal/files?repo[&rev][&path]       -> {commit, files:[{path, size}]} (commit null: empty)
 //! GET  /internal/merge-base?repo&from&to     -> commit (404: none)
 //! POST /internal/branch      {repo, name, from}
-//! POST /internal/branch-delete {repo, name}
+//! POST /internal/branch-delete {repo, name, [expect]} (expect: only if it still points there)
 //! POST /internal/commit      {repo, branch, [expect], who, message, changes:[{path, content|null}]} -> {commit|null}
-//! POST /internal/merge       {repo, branch, into, who, message} -> {commit} (not applied)
+//! POST /internal/merge       {repo, branch, [commit], into, who, message} -> {commit} (not applied; commit: that one of the branch)
 //! POST /internal/update      {repo, branch, commit, expect} -> {note}
 //! POST /internal/revert      {repo, branch, target, who, message} -> {commit}
 //! POST /internal/sync        {repo} -> {note}
@@ -89,7 +89,8 @@ pub struct Q {
 /// A diff is cut there (the page shows it, the agent reads it).
 const DIFF_MAX: usize = 64 * 1024;
 
-/// `--` then the paths (comma-separated, each checked), or nothing.
+/// `--` then the paths (comma-separated, each checked), or nothing. Each
+/// one literal (`:(literal)`): no glob nor pathspec magic (`*`, `:!x`).
 fn paths(p: Option<&str>) -> anyhow::Result<Vec<String>> {
     let list: Vec<&str> = p.unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     if list.is_empty() {
@@ -97,7 +98,7 @@ fn paths(p: Option<&str>) -> anyhow::Result<Vec<String>> {
     }
     let mut out = vec!["--".to_string()];
     for s in list {
-        out.push(crate::repos::clean_path(s)?);
+        out.push(format!(":(literal){}", crate::repos::clean_path(s)?));
     }
     Ok(out)
 }
@@ -227,7 +228,7 @@ pub async fn post(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extrac
         Ok(match what.as_str() {
             "branch" => json!({ "commit": rs.create_branch(&repo, &s("name"), &s("from"))? }),
             "branch-delete" => {
-                rs.delete_branch(&repo, &s("name"))?;
+                rs.delete_branch(&repo, &s("name"), b.get("expect").and_then(Value::as_str))?;
                 json!({})
             }
             "commit" => {
@@ -238,7 +239,7 @@ pub async fn post(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extrac
                 }
                 json!({ "commit": rs.commit(&repo, &who()?, &s("branch"), Some(&s("expect")), &s("message"), &changes)? })
             }
-            "merge" => json!({ "commit": rs.merge(&repo, &who()?, &s("branch"), &s("into"), &s("message"))? }),
+            "merge" => json!({ "commit": rs.merge(&repo, &who()?, &s("branch"), b.get("commit").and_then(Value::as_str), &s("into"), &s("message"))? }),
             "update" => json!({ "note": rs.update(&repo, &s("branch"), &s("commit"), &s("expect"))? }),
             "revert" => json!({ "commit": rs.revert(&repo, &who()?, &s("branch"), &s("target"), &s("message"))? }),
             "sync" => json!({ "note": rs.sync(&repo)? }),
