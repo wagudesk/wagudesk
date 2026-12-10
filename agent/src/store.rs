@@ -186,6 +186,15 @@ impl Db {
         Ok(r.as_ref().map(thread))
     }
 
+    /// Which of `ids` are `owner`'s threads (the memory page links only those).
+    pub async fn owned_threads(&self, owner: &str, ids: &[Uuid]) -> Result<std::collections::HashSet<Uuid>> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows = sqlx::query("select id from wgd_agent.threads where owner = $1 and id = any($2)").bind(owner).bind(ids).fetch_all(&self.0).await?;
+        Ok(rows.iter().map(|r| r.get("id")).collect())
+    }
+
     /// Creates `id` for `owner` (nothing if it exists); None if it is someone else's.
     pub async fn create_thread(&self, id: Uuid, owner: &str) -> Result<Option<Thread>> {
         sqlx::query("insert into wgd_agent.threads (id, owner) values ($1, $2) on conflict (id) do nothing")

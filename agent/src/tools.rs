@@ -191,8 +191,25 @@ pub fn manager() -> Arc<Manager> {
 /// The speaking member's servers: each with their bearer (none: no tools).
 pub struct Source(pub Arc<App>);
 
+/// Only these tools of a server, in its listing (oi-kit filters the
+/// tools it advertises; the server enforces, e.g. `/mcp/memory-ro`).
+fn only(mut c: ExtensionConfig, tools: &[&str]) -> ExtensionConfig {
+    if let ExtensionConfig::StreamableHttp { available_tools, .. } = &mut c {
+        *available_tools = tools.iter().map(|t| t.to_string()).collect();
+    }
+    c
+}
+
 impl Source {
     pub(crate) fn set(&self, owner: &str) -> Result<ExtensionSet<ExtensionConfig>> {
+        self.set_for(owner, true)
+    }
+
+    /// The member's servers; without `memory_writes` (a sub-agent's,
+    /// docs/MEMORY.md M9) the memory server is its read-only endpoint and
+    /// lists memory::READ_ONLY only (same name: `memory__memory_read`).
+    /// No sub-agent yet (BACKGROUND.md lot 2): only the tests call it so.
+    pub(crate) fn set_for(&self, owner: &str, memory_writes: bool) -> Result<ExtensionSet<ExtensionConfig>> {
         let file = self.0.tools.get();
         let members = self.0.members.get();
         let bearer = members.iter().find(|m| m.login == owner).map(|m| m.bearer.clone()).unwrap_or_default();
@@ -201,7 +218,7 @@ impl Source {
         let own: Vec<Server> = [
             Some(("agent", self.0.builtin_url.clone(), 120)),
             self.0.vm.as_ref().map(|w| ("code", w.mcp_url.clone(), 660)),
-            self.0.memory.as_ref().map(|m| ("memory", m.mcp_url.clone(), 180)),
+            self.0.memory.as_ref().map(|m| ("memory", if memory_writes { m.mcp_url.clone() } else { m.mcp_ro_url.clone() }, 180)),
         ]
         .into_iter()
         .flatten()
@@ -219,6 +236,9 @@ impl Source {
                     if let ExtensionConfig::StreamableHttp { headers, .. } = &mut c {
                         headers.extend(s.headers.clone());
                         headers.insert("Authorization".into(), format!("Bearer {bearer}"));
+                    }
+                    if !memory_writes && s.name == "memory" {
+                        c = only(c, crate::memory::READ_ONLY);
                     }
                     c
                 })
@@ -299,7 +319,8 @@ impl ToolApproval<Session> for Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks, valid_rule, ALWAYS_ASK, DEFAULT_ASK};
+    use super::{asks, names, only, valid_rule, ALWAYS_ASK, DEFAULT_ASK};
+    use oi_kit_agent::extension::ExtensionConfig;
     use serde_json::{json, Map, Value};
 
     fn args(v: Value) -> Map<String, Value> {
@@ -328,6 +349,18 @@ mod tests {
         assert!(asks("http_fetch+method!=GET", "agent__http_fetch", Some(&post)));
         // Another spelling of GET asks too (the safe side).
         assert!(asks("http_fetch+method!=GET", "http_fetch", Some(&args(json!({"method": "get"})))));
+    }
+
+    #[test]
+    fn memory_rules_are_writes() {
+        // What the gate always asks about the memory: writes, never in a
+        // sub-agent's set (M9).
+        for r in ALWAYS_ASK.iter().filter(|r| r.starts_with("memory_")) {
+            assert!(crate::memory::WRITES.iter().any(|w| names(r, w)), "{r}");
+        }
+        let c = only(ExtensionConfig::streamable_http("memory", "http://127.0.0.1:1/mcp/memory-ro", "", 180u64), crate::memory::READ_ONLY);
+        assert!(c.is_tool_available("memory_read") && c.is_tool_available("memory_search"));
+        assert!(!c.is_tool_available("memory_write") && !c.is_tool_available("memory_accept"));
     }
 
     #[test]

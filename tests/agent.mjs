@@ -783,9 +783,9 @@ try {
   // Then search (memory_search) and past tasks (task_history, Postgres).
   const GKEY = 'k'.repeat(40)
   const repos = {}
-  let seq = 0
-  const newId = (p) => `${p}${++seq}`.padEnd(40, '0')
-  const repoOf = (n) => (repos[n] ??= { main: { commit: newId('c'), files: {}, base: {}, log: [] } })
+  // Unique hex ids (prefixes resolve like git's; the page checks hex).
+  const newId = () => randomBytes(20).toString('hex')
+  const repoOf = (n) => (repos[n] ??= { main: { commit: newId(), files: {}, base: {} } })
   repoOf('workspace').main.files = {
     'assistant/assistant.toml': 'name = "Wagou"\nbrand_tone = "joyeux"\n',
     'assistant/context.md': 'L\'Atelier fait des bijoux (ORG-CONTEXT).\n',
@@ -796,10 +796,23 @@ try {
   }
   const gitOps = []
   const pending = {}
-  // Every commit's files, to read a file at a commit (memory_write's expect).
+  // Every commit: its repository, files, parents and log entry (the
+  // commits a test makes by hand have no entry: not in the log). A branch
+  // remembers its last kept commit: the parent of the next one.
   const commits = {}
-  const keep = (x) => { commits[x.commit] = { commit: x.commit, files: { ...x.files } } }
+  let commitSeq = 0
+  const keep = (x, repo, parents, entry) => {
+    commits[x.commit] = { commit: x.commit, repo, files: { ...x.files }, parents: parents ?? (x.kept && x.kept !== x.commit ? [x.kept] : []), entry: entry && { ...entry, commit: x.commit, order: ++commitSeq } }
+    x.kept = x.commit
+  }
+  const trailers = (msg) => Object.fromEntries((msg.split('\n\n').slice(1).join('\n').split('\n')).map((l) => l.split(': ')).filter((kv) => kv.length >= 2).map(([k, ...v]) => [k, v.join(': ')]))
+  const entryOf = (b, paths, parents) => ({ date: '2026-12-10 10:00', author: b.who?.login ?? '', subject: b.message.split('\n')[0], parents, trailers: trailers(b.message), paths })
   const diff = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((p) => a[p] !== b[p]).map((p) => ({ status: !(p in b) ? 'D' : !(p in a) ? 'A' : 'M', path: p }))
+  // A branch of the repository, or a commit of it (a prefix).
+  const commitOf = (repo, rev) => Object.values(commits).find((c) => c.repo === repo && rev && c.commit.startsWith(rev))
+  const resolve = (repo, rev) => repos[repo]?.[rev] ? commits[repos[repo][rev].commit] : commitOf(repo, rev)
+  const ancestors = (id) => { const seen = new Set(), todo = [id]; while (todo.length) { const c = todo.pop(); if (!c || seen.has(c)) continue; seen.add(c); todo.push(...(commits[c]?.parents ?? [])) } return seen }
+  const under = (paths, filter) => !filter || filter.split(',').some((f) => paths.some((p) => p === f || p.startsWith(`${f}/`)))
   const git = http.createServer((req, res) => {
     let body = ''
     req.on('data', (d) => { body += d })
@@ -809,32 +822,76 @@ try {
       if (req.headers['x-wgd-internal-key'] !== GKEY) return send(403, 'internal only')
       const what = u.pathname.replace('/internal/', '')
       const b = body ? JSON.parse(body) : {}
-      const r = repoOf(q.repo ?? b.repo)
-      const br = r[q.rev ?? 'main'] ?? commits[q.rev]
-      if (br && br.commit && !commits[br.commit]) keep(br)
+      const name = q.repo ?? b.repo
+      const r = repoOf(name)
+      for (const x of Object.values(r)) if (!commits[x.commit]) keep(x, name)
+      const br = r[q.rev ?? 'main'] ?? resolve(name, q.rev)
       if (what === 'files') return send(200, { commit: br.commit, files: Object.keys(br.files).filter((p) => p.startsWith(q.path ? `${q.path}/` : '')).map((p) => ({ path: p, size: br.files[p].length })) })
       if (what === 'file') return !br ? send(422, `no branch or commit ${q.rev}`) : q.path in br.files ? send(200, br.files[q.path], { 'x-commit': br.commit }) : send(404, 'no such file', { 'x-commit': br.commit })
-      if (what === 'branches') return send(200, Object.entries(r).map(([name, x]) => ({ name, commit: x.commit })))
-      if (what === 'changes') return send(200, diff(r[q.to].base, r[q.to].files))
-      if (what === 'log') return send(200, r[q.range.split('..')[1]].log)
+      if (what === 'branches') return send(200, Object.entries(r).map(([n, x]) => ({ name: n, commit: x.commit })))
+      if (what === 'rev') return br?.commit ? send(200, br.commit) : send(404, 'no such revision')
+      if (what === 'changes') return r[q.to] ? send(200, diff(r[q.to].base, r[q.to].files)) : send(200, diff(resolve(name, q.from).files, resolve(name, q.to).files))
+      if (what === 'merge-base') {
+        const [x, y] = [resolve(name, q.from), resolve(name, q.to)]
+        if (!x || !y) return send(422, 'no branch or commit')
+        const set = ancestors(y.commit), todo = [x.commit]
+        while (todo.length) { const c = todo.shift(); if (set.has(c)) return send(200, c); todo.push(...(commits[c]?.parents ?? [])) }
+        return send(404, 'no common ancestor')
+      }
+      if (what === 'log') {
+        // Newest first; by path: the commits touching it, merges left out
+        // (git's history simplification follows the side that changed it).
+        const [from, to] = q.range ? q.range.split('..').map((x) => resolve(name, x)) : [null, br]
+        if (!to) return send(422, `no branch or commit ${q.rev}`)
+        const skip = from ? ancestors(from.commit) : new Set()
+        const list = [...ancestors(to.commit)].filter((c) => !skip.has(c)).map((c) => commits[c]?.entry).filter((e) => e && under(e.paths, q.path) && !(q.path && e.parents.length > 1))
+        return send(200, list.sort((x, y) => y.order - x.order).slice(0, Number(q.n ?? 20)).map(({ order: _, paths: __, ...e }) => e))
+      }
+      if (what === 'diff') {
+        const [x, y] = [resolve(name, q.from), resolve(name, q.to)]
+        return send(200, diff(x.files, y.files).filter((c) => under([c.path], q.path)).map((c) => [`--- a/${c.path}`, `+++ b/${c.path}`, ...(x.files[c.path] ?? '').split('\n').filter(Boolean).map((l) => `-${l}`), ...(y.files[c.path] ?? '').split('\n').filter(Boolean).map((l) => `+${l}`)].join('\n')).join('\n'))
+      }
       gitOps.push({ what, ...b })
-      if (what === 'branch') { r[b.name] = { commit: r[b.from].commit, files: { ...r[b.from].files }, base: { ...r[b.from].files }, log: [] }; return send(200, { commit: r[b.name].commit }) }
+      if (what === 'branch') { const f = r[b.from]; r[b.name] = { commit: f.commit, kept: f.commit, files: { ...f.files }, base: { ...f.files } }; return send(200, { commit: r[b.name].commit }) }
       if (what === 'commit') {
         const x = r[b.branch]
         if (!x) return send(422, `no branch ${b.branch}`)
         if (b.expect && b.expect !== x.commit) return send(422, `\`${b.branch}\` changed meanwhile: read it again and redo the change`)
-        if (!commits[x.commit]) keep(x)
-        let changed = false
+        const paths = []
         for (const c of b.changes) {
-          if (c.content === null) { if (c.path in x.files) { delete x.files[c.path]; changed = true } } else if (x.files[c.path] !== c.content) { x.files[c.path] = c.content; changed = true }
+          if (c.content === null) { if (c.path in x.files) { delete x.files[c.path]; paths.push(c.path) } } else if (x.files[c.path] !== c.content) { x.files[c.path] = c.content; paths.push(c.path) }
         }
-        if (!changed) return send(200, { commit: null })
-        x.commit = newId('c'); x.log.unshift({ commit: x.commit, subject: b.message.split('\n')[0], author: b.who.login }); keep(x)
+        if (!paths.length) return send(200, { commit: null })
+        const prev = x.commit
+        x.commit = newId(); keep(x, name, [prev], entryOf(b, paths, [prev]))
         return send(200, { commit: x.commit })
       }
-      if (what === 'merge') { const id = newId('m'); pending[id] = { ...r[b.into].files, ...Object.fromEntries(diff(r[b.branch].base, r[b.branch].files).map((c) => [c.path, r[b.branch].files[c.path]])) }; for (const c of diff(r[b.branch].base, r[b.branch].files)) if (c.status === 'D') delete pending[id][c.path]; return send(200, { commit: id }) }
-      if (what === 'update') { if (r[b.branch].commit !== b.expect) return send(422, 'moved'); r[b.branch] = { ...r[b.branch], commit: b.commit, files: pending[b.commit] }; return send(200, { note: 'ok' }) }
+      if (what === 'merge') {
+        const id = newId(), ch = diff(r[b.branch].base, r[b.branch].files)
+        pending[id] = { ...r[b.into].files, ...Object.fromEntries(ch.map((c) => [c.path, r[b.branch].files[c.path]])) }
+        for (const c of ch) if (c.status === 'D') delete pending[id][c.path]
+        pending[id].$meta = entryOf(b, ch.map((c) => c.path), [r[b.into].commit, r[b.branch].commit])
+        return send(200, { commit: id })
+      }
+      if (what === 'update') {
+        if (r[b.branch].commit !== b.expect) return send(422, 'moved')
+        const { $meta, ...files } = pending[b.commit]
+        r[b.branch] = { ...r[b.branch], commit: b.commit, files }
+        keep(r[b.branch], name, $meta.parents, $meta)
+        return send(200, { note: 'ok' })
+      }
       if (what === 'branch-delete') { delete r[b.name]; return send(200, {}) }
+      if (what === 'revert') {
+        // Against its first parent; a file changed since: git's conflict.
+        const x = r[b.branch], t = resolve(name, b.target), p = commits[t?.parents?.[0]]
+        if (!p) return send(422, 'the very first version cannot be undone')
+        const ch = diff(p.files, t.files)
+        if (ch.some((c) => x.files[c.path] !== t.files[c.path])) return send(422, 'cannot undo automatically: later changes touch the same lines')
+        for (const c of ch) { if (c.path in p.files) x.files[c.path] = p.files[c.path]; else delete x.files[c.path] }
+        const prev = x.commit
+        x.commit = newId(); keep(x, name, [prev], entryOf(b, ch.map((c) => c.path), [prev]))
+        return send(200, { commit: x.commit })
+      }
       send(404, 'unknown')
     })
   })
@@ -859,7 +916,7 @@ try {
   repoOf('user-ana').main.files['context.md'] = 'Ana préfère le tutoiement (ANA-CONTEXT).\n'
   repoOf('user-ana').main.files['notes/cadeaux.md'] = '\n## Idées cadeaux\nNOTE-ANA-BODY\n'
   repoOf('user-ana').main.files['skills/relance/SKILL.md'] = '---\nname: relance\ndescription: Relancer à ma façon\n---\nANA-RELANCE\n'
-  repoOf('user-ana').main.commit = newId('c')
+  repoOf('user-ana').main.commit = newId()
   const sysOf = (i) => requests[i]?.messages?.[0]?.content ?? ''
   const T5 = randomUUID()
   await call('PUT', `/api/v1/threads/${T5}`)
@@ -1029,11 +1086,11 @@ try {
   // accents and case ignored, never another member's; task_history on
   // the member's own threads only.
   repos.workspace.main.files['assistant/notes/fonderie.md'] = '# Fonderie\nLa fonderie de Genève livre le métal recyclé (SEARCH-ORG).\n'
-  repos.workspace.main.commit = newId('c')
+  repos.workspace.main.commit = newId()
   repos['user-ana'].main.files['notes/clients.md'] = '# Clients\nHélène commande des boucles d\'oreilles en été (SEARCH-ANA).\n'
-  repos['user-ana'].main.commit = newId('c')
+  repos['user-ana'].main.commit = newId()
   repoOf('user-lea').main.files['notes/famille.md'] = '# Famille\nHÉLÈNE est la cousine de Léa (SEARCH-LEA).\n'
-  repos['user-lea'].main.commit = newId('c')
+  repos['user-lea'].main.commit = newId()
   const search = async (args, thread = T5, login = 'ana') => {
     script.push({ tool: 'memory__memory_search', args }, { text: 'ok' })
     const tt = await turn(thread, { text: 'Cherche' }, login)
@@ -1123,11 +1180,127 @@ try {
 
   // Improvement notes off for the team (assistant.toml improvements = false).
   repos.workspace.main.files['assistant/assistant.toml'] += 'improvements = false\n'
-  repos.workspace.main.commit = newId('c')
+  repos.workspace.main.commit = newId()
   script.push({ tool: 'agent__improvement_note', args: { title: 'T', problem: 'P', proposal: 'Q' } }, { text: 'ok' })
   reqs0 = requests.length
   t = await turn(T5, { text: 'Note' })
   check(!sysOf(reqs0).includes('IMPROVE-SECTION') && sysOf(reqs0).includes('INVARIANTS-END') && result(t)?.ok === false && /turned off/.test(result(t)?.text || ''), 'improvements = false: the section goes, the tool refuses', [result(t), sysOf(reqs0).slice(-200)])
+
+  // Lot 4 (docs/MEMORY.md §7, M3, M9, M11): the page « Mémoire »'s API,
+  // same rules as the tools; the « Retenu » card's undo; sub-agents' reads.
+  x = await call('GET', '/api/v1/me')
+  check(x.json?.memory === true, 'me: the memory is on (the page « Mémoire » is listed)', x.json)
+  x = await call('GET', '/api/v1/memory/me/files')
+  const anaPaths = (x.json?.files ?? []).map((f) => f.path)
+  check(x.status === 200 && anaPaths.includes('context.md') && anaPaths.includes('notes/veille.md') && !anaPaths.includes('skills/emballage/SKILL.md') && x.json.can_undo === true && x.json.files.every((f) => typeof f.size === 'number'), 'memory page: my files (my repository only), with their size', x.json)
+  x = await call('GET', '/api/v1/memory/me/files', 'lea')
+  check(x.status === 200 && x.json.files.some((f) => f.path === 'notes/famille.md') && !x.json.files.some((f) => ['notes/veille.md', 'notes/cadeaux.md', 'notes/clients.md', 'skills/relance/SKILL.md'].includes(f.path)), 'memory page: Léa sees hers, none of Ana\'s', x.json)
+  x = await call('GET', '/api/v1/memory/team/files', 'lea')
+  const teamPaths = (x.json?.files ?? []).map((f) => f.path)
+  check(x.status === 200 && teamPaths.includes('assistant/context.md') && teamPaths.includes('skills/emballage/SKILL.md') && teamPaths.includes('assistant/notes/README.md') && !teamPaths.some((p) => p.startsWith('sites/')) && x.json.can_undo === false && x.json.settings?.name === 'Wagou' && x.json.settings?.brand_tone === 'joyeux' && x.json.settings?.improvements === false && x.json.settings?.common?.some((c) => c.name === 'facture' && c.path === 'common/facture/SKILL.md'), 'memory page: the team\'s files (assistant/ and skills/ only), its settings and the common skills; a member cannot undo', x.json)
+  x = await call('GET', '/api/v1/memory/me/file?path=context.md')
+  check(x.status === 200 && x.json.content === repos['user-ana'].main.files['context.md'] && x.json.commit === repos['user-ana'].main.commit, 'memory page: a file of mine, as on main', x.json)
+  x = await call('GET', '/api/v1/memory/me/file?path=../x')
+  const x2 = await call('GET', '/api/v1/memory/team/file?path=sites/main/hugo.toml')
+  const x3 = await call('GET', '/api/v1/memory/me/file?path=notes/none.md')
+  const x4 = await call('GET', '/api/v1/memory/other/files')
+  check(x.status === 422 && x2.status === 422 && x3.status === 404 && x4.status === 404, `memory page: a path out of the memory refused, the website too, unknown file and scope (${x.status}, ${x2.status}, ${x3.status}, ${x4.status})`)
+  x = await call('GET', '/api/v1/memory/team/file?path=common/facture/SKILL.md', 'lea')
+  check(x.status === 200 && /COMMON-FACTURE/.test(x.json.content), 'memory page: a common skill read in the team\'s view', x.json)
+  x = await call('GET', '/api/v1/memory/me/log?path=context.md')
+  let ents = x.json?.entries ?? []
+  check(x.status === 200 && ents.some((e) => e.thread === T5b) && ents.some((e) => e.thread === T5) && ents.every((e) => e.other_thread === false && /^[0-9a-f]{12}$/.test(e.short)), 'memory page: my file\'s history, each change with its conversation (Wagu-Thread)', ents)
+  x = await call('GET', '/api/v1/memory/team/log?path=skills/emballage/SKILL.md')
+  const leaEnt = x.json?.entries?.[0]
+  x = await call('GET', '/api/v1/memory/team/log?path=skills/emballage/SKILL.md', 'lea')
+  check(leaEnt?.author === 'lea' && leaEnt.thread === null && leaEnt.other_thread === true && x.json?.entries?.[0]?.thread === T6 && x.json.entries[0].other_thread === false, 'team history: a member\'s conversation linked for her only (Ana: "another member\'s")', [leaEnt, x.json])
+
+  // M3: a personal write shows as a « Retenu » card (the result's `saved (<commit>)`); « Oublier » = a revert through the API.
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- Aime le jaune (FORGET-ME).' } }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'J\'aime le jaune' })
+  const saved = /^context\.md: saved \(([0-9a-f]{12})\)/.exec(result(t)?.text || '')?.[1]
+  check(saved && repos['user-ana'].main.files['context.md'].includes('FORGET-ME'), 'the card\'s contract: "context.md: saved (<12 hex>)"', result(t))
+  const opsBefore = gitOps.length
+  x = await call('POST', '/api/v1/memory/me/revert', 'lea', { commit: saved })
+  check(x.status === 404 && gitOps.length === opsBefore && repos['user-ana'].main.files['context.md'].includes('FORGET-ME'), `revert: Ana's commit is unknown in Léa's memory (${x.status}), nothing done`, x.json)
+  x = await call('POST', '/api/v1/memory/me/revert', 'ana', { commit: saved })
+  const full = x.json?.reverted
+  check(x.status === 200 && full?.startsWith(saved) && full.length === 40 && x.json.files?.join() === 'context.md' && !repos['user-ana'].main.files['context.md'].includes('FORGET-ME') && repos['user-ana'].main.files['context.md'].includes('ANA-OTHER'), 'Oublier: my change undone on my main, the rest kept', x.json)
+  check(gitOps.at(-1)?.what === 'revert' && gitOps.at(-1)?.repo === 'user-ana' && gitOps.at(-1)?.who?.login === 'ana' && gitOps.at(-1)?.message === `Oubli : « Mémoire : context.md »\n\nWagu-Revert: ${full}`, 'the revert in Ana\'s name, naming what it undoes (Wagu-Revert)', gitOps.at(-1))
+  x = await call('POST', '/api/v1/memory/me/revert', 'ana', { commit: saved })
+  check(x.status === 409 && /déjà annulé/.test(x.json?.error || ''), `the same revert again: 409 déjà annulé (${x.status})`, x.json)
+  x = await call('GET', '/api/v1/memory/me/log?path=context.md')
+  ents = x.json?.entries ?? []
+  check(ents.find((e) => e.commit === full)?.undone === true && ents[0]?.reverts === full && ents[0]?.undone === false, 'history: the change marked undone, the undo names it', ents.slice(0, 3))
+  x = await call('POST', '/api/v1/memory/me/revert', 'ana', { commit: 'm123456' })
+  const xr = await fetch(`${BASE}/api/v1/memory/me/revert`, { method: 'POST', headers: { ...H('ana'), 'Content-Type': 'application/x-www-form-urlencoded' }, body: `commit=${saved}` })
+  check(x.status === 400 && xr.status === 415, `revert: not a commit id 400 (${x.status}); not JSON (a cross-site form) 415 (${xr.status})`)
+
+  // The team's: an admin undoes; only the memory, never the website nor the confirmations.
+  x = await call('GET', '/api/v1/memory/team/log?path=assistant/notes/horaires.md')
+  const noteCommit = x.json?.entries?.[0]?.commit
+  x = await call('POST', '/api/v1/memory/team/revert', 'lea', { commit: noteCommit })
+  check(x.status === 403 && 'assistant/notes/horaires.md' in repos.workspace.main.files, `team revert by a member: 403 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/team/revert', 'ana', { commit: noteCommit })
+  check(x.status === 200 && !('assistant/notes/horaires.md' in repos.workspace.main.files) && gitOps.at(-1)?.message?.startsWith('Annulation : «'), 'team revert by an admin: the note gone', [x.json, gitOps.at(-1)])
+  x = await call('GET', '/api/v1/memory/team/log?path=assistant/context.md')
+  const org3 = x.json?.entries?.find((e) => e.subject === 'Mémoire : assistant/context.md' && e.thread === T5 && !e.reverts)
+  const org3Commit = Object.values(commits).find((c) => c.repo === 'workspace' && c.entry && c.files['assistant/context.md']?.endsWith('(ORG-2).\n- Ouvert le samedi (ORG-3).\n'))?.commit
+  x = await call('POST', '/api/v1/memory/team/revert', 'ana', { commit: org3Commit })
+  check(org3 && x.status === 409 && /impossible d'annuler automatiquement/.test(x.json?.error || '') && repos.workspace.main.files['assistant/context.md'].includes('samedi matin'), `a change later lines touch: 409, nothing done (${x.status})`, x.json)
+  x = await call('GET', '/api/v1/memory/team/log?path=assistant/permissions.toml')
+  const permCommit = x.json?.entries?.at(-1)?.commit
+  x = await call('POST', '/api/v1/memory/team/revert', 'ana', { commit: permCommit })
+  const sitePost = await fetch(`http://127.0.0.1:${git.address().port}/internal/commit`, { method: 'POST', headers: { 'x-wgd-internal-key': GKEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: 'workspace', branch: 'main', who: { login: 'ana' }, message: 'Site', changes: [{ path: 'sites/main/hugo.toml', content: 'y' }, { path: 'assistant/context.md', content: repos.workspace.main.files['assistant/context.md'] + '- SITE-AND-MEMORY\n' }] }) }).then((r) => r.json())
+  const x5 = await call('POST', '/api/v1/memory/team/revert', 'ana', { commit: sitePost.commit })
+  check(permCommit && x.status === 422 && /permissions\.toml/.test(x.json?.error || '') && x5.status === 422 && /sites\/main\/hugo\.toml/.test(x5.json?.error || '') && repos.workspace.main.files['sites/main/hugo.toml'] === 'y', `team revert: not the confirmations (${x.status}), not a change touching the website (${x5.status})`, [x.json, x5.json])
+  x = await call('GET', '/api/v1/memory/me/files', 'ana', undefined, 'wrong-key')
+  check(x.status === 401, `memory page without the gateway's key: 401 (${x.status})`)
+
+  // Proposals in the page: admins decide, a member sees her own.
+  const propose = async (text) => {
+    script.push({ tool: 'memory__memory_append', args: { scope: 'team', path: 'assistant/context.md', text } }, { text: 'Proposé.' })
+    const tt = await turn(T6, { text: 'Propose' }, 'lea')
+    return turn(T6, { gate: tt.end?.gates?.[0]?.id, allow: true }, 'lea')
+  }
+  await propose('- Fermé en août (LEA-PROP).')
+  x = await call('GET', '/api/v1/memory/proposals', 'max')
+  check(x.status === 200 && x.json.proposals.length === 0 && x.json.can_decide === false, 'proposals: another member sees none of Léa\'s', x.json)
+  x = await call('GET', '/api/v1/memory/proposals', 'lea')
+  check(x.json?.proposals?.length === 1 && x.json.proposals[0].mine === true && x.json.proposals[0].login === 'lea' && /\n\+- Fermé en août \(LEA-PROP\)\./.test(x.json.proposals[0].diff) && x.json.can_decide === false, 'proposals: Léa sees her own, with its diff, read only', x.json)
+  x = await call('GET', '/api/v1/memory/proposals', 'ana')
+  check(x.json?.proposals?.[0]?.files?.[0]?.path === 'assistant/context.md' && x.json.proposals[0].files[0].status === 'M' && x.json.proposals[0].mine === false && x.json.proposals[0].log?.[0]?.subject === 'Mémoire : assistant/context.md' && x.json.can_decide === true, 'proposals: an admin sees it, with its files and messages', x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'lea', {})
+  check(x.status === 403 && repos.workspace['wagu/memoire-lea'], `a member cannot reject (even her own): 403 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', {})
+  check(x.status === 200 && x.json.ok === true && !repos.workspace['wagu/memoire-lea'] && !repos.workspace.main.files['assistant/context.md'].includes('LEA-PROP'), 'an admin rejects: the proposal gone, main unchanged', x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', {})
+  check(x.status === 404, `rejecting it again: 404 (${x.status})`, x.json)
+  await propose('- Fermé en août (LEA-PROP-2).')
+  x = await call('POST', '/api/v1/memory/proposals/lea/accept', 'ana', {})
+  const merge = gitOps.filter((o) => o.what === 'merge').at(-1)
+  check(x.status === 200 && repos.workspace.main.files['assistant/context.md'].includes('LEA-PROP-2') && !repos.workspace['wagu/memoire-lea'] && merge?.message === 'Mémoire : proposition de lea acceptée' && merge.who?.login === 'ana', 'an admin accepts in the page: on main, in her name, no conversation named', [x.json, merge])
+  x = await call('POST', '/api/v1/memory/proposals/a..b/accept', 'ana', {})
+  const x6 = await call('POST', '/api/v1/memory/proposals/lea/merge', 'ana', {})
+  check([400, 404].includes(x.status) && x6.status === 404, `proposals: a made-up one (${x.status}) and an unknown action (${x6.status}) refused`)
+
+  // M9: the read-only memory server (a sub-agent's): the writes are not there.
+  const mcpAt = async (path, body, sid) => {
+    const r = await fetch(`${BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer wmcp_ana_0123456789', 'MCP-Protocol-Version': '2025-06-18', ...(sid ? { 'Mcp-Session-Id': sid } : {}) }, body: JSON.stringify(body) })
+    const text = await r.text()
+    const data = text.split('\n').filter((l) => l.startsWith('data:')).map((l) => { try { return JSON.parse(l.slice(5)) } catch { return null } }).find((m) => m?.id === body.id)
+    return { status: r.status, sid: r.headers.get('mcp-session-id'), msg: data ?? (() => { try { return JSON.parse(text) } catch { return null } })() }
+  }
+  const ro = await mcpAt('/mcp/memory-ro', { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
+  await mcpAt('/mcp/memory-ro', { jsonrpc: '2.0', method: 'notifications/initialized' }, ro.sid)
+  const roList = await mcpAt('/mcp/memory-ro', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, ro.sid)
+  const roNames = (roList.msg?.result?.tools ?? []).map((tl) => tl.name).sort()
+  const anaNow = repos['user-ana'].main.commit
+  const roWrite = await mcpAt('/mcp/memory-ro', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'memory_append', arguments: { scope: 'me', path: 'context.md', text: '- RO-WRITE' } } }, ro.sid)
+  const roRead = await mcpAt('/mcp/memory-ro', { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'memory_read', arguments: { scope: 'me', path: 'context.md' } } }, ro.sid)
+  check(roNames.join() === 'memory_list,memory_proposals,memory_read,memory_search,skill_read' && (roWrite.msg?.error || roWrite.msg?.result?.isError) && repos['user-ana'].main.commit === anaNow && /ANA-OTHER/.test(JSON.stringify(roRead.msg?.result)), 'M9: /mcp/memory-ro lists the reads only, refuses a write, reads', [roNames, roWrite.msg, roRead.msg?.result?.isError])
+  const roNone = await fetch(`${BASE}/mcp/memory-ro`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: '{}' })
+  check(roNone.status === 401 || roNone.status === 403, `M9: /mcp/memory-ro without a bearer refused (${roNone.status})`)
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

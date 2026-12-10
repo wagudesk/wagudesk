@@ -28,7 +28,16 @@
 //! Tools (`/mcp/memory`, the server `memory`, called on loopback with the
 //! member's bearer like `code`): memory_list, memory_read, memory_edit,
 //! memory_append, memory_write, memory_delete, the proposals', skill_read,
-//! memory_search.
+//! memory_search. Sub-agents (docs/MEMORY.md M9) get `/mcp/memory-ro`:
+//! reads only (READ_ONLY; the WRITES routes removed); the parent keeps
+//! what is worth keeping (tools.rs `Source::set_for`).
+//!
+//! The page « Mémoire » (memory_api.rs, docs/MEMORY.md §7) uses the same
+//! functions as the tools (`page_*`, `history`, `undo`, `proposals`,
+//! `accept`, `reject`): a member reads and undoes her own memory, everyone
+//! reads the team's, an admin undoes it and decides on proposals. The
+//! member's repository always comes from the caller, never from a login
+//! given in a request.
 //!
 //! Search (docs/MEMORY.md §4, M5: lexical only): memory_search looks for
 //! words (all in one file) or a "phrase", case and accents ignored, in the
@@ -49,7 +58,7 @@
 
 use crate::{App, Member};
 use rmcp::model::RequestMetaObject;
-use axum::{middleware, Router};
+use axum::{http::StatusCode, middleware, Router};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Extension, wrapper::Parameters},
     model::{ServerCapabilities, ServerConfig},
@@ -99,6 +108,82 @@ const TRIES: usize = 3;
 const TEAM_PATHS: [&str; 2] = ["assistant/", "skills/"];
 /// A member's proposal for the team's memory: `wagu/memoire-<login>`.
 const PROPOSAL: &str = "wagu/memoire-";
+
+/// The memory tools that only read: a sub-agent's set (M9).
+pub const READ_ONLY: &[&str] = &["memory_list", "memory_read", "memory_search", "memory_proposals", "skill_read"];
+/// The memory tools that change something: never a sub-agent's.
+pub const WRITES: &[&str] = &["memory_write", "memory_edit", "memory_append", "memory_delete", "memory_accept", "memory_reject"];
+
+/// The page's errors: a status and a message for people (French).
+pub(crate) type PageError = (StatusCode, String);
+
+fn unreachable(e: String) -> PageError {
+    tracing::warn!("memory: {e}");
+    (StatusCode::BAD_GATEWAY, "la mémoire ne répond pas (mcp-git) : réessayez dans un instant".into())
+}
+
+/// A commit in a memory's history (the page).
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct Entry {
+    pub commit: String,
+    pub short: String,
+    pub date: String,
+    pub author: String,
+    pub subject: String,
+    /// Wagu-Thread: the conversation that wrote it.
+    pub thread: Option<uuid::Uuid>,
+    /// Wagu-Task: the background run that wrote it.
+    pub task: Option<uuid::Uuid>,
+    /// Wagu-Revert: the commit this one undoes.
+    pub reverts: Option<String>,
+    /// Undone by a later commit of the history.
+    pub undone: bool,
+}
+
+/// A member's proposal for the team's memory.
+pub(crate) struct Proposal {
+    pub login: String,
+    pub branch: String,
+    /// (status A/M/D, path)
+    pub changes: Vec<(String, String)>,
+    /// mcp-git's log entries (commit, date, author, subject).
+    pub log: Vec<Value>,
+}
+
+/// mcp-git's log entries as the page shows them; `undone` from the
+/// entries themselves (a Wagu-Revert naming one). Without trailers (an
+/// older mcp-git): no links, nothing marked undone.
+fn entries(log: &[Value]) -> Vec<Entry> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut out: Vec<Entry> = log
+        .iter()
+        .filter_map(|v| {
+            let commit = s(v, "commit");
+            let t = |k: &str| v.get("trailers").and_then(|t| t.get(k)).and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty());
+            (!commit.is_empty()).then(|| Entry {
+                short: commit.chars().take(12).collect(),
+                date: s(v, "date"),
+                author: s(v, "author"),
+                subject: s(v, "subject"),
+                thread: t("Wagu-Thread").and_then(|x| uuid::Uuid::parse_str(x).ok()),
+                task: t("Wagu-Task").and_then(|x| uuid::Uuid::parse_str(x).ok()),
+                reverts: t("Wagu-Revert").map(str::to_string),
+                undone: false,
+                commit,
+            })
+        })
+        .collect();
+    let undone: Vec<String> = out.iter().filter_map(|e| e.reverts.clone()).collect();
+    for e in &mut out {
+        e.undone = undone.contains(&e.commit);
+    }
+    out
+}
+
+/// A commit id as people pass it: 7 to 40 hex digits.
+fn commit_id(c: &str) -> bool {
+    (7..=40).contains(&c.len()) && c.chars().all(|x| x.is_ascii_hexdigit())
+}
 
 #[derive(Clone, Default)]
 struct Skill {
@@ -183,6 +268,8 @@ pub struct Memory {
     common: Vec<(Skill, String)>,
     /// This server's own MCP endpoint, for its client (tools.rs).
     pub mcp_url: String,
+    /// The same, reads only (a sub-agent's, M9).
+    pub mcp_ro_url: String,
 }
 
 #[derive(Deserialize)]
@@ -190,7 +277,7 @@ struct Files {
     commit: Option<String>,
     files: Vec<FileEntry>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct FileEntry {
     path: String,
     #[serde(default)]
@@ -505,6 +592,7 @@ impl Memory {
                 v
             }),
             mcp_url: format!("http://127.0.0.1:{port}/mcp/memory"),
+            mcp_ro_url: format!("http://127.0.0.1:{port}/mcp/memory-ro"),
         }))
     }
 
@@ -809,6 +897,229 @@ impl Memory {
         self.refresh_team().await?;
         Ok(c.map_or_else(|| "unchanged".into(), |c| c[..c.len().min(12)].to_string()))
     }
+
+    // ------------------------------------------- the page « Mémoire » (§7)
+
+    /// The repository of a scope for this member: there is never a login
+    /// to pass, a member's memory is only ever her own.
+    pub(crate) fn page_repo(&self, scope: Scope, m: &Member) -> String {
+        match scope {
+            Scope::Me => personal(&m.login),
+            Scope::Team => self.org.clone(),
+        }
+    }
+
+    /// A path the page may show: any of the member's; in the team's, only
+    /// the memory (TEAM_PATHS), never the website.
+    pub(crate) fn readable(scope: Scope, path: &str) -> Result<String, PageError> {
+        let p = clean(path).map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, format!("chemin invalide : {path}")))?;
+        if scope == Scope::Team && !TEAM_PATHS.iter().any(|t| p.starts_with(t)) {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{p} : hors de la mémoire de l'équipe (assistant/ et skills/)")));
+        }
+        Ok(p)
+    }
+
+    /// The files of a memory on main (the team's: TEAM_PATHS only), with
+    /// the commit they were listed at (None: nothing written yet).
+    pub(crate) async fn page_files(&self, scope: Scope, m: &Member) -> Result<(Option<String>, Vec<(String, u64)>), PageError> {
+        let repo = self.page_repo(scope, m);
+        let dirs: &[&str] = if scope == Scope::Team { &TEAM_PATHS } else { &[""] };
+        let (mut commit, mut out) = (None, Vec::new());
+        for d in dirs {
+            let f = self.files(&repo, d.trim_end_matches('/')).await.map_err(unreachable)?;
+            commit = commit.or(f.commit);
+            out.extend(f.files.into_iter().map(|e| (e.path, e.size)));
+        }
+        Ok((commit, out))
+    }
+
+    /// A file of a memory on main, and the commit it was read at. The
+    /// team's scope also reads wagudesk's common skills, as
+    /// `common/<name>/SKILL.md` (not git: no commit).
+    pub(crate) async fn page_file(&self, scope: Scope, m: &Member, path: &str) -> Result<(String, String), PageError> {
+        if scope == Scope::Team {
+            if let Some(rest) = path.strip_prefix("common/") {
+                return self.common.iter().find(|(k, _)| k.path == rest).map(|(_, t)| (t.clone(), String::new())).ok_or((StatusCode::NOT_FOUND, "fichier inconnu".into()));
+            }
+        }
+        let p = Self::readable(scope, path)?;
+        match self.read(&self.page_repo(scope, m), "main", &p).await {
+            Ok((Some(t), _)) if t.len() > FILE_MAX => Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{p} : trop grand pour être montré ici"))),
+            Ok((Some(t), at)) => Ok((t, at)),
+            Ok((None, _)) => Err((StatusCode::NOT_FOUND, "fichier inconnu".into())),
+            Err(e) if e.ends_with("is not a text file") => Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{p} : pas un fichier texte"))),
+            Err(e) if e.starts_with("mcp-git unreachable") => Err(unreachable(e)),
+            // An empty repository: nothing yet.
+            Err(_) => Err((StatusCode::NOT_FOUND, "fichier inconnu".into())),
+        }
+    }
+
+    /// mcp-git's log (None: no such branch or commit, e.g. an empty repository).
+    async fn log(&self, query: &[(&str, &str)]) -> Result<Option<Vec<Value>>, PageError> {
+        let r = self.get("log", query).await.map_err(unreachable)?;
+        if r.status().is_success() {
+            return Ok(Some(r.json().await.unwrap_or_default()));
+        }
+        let e = r.text().await.unwrap_or_default();
+        if e.contains("no branch or commit") {
+            return Ok(None);
+        }
+        Err(unreachable(e))
+    }
+
+    /// The history of a memory on main, newest first: one file's, or the
+    /// whole memory's (the team's: assistant/ and skills/).
+    pub(crate) async fn history(&self, scope: Scope, m: &Member, path: Option<&str>, n: u32) -> Result<Vec<Entry>, PageError> {
+        let repo = self.page_repo(scope, m);
+        let path = match path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => Self::readable(scope, p)?,
+            None if scope == Scope::Team => TEAM_PATHS.iter().map(|t| t.trim_end_matches('/')).collect::<Vec<_>>().join(","),
+            None => String::new(),
+        };
+        let n = n.clamp(1, 100).to_string();
+        let mut q = vec![("repo", repo.as_str()), ("rev", "main"), ("n", n.as_str())];
+        if !path.is_empty() {
+            q.push(("path", path.as_str()));
+        }
+        Ok(self.log(&q).await?.map(|l| entries(&l)).unwrap_or_default())
+    }
+
+    /// Undoes one commit of a memory's main (a revert, `Wagu-Revert:
+    /// <commit>`): the member's own, or the team's by an admin, and only
+    /// a change of the memory itself (never the website nor the
+    /// confirmations). Gives the new commit, the one undone, its paths.
+    pub(crate) async fn undo(&self, scope: Scope, m: &Member, commit: &str) -> Result<(String, String, Vec<String>), PageError> {
+        if scope == Scope::Team && !is_admin(m) {
+            return Err((StatusCode::FORBIDDEN, "réservé aux admins de l'équipe".into()));
+        }
+        let commit = commit.trim();
+        if !commit_id(commit) {
+            return Err((StatusCode::BAD_REQUEST, "commit : 7 à 40 chiffres hexadécimaux".into()));
+        }
+        let repo = self.page_repo(scope, m);
+        // In this memory (another member's commit is not in hers)…
+        let r = self.get("rev", &[("repo", &repo), ("rev", commit)]).await.map_err(unreachable)?;
+        if !r.status().is_success() {
+            return Err((StatusCode::NOT_FOUND, "changement inconnu dans cette mémoire".into()));
+        }
+        let full = r.text().await.unwrap_or_default().trim().to_string();
+        // …and on its main as it is now (mcp-git's revert does not check).
+        let r = self.get("merge-base", &[("repo", &repo), ("from", &full), ("to", "main")]).await.map_err(unreachable)?;
+        let base = if r.status().is_success() { r.text().await.unwrap_or_default().trim().to_string() } else { String::new() };
+        if base != full {
+            return Err((StatusCode::NOT_FOUND, "ce changement n'est pas dans la mémoire en vigueur".into()));
+        }
+        let one = self.log(&[("repo", &repo), ("rev", &full), ("n", "1")]).await?.unwrap_or_default();
+        let one = one.first().ok_or((StatusCode::NOT_FOUND, "changement inconnu dans cette mémoire".into()))?;
+        let subject = one.get("subject").and_then(Value::as_str).unwrap_or_default().to_string();
+        let Some(parent) = one.get("parents").and_then(Value::as_array).and_then(|p| p.first()).and_then(Value::as_str).map(str::to_string) else {
+            return Err((StatusCode::CONFLICT, "la toute première version ne s'annule pas".into()));
+        };
+        let r = self.get("changes", &[("repo", &repo), ("from", &parent), ("to", &full)]).await.map_err(unreachable)?;
+        let changes: Vec<Value> = if r.status().is_success() { r.json().await.unwrap_or_default() } else { return Err(unreachable(r.text().await.unwrap_or_default())) };
+        let paths: Vec<String> = changes.iter().filter_map(|c| c.get("path").and_then(Value::as_str).map(str::to_string)).collect();
+        if scope == Scope::Team {
+            if let Some(p) = paths.iter().find(|p| Tools::writable(Scope::Team, p).is_err()) {
+                return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("ce changement touche aussi {p} (hors de la mémoire) : il ne s'annule pas d'ici")));
+            }
+        }
+        let recent = self.log(&[("repo", &repo), ("rev", "main"), ("n", "200")]).await?.unwrap_or_default();
+        if entries(&recent).iter().any(|e| e.reverts.as_deref() == Some(full.as_str())) {
+            return Err((StatusCode::CONFLICT, "déjà annulé".into()));
+        }
+        let message = format!("{} : « {} »\n\nWagu-Revert: {full}", if scope == Scope::Me { "Oubli" } else { "Annulation" }, subject.chars().take(160).collect::<String>());
+        let v = self.post("revert", json!({ "repo": repo, "branch": "main", "target": full, "who": who_json(m), "message": message })).await.map_err(|e| {
+            if e.contains("cannot undo automatically") {
+                (StatusCode::CONFLICT, "impossible d'annuler automatiquement : des changements plus récents touchent les mêmes lignes ; demandez à l'assistant de corriger".to_string())
+            } else {
+                unreachable(e)
+            }
+        })?;
+        let new = v.get("commit").and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok((new, full, paths))
+    }
+
+    /// The proposals for the team's memory (`all`: everyone's, for an
+    /// admin; else the member's own), with their changes since they left
+    /// main and their messages. Empty ones are left out.
+    pub(crate) async fn proposals(&self, m: &Member, all: bool) -> Result<Vec<Proposal>, String> {
+        let org = self.org.clone();
+        let mine = format!("{PROPOSAL}{}", m.login);
+        let mut out = Vec::new();
+        for (b, _) in self.branches(&org).await?.into_iter().filter(|(b, _)| b.starts_with(PROPOSAL) && (all || *b == mine)) {
+            // From where it left main (main may have moved since).
+            let r = self.get("merge-base", &[("repo", &org), ("from", "main"), ("to", &b)]).await?;
+            let from = if r.status().is_success() { r.text().await.unwrap_or_default().trim().to_string() } else { "main".into() };
+            let changes = self.get("changes", &[("repo", &org), ("from", &from), ("to", &b)]).await?.text().await.unwrap_or_default();
+            let log = self.get("log", &[("repo", &org), ("range", &format!("main..{b}")), ("n", "20")]).await?.text().await.unwrap_or_default();
+            let changes: Vec<Value> = serde_json::from_str(&changes).unwrap_or_default();
+            let changes: Vec<(String, String)> = changes
+                .iter()
+                .map(|c| (c.get("status").and_then(Value::as_str).unwrap_or("?").to_string(), c.get("path").and_then(Value::as_str).unwrap_or("?").to_string()))
+                .collect();
+            if changes.is_empty() {
+                continue;
+            }
+            out.push(Proposal { login: b.trim_start_matches(PROPOSAL).to_string(), branch: b.clone(), changes, log: serde_json::from_str(&log).unwrap_or_default() });
+        }
+        Ok(out)
+    }
+
+    /// What a proposal changes, as a unified diff ("" when mcp-git cannot say).
+    pub(crate) async fn proposal_diff(&self, branch: &str) -> String {
+        let org = self.org.as_str();
+        let Ok(r) = self.get("merge-base", &[("repo", org), ("from", "main"), ("to", branch)]).await else { return String::new() };
+        let from = if r.status().is_success() { r.text().await.unwrap_or_default().trim().to_string() } else { "main".into() };
+        match self.get("diff", &[("repo", org), ("from", &from), ("to", branch)]).await {
+            Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// An admin accepts a proposal ("wagu/memoire-ana" or "ana"): merged
+    /// into main (if main did not move meanwhile), the branch dropped.
+    pub(crate) async fn accept(&self, m: &Member, proposal: &str, trace: &Trace) -> Result<String, String> {
+        admin_only(m)?;
+        let b = proposal_branch(proposal)?;
+        let org = self.org.clone();
+        let heads = self.branches(&org).await?;
+        let main = heads.iter().find(|(n, _)| n == "main").map(|(_, c)| c.clone()).ok_or("no main")?;
+        if !heads.iter().any(|(n, _)| *n == b) {
+            return Err(format!("no proposal {b} (memory_proposals)"));
+        }
+        let msg = message(None, format!("Mémoire : proposition de {} acceptée", b.trim_start_matches(PROPOSAL)), trace);
+        let v = self.post("merge", json!({ "repo": org, "branch": b, "into": "main", "who": who_json(m), "message": msg })).await?;
+        let merged = v.get("commit").and_then(Value::as_str).ok_or("merge: no commit")?.to_string();
+        self.post("update", json!({ "repo": org, "branch": "main", "commit": merged, "expect": main })).await?;
+        self.post("branch-delete", json!({ "repo": org, "name": b })).await?;
+        Ok(format!("accepted: {b} is in the team's memory now"))
+    }
+
+    /// An admin rejects a proposal: its branch goes.
+    pub(crate) async fn reject(&self, m: &Member, proposal: &str) -> Result<String, String> {
+        admin_only(m)?;
+        let b = proposal_branch(proposal)?;
+        if !self.branches(&self.org).await?.iter().any(|(n, _)| *n == b) {
+            return Err(format!("no proposal {b} (memory_proposals)"));
+        }
+        self.post("branch-delete", json!({ "repo": self.org, "name": b })).await?;
+        Ok(format!("rejected: {b} dropped"))
+    }
+
+    /// The team's assistant.toml as read (name, tone, improvement notes)
+    /// and wagudesk's common skills, for the page.
+    pub(crate) async fn settings(&self) -> Value {
+        if let Err(e) = self.refresh_team().await {
+            tracing::warn!("memory page: team memory: {e}");
+        }
+        let s = self.cache.lock().unwrap().get(&self.org).cloned().unwrap_or_default();
+        json!({
+            "name": s.name,
+            "brand_tone": s.tone,
+            "improvements": s.improvements != Some(false),
+            "common": self.common.iter().map(|(k, _)| json!({ "name": k.name, "description": k.description, "path": format!("common/{}", k.path) })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 /// Without memory: the template's markers filled with defaults.
@@ -971,7 +1282,7 @@ fn message(line: Option<&str>, default: String, trace: &Trace) -> String {
 
 /// Where a memory call comes from.
 #[derive(Default)]
-struct Trace {
+pub(crate) struct Trace {
     thread: Option<uuid::Uuid>,
     /// The run, when the thread is a background task.
     task: Option<uuid::Uuid>,
@@ -1012,18 +1323,35 @@ pub fn router(app: Arc<App>) -> Router {
     let Some(mem) = app.memory.clone() else { return Router::new() };
     let mut config = StreamableHttpServerConfig::default();
     config.allowed_hosts = vec!["127.0.0.1".into(), "localhost".into()];
+    let (a, m) = (app.clone(), mem.clone());
+    let service = StreamableHttpService::new(move || Ok(Tools::new(a.clone(), m.clone())), Arc::new(LocalSessionManager::default()), config.clone());
+    // A sub-agent's (M9): the write tools are not there at all.
     let a = app.clone();
-    let service = StreamableHttpService::new(move || Ok(Tools::new(a.clone(), mem.clone())), Arc::new(LocalSessionManager::default()), config);
-    Router::new().route_service("/mcp/memory", service).layer(middleware::from_fn_with_state(app, crate::vm::auth))
+    let read_only = StreamableHttpService::new(move || Ok(Tools::read_only(a.clone(), mem.clone())), Arc::new(LocalSessionManager::default()), config);
+    Router::new()
+        .route_service("/mcp/memory", service)
+        .route_service("/mcp/memory-ro", read_only)
+        .layer(middleware::from_fn_with_state(app, crate::vm::auth))
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
-enum Scope {
+pub(crate) enum Scope {
     /// The member's own memory (their personal repository).
     Me,
     /// The team's memory (the workspace repository: assistant/ and skills/).
     Team,
+}
+
+impl Scope {
+    /// As the page's routes name it ("me", "team").
+    pub(crate) fn parse(s: &str) -> Option<Scope> {
+        match s {
+            "me" => Some(Scope::Me),
+            "team" => Some(Scope::Team),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1144,7 +1472,6 @@ struct SkillArgs {
 struct Tools {
     app: Arc<App>,
     mem: Arc<Memory>,
-    #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
 
@@ -1166,6 +1493,15 @@ fn clean(p: &str) -> Result<String, String> {
 impl Tools {
     fn new(app: Arc<App>, mem: Arc<Memory>) -> Self {
         Self { app, mem, tool_router: Self::tool_router() }
+    }
+
+    /// The tools without WRITES (a sub-agent's, M9): listed and callable.
+    fn read_only(app: Arc<App>, mem: Arc<Memory>) -> Self {
+        let mut tool_router = Self::tool_router();
+        for w in WRITES {
+            tool_router.remove_route(w);
+        }
+        Self { app, mem, tool_router }
     }
 
     /// The thread this call comes from (tools::Calls), and the run when
@@ -1352,24 +1688,16 @@ impl Tools {
     async fn memory_proposals(&self, Extension(parts): Extension<Parts>, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         admin_only(&m)?;
-        let org = self.mem.org.clone();
         let mut out = String::new();
-        for (b, _) in self.mem.branches(&org).await?.into_iter().filter(|(b, _)| b.starts_with(PROPOSAL)) {
-            let changes = self.mem.get("changes", &[("repo", &org), ("from", "main"), ("to", &b)]).await?.text().await.unwrap_or_default();
-            let log = self.mem.get("log", &[("repo", &org), ("range", &format!("main..{b}")), ("n", "20")]).await?.text().await.unwrap_or_default();
-            let changes: Vec<Value> = serde_json::from_str(&changes).unwrap_or_default();
-            let log: Vec<Value> = serde_json::from_str(&log).unwrap_or_default();
-            if changes.is_empty() {
-                continue;
+        for p in self.mem.proposals(&m, true).await? {
+            out.push_str(&format!("## {} (de {})\n", p.branch, p.login));
+            for (st, path) in &p.changes {
+                out.push_str(&format!("- {st} {path}\n"));
             }
-            out.push_str(&format!("## {b} (de {})\n", b.trim_start_matches(PROPOSAL)));
-            for c in &changes {
-                out.push_str(&format!("- {} {}\n", c.get("status").and_then(Value::as_str).unwrap_or("?"), c.get("path").and_then(Value::as_str).unwrap_or("?")));
-            }
-            for l in &log {
+            for l in &p.log {
                 out.push_str(&format!("  · {}\n", l.get("subject").and_then(Value::as_str).unwrap_or("")));
             }
-            out.push_str(&format!("To see a file as proposed: memory_read with path and proposal \"{b}\".\n\n"));
+            out.push_str(&format!("To see a file as proposed: memory_read with path and proposal \"{}\".\n\n", p.branch));
         }
         Ok(if out.is_empty() { "No proposal for the team's memory.".into() } else { out })
     }
@@ -1377,29 +1705,13 @@ impl Tools {
     #[tool(description = "Accept a member's proposal for the team's memory (admins; the user confirms): its changes apply to the team's memory (main).")]
     async fn memory_accept(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
-        admin_only(&m)?;
-        let b = proposal_branch(&a.proposal)?;
-        let org = self.mem.org.clone();
-        let heads = self.mem.branches(&org).await?;
-        let main = heads.iter().find(|(n, _)| n == "main").map(|(_, c)| c.clone()).ok_or("no main")?;
-        if !heads.iter().any(|(n, _)| *n == b) {
-            return Err(format!("no proposal {b} (memory_proposals)"));
-        }
-        let msg = message(None, format!("Mémoire : proposition de {} acceptée", b.trim_start_matches(PROPOSAL)), &self.trace(&m, &meta));
-        let v = self.mem.post("merge", json!({ "repo": org, "branch": b, "into": "main", "who": who_json(&m), "message": msg })).await?;
-        let merged = v.get("commit").and_then(Value::as_str).ok_or("merge: no commit")?.to_string();
-        self.mem.post("update", json!({ "repo": org, "branch": "main", "commit": merged, "expect": main })).await?;
-        self.mem.post("branch-delete", json!({ "repo": org, "name": b })).await?;
-        Ok(format!("accepted: {b} is in the team's memory now"))
+        self.mem.accept(&m, &a.proposal, &self.trace(&m, &meta)).await
     }
 
     #[tool(description = "Reject a member's proposal for the team's memory (admins; the user confirms): it is dropped.")]
     async fn memory_reject(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
-        admin_only(&m)?;
-        let b = proposal_branch(&a.proposal)?;
-        self.mem.post("branch-delete", json!({ "repo": self.mem.org, "name": b })).await?;
-        Ok(format!("rejected: {b} dropped"))
+        self.mem.reject(&m, &a.proposal).await
     }
 
     #[tool(description = "Read one of your skills (the list is in your instructions): the user's own first, then the team's, then wagudesk's common ones.")]
@@ -1418,7 +1730,8 @@ impl Tools {
     }
 }
 
-#[tool_handler]
+// This instance's router (a sub-agent's has no WRITES), not a new one.
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -1583,6 +1896,53 @@ mod tests {
         let (kept, skipped) = pick(&team, &TEAM_PATHS);
         assert_eq!(kept.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["assistant/context.md", "assistant/notes/b.md", "skills/a/SKILL.md"]);
         assert_eq!(skipped, 1);
+    }
+
+    #[test]
+    fn read_only_tool_set() {
+        // Every memory tool is a read or a write (a new one must be sorted).
+        let all: Vec<String> = Tools::tool_router().list_all().into_iter().map(|t| t.name.to_string()).collect();
+        for n in &all {
+            assert_eq!(READ_ONLY.contains(&n.as_str()) as u8 + WRITES.contains(&n.as_str()) as u8, 1, "{n}: in READ_ONLY or WRITES, once");
+        }
+        assert_eq!(all.len(), READ_ONLY.len() + WRITES.len());
+        // The sub-agent's router: the reads only, the writes not callable.
+        let mut ro = Tools::tool_router();
+        for w in WRITES {
+            ro.remove_route(w);
+        }
+        let mut names: Vec<String> = ro.list_all().into_iter().map(|t| t.name.to_string()).collect();
+        names.sort();
+        let mut want: Vec<String> = READ_ONLY.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        assert_eq!(names, want);
+        assert!(WRITES.iter().all(|w| !ro.has_route(w)));
+    }
+
+    #[test]
+    fn undo_rules() {
+        assert!(Memory::readable(Scope::Team, "sites/main/hugo.toml").is_err());
+        assert!(Memory::readable(Scope::Team, "assistant/permissions.toml").is_ok());
+        assert!(Memory::readable(Scope::Team, "skills/devis/SKILL.md").is_ok());
+        assert!(Memory::readable(Scope::Me, "../x").is_err());
+        assert_eq!(Memory::readable(Scope::Me, "./notes/a.md").unwrap(), "notes/a.md");
+        assert!(commit_id("c0ffee1") && commit_id(&"a".repeat(40)));
+        assert!(!commit_id("m123456") && !commit_id("abc") && !commit_id(&"a".repeat(41)) && !commit_id("-c0ffee1"));
+        assert_eq!(Scope::parse("me"), Some(Scope::Me));
+        assert_eq!(Scope::parse("Team"), None);
+        // Trailers: the thread, the task, what a commit undoes, what is undone.
+        let th = uuid::Uuid::new_v4();
+        let log = vec![
+            json!({"commit": "b".repeat(40), "date": "d", "author": "ana", "subject": "Oubli", "parents": ["a".repeat(40)], "trailers": {"Wagu-Revert": "a".repeat(40)}}),
+            json!({"commit": "a".repeat(40), "date": "d", "author": "ana", "subject": "Vert", "parents": [], "trailers": {"Wagu-Thread": th.to_string(), "Wagu-Task": "not-a-uuid"}}),
+            json!({"commit": "c".repeat(40), "date": "d", "author": "ana", "subject": "Ancien"}),
+        ];
+        let e = entries(&log);
+        assert_eq!(e[1].thread, Some(th));
+        assert_eq!(e[1].task, None);
+        assert!(e[1].undone && !e[0].undone && !e[2].undone);
+        assert_eq!(e[0].reverts.as_deref(), Some("a".repeat(40).as_str()));
+        assert_eq!(e[2].short, "c".repeat(12));
     }
 
     #[test]

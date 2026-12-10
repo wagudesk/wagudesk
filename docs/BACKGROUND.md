@@ -113,7 +113,8 @@ définitions planifiées vivent en mémoire git (§5).
   résultat, activer/couper, lancer maintenant), et une vue « Configuration »
   en lecture de `assistant.toml`, `context.md`, skills, tâches (équipe et
   perso) ; modifier = passer par l'agent ou par une proposition (comme la
-  mémoire), pas un deuxième éditeur.
+  mémoire), pas un deuxième éditeur. La vue « Configuration » est la page
+  « Mémoire » (MEMORY.md lot 4) ; les tâches y viendront avec le lot 3.
 
 ## 6. Lot 4 : une VM sans onglet (« bun run »)
 

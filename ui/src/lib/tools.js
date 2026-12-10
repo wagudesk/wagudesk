@@ -53,6 +53,21 @@ export function argLines(args) {
 /** The assistant's improvement note (agent/src/builtin.rs): shown as a card. */
 export const isNote = (name) => name === 'improvement_note' || !!name?.endsWith('__improvement_note')
 
+/** A write to the member's own memory that went through (docs/MEMORY.md
+ *  M3): the « Retenu » card's {path, commit, passage, old, whole}; else
+ *  null. Relies on the result's text, `<path>: saved (<commit>)`
+ *  (agent/src/memory.rs `change_on`), checked by tests/agent.mjs. */
+export function remembered(call, result) {
+  const m = /^(?:memory__)?memory_(append|edit|write)$/.exec(call?.name ?? '')
+  const a = call?.args
+  if (!m || a?.scope !== 'me' || !result?.ok || typeof a.path !== 'string') return null
+  const saved = /: saved \(([0-9a-f]{7,40})\)/.exec(result.text || '')
+  if (!saved) return null
+  let passage = String((m[1] === 'append' ? a.text : m[1] === 'edit' ? a.new : a.content) ?? '').trim()
+  if (passage.length > 600) passage = passage.slice(0, 600) + '…'
+  return { path: a.path, commit: saved[1], passage, old: m[1] === 'edit' ? String(a.old ?? '') : null, whole: m[1] === 'write' }
+}
+
 /** A gate rule (agent/src/tools.rs) in words: {tool, when, rule}. */
 export function ruleText(rule) {
   const [tool, cond] = rule.includes('+') ? [rule.slice(0, rule.indexOf('+')), rule.slice(rule.indexOf('+') + 1)] : [rule, null]

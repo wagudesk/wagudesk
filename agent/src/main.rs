@@ -30,6 +30,7 @@ mod store;
 mod tasks;
 mod tools;
 mod memory;
+mod memory_api;
 mod view;
 mod vm;
 
