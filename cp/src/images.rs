@@ -63,6 +63,18 @@ pub const LLM: &[&str] = &["llm"];
 /// (backup.sh, restore.sh).
 pub const BACKUP: &[&str] = &["backup"];
 
+/// `--debug`: the Rust binaries built in the dev profile (minutes less on
+/// each build; slower, bigger); their tags end in `-debug`.
+static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_debug(on: bool) {
+    DEBUG.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn debug() -> bool {
+    DEBUG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// An image with its tag for one platform.
 pub struct Ref {
     pub image: &'static Image,
@@ -149,8 +161,11 @@ fn tag(ctx: &Ctx, img: &Image, platform: &str) -> Result<String> {
             h.update(fs::read(ctx.root.join(p)).unwrap_or_default());
         }
     }
+    if debug() {
+        h.update(b"\0profile=dev");
+    }
     let hex = hex::encode(h.finalize());
-    Ok(format!("{}{}", &hex[..12], if dirty { "-dirty" } else { "" }))
+    Ok(format!("{}{}{}", &hex[..12], if dirty { "-dirty" } else { "" }, if debug() { "-debug" } else { "" }))
 }
 
 pub fn refs(ctx: &Ctx, platform: &str, names: &[&str]) -> Result<Vec<Ref>> {
@@ -219,7 +234,8 @@ pub fn build(ctx: &Ctx, platform: &str, refs: &[Ref]) -> Result<()> {
             .arg(ctx.root.join("stack/images.yml"))
             .arg("build")
             .args(todo.iter().map(|r| r.image.name))
-            .env("DOCKER_DEFAULT_PLATFORM", platform);
+            .env("DOCKER_DEFAULT_PLATFORM", platform)
+            .env("WGD_PROFILE", if debug() { "dev" } else { "release" });
         for (k, v) in env(refs) {
             c = c.env(k, v);
         }

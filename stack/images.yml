@@ -4,29 +4,48 @@
 # machine, with content tags (WGD_IMAGE_*: wagudesk/<name>:<hash of its
 # sources and the platform>, cp/src/images.rs) for the server's platform,
 # and ships the ones the server lacks (docker save | zstd | ssh docker
-# load): the server never builds. Without WGD_IMAGE_* (a local `wgd up`):
+# load): the server never builds. `--debug`: Rust in the dev profile
+# (WGD_PROFILE=dev, tags ending in -debug). Without WGD_IMAGE_* (a local `wgd up`):
 # wagudesk/<name>:local, built by `up --build` as before.
 name: wagudesk-images
 
 services:
   mcp-site:
     image: ${WGD_IMAGE_MCP_SITE:-wagudesk/mcp-site:local}
-    build: ../mcp/site
+    build:
+      context: ../mcp/site
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   mcp-git:
     image: ${WGD_IMAGE_MCP_GIT:-wagudesk/mcp-git:local}
-    build: ../mcp/git
+    build:
+      context: ../mcp/git
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   mcp-compta:
     image: ${WGD_IMAGE_MCP_COMPTA:-wagudesk/mcp-compta:local}
-    build: ../mcp/compta
+    build:
+      context: ../mcp/compta
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   mcp-mail:
     image: ${WGD_IMAGE_MCP_MAIL:-wagudesk/mcp-mail:local}
-    build: ../mcp/mail
+    build:
+      context: ../mcp/mail
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   mcp-dns:
     image: ${WGD_IMAGE_MCP_DNS:-wagudesk/mcp-dns:local}
-    build: ../mcp/dns
+    build:
+      context: ../mcp/dns
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   mcp-llm:
     image: ${WGD_IMAGE_MCP_LLM:-wagudesk/mcp-llm:local}
-    build: ../mcp/llm
+    build:
+      context: ../mcp/llm
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   agent:
     image: ${WGD_IMAGE_AGENT:-wagudesk/agent:local}
     build:
@@ -35,15 +54,21 @@ services:
         uisrc: ../ui
       args:
         UI_BASE: ""
+        PROFILE: ${WGD_PROFILE:-release}
   auth:
     image: ${WGD_IMAGE_AUTH:-wagudesk/auth:local}
     build:
       # stack/: the pages embed gateway/brand (logo, fonts).
       context: .
       dockerfile: auth/Dockerfile
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   llm:
     image: ${WGD_IMAGE_LLM:-wagudesk/llm:local}
-    build: ./llm
+    build:
+      context: ./llm
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   # The backups' tools (cp/src/backup.rs): not a service, an image run by
   # backup.sh / restore.sh (tagged wagudesk-backup on the server too).
   backup:

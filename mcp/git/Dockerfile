@@ -1,13 +1,15 @@
 # mcp-git: the customer's code repositories (bare clones mirrored on GitHub),
 # their branch rules, git over HTTP for the code workspace.
 FROM rust:1-alpine AS build
+# release, or dev (`wgd … --debug`: faster to build, slower to run).
+ARG PROFILE=release
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \
-    cargo build --release && cp target/release/mcp-git /mcp-git
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --profile "$PROFILE" && cp "target/$([ "$PROFILE" = dev ] && echo debug || echo "$PROFILE")/mcp-git" /mcp-git
 
 FROM alpine:3.20
 RUN apk add --no-cache tini ca-certificates git openssh-client \

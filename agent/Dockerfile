@@ -13,6 +13,8 @@ ARG UI_BASE=""
 RUN UI_BASE="$UI_BASE" bun run build
 
 FROM rust:1-alpine AS build
+# release, or dev (`wgd … --debug`: faster to build, slower to run).
+ARG PROFILE=release
 # aws-lc-sys (rustls' crypto): cmake and a C compiler; sqlite, zstd: cc.
 RUN apk add --no-cache musl-dev cmake make perl g++ linux-headers
 WORKDIR /src
@@ -20,7 +22,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \
-    cargo build --release && cp target/release/wgd-agent /wgd-agent
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --profile "$PROFILE" && cp "target/$([ "$PROFILE" = dev ] && echo debug || echo "$PROFILE")/wgd-agent" /wgd-agent
 
 # erofs-utils with zstd (Alpine's has no zstd decompressor; 1.9.4: older
 # ones cannot read the "packed" file of unkernel's images).

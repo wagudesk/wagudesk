@@ -3,6 +3,8 @@
 # Hugo version (global: the hugo-* stages below).
 ARG HUGO_VERSION=0.170.0
 FROM rust:1-alpine AS build
+# release, or dev (`wgd … --debug`: faster to build, slower to run).
+ARG PROFILE=release
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
@@ -11,7 +13,7 @@ COPY src ./src
 # recompiles mcp-site only, not every dependency (minutes on the VPS).
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \
-    cargo build --release && cp target/release/mcp-site /mcp-site
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --profile "$PROFILE" && cp "target/$([ "$PROFILE" = dev ] && echo debug || echo "$PROFILE")/mcp-site" /mcp-site
 
 # Hugo for the target platform (wgd builds for the server's, [deploy]
 # platform): one stage per architecture, each pinned by sha256; only

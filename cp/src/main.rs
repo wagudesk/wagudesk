@@ -38,6 +38,10 @@ struct Cli {
     /// Path of the wagudesk main repo (default: found from the cwd).
     #[arg(long, global = true)]
     root: Option<PathBuf>,
+    /// Images: the Rust binaries in debug (dev profile), faster to build;
+    /// tags end in -debug (deploy, images, auth up).
+    #[arg(long, global = true)]
+    debug: bool,
     #[command(subcommand)]
     cmd: Command,
 }
@@ -821,6 +825,7 @@ fn valid_id(id: &str) -> Result<()> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let root = find_root(cli.root)?;
+    images::set_debug(cli.debug);
     let cfg: Config = toml::from_str(&fs::read_to_string(root.join("wagudesk.toml"))?)
         .context("parse wagudesk.toml")?;
     secrets::init(Some(cfg.server.vault.as_str()));
