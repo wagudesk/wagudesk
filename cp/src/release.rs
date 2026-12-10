@@ -112,18 +112,23 @@ fn wait_status(url: &str, secs: u64, want: impl Fn(u16) -> bool) -> Result<u16> 
 }
 
 /// The team's containers run (none restarting or stopped; pki, one-shot,
-/// exits 0) and its agent logged "ready" since `since` (the server's clock),
-/// within `secs`.
-fn wait_team(ctx: &Ctx, id: &str, since: &str, secs: u32) -> Result<usize> {
+/// exits 0) and its agent logged "wgd_agent: ready" since its container
+/// last started (recreated by the deploy, or untouched when its image and
+/// its files did not change), within `secs`.
+fn wait_team(ctx: &Ctx, id: &str, secs: u32) -> Result<usize> {
     let out = run_out(ssh(
         ctx,
         &format!(
-            "i=0; while [ $i -lt {secs} ]; do \
+            "a=wagudesk-{id}-agent-1; ready() {{ s=$(docker inspect -f '{{{{.State.StartedAt}}}}' $a 2>/dev/null) && \
+               docker logs --since \"$s\" $a 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q 'wgd_agent: ready '; }}; \
+             i=0; while [ $i -lt {secs} ]; do \
                bad=$(docker ps -a --filter label=com.docker.compose.project=wagudesk-{id} --format '{{{{.Names}}}} {{{{.State}}}} {{{{.Status}}}}' | grep -v ' running ' | grep -v ' Exited (0)' || true); \
                n=$(docker ps --filter label=com.docker.compose.project=wagudesk-{id} -q | wc -l); \
-               if [ -z \"$bad\" ] && [ \"$n\" -gt 0 ] && docker logs --since {since} wagudesk-{id}-agent-1 2>&1 | grep -q 'ready'; then echo \"ok $n\"; exit 0; fi; \
+               if [ -z \"$bad\" ] && [ \"$n\" -gt 0 ] && ready; then echo \"ok $n\"; exit 0; fi; \
                i=$((i+2)); sleep 2; done; \
-             echo \"containers not ready after {secs} s:\"; echo \"$bad\"; docker logs --since {since} --tail 5 wagudesk-{id}-agent-1 2>&1"
+             echo \"not ready after {secs} s ($n containers running)\"; \
+             [ -n \"$bad\" ] && echo \"not running: $bad\"; \
+             ready || {{ echo \"the agent has not logged 'ready' since it started; its last lines:\"; docker logs --tail 5 $a 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g'; }}; true"
         ),
     ))?;
     match out.trim().strip_prefix("ok ") {
@@ -193,12 +198,8 @@ fn team(ctx: &Ctx, id: &str, dry_run: bool) -> Result<(String, String)> {
         println!("would run: deploy {id}; then check its containers, its agent, {} and {}", ctx.site_url(id), ctx.chat_url(id));
         return Ok(("would deploy".into(), String::new()));
     }
-    let since = run_out(ssh(ctx, "date +%s"))?.trim().to_string();
-    if since.is_empty() || !since.chars().all(|c| c.is_ascii_digit()) {
-        bail!("the server's clock: {since:?}");
-    }
     crate::team::forward_deploy(ctx, id)?;
-    let n = wait_team(ctx, id, &since, 180)?;
+    let n = wait_team(ctx, id, 180)?;
     let site = wait_status(&ctx.site_url(id), 60, |c| (1..500).contains(&c)).context("the site")?;
     let chat = wait_status(&ctx.chat_url(id), 60, |c| (1..500).contains(&c)).context("the chat")?;
     Ok(("deployed".into(), format!("{n} containers running, agent ready, site {site}, chat {chat}")))
