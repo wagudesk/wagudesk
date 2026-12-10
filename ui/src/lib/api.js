@@ -1,99 +1,84 @@
-// Le seul fichier qui parle au serveur. Contrat : WebChat v2 (voir PROBE.md).
-// Remplacer IronClaw par notre serveur = ne rien changer ici si les routes tiennent.
-import { writable } from 'svelte/store';
-
-export const conn = writable({ base: '', token: '' });
-
-let current = { base: '', token: '' };
-conn.subscribe((v) => (current = v));
-
-const K_BASE = 'wgupoc_base';
-const K_TOKEN = 'wgupoc_token';
-
-export function loadConn() {
-  conn.set({
-    base: sessionStorage.getItem(K_BASE) ?? '',
-    token: sessionStorage.getItem(K_TOKEN) ?? ''
-  });
-}
-
-export function saveConn(base, token) {
-  sessionStorage.setItem(K_BASE, base.trim());
-  sessionStorage.setItem(K_TOKEN, token.trim());
-  conn.set({ base: base.trim(), token: token.trim() });
-}
-
-export function forgetConn() {
-  sessionStorage.removeItem(K_TOKEN);
-  conn.set({ base: current.base, token: '' });
-}
-
-export const newActionId = () =>
-  globalThis.crypto?.randomUUID?.() ?? `a${Date.now()}${Math.random().toString(16).slice(2)}`;
-
-const origin = (base) => base.replace(/\/+$/, '');
-const v2 = (path) => `${origin(current.base)}/api/webchat/v2${path}`;
+// wgd-agent's API (docs/AGENT.md §4), same origin: the gateway signs people
+// in and adds who speaks; in dev, vite's proxy does (vite.config.js).
 
 export class ApiError extends Error {
-  constructor(status, payload) {
-    super(`HTTP ${status}`);
-    this.status = status;
-    this.payload = payload;
+  constructor(status, message) {
+    super(message)
+    this.status = status
   }
 }
 
-async function call(path, { method = 'GET', body } = {}) {
-  if (!current.base) throw new Error('Aucune base URL configurée.');
-  const res = await fetch(v2(path), {
+async function call(method, path, body) {
+  const res = await fetch(`/api/v1${path}`, {
     method,
-    headers: {
-      'content-type': 'application/json',
-      ...(current.token ? { authorization: `Bearer ${current.token}` } : {})
-    },
-    body: body === undefined ? undefined : JSON.stringify(body)
-  });
-  const raw = await res.text();
-  let payload = null;
-  try {
-    payload = raw ? JSON.parse(raw) : null;
-  } catch {
-    payload = raw;
-  }
-  if (!res.ok) throw new ApiError(res.status, payload);
-  return payload;
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+  })
+  let json = null
+  try { json = await res.json() } catch {}
+  if (!res.ok) throw new ApiError(res.status, json?.error || `erreur ${res.status}`)
+  return json
 }
 
 export const api = {
-  health: async () => (await fetch(`${origin(current.base)}/api/health`)).ok,
-  session: () => call('/session'),
-  threads: () => call('/threads'),
-  newThread: (clientActionId) =>
-    call('/threads', { method: 'POST', body: { client_action_id: clientActionId } }),
-  timeline: (threadId) => call(`/threads/${encodeURIComponent(threadId)}/timeline`),
-  send: (threadId, clientActionId, content) =>
-    call('/channels/web-app/messages', {
-      method: 'POST',
-      body: { client_action_id: clientActionId, thread_id: threadId, content }
-    }),
-  settingsTools: () => call('/settings/tools')
-};
-
-// Les formes de réponse ne sont pas documentées : on tolère plusieurs clés.
-export function listOf(payload, ...keys) {
-  if (Array.isArray(payload)) return payload;
-  for (const k of keys) if (Array.isArray(payload?.[k])) return payload[k];
-  return [];
+  me: () => call('GET', '/me'),
+  threads: () => call('GET', '/threads').then((r) => r.threads),
+  create: (id) => call('PUT', `/threads/${id}`),
+  thread: (id) => call('GET', `/threads/${id}`),
+  remove: (id) => call('DELETE', `/threads/${id}`),
+  send: (id, msg) => call('POST', `/threads/${id}/messages`, msg),
+  cancel: (id) => call('POST', `/threads/${id}/cancel`),
+  answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),
+  image: (thread, message, n) => `/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
 }
 
-export function textOf(content) {
-  if (content == null) return '';
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content))
-    return content.map((p) => (typeof p === 'string' ? p : p?.text ?? '')).join('');
-  return content.text ?? JSON.stringify(content);
+/** The thread's events (run, delta, message, gate, partial). On a lost
+ *  connection: `onLost`, and the caller re-reads the thread then reopens. */
+export function listen(id, on, onLost) {
+  const es = new EventSource(`/api/v1/threads/${id}/events`)
+  for (const name of ['run', 'delta', 'message', 'gate', 'partial']) {
+    es.addEventListener(name, (e) => {
+      try { on(name, JSON.parse(e.data)) } catch (err) { console.warn(name, err) }
+    })
+  }
+  es.onerror = () => {
+    es.close()
+    onLost?.()
+  }
+  return () => es.close()
 }
 
-export const idOf = (payload, ...keys) => {
-  for (const k of keys) if (payload?.[k]) return payload[k];
-  return payload?.id ?? null;
-};
+/** A file as {mime, data} (base64), for a message. */
+export function readImage(file) {
+  return new Promise((ok, ko) => {
+    const r = new FileReader()
+    r.onload = () => {
+      const s = String(r.result)
+      ok({ mime: file.type, data: s.slice(s.indexOf(',') + 1), url: s, name: file.name })
+    }
+    r.onerror = () => ko(r.error)
+    r.readAsDataURL(file)
+  })
+}
+
+export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+export const IMAGES_MAX = 4
+export const IMAGE_MAX = 5 << 20
+
+/** The team's credit (the gateway's /__wgd/credit); null when none. */
+export async function credit() {
+  try {
+    const r = await fetch('/__wgd/credit', { cache: 'no-store' })
+    if (!r.ok) return null
+    return await r.json()
+  } catch { return null }
+}
+
+/** Whether the central sign-in is on (a sign-out link then). */
+export async function sso() {
+  try {
+    const r = await fetch('/__wgd/auth/mode', { cache: 'no-store' })
+    return r.ok && (await r.text()).trim() === 'sso'
+  } catch { return false }
+}

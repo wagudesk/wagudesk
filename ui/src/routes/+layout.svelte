@@ -1,70 +1,157 @@
 <script>
-  import { onMount } from 'svelte';
-  import { page } from '$app/stores';
-  import { conn, loadConn, saveConn, forgetConn, api } from '#lib/api.js';
-  import '../app.css';
+  import '../app.css'
+  import '../hljs.css'
+  import { onMount } from 'svelte'
+  import { page } from '$app/state'
+  import { goto } from '$app/navigation'
+  import { app, boot, refreshThreads, refreshCredit } from '#lib/state.svelte.js'
+  import { api } from '#lib/api.js'
+  import Icon from '#lib/Icon.svelte'
 
-  let base = '';
-  let token = '';
-  let probing = false;
-  let probeMsg = '';
-  let session = null;
+  let { children } = $props()
+  onMount(boot)
 
-  onMount(() => {
-    loadConn();
-    base = $conn.base;
-    token = $conn.token;
-  });
+  const current = $derived(page.params?.id ?? null)
 
-  async function connect() {
-    probing = true;
-    probeMsg = '';
-    saveConn(base, token);
-    try {
-      const ok = await api.health();
-      session = await api.session();
-      probeMsg = ok ? 'health OK' : 'health KO (on continue quand même)';
-    } catch (e) {
-      probeMsg = `Échec : ${e.message} — ${JSON.stringify(e.payload ?? null).slice(0, 200)}`;
-    } finally {
-      probing = false;
+  // Threads by age: today, yesterday, this week, older.
+  const groups = $derived.by(() => {
+    const now = new Date(), day = 86400000
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const g = [['Aujourd\'hui', []], ['Hier', []], ['7 derniers jours', []], ['Plus ancien', []]]
+    for (const t of app.threads) {
+      const at = new Date(t.updated_at).getTime()
+      g[at >= start ? 0 : at >= start - day ? 1 : at >= start - 7 * day ? 2 : 3][1].push(t)
     }
+    return g.filter(([, l]) => l.length)
+  })
+
+  async function remove(t) {
+    if (!confirm(`Supprimer la conversation « ${t.title || 'Sans titre'} » ?`)) return
+    try {
+      await api.remove(t.id)
+      app.threads = app.threads.filter((x) => x.id !== t.id)
+      if (current === t.id) goto('/')
+    } catch (e) { alert(e.message) }
   }
 
-  function disconnect() {
-    forgetConn();
-    session = null;
-    probeMsg = '';
-  }
+  const money = (n) => `${(Math.round(n * 100) / 100).toFixed(2).replace('.', ',')} $`
+  const credit = $derived.by(() => {
+    const c = app.credit
+    if (!c || typeof c.remaining !== 'number' || typeof c.limit !== 'number' || c.limit <= 0) return null
+    const left = Math.max(0, c.remaining), ratio = Math.min(1, left / c.limit)
+    const level = left <= 0.005 ? 'out' : ratio < 0.25 ? 'low' : 'ok'
+    let title = `Crédit IA de l'équipe : ${money(left)} restants sur ${money(c.limit)}`
+    if (typeof c.extra_left === 'number' && c.extra_left > 0.005) title += ` · dont crédit en plus : ${money(c.extra_left)}`
+    if (level === 'out') title += ' · l\'assistant ne peut plus répondre avant la remise à zéro'
+    return { level, pct: Math.round(ratio * 100), text: level === 'out' ? 'épuisé' : money(left), title }
+  })
+
+  $effect(() => { page.url.pathname; app.side = false })
 </script>
 
-<header class="top">
-  <a href="/">wagu<span> · POC UI</span></a>
-  {#if $conn.token}
-    <nav>
-      <a class:on={$page.url.pathname === '/'} href="/">Conversations</a>
-      <button class="ghost" onclick={disconnect}>Déconnexion</button>
-    </nav>
-  {/if}
-</header>
-
-{#if !$conn.token}
-  <main class="gate">
-    <h1>Brancher l'UI sur un stack</h1>
-    <p class="muted">
-      Base : l'origine du stack (la gateway), par exemple <code>http://127.0.0.1:3101</code>.
-      Token : le <code>wgk_…</code> de la gateway, ou directement un token IronClaw.
-    </p>
-    <label>Base URL <input bind:value={base} placeholder="http://127.0.0.1:3101" /></label>
-    <label>Token <input bind:value={token} type="password" placeholder="wgk_…" /></label>
-    <button onclick={connect} disabled={probing || !base || !token}>
-      {probing ? 'Connexion…' : 'Se connecter'}
-    </button>
-    {#if probeMsg}<p class="err">{probeMsg}</p>{/if}
-  </main>
+{#if app.error}
+  <div class="fatal">
+    <img src="/brand/icon.svg" alt="" width="48" height="48" />
+    <h1>{app.error.status === 403 ? 'Accès réservé à l\'équipe' : app.error.status === 401 ? 'Connexion requise' : 'Wagu est injoignable'}</h1>
+    <p>{app.error.status === 403 ? 'Votre compte ne fait pas partie de cette équipe.' : app.error.status === 401 ? 'Reconnectez-vous pour continuer.' : 'Réessayez dans un instant.'}</p>
+    <button class="btn" onclick={() => location.reload()}>Réessayer</button>
+  </div>
 {:else}
-  <main><slot /></main>
-  {#if session}
-    <details class="raw"><summary>session</summary><pre>{JSON.stringify(session, null, 2)}</pre></details>
-  {/if}
+  <div class="shell" class:side-open={app.side}>
+    <aside class="side">
+      <div class="brand">
+        <a href="/" class="logo"><img src="/brand/logo.svg" alt="" width="28" height="28" /><span>{app.me?.assistant ?? 'Wagu'}</span></a>
+        <button class="icon only-mobile" aria-label="Fermer" onclick={() => (app.side = false)}><Icon name="close" /></button>
+      </div>
+      <a class="btn new" href="/"><Icon name="plus" size={16} /> Nouvelle conversation</a>
+      <nav class="threads" aria-label="Conversations">
+        {#each groups as [label, list]}
+          <div class="group">{label}</div>
+          {#each list as t (t.id)}
+            <div class="thread" class:on={t.id === current}>
+              <a href="/t/{t.id}" title={t.title || 'Sans titre'}>
+                {#if t.running}<span class="live" aria-label="en cours"></span>{/if}
+                <span class="title">{t.title || 'Sans titre'}</span>
+              </a>
+              <button class="icon del" aria-label="Supprimer" title="Supprimer" onclick={() => remove(t)}><Icon name="trash" size={15} /></button>
+            </div>
+          {/each}
+        {:else}
+          {#if app.me}<p class="none">Vos conversations apparaîtront ici.</p>{/if}
+        {/each}
+      </nav>
+      <div class="me">
+        {#if credit}
+          <button class="credit" data-level={credit.level} title={credit.title} onclick={refreshCredit}>
+            <span>Crédit IA</span><span class="gauge"><span style="width:{credit.pct}%"></span></span><span class="amt">{credit.text}</span>
+          </button>
+        {/if}
+        <div class="who">
+          <span class="initial">{(app.me?.name || app.me?.login || '?').slice(0, 1).toUpperCase()}</span>
+          <span class="name">{app.me?.name || app.me?.login || ''}</span>
+          {#if app.sso}<a class="icon" href="/__wgd/auth/logout" title="Se déconnecter" aria-label="Se déconnecter"><Icon name="out" size={17} /></a>{/if}
+        </div>
+      </div>
+    </aside>
+    <button class="scrim" aria-label="Fermer le menu" onclick={() => (app.side = false)}></button>
+    <main class="main">
+      <header class="top only-mobile">
+        <button class="icon" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" /></button>
+        <span class="t">{app.threads.find((t) => t.id === current)?.title || app.me?.assistant || 'Wagu'}</span>
+        <a class="icon" href="/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
+      </header>
+      {@render children()}
+    </main>
+  </div>
 {/if}
+
+<style>
+  .shell { display: grid; grid-template-columns: 272px 1fr; height: 100dvh; }
+  .side { display: flex; flex-direction: column; min-height: 0; background: var(--sand); border-right: 1px solid var(--line); padding: 14px 10px 10px; gap: 10px; }
+  .brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
+  .logo { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; color: var(--ink); font: 600 19px var(--title); letter-spacing: -.01em; }
+  .logo img { border-radius: 7px; }
+  .new { justify-content: flex-start; }
+  .threads { flex: 1; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+  .group { font-size: 12px; font-weight: 600; color: var(--faint); padding: 12px 8px 4px; }
+  .thread { position: relative; display: flex; align-items: center; border-radius: 9px; }
+  .thread a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 7px 8px; color: var(--ink); text-decoration: none; font-size: 14px; border-radius: 9px; }
+  .thread:hover, .thread.on { background: var(--sand-2); }
+  .thread.on a { font-weight: 550; }
+  .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .del { width: 28px; height: 28px; opacity: 0; position: absolute; right: 4px; background: var(--sand-2); }
+  .thread:hover .del, .del:focus-visible { opacity: 1; }
+  .none { font-size: 13px; color: var(--faint); padding: 8px; }
+  .me { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 6px; }
+  .credit { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .credit:hover { background: var(--sand-2); }
+  .gauge { width: 44px; height: 6px; border-radius: 3px; background: var(--sand-2); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
+  .gauge span { display: block; height: 100%; background: var(--accent); }
+  .credit[data-level='low'] .gauge span { background: #e5a823; } .credit[data-level='low'] .amt { color: var(--warn); }
+  .credit[data-level='out'] .gauge span { background: #e5534b; } .credit[data-level='out'] .amt { color: var(--danger); }
+  .amt { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 550; }
+  .who { display: flex; align-items: center; gap: 9px; padding: 2px 4px; }
+  .initial { width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 13px; flex: none; }
+  .name { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .top { display: none; }
+  .only-mobile { display: none; }
+  .scrim { display: none; }
+
+  @media (max-width: 860px) {
+    .shell { grid-template-columns: 1fr; }
+    .side { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 20; transform: translateX(-102%); transition: transform .2s ease; box-shadow: 0 0 40px rgba(0, 0, 0, .18); }
+    .side-open .side { transform: none; }
+    .side-open .scrim { display: block; position: fixed; inset: 0; z-index: 10; border: 0; background: rgba(18, 20, 42, .35); }
+    .only-mobile { display: inline-flex; }
+    .top { display: flex; align-items: center; gap: 6px; padding: 8px 8px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    .top .t { flex: 1; min-width: 0; text-align: center; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .del { opacity: 1; background: transparent; position: static; }
+  }
+
+  .fatal { height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 24px; }
+  .fatal h1 { font: 600 24px var(--title); margin: 0; }
+  .fatal p { margin: 0; color: var(--muted); }
+</style>

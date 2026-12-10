@@ -1,83 +1,85 @@
-# wagu-ui-poc — POC d'UI de chat (SvelteKit)
+# ui/ : l'interface de chat de wgd-agent (SvelteKit, Svelte 5)
 
-Remplacer l'UI web d'IronClaw par la nôtre, **sans toucher au serveur** : on parle
-le contrat WebChat v2 à travers la gateway existante. Le jour où l'on remplace
-IronClaw par notre propre serveur, l'UI ne change pas — si les routes tiennent.
+Une page statique (SPA) qui parle l'API de `wgd-agent` (`docs/AGENT.md`
+§4) sur la même origine. La passerelle connecte les gens (wgd-auth) et
+ajoute qui parle (`X-Wgd-User`, `X-Wgd-Gateway-Key`) : la page ne porte
+aucun jeton.
 
-## Lancer
+## Lancer en local
+
+L'agent local d'abord (`.data/agent-dev/run.sh`, port 3190), puis :
 
 ```sh
-bun install        # ou : npm install
-bun run dev        # ou : npm run dev
+cd ui
+nix shell nixpkgs#bun -c bun install
+nix shell nixpkgs#bun -c bun run dev     # http://localhost:5173
 ```
 
-Puis http://localhost:5173 :
+Le proxy de vite (`vite.config.js`) joue la passerelle : `/api` part vers
+l'agent avec la clé de `.data/agent-dev/gateway-key` et `X-Wgd-User:
+esteban`. Réglages : `AGENT_URL`, `AGENT_GATEWAY_KEY`, `AGENT_USER`.
+`/__wgd/credit` et `/__wgd/auth/mode` n'existent pas en local : pas de
+pastille de crédit ni de déconnexion, c'est normal.
 
-- **Base URL** : l'origine du stack, ex. `http://127.0.0.1:3101`.
-  En dev, si la gateway bloque le CORS, viser directement IronClaw
-  (`http://127.0.0.1:<port>`) avec un **token IronClaw** au lieu d'un `wgk_…`.
-- **Token** : dans `sessionStorage`, comme l'UI actuelle.
+`bun run build` sort la page dans `build/` (`index.html` en repli).
 
-## Build vérifié
+## Ce que fait la page
 
-`bun run build` passe : 147 modules, sortie statique dans `build/`
-(`index.html` + `_app/`), adaptée à un service par Caddy.
+- **Fils** à gauche, groupés par date (aujourd'hui, hier, 7 jours, plus
+  ancien), avec le point « en cours », la suppression, et sur mobile un
+  tiroir.
+- **Conversation** : texte streamé mot à mot (SSE) et rendu Markdown,
+  réflexion repliable, outils repliables (libellés en français, état,
+  arguments, résultat), erreurs.
+- **Confirmations (`gate`)** : une carte « Autoriser / Refuser ». Écrire
+  un autre message vaut refus.
+- **Images** : bouton, coller, glisser-déposer (4 au plus, 5 Mo chacune).
+  Seulement si `/api/v1/me` dit `images` : le modèle les voit
+  (`LLM_VISION`), ou l'agent les passe à `image_read` de mcp-site
+  (`AGENT_ATTACH_DIR`).
+- **Reprise** : flux perdu → relecture du fil puis nouveau flux ; un run
+  en cours se retrouve avec son texte partiel.
+- Thème clair et sombre (celui du système), aux couleurs de Wagu
+  (`static/brand`, polices Inter et Space Grotesk auto-hébergées, OFL).
 
-Versions du build vérifié (2026-12-10) :
+Fichiers : `src/lib/Chat.svelte` (un fil : chargement, événements,
+envoi, affichage), `Tool.svelte` (un appel d'outil et sa confirmation),
+`Composer.svelte` (la saisie), `md.js` (Markdown), `api.js`,
+`state.svelte.js` (moi, mes fils, le crédit), `tools.js` (libellés).
 
-| Paquet | Version |
-|---|---|
-| bun | 1.4.5 |
-| @sveltejs/kit | 3.5.2 |
-| svelte | 5.60.2 |
-| vite | 8.4.2 |
-| @sveltejs/vite-plugin-svelte | 7.3.3 |
-| @sveltejs/adapter-static | 4.0.1 |
+## Markdown : repris de chat-ui
 
-## Trois pièges de SvelteKit 3 (rencontrés pour de vrai)
+Le rendu suit celui de Hugging Face chat-ui (Apache-2.0,
+`src/lib/utils/marked.ts`, `parseIncompleteMarkdown.ts`) :
 
-1. **Plus de `svelte.config.js`** : `config_file_unsupported`. La config passe
-   par le plugin — `sveltekit({ adapter: adapter({ fallback: 'index.html' }) })`.
-2. **Le plugin vient de `@sveltejs/kit/vite`**, pas de
-   `@sveltejs/vite-plugin-svelte` (qui n'exporte pas `sveltekit`).
-3. **`$lib` a été retiré** au profit de `#lib`, et `#lib` exige une carte dans
-   `package.json` :
-   ```json
-   "imports": { "#lib/*": "./src/lib/*" }
-   ```
+- `remend` referme ce que le flux laisse ouvert (gras, liens, blocs de
+  code), pour que ça ne clignote pas en texte brut ;
+- `marked` (GFM) rend le Markdown ;
+- `highlight.js` (cœur et quelques langages) colore le code.
 
-`$app/stores` et `$page` fonctionnent encore en 3.5.2 (utilisés ici).
+Leurs composants Svelte ne sont pas repris : ils dépendent de Tailwind et
+de leurs stores.
 
-## Ce que fait le POC
+Le rendu est plus strict que le leur :
 
-| Écran | Appels |
-|---|---|
-| Connexion | `GET /api/health`, `GET /session` |
-| Conversations | `GET /threads`, `POST /threads` |
-| Conversation | `GET /threads/{id}/timeline` (poll 1,5 s), `POST /channels/web-app/messages` |
+- le HTML brut s'affiche en texte ;
+- les liens ne sont gardés qu'en http(s) et mailto ;
+- pas d'images distantes ;
+- DOMPurify repasse sur le résultat.
 
-Chaque message et chaque thread porte un `client_action_id`
-(`crypto.randomUUID()`) : sans ça, un retry réseau envoie deux fois le message —
-et donc deux propositions de publication.
+## Pièges de SvelteKit 3
 
-Chaque écran affiche la **réponse brute** du serveur dans un `<details>` : c'est
-l'outil de travail de l'étape 0 (`PROBE.md`). Il disparaîtra ensuite.
+1. Plus de `svelte.config.js` : la config passe par le plugin,
+   `sveltekit({ adapter: adapter({ fallback: 'index.html' }) })`.
+2. Le plugin vient de `@sveltejs/kit/vite`.
+3. `$lib` est remplacé par `#lib`, qui demande sa carte dans
+   `package.json` : `"imports": { "#lib/*": "./src/lib/*" }`.
+4. Après de gros changements, si vite sert un composant périmé, supprimer
+   `node_modules/.vite` et relancer.
 
-## Ce qui n'est pas là (assumé)
+## À faire
 
-- Pas de dialogue d'approbation (`code` + `confirmed`) — l'étape d'après.
-- Pas d'aperçu de site en iframe (`proposal_preview`).
-- Pas d'écran d'admin (utilisateurs, extensions).
-- Pas de tiroir VM : à reprendre de `mcp/vm/web` via `/__wgd/vm.js`.
-- Pas de style de marque : c'est une coquille, l'identité vient après.
-
-## Mise en production du POC
-
-Build statique (SPA), servi par la gateway :
-
-```caddy
-handle @api { reverse_proxy ironclaw:3000 }   # l'API reste chez IronClaw
-handle       { reverse_proxy ui:8000 }         # page + /assets/* viennent d'ici
-```
-
-`stack/gateway/brand/ui.js` (131 lignes d'injection) disparaît alors.
+- **L'espace de code (mcp-vm)** : il a besoin d'un lien avec la page de
+  chat. Il est à reprendre de `mcp/vm/web` (le tiroir et son script).
+- **La mise en service** : la passerelle sert `build/` sur `chat2-<id>`,
+  et `/api` part vers `wgd-agent` avec les en-têtes.

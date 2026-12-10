@@ -1,3 +1,3 @@
-// Tout côté client : le token vit dans sessionStorage, comme l'UI actuelle.
-export const ssr = false;
-export const prerender = false;
+// A single-page app: the gateway signs people in; everything runs here.
+export const ssr = false
+export const prerender = false

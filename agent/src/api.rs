@@ -89,7 +89,7 @@ fn uuid(s: &str) -> Result<Uuid, Response> {
 
 async fn me(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
-    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name })).into_response()
+    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some() })).into_response()
 }
 
 async fn threads(State(app): St, h: HeaderMap) -> Response {
@@ -251,9 +251,46 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     if let Some(v) = crate::view::message(&message) {
         live.send("message", v);
     }
+    // A model that does not see images reads them with mcp-site's image_read.
+    if !req.images.is_empty() && app.model.supports_vision != Some(true) {
+        if let Err(e) = attach(&app, &m.login, thread, client, &req.images).await {
+            tracing::warn!(thread = %thread, "images for image_read: {e:#}");
+        }
+    }
     tracing::info!(thread = %thread, login = m.login, "run");
     tokio::spawn(run::run(app.clone(), thread, m.login, live, cancel));
     (StatusCode::ACCEPTED, Json(json!({ "run": true }))).into_response()
+}
+
+/// The images of a message, saved where mcp-site's image_read finds chat
+/// attachments (AGENT_ATTACH_DIR, shared with it: tenants/wgd/users/<login>/
+/// attachments/<thread>/…, the layout it knows), and a note only the model
+/// sees with their paths.
+async fn attach(app: &App, login: &str, thread: Uuid, client: Uuid, list: &[Image]) -> anyhow::Result<()> {
+    use base64::Engine;
+    let Some(root) = &app.attach_dir else { anyhow::bail!("AGENT_ATTACH_DIR not set") };
+    anyhow::ensure!(!login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c)) && !login.starts_with('.'), "login unfit for a path");
+    let dir = root.join("tenants/wgd/users").join(login).join("attachments").join(thread.to_string());
+    tokio::fs::create_dir_all(&dir).await?;
+    let mut paths = Vec::new();
+    for (n, i) in list.iter().enumerate() {
+        let ext = match i.mime.as_str() {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            _ => "gif",
+        };
+        let name = format!("{client}-{n}.{ext}");
+        tokio::fs::write(dir.join(&name), base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes())?).await?;
+        paths.push(format!("/workspace/attachments/{thread}/{name}"));
+    }
+    let note = format!(
+        "[L'utilisateur a joint {} image(s) à ce message ; tu ne les vois pas directement. Pour savoir ce qu'elles montrent, appelle image_read avec path = {}.]",
+        paths.len(),
+        paths.join(", ")
+    );
+    let m = Message::user().with_text(note).agent_only().with_generated_id_if_missing();
+    app.db.add_messages(thread, &[m]).await
 }
 
 /// Refuses the calls of the gates still open (the user wrote instead).

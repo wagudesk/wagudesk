@@ -88,7 +88,10 @@ le recopier.
     La demande est un message de la conversation : elle survit à un
     redémarrage. Les serveurs gardent l'autorité (rôles, codes).
   - **Images** : envoyées au modèle si `LLM_VISION=1` (un preset cache le
-    modèle : `wgd` le sait, pas oi-kit).
+    modèle : `wgd` le sait, pas oi-kit). Sinon, avec `AGENT_ATTACH_DIR`
+    (le volume où mcp-site lit les pièces jointes), l'image y est rangée
+    et une note que seul le modèle voit lui dit d'appeler `image_read`
+    (le modèle d'images de `[llm]`), comme avec IronClaw.
 - **Télémétrie** : `tracing` ; oi-kit ouvre déjà des spans `gen_ai.*`
   (OpenTelemetry au lot 3).
 
@@ -97,7 +100,7 @@ le recopier.
 | Méthode | Chemin | Rôle |
 |---|---|---|
 | GET | `/health` | 200 `ok` |
-| GET | `/api/v1/me` | `{login, name, email, role, assistant}` |
+| GET | `/api/v1/me` | `{login, name, email, role, assistant, images}` (`images` : le modèle voit les images, LLM_VISION) |
 | GET | `/api/v1/threads` | mes fils, du plus récent : `[{id, title, updated_at, running}]` |
 | PUT | `/api/v1/threads/{id}` | crée le fil `{id}` (UUID choisi par le client) ; idempotent |
 | GET | `/api/v1/threads/{id}` | `{thread, messages, gates, running, partial}` (`gates` : les confirmations en attente) |
@@ -158,7 +161,7 @@ Plus tard :
    - un message, et sa réponse streamée en SSE depuis OpenRouter ;
    - persona, stockage Postgres ;
    - aucun outil.
-2. **Les outils** (fait, `tests/agent.mjs` 64/64 avec un faux serveur MCP ;
+2. **Les outils** (fait, `tests/agent.mjs` 68/68 avec un faux serveur MCP ;
    essayé en local sur les vrais mcp-* de wagulu) :
    - les mcp-* en direct, avec le bearer du membre ;
    - appels et résultats dans les messages ;
@@ -174,8 +177,9 @@ Plus tard :
 3. **Le confort** : OpenTelemetry, pièces jointes, mémoire, et la bascule
    (`chat2-<id>` à côté, puis équipe par équipe).
 
-L'interface (`ui/`, SvelteKit, reprise du POC) suit l'API au fur et à
-mesure.
+L'interface (`ui/`, voir `ui/README.md`) parle `/api/v1` : fils, flux,
+outils, confirmations, images ; essayée en local sur l'agent de wagulu.
+Reste l'espace de code (mcp-vm).
 
 ## 6. Questions ouvertes
 

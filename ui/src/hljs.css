@@ -1,0 +1,22 @@
+/* Code colours in the Wagu palette (highlight.js classes). */
+.md .code { margin: 0 0 .8em; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--sand); }
+.md .code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font: 12px var(--mono); color: var(--faint); border-bottom: 1px solid var(--line); }
+.md .code-bar .copy { border: 0; background: transparent; color: var(--muted); font: 12px var(--sans); padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+.md .code-bar .copy:hover { background: var(--sand-2); color: var(--ink); }
+.md .code pre { margin: 0; border: 0; border-radius: 0; }
+.md a[data-incomplete] { color: var(--muted); text-decoration: underline dotted; }
+.hljs-comment, .hljs-quote { color: var(--faint); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-built_in, .hljs-type { color: #6d4ae8; }
+.hljs-string, .hljs-attr, .hljs-symbol, .hljs-bullet, .hljs-addition { color: #1a7f37; }
+.hljs-number, .hljs-meta { color: #b05a00; }
+.hljs-title, .hljs-section, .hljs-name, .hljs-selector-id, .hljs-selector-class { color: #3a4bb0; }
+.hljs-variable, .hljs-template-variable, .hljs-tag, .hljs-attribute { color: #a12a6a; }
+.hljs-deletion { color: var(--danger); }
+.hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: 700; }
+@media (prefers-color-scheme: dark) {
+  .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-built_in, .hljs-type { color: #b9a8ff; }
+  .hljs-string, .hljs-attr, .hljs-symbol, .hljs-bullet, .hljs-addition { color: #7fd99a; }
+  .hljs-number, .hljs-meta { color: #f0b070; }
+  .hljs-title, .hljs-section, .hljs-name, .hljs-selector-id, .hljs-selector-class { color: #9fb0ff; }
+  .hljs-variable, .hljs-template-variable, .hljs-tag, .hljs-attribute { color: #f29ccc; }
+}

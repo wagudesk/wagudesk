@@ -11,7 +11,9 @@
 //! (the assistant's name, default Wagu), LLM_API_KEY, LLM_MODEL,
 //! LLM_BASE_URL (default https://openrouter.ai/api/v1), LLM_PARAMS (JSON
 //! object merged into every request, e.g. {"provider": {...}}; optional),
-//! LLM_VISION (1: the model sees images; unset: oi-kit guesses).
+//! LLM_VISION (1: the model sees images; unset: oi-kit guesses),
+//! AGENT_ATTACH_DIR (else, images are saved there for mcp-site's image_read:
+//! the volume it reads chat attachments from).
 
 mod api;
 mod run;
@@ -79,6 +81,8 @@ pub struct App {
     pub persona: Watched<String>,
     pub tools: Watched<tools::ToolsFile>,
     pub extensions: Arc<tools::Manager>,
+    /// Where images go for mcp-site's image_read (a model without vision).
+    pub attach_dir: Option<PathBuf>,
     pub name: String,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
@@ -130,6 +134,7 @@ async fn main() -> Result<()> {
         persona: Watched::new(std::env::var("AGENT_SYSTEM").ok().filter(|s| !s.is_empty()).map(PathBuf::from), |s| Ok(s.to_string())),
         tools: Watched::new(std::env::var("AGENT_TOOLS").ok().filter(|s| !s.is_empty()).map(PathBuf::from), |s| Ok(serde_json::from_str(s)?)),
         extensions: tools::manager(),
+        attach_dir: std::env::var("AGENT_ATTACH_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
         provider,
         model,

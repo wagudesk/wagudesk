@@ -6,7 +6,7 @@
 import http from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -117,13 +117,14 @@ writeFileSync(join(dir, 'SYSTEM.md'), 'Tu es Wagu (PERSONA-V1), l\'assistant de 
 const port = 27000 + Math.floor(Math.random() * 2000)
 const BASE = `http://127.0.0.1:${port}`
 let agent
-const startAgent = async () => {
+const startAgent = async (extra = {}) => {
   agent = spawn(process.env.WGD_AGENT_BIN ?? 'agent/target/release/wgd-agent', [], {
     env: {
       ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY,
       AGENT_MEMBERS: join(dir, 'members.json'), AGENT_TOOLS: join(dir, 'tools.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu',
       LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1`, LLM_PARAMS: JSON.stringify({ provider: { only: ['inceptron/fp4'] } }), LLM_VISION: '1',
       RUST_LOG: 'warn,wgd_agent=info',
+      ...extra,
     },
     stdio: ['ignore', 'inherit', 'inherit'],
   })
@@ -183,7 +184,7 @@ try {
   x = await call('GET', '/api/v1/me', 'eve')
   check(x.status === 403, `not a member: 403 (${x.status})`)
   x = await call('GET', '/api/v1/me')
-  check(x.status === 200 && x.json.login === 'ana' && x.json.name === 'Ana Lopes' && x.json.role === 'admin' && x.json.assistant === 'Wagu', 'me', x.json)
+  check(x.status === 200 && x.json.login === 'ana' && x.json.name === 'Ana Lopes' && x.json.role === 'admin' && x.json.assistant === 'Wagu' && x.json.images === true, 'me (images: LLM_VISION)', x.json)
   x = await call('GET', '/api/v1/threads')
   check(x.status === 200 && x.json.threads.length === 0, 'no threads yet', x.json)
 
@@ -382,6 +383,22 @@ try {
   check(x.status === 422, `svg refused: 422 (${x.status})`)
   x = await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: randomUUID(), text: 'x', images: Array(5).fill(img) })
   check(x.status === 422, `5 images: 422 (${x.status})`)
+
+  // A model without vision: the images go to mcp-site's image_read (a file
+  // where it reads chat attachments, a note only the model sees).
+  agent.kill(); await sleep(400)
+  await startAgent({ LLM_VISION: '0', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  x = await call('GET', '/api/v1/me')
+  check(x.json.images === true, 'me: images (through image_read)', x.json)
+  reqs0 = requests.length
+  t = await turn(T2, { text: 'Et celle-ci ?', images: [img] })
+  const um = t.events.find((e) => e.event === 'message' && e.data.role === 'user')?.data
+  const file = join(dir, 'attach', 'tenants/wgd/users/ana/attachments', T2, `${um?.id}-0.png`)
+  check(existsSync(file) && readFileSync(file).equals(Buffer.from(img.data, 'base64')), 'image saved where image_read finds it', file)
+  const sent = JSON.stringify(requests[reqs0]?.messages || [])
+  check(sent.includes(`/workspace/attachments/${T2}/${um?.id}-0.png`) && sent.includes('image_read') && !sent.includes(`base64,${img.data}`), 'model told to use image_read (no image to it)', requests[reqs0]?.messages?.slice(-2))
+  x = await call('GET', `/api/v1/threads/${T2}`)
+  check(!JSON.stringify(x.json.messages).includes('image_read'), 'the note is not shown to the user')
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {
