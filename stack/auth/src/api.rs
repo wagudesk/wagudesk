@@ -12,7 +12,7 @@
 //!   it has passwords, the form's token; `POST /api/password`.
 //! - `GET /api/team/<id>`, `POST /api/team/<id>/<action>` (buy, model,
 //!   members, members/remove, members/role, members/github, byok,
-//!   byok/remove): the team's
+//!   byok/remove, secrets, secrets/remove): the team's
 //!   admins and the superadmins.
 //! - `GET /api/admin?team=`, `POST /api/admin/{credit,model}`: superadmins.
 
@@ -262,6 +262,9 @@ fn code_of(status: u16, v: &Value) -> &'static str {
         422 if m.contains("taken") => "login",
         422 if m.contains("is already") => "same",
         422 if m.contains("OpenRouter key") => "key",
+        422 if m.starts_with("no such secret") || m.starts_with("secret kind") => "slot",
+        422 if m.contains("empty secret") || m.starts_with("secret:") => "value",
+        422 if m == "not set" => "noset",
         422 if m.contains("own") => "nokey",
         _ => "cp",
     }
@@ -420,6 +423,16 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
         "byok/remove" => {
             tracing::info!(email, team = id, "manage: team key (BYOK) removed");
             cp_act(&app, &id, "/byok/remove", json!({ "by": email })).await
+        }
+        "secrets" => {
+            // The value is never logged, nor trimmed (a password may end with a space).
+            let value = b.get("value").and_then(Value::as_str).unwrap_or("");
+            tracing::info!(email, team = id, kind = s(&b, "kind"), account = s(&b, "account"), "manage: team secret set");
+            cp_act(&app, &id, "/secrets", json!({ "by": email, "kind": s(&b, "kind"), "account": s(&b, "account"), "value": value })).await
+        }
+        "secrets/remove" => {
+            tracing::info!(email, team = id, kind = s(&b, "kind"), account = s(&b, "account"), "manage: team secret removed");
+            cp_act(&app, &id, "/secrets/remove", json!({ "by": email, "kind": s(&b, "kind"), "account": s(&b, "account") })).await
         }
         _ => err(404, "action"),
     }

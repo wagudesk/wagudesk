@@ -281,6 +281,127 @@ pub fn byok(ctx: &Ctx, id: &str, set: bool, remote_stack: bool) -> Result<String
     Ok(detail)
 }
 
+// ---- The team's own secrets (write only) ---------------------------------
+
+/// One of the team's secrets the stack uses: a mailbox's password
+/// (customer.toml [[mail.accounts]]), the DNS provider's token ([dns]),
+/// the Dolibarr API key ([compta]). Kept where `wgd mail-password`,
+/// `wgd dns-token` put them (the vault on the server); never shown again.
+pub struct Slot {
+    pub kind: &'static str,
+    /// The mailbox's id ("" for the others).
+    pub account: String,
+    /// What it is for, shown on the pages (an address, a provider).
+    pub label: String,
+    /// The mailbox's owner (a login), "" when the team's.
+    pub owner: String,
+    path: String,
+    service: &'static str,
+}
+
+impl Slot {
+    pub fn is_set(&self) -> bool {
+        secrets::get(&self.path).is_ok_and(|v| !v.trim().is_empty())
+    }
+    pub fn json(&self) -> Value {
+        json!({ "kind": self.kind, "account": self.account, "label": self.label, "owner": self.owner, "set": self.is_set() })
+    }
+    fn describe(&self) -> String {
+        if self.account.is_empty() { self.kind.to_string() } else { format!("{} {}", self.kind, self.account) }
+    }
+}
+
+/// The team's secret slots, from customer.toml: every mailbox, DNS when
+/// the module is on or zones are listed, accounting likewise.
+pub fn slots(ctx: &Ctx, id: &str) -> Result<Vec<Slot>> {
+    let cf = ctx.customer_file(id)?;
+    let mut v: Vec<Slot> = cf
+        .mail
+        .accounts
+        .iter()
+        .map(|a| Slot {
+            kind: "mail",
+            account: a.id.clone(),
+            label: a.email.clone(),
+            owner: a.owner.clone().unwrap_or_default(),
+            path: ctx.secret(id, &format!("mail/{}", a.id)),
+            service: "mcp-mail",
+        })
+        .collect();
+    if cf.modules.dns || !cf.dns.zones.is_empty() {
+        v.push(Slot { kind: "dns", account: String::new(), label: cf.dns.provider.clone(), owner: String::new(), path: ctx.secret(id, &format!("dns/{}", cf.dns.provider)), service: "mcp-dns" });
+    }
+    if cf.modules.compta || !cf.compta.url.is_empty() {
+        v.push(Slot { kind: "compta", account: String::new(), label: cf.compta.url.clone(), owner: String::new(), path: ctx.secret(id, "dolibarr-api-key"), service: "mcp-compta" });
+    }
+    Ok(v)
+}
+
+/// The slot `kind` (`account` for a mailbox), or why not.
+pub fn slot(ctx: &Ctx, id: &str, kind: &str, account: &str) -> Result<Slot> {
+    if !["mail", "dns", "compta"].contains(&kind) {
+        bail!("secret kind: mail, dns or compta");
+    }
+    slots(ctx, id)?
+        .into_iter()
+        .find(|s| s.kind == kind && (kind != "mail" || s.account == account))
+        .with_context(|| if kind == "mail" { format!("no such secret: no mailbox {account:?} in customer.toml") } else { format!("no such secret: {kind} is not set up for the team") })
+}
+
+/// A value given for a secret: one line, 1 to 4096 characters.
+pub fn valid_secret(v: &str) -> Result<&str> {
+    let v = v.trim_end_matches(['\n', '\r']);
+    if v.trim().is_empty() {
+        bail!("empty secret");
+    }
+    if v.len() > 4096 || v.contains(['\n', '\r', '\0']) {
+        bail!("secret: one line, 4096 characters at most");
+    }
+    Ok(v)
+}
+
+/// `wgd secret <id> set <kind> [account]` (the value on stdin) or `remove`:
+/// kept (or removed), then the service that uses it gets it (deployed
+/// stack: secrets.env rewritten, that service recreated; the secret as it
+/// was if that fails).
+pub fn secret(ctx: &Ctx, id: &str, kind: &str, account: &str, set: bool, remote_stack: bool) -> Result<String> {
+    let s = slot(ctx, id, kind, account)?;
+    let before = secrets::get_full(&s.path).ok();
+    if set {
+        let mut v = String::new();
+        std::io::stdin().read_to_string(&mut v)?;
+        let v = valid_secret(&v)?;
+        secrets::put(&s.path, v)?;
+        println!("  {id}: {} kept (never shown again)", s.describe());
+    } else {
+        if before.is_none() {
+            bail!("{} is not set", s.describe());
+        }
+        secrets::remove(&s.path)?;
+        println!("  {id}: {} removed", s.describe());
+    }
+    if remote_stack {
+        if let Err(e) = remote::push_secrets(ctx, id, s.service) {
+            let _ = match &before {
+                Some(v) => secrets::put(&s.path, v),
+                None => secrets::remove(&s.path),
+            };
+            return Err(e.context("not applied: the secret is back as it was"));
+        }
+    } else {
+        println!("  local stack: `wgd up {id}` applies it");
+    }
+    Ok(s.describe())
+}
+
+pub fn secret_cmd(ctx: &Ctx, id: &str, kind: &str, account: &str, set: bool, by: &str, remote_stack: bool) -> Result<()> {
+    let action = if set { "secret.set" } else { "secret.remove" };
+    let r = secret(ctx, id, kind, account, set, remote_stack);
+    let detail = if account.is_empty() { kind.to_string() } else { format!("{kind} {account}") };
+    record(ctx, id, by, action, &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+    r.map(|_| ())
+}
+
 /// One line of the team's history (and of the audit, on stderr).
 pub fn record(ctx: &Ctx, id: &str, by: &str, action: &str, detail: &str, ok: Result<(), String>) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -554,6 +675,14 @@ site = true
         let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
         assert_eq!(cf.users.len(), 1);
         assert_eq!(cf.users[0].role, "admin");
+    }
+
+    #[test]
+    fn secret_values() {
+        assert_eq!(valid_secret("pw with space \n").unwrap(), "pw with space ");
+        assert!(valid_secret(" \n").is_err());
+        assert!(valid_secret("a\nb").is_err());
+        assert!(valid_secret(&"x".repeat(4097)).is_err());
     }
 
     #[test]

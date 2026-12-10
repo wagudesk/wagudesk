@@ -26,6 +26,9 @@ export function errorText(code, domains = '', max = 50) {
     case 'ghorg': return "Ce dépôt est géré par wagudesk, pas depuis cette page."
     case 'ghnorepo': return "Ce dépôt n'est plus là : rechargez la page."
     case 'ghbranch': return 'Nom de branche invalide.'
+    case 'slot': return "Ce secret n'est pas prévu pour l'équipe (la boîte ou le module n'est pas configuré)."
+    case 'value': return 'Valeur invalide : une ligne, 4096 caractères au plus.'
+    case 'noset': return "Ce secret n'est pas enregistré."
     case 'cp': return "Le changement n'a pas pu être lancé : réessayez dans un instant."
     case 'expired': return 'La page a expiré : rechargez-la et recommencez.'
     case 'payoff': return "Le paiement en ligne n'est pas encore ouvert. Réessayez plus tard ou écrivez à wagudesk."
@@ -47,12 +50,15 @@ export const ACTIONS = {
   'github.disconnect': 'Déconnexion de GitHub',
   'github.add': "Dépôt ajouté à l'assistant",
   'github.remove': "Dépôt retiré de l'assistant",
+  'secret.set': "Secret de l'équipe enregistré",
+  'secret.remove': "Secret de l'équipe supprimé",
 }
 export const actionLabel = (a) => ACTIONS[a] ?? a ?? ''
 
 /** Why a task failed, in words. */
 export function failure(e = '') {
   if (e.includes('OpenRouter')) return "OpenRouter n'a pas accepté la clé : vérifiez-la (elle doit être active) et recommencez."
+  if (e.includes('back as it was')) return "Le service n'a pas redémarré avec la nouvelle valeur : rien n'a changé, recommencez dans un instant."
   if (e.includes('push refused')) return "Le dépôt de l'équipe a changé entre-temps : rien n'a été modifié, recommencez."
   return `Le changement a échoué : ${e}`
 }

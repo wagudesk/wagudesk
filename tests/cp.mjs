@@ -233,6 +233,18 @@ role = "admin"
 email = "max@acme.test"
 name = "Max" # sales
 role = "member"
+
+[modules]
+mail = true
+dns = true
+
+[[mail.accounts]]
+id = "contact"
+email = "contact@acme.test"
+provider = "infomaniak"
+
+[dns]
+zones = ["acme.test"]
 `)
 sh(`cd "${p('seed')}" && git add -A && git commit -qm init && git push -q origin main`, { env })
 const LC = join(LAPTOP, '.data/customers/acme')
@@ -364,6 +376,48 @@ try {
   task = await waitTask(r.v?.task)
   rmSync(p('fail'))
   check(task.state === 'failed' && /back as it was/.test(task.error) && !existsSync(join(VAULT, 'wagudesk/acme/openrouter/byok.age')), 'BYOK not applied (the stack refuses): the key removed again', JSON.stringify(task))
+
+  // The team's own secrets (write only): mail, DNS.
+  const PW = 'Mail pass with space ', TOK = 'dns-token-' + randomBytes(8).toString('hex')
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  const slotOf = (v, k, a = '') => v.secrets?.find((x) => x.kind === k && (x.account ?? '') === a)
+  check(slotOf(r.v, 'mail', 'contact')?.set === false && slotOf(r.v, 'mail', 'contact').label === 'contact@acme.test' && slotOf(r.v, 'dns')?.set === false && !slotOf(r.v, 'compta'), 'secrets: the slots of customer.toml (mailbox, DNS), none set, no accounting', JSON.stringify(r.v.secrets))
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'mail', account: 'nope', value: 'x' })
+  check(r.status === 422 && /no such secret/.test(r.v.error), 'secret: an unknown mailbox, 422', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'compta', value: 'x' })
+  check(r.status === 422 && /no such secret/.test(r.v.error), 'secret: accounting not set up, 422')
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'dns', value: '  ' })
+  check(r.status === 422 && /empty/.test(r.v.error), 'secret: empty, 422')
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'dns', value: 'a\nb' })
+  check(r.status === 422 && /one line/.test(r.v.error), 'secret: two lines, 422')
+  r = await api('POST', '/v1/teams/acme/secrets/remove', { by: 'ana@acme.test', kind: 'dns' })
+  check(r.status === 422 && /not set/.test(r.v.error), 'secret: remove one not set, 422')
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'eve@evil.test', kind: 'dns', value: 'x' })
+  check(r.status === 403, 'secret: someone else, 403')
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'mail', account: 'contact', value: PW })
+  task = await waitTask(r.v?.task)
+  senv = readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')
+  const accounts = JSON.parse(Buffer.from(senv.match(/MAIL_ACCOUNTS=(.*)/)[1], 'base64').toString())
+  check(task.state === 'done' && age('wagudesk/acme/mail/contact').replace(/\n$/, '') === PW && accounts[0]?.password === PW && accounts[0].email === 'contact@acme.test', 'secret mail: in the vault as given (trailing space kept), in mcp-mail\'s accounts', JSON.stringify(task))
+  check(readFileSync(p('docker.log'), 'utf8').includes('up -d --no-build --no-deps mcp-mail'), 'secret mail: mcp-mail recreated (only it)')
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(slotOf(r.v, 'mail', 'contact')?.set === true && !JSON.stringify(r.v).includes(PW.trim()) && !JSON.stringify(task).includes(PW.trim()) && !serveErr.includes(PW.trim()), 'secret mail: shown as set, its value nowhere (team, task, logs)')
+  check(r.v.history[0]?.action === 'secret.set' && r.v.history[0].detail === 'mail contact' && r.v.history[0].by === 'ana@acme.test', 'secret: in the history (which one, by whom)', JSON.stringify(r.v.history[0]))
+  writeFileSync(p('fail'), '')
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'dns', value: TOK })
+  task = await waitTask(r.v?.task)
+  rmSync(p('fail'))
+  check(task.state === 'failed' && /back as it was/.test(task.error) && !existsSync(join(VAULT, 'wagudesk/acme/dns/infomaniak.age')), 'secret DNS not applied (the stack refuses): not kept', JSON.stringify(task))
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'cy@acme.test', kind: 'dns', value: TOK })
+  task = await waitTask(r.v?.task, 'cy@acme.test')
+  senv = readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')
+  check(task.state === 'done' && senv.includes(`DNS_TOKEN=${TOK}\n`) && readFileSync(p('docker.log'), 'utf8').includes('up -d --no-build --no-deps mcp-dns'), 'secret DNS: secrets.env, mcp-dns recreated', JSON.stringify(task))
+  r = await api('POST', '/v1/teams/acme/secrets/remove', { by: 'ana@acme.test', kind: 'mail', account: 'contact' })
+  task = await waitTask(r.v?.task)
+  senv = readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')
+  check(task.state === 'done' && !existsSync(join(VAULT, 'wagudesk/acme/mail/contact.age')) && /MAIL_ACCOUNTS=\n/.test(senv) && senv.includes(`DNS_TOKEN=${TOK}`), 'secret mail removed: out of the vault and of mcp-mail, DNS kept', senv)
+  r = await laptopAsync(['team-secret', 'acme', 'set', 'mail', 'contact', '--remote'], 'from-the-laptop\n')
+  check(r.ok && age('wagudesk/acme/mail/contact').trim() === 'from-the-laptop' && !existsSync(join(STORE, 'wagudesk/acme/mail/contact')), '[deploy] cp: `wgd team-secret … set` (stdin) into the vault, not gopass', r.out)
 
   // The operator's commands through the server.
   r = tryRun(() => laptop(['member', 'acme', 'add', 'zoe@acme.test', '--name', 'Zoé', '--remote']))

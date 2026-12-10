@@ -1,8 +1,9 @@
 # Étape 3 : le control plane sur le serveur
 
 État au 2026-12-10 : **D1 à D6 décidées** (les recommandations, §8).
-**Phases 1 et 2 codées et testées sur cette machine** (`tests/cp.mjs`),
-**rien d'installé sur quizz-vps** : l'installation (§9) se fait ensemble.
+**Phases 1 et 2 codées, testées et installées sur quizz-vps** (§10).
+Branche `wip/self-service` : phase 3 (secrets de l'équipe) codée et testée
+ici (`tests/cp.mjs`), pas installée ; la suite est au §9 et au §11.
 
 ## 1. Pourquoi
 
@@ -147,7 +148,7 @@ devra modifier depuis le serveur.
 | Ajouter ou retirer un membre, changer un rôle | admin d'équipe, superadmin | commit dans `customer.toml`, puis `sync-users` et `connect-mcp` pour ce membre, puis le fichier de wgd-auth |
 | Mot de passe de la passerelle | le membre lui-même | `set-password` + `sync-users` |
 | BYOK : poser ou retirer sa clé OpenRouter | admin d'équipe | vérifie la clé (un appel à OpenRouter), la range dans le coffre, réécrit `secrets.env`, redémarre l'agent ; dit à wgd-llm « BYOK » (plus de gestion de limite, pastille de crédit cachée, packs non proposés) |
-| Secrets de l'équipe (mail, DNS, hébergement) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné |
+| Secrets de l'équipe (mail, DNS, compta ; hébergement plus tard) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné (§9, phase 3) |
 | Ajouter un site | admin d'équipe, dans la limite de l'équipe | dossier Hugo dans le workspace (commit), nom d'hôte `<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build |
 | GitHub de l'équipe | admin d'équipe | l'App GitHub de wagudesk installée sur l'org (ou le compte) de l'équipe ; ses dépôts choisis deviennent des `[[git.repos]]` (`owner`), joints par mcp-git en HTTPS avec un jeton d'installation (`cp/src/gh_app.rs`) |
 | Créer une équipe | superadmin | `new-customer` + `deploy` + `sync-users` + `connect-mcp`, en une tâche |
@@ -171,7 +172,9 @@ Chaque phase est livrable et testable seule.
    stack qu'avant.*
 2. **Membres et BYOK** : sur la page d'équipe et la page superadmin.
 3. **Secrets de l'équipe en libre-service**, avec la séparation de la
-   clé de sauvegarde (D3).
+   clé de sauvegarde (D3). *Fait sans toucher sops : les secrets lus par
+   la stack sont dans le coffre (§9, phase 3) ; D3 reste à faire avant de
+   mettre les sauvegardes en ligne.*
 4. **Équipes depuis la page superadmin** : créer, modifier, supprimer.
 5. **Ajouter un site**, avec une limite par équipe (gratuit pour
    l'instant).
@@ -206,7 +209,7 @@ CLI et en service.
 | D5 | le laptop | client via `ssh quizz-vps wgd …` |
 | D6 | GitHub sur le serveur | GitHub App plutôt que le PAT de l'org |
 
-## 9. Ce qui est codé (phases 1 et 2)
+## 9. Ce qui est codé
 
 - **Secrets** (`cp/src/secrets.rs`) : gopass sur le laptop, coffre age sur le
   serveur (`[server] vault`), mêmes chemins. Chaque fichier est chiffré pour
@@ -251,6 +254,49 @@ CLI et en service.
   superadmin, bandeau de tâche redemandé toutes les 2 s.
 - **wgd-llm** : une équipe `byok` n'a ni limite, ni crédit, ni packs, ni
   preset ; le chat cache la jauge.
+
+### Phase 3 : secrets de l'équipe (codée, testée ici)
+
+- **Ce qui est réellement lu.** Les secrets que la stack utilise ne sont
+  pas dans `secrets.sops.yaml` (créé par `new-customer`, jamais relu par
+  aucun code) mais dans le coffre, aux chemins de gopass :
+  `<id>/mail/<compte>`, `<id>/dns/<fournisseur>`, `<id>/dolibarr-api-key`.
+  Le libre-service écrit donc là, comme `wgd mail-password` et
+  `wgd dns-token`. **sops n'est pas touché**, le serveur n'a pas besoin de
+  la clé age du workspace pour ça : D3 n'est pas un prérequis de cette
+  phase (voir la remarque plus bas).
+- `wgd team-secret <id> set|remove <mail <compte>|dns|compta>` (valeur sur
+  stdin, une ligne, 4096 caractères au plus, espaces gardés) : rangé dans
+  le coffre, puis `secrets.env` réécrit et **seul** le service concerné
+  recréé (`mcp-mail`, `mcp-dns`, `mcp-compta`) ; si ça échoue, la valeur
+  d'avant est remise. Historique `secret.set` / `secret.remove` (quel
+  secret, par qui, jamais la valeur).
+- Les emplacements viennent de `customer.toml` : une ligne par boîte
+  `[[mail.accounts]]`, DNS si le module est actif (ou des zones listées),
+  compta de même. Le libre-service ne crée ni boîte ni zone : il remplit
+  les secrets de ce que l'opérateur a configuré.
+- API : `POST /v1/teams/<id>/secrets {by, kind, account, value}` et
+  `/secrets/remove` (admin d'équipe ou superadmin) ; `GET` donne pour chaque
+  emplacement `set: true|false`, jamais la valeur. Page d'équipe et page
+  superadmin : panneau « Secrets de l'équipe » (renseigner, remplacer,
+  supprimer). wgd-auth ne journalise pas la valeur.
+- **Pas fait : « hébergement ».** `secrets.example.yaml` prévoit
+  `site.deploy` (SFTP/FTP/rsync vers un hébergement externe), mais rien ne
+  le lit : il n'y a pas de déploiement vers un hébergement externe. À
+  ajouter quand cette fonction existera (même mécanisme, un emplacement de
+  plus).
+- **Questions ouvertes (non bloquantes).** (1) Une boîte personnelle
+  (`owner`) : son propriétaire devrait-il pouvoir poser son propre mot de
+  passe sans être admin ? Aujourd'hui, seuls les admins (comme écrit au
+  §5). (2) Vérifier la valeur avant de la garder (connexion IMAP, appel à
+  l'API DNS), comme pour BYOK ? Pas fait : une valeur fausse se voit à
+  l'usage (l'outil répond « non connecté »).
+- **Remarque sécurité (D3).** `wgd secrets migrate` copie tout
+  `<prefix>/` dans le coffre, donc aussi `<id>/age`, la clé qui chiffre les
+  sauvegardes. Le serveur peut donc déjà lire les sauvegardes, ce que D3
+  voulait éviter. Les sauvegardes ne sont pas encore en ligne : à régler
+  avant (nouvelle clé de sauvegarde par équipe, hors coffre, et
+  `migrate` qui l'exclut), indépendamment du libre-service.
 
 ## 10. Installation sur quizz-vps (à faire ensemble)
 

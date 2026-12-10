@@ -50,6 +50,9 @@
 ### Libre-service (control plane : docs/CONTROL-PLANE.md ; D1–D6 décidées, phases 1–2 codées et testées en local, à installer sur le serveur)
 
 - [ ] Gérer les secrets de sa propre organisation (mail, DNS, hébergement ; écriture seule)
+  - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), branche `wip/self-service`, à installer
+  - [ ] Hébergement : rien ne lit ce secret aujourd'hui (pas de déploiement vers un hébergement externe)
+  - [ ] D3 avant les sauvegardes en ligne : `migrate` a mis `<id>/age` (clé des sauvegardes) dans le coffre du serveur (docs/CONTROL-PLANE.md §9)
 - [ ] Ajouter un site (gratuit pour l'instant, limite par équipe)
 - [x] BYOK pour le service LLM (cache la pastille de crédit IA) — wgd byok, pages, wgd-cp installé
 - [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)

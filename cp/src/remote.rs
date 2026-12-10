@@ -431,6 +431,23 @@ pub fn push_llm(ctx: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// After a team secret changed (mail, DNS, accounting: cp/src/team.rs):
+/// its secrets.env again, then only `service` recreated (compose recreates
+/// it when its environment changed).
+pub fn push_secrets(ctx: &Ctx, id: &str, service: &str) -> Result<()> {
+    if !ctx.cdir(id).join("deployed").exists() {
+        bail!("{id} is not deployed");
+    }
+    let (_, doli_key) = ctx.compta_env(id)?;
+    let (_, accounts) = ctx.mail_env(id)?;
+    let (_, dns_token) = ctx.dns_env(id)?;
+    let (_, llm_service_key) = ctx.llm_mcp_env(id, true)?;
+    put_private(ctx, &format!("customers/{id}/secrets.env"), &secrets_env(ctx, id, &Secrets { doli_key, accounts, dns_token, llm_service_key })?)?;
+    run(ssh(ctx, &compose_remote(ctx, id, &format!("up -d --no-build --no-deps {service}"))))?;
+    println!("  {id}: secrets.env rewritten, {service} recreated");
+    Ok(())
+}
+
 /// On the server: mcp-git's repositories up to date with GitHub (pushes
 /// publications not saved yet), then main built by mcp-site as the live site.
 fn publish_main(ctx: &Ctx, id: &str) -> Result<()> {

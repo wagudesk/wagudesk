@@ -204,6 +204,20 @@ enum Command {
         #[arg(long, global = true)]
         remote: bool,
     },
+    /// `wgd team-secret`: one of the team's own secrets, write only (cp/src/team.rs): `set
+    /// <kind> [account]` (the value on stdin) or `remove <kind> [account]`;
+    /// kind: mail (a [[mail.accounts]] id), dns, compta. The service that
+    /// uses it is recreated (--remote).
+    #[command(name = "team-secret")]
+    Secret {
+        id: String,
+        #[command(subcommand)]
+        cmd: SecretCommand,
+        #[arg(long, global = true)]
+        by: Option<String>,
+        #[arg(long, global = true)]
+        remote: bool,
+    },
     /// Secrets between this machine's gopass and the server's vault
     /// (cp/src/secrets.rs).
     Secrets {
@@ -280,6 +294,12 @@ enum GithubCommand {
 enum ByokCommand {
     Set,
     Remove,
+}
+
+#[derive(Subcommand)]
+enum SecretCommand {
+    Set { kind: String, account: Option<String> },
+    Remove { kind: String, account: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -969,7 +989,7 @@ fn main() -> Result<()> {
     if ctx.cfg.deploy.cp && !ctx.cfg.server.local {
         let through = match &cli.cmd {
             Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
-            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } => *remote,
+            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } => *remote,
             Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } => true,
             Command::Deploy { id, remote_build, dry_run, .. } if !dry_run => {
                 if *remote_build {
@@ -1063,6 +1083,13 @@ fn main() -> Result<()> {
             gh_app::change_cmd(&ctx, &id, change, &by, remote)
         }
         Command::Byok { id, cmd, by, remote } => team::byok_cmd(&ctx, &id, matches!(cmd, ByokCommand::Set), &by.unwrap_or_else(operator), remote),
+        Command::Secret { id, cmd, by, remote } => {
+            let (set, kind, account) = match cmd {
+                SecretCommand::Set { kind, account } => (true, kind, account),
+                SecretCommand::Remove { kind, account } => (false, kind, account),
+            };
+            team::secret_cmd(&ctx, &id, &kind, account.as_deref().unwrap_or(""), set, &by.unwrap_or_else(operator), remote)
+        }
         Command::Secrets { cmd } => match cmd {
             SecretsCommand::Init { operator, identity } => {
                 let v = secrets::vault().context("wagudesk.toml: no [server] vault")?;

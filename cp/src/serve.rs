@@ -22,6 +22,8 @@
 //!   POST /v1/teams/<id>/github/disconnect    {by}
 //!   POST /v1/teams/<id>/byok                {by, key}
 //!   POST /v1/teams/<id>/byok/remove         {by}
+//!   POST /v1/teams/<id>/secrets             {by, kind, account, value} (write only)
+//!   POST /v1/teams/<id>/secrets/remove      {by, kind, account}
 //!   GET  /v1/tasks/<n>?by=<email>
 
 use anyhow::{Context, Result};
@@ -198,11 +200,13 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 })
                 .collect();
             let last = st.lock().unwrap().tasks.values().rev().find(|t| t.team == id).map(Task::json);
+            // Whether each is set, never its value.
+            let secrets: Vec<Value> = team::slots(ctx, id).unwrap_or_default().iter().map(team::Slot::json).collect();
             Reply(
                 200,
                 json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
-                        "history": team::history(ctx, id, 30), "task": last,
+                        "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
                         "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error },
                         "github_app": crate::gh_app::view(ctx, &cf) }),
             )
@@ -334,6 +338,32 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 return err(422, "no key of the team's own");
             }
             start(ctx, st, id, "byok.remove", by, vec!["byok".into(), id.into(), "remove".into()], None)
+        }
+        ("POST", ["secrets"]) | ("POST", ["secrets", "remove"]) => {
+            let set = rest.len() == 1;
+            let (kind, account) = (s(b, "kind"), s(b, "account"));
+            let slot = match team::slot(ctx, id, kind, account) {
+                Ok(x) => x,
+                Err(e) => return err(422, format!("{e:#}")),
+            };
+            let value = if set {
+                // Not trimmed: a password may end with a space.
+                let raw = b.get("value").and_then(Value::as_str).unwrap_or("");
+                match team::valid_secret(raw) {
+                    Ok(v) => Some(v.to_string()),
+                    Err(e) => return err(422, format!("{e:#}")),
+                }
+            } else {
+                if !slot.is_set() {
+                    return err(422, "not set");
+                }
+                None
+            };
+            let mut args = vec!["team-secret".to_string(), id.into(), if set { "set" } else { "remove" }.into(), kind.into()];
+            if !account.is_empty() {
+                args.push(account.into());
+            }
+            start(ctx, st, id, if set { "secret.set" } else { "secret.remove" }, by, args, value)
         }
         _ => err(404, "not found"),
     }
