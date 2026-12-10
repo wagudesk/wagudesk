@@ -12,6 +12,7 @@
 !mcp/mail
 !mcp/dns
 !mcp/llm
+!build/bins
 !ui
 **/target
 **/node_modules

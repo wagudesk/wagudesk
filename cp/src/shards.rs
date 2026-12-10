@@ -6,6 +6,17 @@
 //! (compose.yml, auth/compose.yml) `extends` images.yml: they do not change
 //! when the shards do. `--check`: the written files are up to date (tests).
 //!
+//! `mode` (shards.toml): how binaries and images are cut.
+//! - normal: one binary per service, the images as [shard.*] group them;
+//! - split:  one binary and one image per service (Kubernetes);
+//! - shards: one binary per shard (all its services), the images as normal;
+//! - single: one binary (`wagudesk`) and one image for everything.
+//! A binary that holds several services is a crate written in build/bins/
+//! (`wgd images gen`) calling each service's library `main`; it runs as
+//! one of them through its name (links named after them, as busybox) or
+//! `<binary> <service> [args]`. Commands, hooks and `docker exec` do not
+//! change between the modes.
+//!
 //! A part is what a binary needs in its image besides itself (git, hugo,
 //! a UI, the VM's disk…): defined here (PARTS), named in shards.toml.
 
@@ -17,6 +28,20 @@ use std::path::Path;
 
 pub const FILE: &str = "stack/shards.toml";
 pub const DOCKERFILE: &str = "build/Dockerfile";
+/// The binaries that hold several services (mode shards, single): crates.
+const BINS_DIR: &str = "build/bins";
+/// Their binary when everything is in one (mode single).
+const SINGLE: &str = "wagudesk";
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Normal,
+    Split,
+    Shards,
+    Single,
+}
 const IGNORE: &str = "build/Dockerfile.dockerignore";
 const IMAGES_YML: &str = "stack/images.yml";
 
@@ -24,7 +49,7 @@ const IMAGES_YML: &str = "stack/images.yml";
 #[serde(deny_unknown_fields)]
 struct File {
     #[serde(default)]
-    split: bool,
+    mode: Mode,
     bin: BTreeMap<String, Bin>,
     #[serde(default)]
     shard: BTreeMap<String, ShardDef>,
@@ -75,10 +100,13 @@ pub struct Image {
     /// Its binaries (empty: another image, `context`).
     pub bins: Vec<String>,
     pub context: Option<String>,
+    /// The one binary that holds its services (mode shards, single).
+    pub multicall: Option<String>,
 }
 
 pub struct Shards {
     pub images: Vec<Image>,
+    pub mode: Mode,
     bins: BTreeMap<String, Bin>,
     host: Host,
 }
@@ -112,10 +140,11 @@ pub fn load(root: &Path) -> Result<Shards> {
             }
         }
     }
-    let groups: Vec<(String, Vec<String>)> = if f.split {
-        f.bin.iter().map(|(n, b)| (b.service.clone(), vec![n.clone()])).collect()
-    } else {
-        f.shard.iter().map(|(n, s)| (n.clone(), s.bins.clone())).collect()
+    let groups: Vec<(String, Vec<String>)> = match f.mode {
+        Mode::Split => f.bin.iter().map(|(n, b)| (b.service.clone(), vec![n.clone()])).collect(),
+        Mode::Normal | Mode::Shards => f.shard.iter().map(|(n, s)| (n.clone(), s.bins.clone())).collect(),
+        // [shard.*]'s order (the same as normal's, all together).
+        Mode::Single => vec![("app".to_string(), f.shard.values().flat_map(|s| s.bins.clone()).collect())],
     };
     let mut images = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -133,9 +162,17 @@ pub fn load(root: &Path) -> Result<Shards> {
             srcs.extend(bin.srcs.iter().cloned());
             services.push(bin.service.clone());
         }
+        let multicall = match f.mode {
+            Mode::Shards => Some(format!("{SINGLE}-{name}")),
+            Mode::Single => Some(SINGLE.to_string()),
+            Mode::Normal | Mode::Split => None,
+        };
+        if let Some(m) = &multicall {
+            srcs.push(format!("{BINS_DIR}/{m}"));
+        }
         srcs.sort();
         srcs.dedup();
-        images.push(Image { env: env_name(&name), name, srcs, services, bins, context: None });
+        images.push(Image { env: env_name(&name), name, srcs, services, bins, context: None, multicall });
     }
     if let Some(b) = f.bin.keys().find(|b| !seen.contains(*b)) {
         bail!("{FILE}: {b} in no shard");
@@ -144,9 +181,9 @@ pub fn load(root: &Path) -> Result<Shards> {
         if images.iter().any(|i| &i.name == name) {
             bail!("{FILE}: {name} twice");
         }
-        images.push(Image { env: env_name(name), name: name.clone(), srcs: vec![o.context.clone()], services: vec![name.clone()], bins: vec![], context: Some(o.context.clone()) });
+        images.push(Image { env: env_name(name), name: name.clone(), srcs: vec![o.context.clone()], services: vec![name.clone()], bins: vec![], context: Some(o.context.clone()), multicall: None });
     }
-    Ok(Shards { images, bins: f.bin, host: f.host })
+    Ok(Shards { images, bins: f.bin, host: f.host, mode: f.mode })
 }
 
 impl Shards {
@@ -330,7 +367,23 @@ COPY Cargo.toml Cargo.lock ./
     s
 }
 
-fn rust_stage(name: &str, bins: &[String]) -> String {
+/// A shard's binaries in /out: its own (`bins`), or one that holds them all
+/// (`multicall`) with a link named after each.
+fn rust_stage(name: &str, bins: &[String], multicall: Option<&str>) -> String {
+    if let Some(m) = multicall {
+        return format!(
+            "FROM rust AS rust-{name}
+ARG PROFILE=release
+ARG TARGETARCH
+RUN --mount=type=cache,id=wagudesk-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \\
+    --mount=type=cache,id=wagudesk-target-${{TARGETARCH}},target=/src/target,sharing=locked \\
+    set -e; CARGO_PROFILE_DEV_DEBUG=0 cargo build --profile \"$PROFILE\" -p {m}; \\
+    out=\"target/$([ \"$PROFILE\" = dev ] && echo debug || echo \"$PROFILE\")\"; mkdir -p /out; \\
+    cp \"$out/{m}\" /out/; for b in {}; do ln -s {m} \"/out/$b\"; done
+",
+            bins.join(" ")
+        );
+    }
     let p: Vec<String> = bins.iter().map(|b| format!("-p {b}")).collect();
     format!(
         "FROM rust AS rust-{name}
@@ -391,13 +444,13 @@ impl Shards {
         // The server's own binaries: `docker build --target host-<bin> --output`.
         for b in &self.host.bins {
             s.push_str(&format!("\n# {b} for the server itself (not an image).\n"));
-            s.push_str(&rust_stage(&format!("host-{b}"), std::slice::from_ref(b)));
+            s.push_str(&rust_stage(&format!("host-{b}"), std::slice::from_ref(b), None));
             s.push_str(&format!("FROM scratch AS host-{b}\nCOPY --from=rust-host-{b} /out/{b} /{b}\n"));
         }
         for i in &rust {
             let parts = self.parts_of(i);
             s.push_str(&format!("\n# ---- shard {}: {}\n", i.name, i.bins.join(", ")));
-            s.push_str(&rust_stage(&i.name, &i.bins));
+            s.push_str(&rust_stage(&i.name, &i.bins, i.multicall.as_deref()));
             let apk: Vec<&str> = parts.iter().map(|p| p.apk).filter(|a| !a.is_empty()).collect();
             s.push_str(&format!("FROM alpine:3.20 AS shard-{}\n", i.name));
             s.push_str(&format!("RUN apk add --no-cache tini ca-certificates{}{} \\\n && adduser -D -u 1000 app", if apk.is_empty() { "" } else { " " }, apk.join(" ")));
@@ -420,7 +473,7 @@ impl Shards {
         for m in members {
             s.push_str(&format!("!{m}\n"));
         }
-        s.push_str("!ui\n**/target\n**/node_modules\nui/build\nui/auth/build\nui/.svelte-kit\nui/auth/.svelte-kit\n");
+        s.push_str("!build/bins\n!ui\n**/target\n**/node_modules\nui/build\nui/auth/build\nui/.svelte-kit\nui/auth/.svelte-kit\n");
         s
     }
 
@@ -475,15 +528,48 @@ pub fn gen(root: &Path, check: bool) -> Result<()> {
     let sh = load(root)?;
     // The workspace's members: only here (the server has stack/, not the workspace).
     let members = members(root)?;
-    let files = [(DOCKERFILE, sh.dockerfile(&members)), (IGNORE, sh.dockerignore(&members)), (IMAGES_YML, sh.images_yml())];
+    // The workspace: its crates, and the binaries of this mode (build/bins/<m>).
+    let wanted: Vec<String> = sh.images.iter().filter_map(|i| i.multicall.clone()).collect();
+    let mut members: Vec<String> = members.into_iter().filter(|m| !m.starts_with(&format!("{BINS_DIR}/"))).collect();
+    members.extend(wanted.iter().map(|m| format!("{BINS_DIR}/{m}")));
+    let mut files: Vec<(String, String)> = vec![
+        ("Cargo.toml".into(), cargo_toml(root, &members)?),
+        (DOCKERFILE.into(), sh.dockerfile(&members)),
+        (IGNORE.into(), sh.dockerignore(&members)),
+        (IMAGES_YML.into(), sh.images_yml()),
+    ];
+    for i in sh.images.iter() {
+        if let Some(m) = &i.multicall {
+            files.push((format!("{BINS_DIR}/{m}/Cargo.toml"), multicall_toml(m, &i.bins)));
+            files.push((format!("{BINS_DIR}/{m}/src/main.rs"), multicall_main(m, &i.bins)));
+        }
+    }
     let mut stale = Vec::new();
+    // Those of another mode.
+    if let Ok(rd) = fs::read_dir(root.join(BINS_DIR)) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if !wanted.contains(&n) {
+                if check {
+                    stale.push(format!("{BINS_DIR}/{n} (to remove)"));
+                } else {
+                    fs::remove_dir_all(e.path())?;
+                    println!("removed: {BINS_DIR}/{n}");
+                }
+            }
+        }
+        // empty: gone too (git keeps no empty directory)
+        if !check && wanted.is_empty() {
+            let _ = fs::remove_dir(root.join(BINS_DIR));
+        }
+    }
     for (path, text) in &files {
         let p = root.join(path);
         if fs::read_to_string(&p).ok().as_deref() == Some(text.as_str()) {
             continue;
         }
         if check {
-            stale.push(*path);
+            stale.push(path.clone());
         } else {
             if let Some(d) = p.parent() {
                 fs::create_dir_all(d)?;
@@ -495,10 +581,106 @@ pub fn gen(root: &Path, check: bool) -> Result<()> {
     if check && !stale.is_empty() {
         bail!("not up to date with {FILE}: {} (wgd images gen)", stale.join(", "));
     }
+    println!("mode {:?}", sh.mode);
     for i in &sh.images {
-        println!("{:<10} {:<22} {}", i.name, i.env, i.services.join(" "));
+        let how = match &i.multicall {
+            Some(m) => format!("  (one binary: {m})"),
+            None => String::new(),
+        };
+        println!("{:<10} {:<22} {}{how}", i.name, i.env, i.services.join(" "));
     }
     Ok(())
+}
+
+/// The root Cargo.toml with these members (the rest as it is).
+fn cargo_toml(root: &Path, members: &[String]) -> Result<String> {
+    let text = fs::read_to_string(root.join("Cargo.toml"))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().context("Cargo.toml")?;
+    let arr = doc["workspace"]["members"].as_array_mut().context("Cargo.toml: no [workspace] members")?;
+    let same = arr.iter().filter_map(|v| v.as_str()).eq(members.iter().map(String::as_str));
+    if same {
+        return Ok(text);
+    }
+    arr.retain(|v| v.as_str().is_some_and(|s| !s.starts_with(&format!("{BINS_DIR}/"))));
+    for m in members.iter().filter(|m| m.starts_with(&format!("{BINS_DIR}/"))) {
+        arr.push(m.as_str());
+    }
+    for v in arr.iter_mut() {
+        v.decor_mut().set_prefix("\n    ");
+    }
+    arr.set_trailing("\n");
+    arr.set_trailing_comma(true);
+    Ok(doc.to_string())
+}
+
+/// A binary that holds several services: its Cargo.toml.
+fn multicall_toml(name: &str, bins: &[String]) -> String {
+    let mut s = format!(
+        "# GENERATED by `wgd images gen` from stack/shards.toml (cp/src/shards.rs).\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\n"
+    );
+    for b in bins {
+        s.push_str(&format!("{b} = {{ path = \"../../../{}\" }}\n", crate_dir(b)));
+    }
+    s
+}
+
+/// Where a binary's crate is (its package name = the bin's name).
+fn crate_dir(bin: &str) -> String {
+    match bin {
+        "wgd-agent" => "agent".into(),
+        "wgd-auth" => "stack/auth".into(),
+        "wgd-llm" => "stack/llm".into(),
+        b => match b.strip_prefix("mcp-") {
+            Some(n) => format!("mcp/{n}"),
+            None => b.into(),
+        },
+    }
+}
+
+/// Its main: the service named by argv[0] (a link), or `<it> <service> …`.
+fn multicall_main(name: &str, bins: &[String]) -> String {
+    let arms: String = bins.iter().map(|b| format!("        \"{b}\" => {}::main().report(),\n", b.replace('-', "_"))).collect();
+    let names: Vec<String> = bins.iter().map(|b| format!("\"{b}\"")).collect();
+    format!(
+        "//! GENERATED by `wgd images gen` from stack/shards.toml (cp/src/shards.rs):
+//! one binary for {list}. Run as one of them through its name (a link
+//! named after it, as busybox) or `{name} <name> [args]`.
+use std::os::unix::process::CommandExt;
+use std::process::{{Command, ExitCode, Termination}};
+
+const NAMES: &[&str] = &[{names}];
+
+fn run(name: &str) -> Option<ExitCode> {{
+    Some(match name {{
+{arms}        _ => return None,
+    }})
+}}
+
+fn main() -> ExitCode {{
+    let mut args = std::env::args_os();
+    let argv0 = args.next().unwrap_or_default();
+    let me = std::path::Path::new(&argv0).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(code) = run(&me) {{
+        return code;
+    }}
+    // `{name} <name> [args]`: again as <name> (argv[0] its name, its own arguments).
+    match args.next().map(|a| a.to_string_lossy().into_owned()) {{
+        Some(n) if NAMES.contains(&n.as_str()) => {{
+            let exe = std::env::current_exe().unwrap_or_else(|_| \"/proc/self/exe\".into());
+            let err = Command::new(exe).arg0(&n).args(args).exec();
+            eprintln!(\"{{me}}: {{err}}\");
+            ExitCode::FAILURE
+        }}
+        _ => {{
+            eprintln!(\"{{me}}: one binary for {{}}: run it as one of them (a link named after it) or `{{me}} <name> [args]`\", NAMES.join(\", \"));
+            ExitCode::from(2)
+        }}
+    }}
+}}
+",
+        list = bins.join(", "),
+        names = names.join(", "),
+    )
 }
 
 #[cfg(test)]
@@ -522,14 +704,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn split_gives_one_image_per_bin() {
-        let text = fs::read_to_string(root().join(FILE)).unwrap().replacen("split = false", "split = true", 1);
-        let dir = std::env::temp_dir().join(format!("wgd-shards-{}", std::process::id()));
+    /// shards.toml with another mode, loaded from a copy.
+    fn with_mode(mode: &str) -> Shards {
+        let text = fs::read_to_string(root().join(FILE)).unwrap().replacen("mode = \"normal\"", &format!("mode = \"{mode}\""), 1);
+        assert!(text.contains(&format!("mode = \"{mode}\"")));
+        let dir = std::env::temp_dir().join(format!("wgd-shards-{}-{mode}", std::process::id()));
         fs::create_dir_all(dir.join("stack")).unwrap();
         fs::write(dir.join(FILE), text).unwrap();
         let sh = load(&dir).unwrap();
         let _ = fs::remove_dir_all(&dir);
+        sh
+    }
+
+    #[test]
+    fn shards_gives_one_binary_per_shard() {
+        let sh = with_mode("shards");
+        let mcp = sh.images.iter().find(|i| i.name == "mcp").unwrap();
+        assert_eq!(mcp.multicall.as_deref(), Some("wagudesk-mcp"));
+        assert!(mcp.srcs.contains(&"build/bins/wagudesk-mcp".to_string()));
+        // gen's members: the crates and build/bins/<binary>.
+        let mut m = members(&root()).unwrap();
+        m.push("build/bins/wagudesk-mcp".into());
+        let df = sh.dockerfile(&m);
+        assert!(df.contains("-p wagudesk-mcp;"));
+        assert!(df.contains("for b in mcp-site mcp-git mcp-compta mcp-mail mcp-dns mcp-llm; do ln -s wagudesk-mcp \"/out/$b\"; done"));
+        assert!(df.contains("COPY build/bins/wagudesk-mcp/ build/bins/wagudesk-mcp/\n"));
+        // The services and their commands do not change.
+        assert!(sh.images_yml().contains("  mcp-git:\n    <<: *img-mcp\n    command: [\"/usr/local/bin/mcp-git\"]\n"));
+        let main = multicall_main("wagudesk-mcp", &mcp.bins);
+        assert!(main.contains("\"mcp-git\" => mcp_git::main().report(),"));
+        assert!(multicall_toml("wagudesk-mcp", &mcp.bins).contains("mcp-site = { path = \"../../../mcp/site\" }"));
+    }
+
+    #[test]
+    fn single_gives_one_binary_one_image() {
+        let sh = with_mode("single");
+        let rust: Vec<&Image> = sh.images.iter().filter(|i| !i.bins.is_empty()).collect();
+        assert_eq!(rust.len(), 1);
+        assert_eq!(rust[0].name, "app");
+        assert_eq!(rust[0].bins.len(), sh.bins.len());
+        assert_eq!(rust[0].multicall.as_deref(), Some("wagudesk"));
+        for svc in crate::images::CUSTOMER.iter().chain(crate::images::AUTH).chain(crate::images::LLM) {
+            assert_eq!(sh.of_service(svc).unwrap().name, "app", "{svc}");
+        }
+        let df = sh.dockerfile(&members(&root()).unwrap());
+        // Every part in the one image.
+        for p in ["/usr/share/wgd-auth/ui", "/srv/vm/alpine-dev.erofs", "/usr/local/bin/hugo", "/var/lib/wgd-llm"] {
+            assert!(df.contains(p), "{p}");
+        }
+        assert_eq!(crate_dir("wgd-agent"), "agent");
+        assert_eq!(crate_dir("wgd-llm"), "stack/llm");
+    }
+
+    #[test]
+    fn split_gives_one_image_per_bin() {
+        let sh = with_mode("split");
         let rust: Vec<&Image> = sh.images.iter().filter(|i| !i.bins.is_empty()).collect();
         assert_eq!(rust.len(), sh.bins.len());
         assert!(rust.iter().all(|i| i.bins.len() == 1 && i.services == vec![i.name.clone()]));

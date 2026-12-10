@@ -11,9 +11,14 @@
 #            an MCP change does not ship the VM again)
 #   central  wgd-auth and wgd-llm (one per server, not the teams')
 
-# true: one image per binary (named after its service), whatever [shard.*]
-# says: for Kubernetes, or to see what each one weighs.
-split = false
+# How binaries and images are cut (`wgd images gen` after a change):
+#   normal  one binary per service, the images as [shard.*] group them
+#   split   one binary and one image per service (Kubernetes; [shard.*] unused)
+#   shards  one binary per shard holding its services (build/bins/wagudesk-<shard>)
+#   single  one binary (build/bins/wagudesk) and one image ("app") for all
+# A binary holding several services runs as one of them through a link
+# named after it (as busybox): commands, hooks, `docker exec` are the same.
+mode = "normal"
 
 # Each binary (a cargo package of the workspace): the compose service that
 # runs it, what it is built from besides the workspace's Cargo files (the

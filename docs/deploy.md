@@ -75,7 +75,14 @@ The Rust is one Cargo workspace (`Cargo.toml` at the root: one
 `WGD_IMAGE_<SHARD>` per shard; each service takes its shard's image and
 runs its binary, so `compose.yml` never changes). By default: `mcp` (the
 six MCP servers), `agent` (with the VM's disk), `central` (wgd-auth,
-wgd-llm); `split = true`: one image per binary (Kubernetes). To regroup:
+wgd-llm); `mode` chooses how binaries and images are cut: `normal` (one binary
+per service, images per shard), `split` (one binary and one image per
+service: Kubernetes), `shards` (one binary per shard holding its
+services) or `single` (one binary `wagudesk` and one image for all). A
+binary holding several services is a crate written in `build/bins/`
+calling each service's library `main`; links named after the services
+(as busybox) run them, so commands, hooks and `docker exec` stay the
+same. To regroup or change mode:
 edit `stack/shards.toml`, `wgd images gen`, commit; the next deploy ships
 the new images and prunes the former shards once unused. A test (`cargo
 test -p wgd`) fails when the generated files are not up to date.

@@ -1,6 +1,8 @@
 # wagudesk's Rust: one workspace, one Cargo.lock, one target/ (every
 # dependency built once). Which binary goes in which image: stack/shards.toml
-# (`wgd images gen` writes build/Dockerfile and stack/images.yml from it).
+# (`wgd images gen` writes build/Dockerfile and stack/images.yml from it,
+# and adds here the binaries holding several services, build/bins/*, in
+# its modes shards and single).
 [workspace]
 resolver = "3"
 members = [
