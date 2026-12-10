@@ -1348,6 +1348,60 @@ try {
   check(roNames.join() === 'memory_list,memory_proposals,memory_read,memory_search,skill_read' && (roWrite.msg?.error || roWrite.msg?.result?.isError) && repos['user-ana'].main.commit === anaNow && /ANA-OTHER/.test(JSON.stringify(roRead.msg?.result)), 'M9: /mcp/memory-ro lists the reads only, refuses a write, reads', [roNames, roWrite.msg, roRead.msg?.result?.isError])
   const roNone = await fetch(`${BASE}/mcp/memory-ro`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: '{}' })
   check(roNone.status === 401 || roNone.status === 403, `M9: /mcp/memory-ro without a bearer refused (${roNone.status})`)
+
+  // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
+  // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
+  // member, phone), accepted from the page; a « Retenu » card, forgotten.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    await propose('- Livraison offerte dès 50 € (LEA-SHOT).')
+    const T7 = randomUUID()
+    await call('PUT', `/api/v1/threads/${T7}`)
+    script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- Préfère les rendez-vous le matin (SHOT-ME).' } }, { text: 'C\'est noté, je m\'en souviendrai.' })
+    await turn(T7, { text: 'Je préfère les rendez-vous le matin.' })
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const errors = []
+    const open = async (who, width, path, scheme = 'dark') => {
+      const page = await (await browser.createBrowserContext()).newPage()
+      page.on('pageerror', (e) => errors.push(`${path}: ${e.message}`))
+      page.on('dialog', (d) => d.accept())
+      await page.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: scheme }])
+      await page.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      await sleep(1500) // the page keeps a stream open: never idle
+      return page
+    }
+    const shot = (page, name) => page.screenshot({ path: join(process.env.SHOTS, `${name}.png`), fullPage: true })
+    const click = async (page, text) => {
+      const ok = await page.evaluate((t) => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === t); b?.click(); return !!b }, text)
+      await sleep(800)
+      return ok
+    }
+    let p = await open('ana', 1280, '/memoire?scope=team')
+    let body = await p.evaluate(() => document.body.innerText)
+    check(/Propositions/.test(body) && /lea/.test(body) && /LEA-SHOT/.test(body), 'browser: /memoire shows Léa\'s proposal and its diff to Ana', body.slice(0, 600))
+    await shot(p, 'memoire-admin')
+    await shot(await open('ana', 1280, '/memoire?scope=team', 'light'), 'memoire-admin-light')
+    const phone = await open('ana', 390, '/memoire?scope=team')
+    check(await phone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /memoire fits a phone (no sideways scroll)', await phone.evaluate(() => document.documentElement.scrollWidth))
+    await shot(phone, 'memoire-phone')
+    const lp = await open('lea', 1280, '/memoire?scope=team')
+    body = await lp.evaluate(() => document.body.innerText)
+    check(/LEA-SHOT/.test(body) && !/Accepter/.test(body), 'browser: Léa sees her proposal, without Accepter', body.slice(0, 600))
+    await shot(lp, 'memoire-member')
+    check(await click(p, 'Accepter') && repos.workspace.main.files['assistant/context.md'].includes('LEA-SHOT') && !repos.workspace['wagu/memoire-lea'], 'browser: Accepter puts it on main, proposal gone')
+    await shot(p, 'memoire-accepted')
+    const c = await open('ana', 1280, `/t/${T7}`)
+    body = await c.evaluate(() => document.body.innerText)
+    check(/retenu/i.test(body) && /SHOT-ME/.test(body), 'browser: the conversation shows the « Retenu » card', body.slice(0, 600))
+    await shot(c, 'retenu')
+    check(await click(c, 'Oublier') && !repos['user-ana'].main.files['context.md'].includes('SHOT-ME'), 'browser: Oublier undoes it')
+    await shot(c, 'retenu-oublie')
+    check(errors.length === 0, 'browser: no page errors', errors)
+    await browser.close()
+    log('screenshots in', process.env.SHOTS)
+  }
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

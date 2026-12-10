@@ -789,16 +789,20 @@ Vérifié ensuite : les mêmes tests sur main, les images `mcp` et `agent`
 construites en local (`/srv/skills`, `AGENT_SKILLS_DIR`),
 `tests/site-tools.sh` 78/78 avec le nouveau mcp-git.
 
-**Pas vérifié** : la page « Mémoire » et la carte « Retenu » dans un vrai
-navigateur ; le ton des nouveaux invariants (`tests/run-persona.sh`).
+Vérifié dans Chromium sans tête (`tests/agent.mjs` avec `CHROMIUM`,
+`PUPPETEER`, `SHOTS` et `AGENT_UI_DIR=ui/build` : 7 vérifications et des
+captures) : la page « Mémoire » (proposition vue par l'admin et par le
+membre, « Accepter » depuis la page, téléphone), la carte « Retenu » et
+« Oublier ».
+
+**Pas vérifié** : le ton des nouveaux invariants (`tests/run-persona.sh`).
 
 **Décidé** : le filtre à secrets vaut aussi dans mcp-git sur
 `user-<login>` (outils et push), `lib/secrets` partagé ; `tests/git-mcp.mjs`
 89/89.
 
 **Ensuite, dans l'ordre** :
-1. `tests/run-persona.sh`, la page dans un navigateur
-   (`tests/workspace-browser.sh` donne la recette) ;
+1. `tests/run-persona.sh` ;
 2. déployer : `wgd --debug release` (mcp et l'agent dans le même
    déploiement de chaque équipe : l'ancien mcp-git dégradait sans bruit) ;
 3. protéger `main` de `ws-<id>` sur GitHub (`gh_sync.rs`, §7) ;
