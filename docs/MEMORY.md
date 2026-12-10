@@ -765,3 +765,40 @@ Toutes les propositions sont acceptées ; pour M7, **oui**.
 | M9 | sous-agents et mémoire | lecture seule ; le parent retient |
 | M10 | rangement de la mémoire | à la demande, quand l'écriture dépasse le budget ; pas de tâche planifiée par défaut (coût) |
 | M11 | page « Mémoire » | lecture, historique, annuler, propositions ; **pas** d'éditeur (espace de code et GitHub suffisent) ; elle sert aussi de vue « Configuration » de BACKGROUND §5 |
+
+## 11. État de la réalisation (2026-12-10, fin de session)
+
+**Fait** (branche `wip/agent-memory-impl`, mergée dans main) :
+
+| Lot | Commit | Décisions |
+|---|---|---|
+| 1 écritures sûres | `09593eb` | M8 |
+| 2 prompt, budget, notes, skills communs | `212c0d5` | M2, M7, M10 |
+| 3 `memory_search`, `task_history` | `a1405ec` | M4, M5 |
+| 4 page « Mémoire », carte « Retenu », jeu lecture seule | `cd0c54f`, `2fb9598` | M3, M9, M11 |
+| 5 départ d'un membre (archive) | `eac8781` | M6 |
+| relecture contradictoire + corrections | `9c1563a` | — |
+
+Tests au dernier commit : agent `cargo test` 34/34, `tests/agent.mjs`
+279/279, `tests/git-mcp.mjs` 79/79, cp `cargo test` 16/16, build de `ui/`.
+
+**Pas vérifié** : la page « Mémoire » et la carte « Retenu » dans un vrai
+navigateur ; le build des images (`COPY --from=skills` de l'agent, mcp-git
+avec log et diff) ; le ton des nouveaux invariants (`tests/run-persona.sh`) ;
+`tests/site-tools.sh` (mcp-git a changé : chemins littéraux, merge d'un
+commit donné).
+
+**À décider** : les outils d'écriture de mcp-git sur `user-<login>`
+(espace de code) contournent le filtre à secrets : les fermer au membre, ou
+y passer le même filtre (relecture, point 5).
+
+**Ensuite, dans l'ordre** :
+1. builder les images (`wgd deploy --dry-run` puis local), `tests/site-tools.sh`,
+   `tests/run-persona.sh`, la page dans un navigateur
+   (`tests/workspace-browser.sh` donne la recette) ;
+2. déployer **mcp avant ou avec l'agent** (l'ancien mcp-git dégrade sans
+   bruit : pas de liens vers les fils, pas de diff) ;
+3. protéger `main` de `ws-<id>` sur GitHub (`gh_sync.rs`, §7) ;
+4. la décision ci-dessus (filtre à secrets côté mcp-git) ;
+5. lot 6 avec le lot 3 de BACKGROUND.md (planificateur, purge à 30 jours
+   des mémoires archivées).
