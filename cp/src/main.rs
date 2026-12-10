@@ -20,6 +20,9 @@ mod dns;
 mod mail;
 mod otel;
 mod remote;
+mod secrets;
+mod serve;
+mod team;
 mod util;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -27,7 +30,7 @@ use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use util::{gopass_get, gopass_put, random_hex, run, run_out, Cmd};
+use util::{secret_get, secret_put, random_hex, run, run_out, Cmd};
 
 #[derive(Parser)]
 #[command(name = "wgd", about = "wagudesk control plane")]
@@ -108,6 +111,10 @@ enum Command {
         /// that would be shipped (its size), print the server's commands.
         #[arg(long)]
         dry_run: bool,
+        /// On the server (wgd-cp): the images shipped by the operator's
+        /// machine (`WGD_IMAGE_*=<reference>`, comma-separated).
+        #[arg(long, hide = true)]
+        images: Option<String>,
     },
     /// wagudesk's own images (stack/images.yml): built here, shipped to the
     /// server (cp/src/images.rs).
@@ -153,6 +160,86 @@ enum Command {
         #[command(subcommand)]
         cmd: AuthCommand,
     },
+    /// A team's members (customer.toml [[users]], by a commit), applied
+    /// (sync-users, connect-mcp) (cp/src/team.rs).
+    Member {
+        id: String,
+        #[command(subcommand)]
+        cmd: MemberCommand,
+        /// Who acts (the commit's author, the team's history).
+        #[arg(long, global = true)]
+        by: Option<String>,
+        /// Apply to the deployed stack (else the local one).
+        #[arg(long, global = true)]
+        remote: bool,
+    },
+    /// The team's own OpenRouter key (BYOK): `set` (on stdin, checked with
+    /// OpenRouter) or `remove` (back on wagudesk's key, its credit).
+    Byok {
+        id: String,
+        #[command(subcommand)]
+        cmd: ByokCommand,
+        #[arg(long, global = true)]
+        by: Option<String>,
+        #[arg(long, global = true)]
+        remote: bool,
+    },
+    /// Secrets between this machine's gopass and the server's vault
+    /// (cp/src/secrets.rs).
+    Secrets {
+        #[command(subcommand)]
+        cmd: SecretsCommand,
+    },
+    /// On the server: wgd-cp's API for wgd-auth's pages (cp/src/serve.rs).
+    Serve,
+}
+
+#[derive(Subcommand)]
+enum MemberCommand {
+    Add {
+        email: String,
+        #[arg(long)]
+        name: String,
+        /// admin or member.
+        #[arg(long, default_value = "member")]
+        role: String,
+        /// Gateway login (default: the email's local part).
+        #[arg(long)]
+        login: Option<String>,
+    },
+    Remove { email: String },
+    Role { email: String, role: String },
+}
+
+#[derive(Subcommand)]
+enum ByokCommand {
+    Set,
+    Remove,
+}
+
+#[derive(Subcommand)]
+enum SecretsCommand {
+    /// On the server: the vault ([server] vault), its recipients (the
+    /// server's key, made into --identity if needed, and the operator's).
+    Init {
+        /// The operator's age public key (age1…).
+        #[arg(long)]
+        operator: String,
+        /// The server's age identity (kept as the systemd credential).
+        #[arg(long)]
+        identity: PathBuf,
+    },
+    /// gopass's secrets into the server's vault (over ssh stdin), the
+    /// teams' state to wgd-cp's root.
+    Migrate,
+    /// The server's vault back into this machine's gopass.
+    Export,
+    /// On the server: a bundle (JSON, stdin) into the vault.
+    #[command(hide = true)]
+    Import,
+    /// On the server: the vault as a bundle (JSON, stdout).
+    #[command(hide = true)]
+    Dump,
 }
 
 #[derive(Subcommand)]
@@ -245,6 +332,33 @@ pub struct Config {
     pub otel: otel::OtelCfg,
     #[serde(default)]
     pub backup: backup::BackupCfg,
+    #[serde(default)]
+    pub server: ServerCfg,
+}
+
+/// wgd on the server itself (wgd-cp, docs/CONTROL-PLANE.md): only in the
+/// server's wagudesk.toml.
+#[derive(Deserialize, Default)]
+pub struct ServerCfg {
+    /// This machine is the server ([deploy] dir is here): what wgd does over
+    /// SSH elsewhere runs here (sh, a local rsync); no image is built here.
+    #[serde(default)]
+    pub local: bool,
+    /// The secrets vault (age files) instead of gopass (cp/src/secrets.rs).
+    #[serde(default)]
+    pub vault: String,
+    /// `wgd serve`: where its API listens (the host's address on
+    /// wagudesk-auth), and the only address it answers (wgd-auth's).
+    #[serde(default = "default_cp_listen")]
+    pub listen: String,
+    #[serde(default = "default_cp_from")]
+    pub allow_from: String,
+}
+fn default_cp_listen() -> String {
+    "172.30.250.1:8100".into()
+}
+fn default_cp_from() -> String {
+    auth::AUTH_IP.into()
 }
 #[derive(Deserialize)]
 pub struct GithubCfg {
@@ -299,6 +413,17 @@ pub struct DeployCfg {
     /// deployed ones and those in use).
     #[serde(default = "default_keep_images")]
     pub keep_images: usize,
+    /// wgd-cp runs on the server (`wgd serve`): this machine's commands
+    /// that change the server go through it (`ssh <ssh> wgd …`), and the
+    /// pages (wgd-auth) act through its API.
+    #[serde(default)]
+    pub cp: bool,
+    /// wgd-cp's root on the server (its wagudesk.toml, stack/, .data/).
+    #[serde(default = "default_cp_root")]
+    pub cp_root: String,
+}
+fn default_cp_root() -> String {
+    "/opt/wagudesk/cp".into()
 }
 fn default_keep_images() -> usize {
     2
@@ -477,7 +602,7 @@ impl Ctx {
         format!("{}{}", self.cfg.github.repo_prefix, id)
     }
     fn gh(&self) -> Result<gh::Github> {
-        gh::Github::new(&self.cfg.github.org, gopass_get(&self.cfg.github.token_gopass)?)
+        gh::Github::new(&self.cfg.github.org, secret_get(&self.cfg.github.token_gopass)?)
     }
     fn project(id: &str) -> String {
         format!("wagudesk-{id}")
@@ -555,11 +680,11 @@ impl Ctx {
         let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
         let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
         let ipath = self.secret(id, "internal-key");
-        let internal = match gopass_get(&ipath) {
+        let internal = match secret_get(&ipath) {
             Ok(k) if k.len() >= 32 => k,
             _ => {
                 let k = random_hex(32);
-                gopass_put(&ipath, &k)?;
+                secret_put(&ipath, &k)?;
                 k
             }
         };
@@ -579,7 +704,7 @@ impl Ctx {
         let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
         let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
         let url = if on { cf.map(|cf| cf.compta.url).unwrap_or_default() } else { String::new() };
-        let key = if on { gopass_get(&self.secret(id, "dolibarr-api-key")).ok() } else { None };
+        let key = if on { secret_get(&self.secret(id, "dolibarr-api-key")).ok() } else { None };
         Ok((vec![("COMPTA_IP", format!("{net}.14")), ("COMPTA_URL", url)], key))
     }
     /// mcp-git's repositories (MCP_DIR/git.json): the workspace (the site;
@@ -698,7 +823,28 @@ fn main() -> Result<()> {
     let root = find_root(cli.root)?;
     let cfg: Config = toml::from_str(&fs::read_to_string(root.join("wagudesk.toml"))?)
         .context("parse wagudesk.toml")?;
+    secrets::init(Some(cfg.server.vault.as_str()));
     let ctx = Ctx { root, cfg };
+    // [deploy] cp, on the operator's machine: what changes the server goes
+    // through wgd-cp.
+    if ctx.cfg.deploy.cp && !ctx.cfg.server.local {
+        let through = match &cli.cmd {
+            Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
+            Command::Member { remote, .. } | Command::Byok { remote, .. } => *remote,
+            Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } => true,
+            Command::Deploy { id, remote_build, dry_run, .. } if !dry_run => {
+                if *remote_build {
+                    bail!("[deploy] cp: no --remote-build (the server never builds)");
+                }
+                return team::forward_deploy(&ctx, id);
+            }
+            _ => false,
+        };
+        if through {
+            return team::forward(&ctx);
+        }
+    }
+    let operator = || "operator".to_string();
     match cli.cmd {
         Command::PublishTemplate => publish_template(&ctx),
         Command::NewCustomer { id, name, domain } => new_customer(&ctx, &id, &name, &domain),
@@ -710,7 +856,7 @@ fn main() -> Result<()> {
         Command::SyncUsers { id, remote } => sync_users(&ctx, &id, remote),
         Command::SetPassword { id, login, generate } => set_password(&ctx, &id, &login, generate),
         Command::ConnectMcp { id, remote } => connect_mcp(&ctx, &id, remote),
-        Command::Deploy { id, remote_build, dry_run } => remote::deploy(&ctx, &id, remote_build, dry_run),
+        Command::Deploy { id, remote_build, dry_run, images } => remote::deploy(&ctx, &id, remote_build, dry_run, images.as_deref()),
         Command::Images { cmd } => match cmd {
             ImagesCommand::Build { platform } => images::cmd_build(&ctx, platform),
             ImagesCommand::Ship { dry_run } => images::cmd_ship(&ctx, dry_run),
@@ -736,6 +882,27 @@ fn main() -> Result<()> {
                 backup::RestoreArgs { id: &id, which: &which, to: to.as_deref(), apply, remote, identity: identity.as_deref() },
             ),
         },
+        Command::Member { id, cmd, by, remote } => {
+            let by = by.unwrap_or_else(operator);
+            let change = match &cmd {
+                MemberCommand::Add { email, name, role, login } => team::Change::Add { email, name, role, login: login.as_deref() },
+                MemberCommand::Remove { email } => team::Change::Remove { email },
+                MemberCommand::Role { email, role } => team::Change::Role { email, role },
+            };
+            team::member_cmd(&ctx, &id, change, &by, remote)
+        }
+        Command::Byok { id, cmd, by, remote } => team::byok_cmd(&ctx, &id, matches!(cmd, ByokCommand::Set), &by.unwrap_or_else(operator), remote),
+        Command::Secrets { cmd } => match cmd {
+            SecretsCommand::Init { operator, identity } => {
+                let v = secrets::vault().context("wagudesk.toml: no [server] vault")?;
+                secrets::init_vault(v, &identity, &operator)
+            }
+            SecretsCommand::Migrate => team::migrate(&ctx),
+            SecretsCommand::Export => team::export(&ctx),
+            SecretsCommand::Import => team::import(),
+            SecretsCommand::Dump => team::dump(),
+        },
+        Command::Serve => serve::serve(ctx),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
@@ -793,7 +960,7 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
         .context("age-keygen: no public key")?
         .to_string();
     let key_path = ctx.secret(id, "age");
-    gopass_put(&key_path, &key)?;
+    secret_put(&key_path, &key)?;
     println!("age key in gopass {key_path} (recipient {recipient})");
 
     // 3. Placeholders.
@@ -831,7 +998,7 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
         random_hex(24),
         ctx.cfg.public.domain,
     );
-    gopass_put(&ctx.secret(id, "stack-env"), &portable)?;
+    secret_put(&ctx.secret(id, "stack-env"), &portable)?;
     init_local_dirs(ctx, id)?;
     let env = ctx.env_with_dirs(&portable, &ctx.cdir(id).display().to_string());
     util::write_private(&ctx.env_file(id), &env)?;
@@ -864,7 +1031,7 @@ fn restore(ctx: &Ctx, id: &str) -> Result<()> {
     if ctx.env_file(id).exists() {
         bail!("customer {id} already exists here ({})", ctx.env_file(id).display());
     }
-    let portable = util::gopass_get_full(&ctx.secret(id, "stack-env")).context("no stack-env in gopass (wgd backup-env on the original machine)")?;
+    let portable = util::secret_get_full(&ctx.secret(id, "stack-env")).context("no stack-env in gopass (wgd backup-env on the original machine)")?;
     fs::create_dir_all(ctx.cdir(id))?;
     let ws = ctx.ws(id);
     if !ws.exists() {
@@ -881,7 +1048,7 @@ fn restore(ctx: &Ctx, id: &str) -> Result<()> {
 fn backup_env(ctx: &Ctx, id: &str) -> Result<()> {
     let full = fs::read_to_string(ctx.env_file(id))?;
     let path = ctx.secret(id, "stack-env");
-    gopass_put(&path, &portable_env(&full))?;
+    secret_put(&path, &portable_env(&full))?;
     println!("portable customer.env of {id} saved to gopass {path}");
     Ok(())
 }
@@ -987,7 +1154,7 @@ fn set_password(ctx: &Ctx, id: &str, login: &str, generate: bool) -> Result<()> 
         bail!("empty password (pass it on stdin, or --generate)");
     }
     let path = ctx.secret(id, &format!("login/{login}"));
-    gopass_put(&path, &pw)?;
+    secret_put(&path, &pw)?;
     if pw.len() < MIN_PUBLIC_PASSWORD {
         println!("warning: shorter than {MIN_PUBLIC_PASSWORD} chars: refused for a deployed stack");
     }
@@ -1018,7 +1185,7 @@ fn render_gateway(ctx: &Ctx, id: &str, cf: &CustomerFile, public: bool) -> Resul
         }
         // Basic auth: the passwords are the sign-in (wgd-auth checks its own).
         if !sso {
-            let Ok(pw) = gopass_get(&ctx.secret(id, &format!("login/{login}"))) else {
+            let Ok(pw) = secret_get(&ctx.secret(id, &format!("login/{login}"))) else {
                 println!("  gateway: skip {login} (no password in gopass)");
                 continue;
             };
@@ -1084,11 +1251,11 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
             continue;
         }
         let path = ctx.secret(id, &format!("mcp/{login}"));
-        let bearer = match gopass_get(&path) {
+        let bearer = match secret_get(&path) {
             Ok(b) if b.starts_with("wmcp_") => b,
             _ => {
                 let b = format!("wmcp_{}", random_hex(32));
-                gopass_put(&path, &b)?;
+                secret_put(&path, &b)?;
                 println!("  {login}: new bearer in gopass {path}");
                 b
             }

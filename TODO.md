@@ -45,15 +45,16 @@
 - [x] ajouter un vscode (web version) dans la meme idee que le terminal qui permet d'editer les fichiers de la vm. (CodeMirror 6, onglet « Fichiers » : VS Code ne tient pas dans la VM du navigateur, docs/PROJECT.md §11c)
 - [ ] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (peut-etre rester simple ici, vu que l'agent a deja la main mise dessus)
 
-### Libre-service (attend le control plane complet, voir docs/CONTROL-PLANE.md ; décisions D1–D6 à prendre)
+### Libre-service (control plane : docs/CONTROL-PLANE.md ; D1–D6 décidées, phases 1–2 codées et testées en local, à installer sur le serveur)
 
 - [ ] Gérer les secrets de sa propre organisation (mail, DNS, hébergement ; écriture seule)
 - [ ] Ajouter un site (gratuit pour l'instant, limite par équipe)
-- [ ] BYOK pour le service LLM (cache la pastille de crédit IA)
-- [ ] Ajouter ou retirer des membres, changer les rôles
+- [ ] BYOK pour le service LLM (cache la pastille de crédit IA) — codé (wgd byok, pages), reste l'installation de wgd-cp
+- [ ] Ajouter ou retirer des membres, changer les rôles — codé (wgd member, pages), reste l'installation de wgd-cp
 - [ ] Config GitHub perso (et donc des projets perso)
 - [ ] Superadmin : créer, modifier, supprimer une organisation
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
+- [ ] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10), ensemble
 
 ## Side quest : remplacer IronClaw
 

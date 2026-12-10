@@ -71,7 +71,7 @@ fn usd(x: f64) -> String {
 }
 
 /// "2026-12-10 14:05 UTC" from a Unix time.
-fn when(secs: u64) -> String {
+pub(crate) fn when(secs: u64) -> String {
     let z = (secs / 86400) as i64 + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -136,6 +136,8 @@ pub struct Flash {
     ok: String,
     #[serde(default)]
     err: String,
+    #[serde(default)]
+    task: Option<u64>,
 }
 
 pub async fn page(State(app): St, h: HeaderMap, Query(q): Query<Flash>) -> Response {
@@ -194,8 +196,17 @@ pub async fn page(State(app): St, h: HeaderMap, Query(q): Query<Flash>) -> Respo
         "model" => main.push_str(&format!("<div class=\"flash\" role=\"status\">{}<span>Modèle changé : il s'applique dès le prochain message.</span></div>", ui::ICON_CHECK_SM)),
         _ => {}
     }
+    // The selected team as wgd-cp has it (members, BYOK), its last task.
+    let cp = match selected {
+        Some(id) if app.cp.is_some() => crate::manage::team(&app, id, &email).await,
+        _ => None,
+    };
+    let (banner, refresh) = cp.as_ref().map(|d| crate::manage::task_banner(d, q.task)).unwrap_or_default();
+    main.push_str(&banner);
+    let domains = cp.as_ref().and_then(|d| d.get("domains")).and_then(Value::as_str).unwrap_or("").to_string();
     match q.err.as_str() {
         "" => {}
+        e if crate::manage::flash(e, &domains).is_some() => main.push_str(&ui::alert(&crate::manage::flash(e, &domains).unwrap_or_default())),
         "expired" => main.push_str(&ui::alert("Le formulaire a expiré : rechargez la page et recommencez.")),
         "amount" => main.push_str(&ui::alert(&format!("Montant invalide : de 1 à {max:.0} $."))),
         _ => main.push_str(&ui::alert("L'action n'a pas abouti (wgd-llm) : rien n'a changé, ou le changement suivra dans les 15 minutes. Voir les logs de wgd-llm.")),
@@ -207,14 +218,15 @@ pub async fn page(State(app): St, h: HeaderMap, Query(q): Query<Flash>) -> Respo
         None => main.push_str("<h1>Administration</h1><p class=\"lede\" style=\"margin:0\">Aucune équipe déployée.</p>"),
         Some((id, c)) => {
             let t = teams.get(id).cloned().unwrap_or(Value::Null);
-            team_view(&mut main, id, c, &t, &models, max, &token, Mode::Super);
+            let manage = cp.as_ref().map(|d| crate::manage::panels(id, d, &crate::team::sign(&app, &email, id), "admin"));
+            team_view(&mut main, id, c, &t, &models, max, &token, Mode::Super, manage);
         }
     }
     main.push_str("</div>");
 
     let card = format!("<div class=\"adm\">{side}{main}</div>");
     let foot = format!("<p class=\"foot\"><a href=\"/\">Vos espaces</a> · Connecté·e : {} · <a href=\"/logout\">Se déconnecter</a></p>", esc(&email));
-    ui::page_wide(StatusCode::OK, "Administration", &card, &foot)
+    ui::page_full(StatusCode::OK, "Administration", &card, &foot, "", true, refresh.then_some(2))
 }
 
 /// Who looks at a team: wagudesk's superadmin (/admin) or one of the
@@ -225,7 +237,10 @@ pub(crate) enum Mode {
     Team,
 }
 
-pub(crate) fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Value, models: &[Value], max: f64, token: &str, mode: Mode) {
+/// `manage`: the members, the team's key and its changes (manage.rs, when
+/// wgd-cp is there): in place of the read-only members.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Value, models: &[Value], max: f64, token: &str, mode: Mode, manage: Option<String>) {
     let base = match mode {
         Mode::Super => "/admin".to_string(),
         Mode::Team => format!("/team/{}", esc(id)),
@@ -366,10 +381,15 @@ pub(crate) fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Val
         }
         pay.push_str("</section>");
         panels.push_str(&pay);
+    } else if t.get("byok").and_then(Value::as_bool) == Some(true) {
+        out.push_str("<div class=\"stats one\"><div><span>Crédit IA</span><b>Clé de l'équipe</b><small>l'IA est payée sur le compte OpenRouter de l'équipe</small></div></div>");
     } else if !t.is_null() {
         out.push_str(&ui::alert("Crédit IA indisponible pour cette équipe (OpenRouter injoignable)."));
     }
 
+    if let Some(m) = manage {
+        panels.push_str(&m);
+    } else {
     // Members.
     let admins = c.users.iter().filter(|m| m.role == "admin").count();
     let pw = c.users.iter().filter(|m| !m.password_hash.is_empty()).count();
@@ -389,6 +409,7 @@ pub(crate) fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Val
     }
     mem.push_str("</tbody></table></div></section>");
     panels.push_str(&mem);
+    }
 
     // History.
     let hist = t.get("history").and_then(Value::as_array).cloned().unwrap_or_default();

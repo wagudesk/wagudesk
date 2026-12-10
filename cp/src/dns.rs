@@ -7,7 +7,7 @@
 //! it) is always protected when it is in one of the zones. The provider's
 //! API token: gopass <prefix>/<id>/dns/<provider> (`wgd dns-token`).
 
-use crate::util::{gopass_get, gopass_put};
+use crate::util::{secret_get, secret_put};
 use crate::Ctx;
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
@@ -62,7 +62,7 @@ impl Ctx {
                 }
             }
         }
-        let token = match gopass_get(&self.dns_token_path(id, &d.provider)) {
+        let token = match secret_get(&self.dns_token_path(id, &d.provider)) {
             Ok(t) => t,
             Err(_) => {
                 println!("  dns: no token (wgd dns-token {id}): the tools answer \"not connected\"");
@@ -84,7 +84,7 @@ pub fn set_token(ctx: &Ctx, id: &str) -> Result<()> {
         bail!("empty token (pass it on stdin)");
     }
     let path = ctx.dns_token_path(id, &cf.dns.provider);
-    gopass_put(&path, t)?;
+    secret_put(&path, t)?;
     println!("{} token in gopass {path}; apply: wgd up {id} or wgd deploy {id}", cf.dns.provider);
     Ok(())
 }

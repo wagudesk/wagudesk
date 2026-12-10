@@ -273,6 +273,11 @@ fn gate(parts: &http::request::Parts, what: &str, change: &str, k: &str, given: 
 }
 
 fn status_text(s: &Value) -> String {
+    if s.get("byok").and_then(Value::as_bool) == Some(true) {
+        return "The team uses its own OpenRouter key (BYOK): its credit and spending are on its own OpenRouter account, not managed by wagudesk; \
+                no extra credit to buy here, and the model is fixed (an admin turns BYOK off on the team page to choose again)."
+            .to_string();
+    }
     let f = |k: &str| s.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     let mut out = format!(
         "LLM credit this month ({}): {} left of {} (used {}).\nMonthly credit: {}; extra credit left: {} (kept until used; the monthly credit is used first).",

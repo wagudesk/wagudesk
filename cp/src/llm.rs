@@ -6,7 +6,7 @@
 //! preset (@preset/<slug>): it pins the provider and turns reasoning on,
 //! which the agent's OpenAI-compatible requests do not carry themselves.
 
-use crate::util::{gopass_get, gopass_put};
+use crate::util::{secret_get, secret_put};
 use crate::Ctx;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -112,8 +112,27 @@ pub struct CustomerLlm {
     pub monthly_usd: Option<f64>,
 }
 
+/// OpenRouter's API (WGD_OPENROUTER_API: a stand-in, for tests).
+fn api() -> String {
+    std::env::var("WGD_OPENROUTER_API").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| API.to_string())
+}
+
+/// A team's own OpenRouter key (BYOK): OpenRouter must know it (GET /key).
+/// Its label, limit and usage, for the history.
+pub fn check_byok(key: &str) -> Result<Value> {
+    if !key.starts_with("sk-or-") || key.len() < 20 || key.contains(char::is_whitespace) {
+        bail!("not an OpenRouter key (sk-or-…)");
+    }
+    match call(key, "GET", "/key", None) {
+        Ok(v) if v.get("data").is_some() => Ok(v["data"].clone()),
+        Ok(_) => bail!("OpenRouter did not recognise the key"),
+        Err(e) if e.to_string().contains(": 401") => bail!("OpenRouter refused the key (401)"),
+        Err(e) => Err(e),
+    }
+}
+
 fn call(mk: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
-    let r = ureq::request(method, &format!("{API}{path}"))
+    let r = ureq::request(method, &format!("{}{path}", api()))
         .set("Authorization", &format!("Bearer {mk}"))
         .set("User-Agent", "wagudesk-wgd");
     let res = match body {
@@ -142,29 +161,48 @@ impl Ctx {
     /// from the customer's portable env, so a change reaches every customer.
     /// On the server with wgd-llm: the team's own preset (its chosen
     /// model); image reading (mcp-site) stays on [llm] model.
+    /// A BYOK team (its own OpenRouter key): wagudesk's presets are not
+    /// its account's, so the plain model (the first one a team may choose,
+    /// else [llm.openrouter.preset] model).
     pub fn llm_env(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
         let l = &self.cfg.llm;
+        if self.byok_key(id).is_some() {
+            let or = self.openrouter();
+            let plain = or
+                .and_then(|o| o.models.first().map(|m| m.model.clone()).or_else(|| o.preset.as_ref().map(|p| p.model.clone())))
+                .unwrap_or_else(|| l.model.clone());
+            return vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", plain.clone()), ("VISION_MODEL", plain)];
+        }
         let model = if remote && self.llm_central() { format!("@preset/{PRESET_PREFIX}{id}") } else { l.model.clone() };
         vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", model), ("VISION_MODEL", l.model.clone())]
     }
-    /// The customer's LLM key; with OpenRouter, made on first use.
+    /// The team's own OpenRouter key (BYOK, gopass <id>/openrouter/byok).
+    pub fn byok_key(&self, id: &str) -> Option<String> {
+        self.openrouter()?;
+        secret_get(&self.secret(id, "openrouter/byok")).ok().filter(|k| !k.is_empty())
+    }
+    /// The customer's LLM key: its own (BYOK), else with OpenRouter one made
+    /// by wagudesk on first use.
     pub fn llm_key(&self, id: &str) -> Result<String> {
         let Some(or) = self.openrouter() else {
             let p = self.cfg.llm.api_key_gopass.as_deref().ok_or_else(|| anyhow!("wagudesk.toml [llm]: no api_key_gopass nor [llm.openrouter]"))?;
-            return gopass_get(p);
+            return secret_get(p);
         };
-        if let Ok(k) = gopass_get(&self.secret(id, "openrouter/key")) {
+        if let Some(k) = self.byok_key(id) {
+            return Ok(k);
+        }
+        if let Ok(k) = secret_get(&self.secret(id, "openrouter/key")) {
             if !k.is_empty() {
                 return Ok(k);
             }
         }
-        let mk = gopass_get(&or.management_key_gopass)?;
+        let mk = secret_get(&or.management_key_gopass)?;
         let limit = self.monthly_usd(id, or);
         let v = call(&mk, "POST", "/keys", Some(json!({ "name": format!("wagudesk {id}"), "limit": limit, "limit_reset": "monthly" })))?;
         let key = v.get("key").and_then(Value::as_str).context("OpenRouter: no key in the answer")?;
         let hash = v.pointer("/data/hash").and_then(Value::as_str).context("OpenRouter: no hash in the answer")?;
-        gopass_put(&self.secret(id, "openrouter/key"), key)?;
-        gopass_put(&self.secret(id, "openrouter/hash"), hash)?;
+        secret_put(&self.secret(id, "openrouter/key"), key)?;
+        secret_put(&self.secret(id, "openrouter/hash"), hash)?;
         println!("OpenRouter key \"wagudesk {id}\" created: {limit} USD a month (gopass {})", self.secret(id, "openrouter/key"));
         Ok(key.to_string())
     }
@@ -177,8 +215,8 @@ pub fn llm(ctx: &Ctx, id: &str) -> Result<()> {
         return Ok(());
     };
     ctx.llm_key(id)?;
-    let mk = gopass_get(&or.management_key_gopass)?;
-    let hash = gopass_get(&ctx.secret(id, "openrouter/hash"))?;
+    let mk = secret_get(&or.management_key_gopass)?;
+    let hash = secret_get(&ctx.secret(id, "openrouter/hash"))?;
     // With wgd-llm the limit is its own (monthly + extra credit left).
     if !ctx.llm_central() {
         let limit = ctx.monthly_usd(id, or);
@@ -209,7 +247,7 @@ pub fn llm(ctx: &Ctx, id: &str) -> Result<()> {
 pub fn llm_preset(ctx: &Ctx) -> Result<()> {
     let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
     let p = or.preset.as_ref().context("wagudesk.toml: no [llm.openrouter.preset]")?;
-    let mk = gopass_get(&or.management_key_gopass)?;
+    let mk = secret_get(&or.management_key_gopass)?;
     let mut body = json!({ "model": p.model });
     if !p.providers.is_empty() {
         body["provider"] = json!({ "only": p.providers, "allow_fallbacks": p.allow_fallbacks });
@@ -247,11 +285,11 @@ impl Ctx {
     /// The team's key for wgd-llm (gopass <id>/llm-service-key, made once).
     fn llm_service_key(&self, id: &str) -> Result<String> {
         let path = self.secret(id, "llm-service-key");
-        match gopass_get(&path) {
+        match secret_get(&path) {
             Ok(k) if k.len() >= 32 => Ok(k),
             _ => {
                 let k = crate::util::random_hex(32);
-                gopass_put(&path, &k)?;
+                secret_put(&path, &k)?;
                 Ok(k)
             }
         }
@@ -284,8 +322,14 @@ pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
     ids.sort();
     let mut customers = serde_json::Map::new();
     for id in &ids {
-        ctx.llm_key(id)?;
-        let hash = gopass_get(&ctx.secret(id, "openrouter/hash"))?;
+        // BYOK: wgd-llm leaves the team's key alone (no limit, no credit).
+        let byok = ctx.byok_key(id).is_some();
+        let hash = if byok {
+            String::new()
+        } else {
+            ctx.llm_key(id)?;
+            secret_get(&ctx.secret(id, "openrouter/hash"))?
+        };
         let key = ctx.llm_service_key(id)?;
         let name = ctx.customer_file(id).map(|cf| cf.customer.name.clone()).unwrap_or_else(|_| id.clone());
         customers.insert(
@@ -296,6 +340,7 @@ pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
                 "key_sha256": hex::encode(Sha256::digest(key.as_bytes())),
                 "net": ctx.llm_net(id)?,
                 "hash": hash,
+                "byok": byok,
                 "monthly_usd": ctx.monthly_usd(id, or),
             }),
         );
@@ -313,11 +358,11 @@ pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
 /// wgd-llm's env file (0600): the management key.
 pub fn central_env(ctx: &Ctx) -> Result<String> {
     let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
-    let mut env = format!("OPENROUTER_MANAGEMENT_KEY={}\nPRESET_PREFIX={PRESET_PREFIX}\n", gopass_get(&or.management_key_gopass)?);
+    let mut env = format!("OPENROUTER_MANAGEMENT_KEY={}\nPRESET_PREFIX={PRESET_PREFIX}\n", secret_get(&or.management_key_gopass)?);
     // wgd-auth's superadmin page (from wgd-auth's address only).
     env.push_str(&format!("LLM_ADMIN_KEY={}\nLLM_ADMIN_FROM={}\n", admin_key(ctx)?, crate::auth::AUTH_IP));
     // Payments: without both secrets, wgd-llm sells nothing (says so).
-    match (gopass_get(&or.stripe_key_gopass), gopass_get(&or.stripe_webhook_gopass)) {
+    match (secret_get(&or.stripe_key_gopass), secret_get(&or.stripe_webhook_gopass)) {
         (Ok(k), Ok(w)) if !k.is_empty() && !w.is_empty() => env.push_str(&format!("STRIPE_SECRET_KEY={k}\nSTRIPE_WEBHOOK_SECRET={w}\n")),
         (Ok(_), Err(_)) => println!("  stripe: no signing secret yet (`wgd stripe-setup`): no payments"),
         _ => println!("  stripe: no key in gopass {}: no payments", or.stripe_key_gopass),
@@ -329,7 +374,8 @@ pub fn central_env(ctx: &Ctx) -> Result<String> {
 /// wgd-llm has set its preset (the agent's model) — at most a minute.
 pub fn central_push(ctx: &Ctx, wait_for: Option<&str>) -> Result<()> {
     crate::remote::put_private(ctx, "auth/llm/config.json", &central_config(ctx, wait_for)?)?;
-    if let Some(id) = wait_for {
+    // A BYOK team has no preset (its model is plain, Ctx::llm_env).
+    if let Some(id) = wait_for.filter(|id| ctx.byok_key(id).is_none()) {
         crate::util::run(crate::remote::ssh(
             ctx,
             &format!(
@@ -390,13 +436,13 @@ const STRIPE_VERSION: &str = "2026-11-18.endive";
 /// Stripe, into gopass. Then `wgd auth up --remote` gives wgd-llm both.
 pub fn stripe_setup(ctx: &Ctx) -> Result<()> {
     let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
-    let key = gopass_get(&or.stripe_key_gopass).with_context(|| format!("Stripe's secret key in gopass {}", or.stripe_key_gopass))?;
+    let key = secret_get(&or.stripe_key_gopass).with_context(|| format!("Stripe's secret key in gopass {}", or.stripe_key_gopass))?;
     let url = format!("{}/stripe/events", ctx.auth_url());
     let list = stripe_call(&key, "GET", "/v2/core/event_destinations", &[("include[0]", "webhook_endpoint.url")], None)?;
     for d in list.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
         if d.pointer("/webhook_endpoint/url").and_then(Value::as_str) == Some(url.as_str()) {
             let id = d.get("id").and_then(Value::as_str).unwrap_or("?");
-            if gopass_get(&or.stripe_webhook_gopass).is_ok_and(|s| !s.is_empty()) {
+            if secret_get(&or.stripe_webhook_gopass).is_ok_and(|s| !s.is_empty()) {
                 println!("Stripe event destination {id} -> {url}: already there (signing secret in gopass {})", or.stripe_webhook_gopass);
                 return Ok(());
             }
@@ -422,7 +468,7 @@ pub fn stripe_setup(ctx: &Ctx) -> Result<()> {
         })),
     )?;
     let secret = v.pointer("/webhook_endpoint/signing_secret").and_then(Value::as_str).context("Stripe: no signing secret in the answer")?;
-    gopass_put(&or.stripe_webhook_gopass, secret)?;
+    secret_put(&or.stripe_webhook_gopass, secret)?;
     println!(
         "Stripe event destination {} -> {url} ({}); signing secret in gopass {}. Next: `wgd auth up --remote`.",
         v.get("id").and_then(Value::as_str).unwrap_or("?"),
@@ -435,11 +481,11 @@ pub fn stripe_setup(ctx: &Ctx) -> Result<()> {
 /// wgd-auth <-> wgd-llm (the superadmin page): gopass <prefix>/auth/llm-admin-key, made once.
 pub fn admin_key(ctx: &Ctx) -> Result<String> {
     let path = format!("{}/auth/llm-admin-key", ctx.cfg.gopass.prefix);
-    match gopass_get(&path) {
+    match secret_get(&path) {
         Ok(k) if k.len() >= 32 => Ok(k),
         _ => {
             let k = crate::util::random_hex(32);
-            gopass_put(&path, &k)?;
+            secret_put(&path, &k)?;
             Ok(k)
         }
     }

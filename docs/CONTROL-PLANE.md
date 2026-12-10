@@ -1,9 +1,8 @@
-# Étape 3 : le control plane sur le serveur (conception)
+# Étape 3 : le control plane sur le serveur
 
-État : **proposition**. Rien n'est codé. Choix fait le 2026-12-10 : un
-**control plane complet** sur le serveur (ce document), pas d'agent léger.
-Les points marqués **Décision** (D1 à D6) attendent encore un choix ;
-chacun a une recommandation.
+État au 2026-12-10 : **D1 à D6 décidées** (les recommandations, §8).
+**Phases 1 et 2 codées et testées sur cette machine** (`tests/cp.mjs`),
+**rien d'installé sur quizz-vps** : l'installation (§9) se fait ensemble.
 
 ## 1. Pourquoi
 
@@ -197,9 +196,9 @@ CLI et en service.
   Une tâche à la fois par équipe (verrou dans wgd-cp), et les commits
   dans `customer.toml` échouent proprement si le dépôt a bougé.
 
-## 8. Décisions à prendre
+## 8. Décisions (prises le 2026-12-10)
 
-| | Question | Recommandation |
+| | Question | Décision |
 |---|---|---|
 | D1 | wgd-cp sur l'hôte ou en conteneur | hôte, service systemd durci |
 | D2 | coffre de secrets | fichiers age (clé serveur + clé opérateur) |
@@ -207,3 +206,47 @@ CLI et en service.
 | D4 | où vit la config des équipes | `customer.toml` dans `ws-<id>`, modifié par commit |
 | D5 | le laptop | client via `ssh quizz-vps wgd …` |
 | D6 | GitHub sur le serveur | GitHub App plutôt que le PAT de l'org |
+
+## 9. Ce qui est codé (phases 1 et 2)
+
+- **Secrets** (`cp/src/secrets.rs`) : gopass sur le laptop, coffre age sur le
+  serveur (`[server] vault`), mêmes chemins. Chaque fichier est chiffré pour
+  la clé du serveur et la clé de l'opérateur (`.recipients`).
+  `wgd secrets init|migrate|export` (et `import`/`dump`, appelées par ssh).
+- **Mode serveur** (`[server] local = true`) : ce que `wgd` fait par SSH
+  s'exécute sur place (`sh -c`, rsync local) ; aucune image n'est construite
+  là (`deploy --images …`, sinon vérifiées présentes).
+- **Laptop client** (`[deploy] cp = true`, opt-in) : `sync-users`,
+  `connect-mcp`, `persona` (`--remote`), `member`, `byok`, `set-password`,
+  `mail-password`, `dns-token`, `llm`, `site` passent par
+  `ssh <ssh> wgd …`. `deploy` construit et envoie les images ici, rsync
+  `stack/` vers `cp_root`, puis lance le déploiement là-bas.
+- **Membres et BYOK** (`cp/src/team.rs`) : `wgd member <id> add|remove|role`
+  (commit dans `customer.toml`, auteur = qui agit, puis sync-users +
+  connect-mcp ; le bearer MCP d'un membre retiré est supprimé),
+  `wgd byok <id> set|remove` (clé vérifiée chez OpenRouter, `secrets.env` et
+  le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si
+  l'application échoue). Historique : `.data/customers/<id>/history.jsonl`
+  et une ligne `audit {…}` sur stderr.
+- **API** (`wgd serve`, `cp/src/serve.rs`) : clé + adresse source, droits
+  revérifiés, une tâche à la fois par équipe (409), log de la tâche.
+- **Pages** (wgd-auth `manage.rs`, `CP_URL`/`CP_KEY`) : membres modifiables
+  et clé de l'équipe sur la page d'équipe et la page superadmin, bandeau de
+  tâche rechargé toutes les 2 s.
+- **wgd-llm** : une équipe `byok` n'a ni limite, ni crédit, ni packs, ni
+  preset ; le chat cache la jauge.
+
+## 10. Installation sur quizz-vps (à faire ensemble)
+
+1. Le binaire `wgd` sur l'hôte (à décider : image dédiée construite ici et
+   extraite, comme les autres images) et l'utilisateur `wgd` (groupe docker,
+   sudo pour recharger Caddy seulement).
+2. `cp_root` (`/opt/wagudesk/cp`) : `wagudesk.toml` du serveur
+   (`[server] local, vault, listen, allow_from`), `stack/`.
+3. `wgd secrets init --operator <age1… de l'opérateur> --identity …`, la clé
+   du serveur en credential systemd (`LoadCredentialEncrypted=wgd-vault-key`).
+4. Depuis le laptop : `wgd secrets migrate`, puis `[deploy] cp = true`.
+5. Le service `wgd serve` (systemd durci), le pare-feu (8100 seulement sur
+   le pont `wagudesk-auth`), puis `wgd secrets export` et `wgd auth up
+   --remote` (CP_URL/CP_KEY dans auth.env).
+6. Vérifier : un `wgd deploy <id>` par wgd-cp donne la même stack.

@@ -80,7 +80,12 @@ struct Team {
     /// The team's network prefix ("172.30.2"): requests come from there.
     net: String,
     /// The OpenRouter key's hash (its id for the management API).
+    #[serde(default)]
     hash: String,
+    /// The team's own OpenRouter key (BYOK, wgd-cp): nothing to manage here
+    /// (no limit, credit, packs nor preset); its model is set by wgd.
+    #[serde(default)]
+    byok: bool,
     monthly_usd: f64,
     /// Shown on the payment page.
     #[serde(default)]
@@ -266,6 +271,9 @@ impl App {
     /// key's limit = monthly + extra left, the preset = the chosen model.
     async fn reconcile(&self, inner: &mut Inner, id: &str) -> Result<KeyInfo> {
         let team = inner.cfg.customers.get(id).cloned().context("unknown team")?;
+        if team.byok {
+            anyhow::bail!("{BYOK}");
+        }
         let mut k = self.key(&team.hash).await?;
         let month = month_of(now_secs());
         let mut st = inner.state.get(id).cloned().unwrap_or_default();
@@ -306,7 +314,7 @@ impl App {
     async fn reconcile_all(&self) {
         let mut inner = self.inner.lock().await;
         self.reload(&mut inner);
-        let ids: Vec<String> = inner.cfg.customers.keys().cloned().collect();
+        let ids: Vec<String> = inner.cfg.customers.iter().filter(|(_, t)| !t.byok).map(|(k, _)| k.clone()).collect();
         for id in ids {
             if let Err(e) = self.reconcile(&mut inner, &id).await {
                 tracing::warn!(team = id, "reconcile: {e:#}");
@@ -393,6 +401,12 @@ fn err(code: StatusCode, msg: impl Into<String>) -> Response {
     (code, json!({ "error": msg.into() }).to_string()).into_response()
 }
 
+const BYOK: &str = "the team uses its own OpenRouter key (BYOK): no credit nor model to manage here";
+
+fn byok_refusal(inner: &Inner, id: &str) -> Option<Response> {
+    inner.cfg.customers.get(id).filter(|t| t.byok).map(|_| err(StatusCode::CONFLICT, BYOK))
+}
+
 /// The team: its service key, from its own network.
 fn team_of(inner: &Inner, headers: &HeaderMap, peer: &SocketAddr) -> Result<String, Response> {
     let key = headers.get("x-wgd-llm-key").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -425,6 +439,10 @@ async fn status(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<Socket
         Ok(id) => id,
         Err(r) => return r,
     };
+    if inner.cfg.customers[&id].byok {
+        // No figures: the chat shows no credit gauge.
+        return Json(json!({ "byok": true })).into_response();
+    }
     // Its open payment pages: one paid without an event shows now.
     let pending: Vec<String> = inner.state.get(&id).map(|s| s.pending.keys().cloned().collect()).unwrap_or_default();
     for sid in pending {
@@ -463,6 +481,9 @@ async fn credit(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<Socket
         Ok(id) => id,
         Err(r) => return r,
     };
+    if let Some(r) = byok_refusal(&inner, &id) {
+        return r;
+    }
     // Free only for wagudesk's superadmins; a team pays (/v1/checkout).
     if !App::superadmin(&inner.cfg, &req.email) {
         tracing::warn!(team = id, by = req.by, "free credit refused: not a superadmin");
@@ -508,6 +529,9 @@ async fn model(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketA
         Ok(id) => id,
         Err(r) => return r,
     };
+    if let Some(r) = byok_refusal(&inner, &id) {
+        return r;
+    }
     if !inner.cfg.models.iter().any(|m| m.name == req.name) {
         let names: Vec<&str> = inner.cfg.models.iter().map(|m| m.name.as_str()).collect();
         return err(StatusCode::UNPROCESSABLE_ENTITY, format!("model {:?}: one of {}", req.name, names.join(", ")));
@@ -544,6 +568,9 @@ async fn checkout(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<Sock
         Ok(id) => id,
         Err(r) => return r,
     };
+    if let Some(r) = byok_refusal(&inner, &id) {
+        return r;
+    }
     open_checkout(&app, &mut inner, &id, &req, None).await
 }
 
@@ -695,6 +722,11 @@ async fn admin_teams(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<S
     let ids: Vec<String> = inner.cfg.customers.keys().filter(|k| q.team.is_empty() || **k == q.team).cloned().collect();
     let mut teams = serde_json::Map::new();
     for id in ids {
+        if inner.cfg.customers[&id].byok {
+            let hist = inner.state.get(&id).map(|st| st.history.iter().rev().take(30).cloned().collect::<Vec<_>>()).unwrap_or_default();
+            teams.insert(id, json!({ "byok": true, "history": hist }));
+            continue;
+        }
         let v = match app.reconcile(&mut inner, &id).await {
             Ok(k) => {
                 let team = &inner.cfg.customers[&id];
@@ -738,6 +770,9 @@ async fn admin_credit(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<
     app.reload(&mut inner);
     if !inner.cfg.customers.contains_key(&req.team) {
         return err(StatusCode::NOT_FOUND, "unknown team");
+    }
+    if let Some(r) = byok_refusal(&inner, &req.team) {
+        return r;
     }
     let max = inner.cfg.max_credit_usd;
     if !(req.usd.is_finite() && req.usd >= 1.0 && req.usd <= max) {
@@ -786,6 +821,9 @@ async fn admin_checkout(State(app): State<Shared>, ConnectInfo(peer): ConnectInf
     if !inner.cfg.customers.contains_key(&req.team) {
         return err(StatusCode::NOT_FOUND, "unknown team");
     }
+    if let Some(r) = byok_refusal(&inner, &req.team) {
+        return r;
+    }
     let c = CheckoutReq { pack: req.pack, by: req.by, email: req.email };
     open_checkout(&app, &mut inner, &req.team, &c, Some(&req.back)).await
 }
@@ -805,6 +843,9 @@ async fn admin_model(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<S
     app.reload(&mut inner);
     if !inner.cfg.customers.contains_key(&req.team) {
         return err(StatusCode::NOT_FOUND, "unknown team");
+    }
+    if let Some(r) = byok_refusal(&inner, &req.team) {
+        return r;
     }
     if !inner.cfg.models.iter().any(|m| m.name == req.name) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "unknown model");

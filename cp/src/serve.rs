@@ -1,0 +1,310 @@
+//! `wgd serve`: wgd-cp's API (docs/CONTROL-PLANE.md §3), for wgd-auth's
+//! pages. HTTP on [server] listen, answering only [server] allow_from with
+//! the key (X-Wgd-Cp-Key, secret <prefix>/auth/cp-key).
+//!
+//! wgd-auth says who acts (`by`, the signed-in email); wgd-cp checks the
+//! right itself (team::may_manage: a superadmin or one of the team's
+//! admins). An action is a task: the API answers at once with its number;
+//! the task runs this same binary (`wgd member …`, `wgd byok …`, which
+//! record the history), its output kept as the task's log. One task at a
+//! time per team (409 otherwise).
+//!
+//!   GET  /health
+//!   GET  /v1/teams/<id>?by=<email>          members, BYOK, history, last task
+//!   POST /v1/teams/<id>/members             {by, email, name, role}
+//!   POST /v1/teams/<id>/members/remove      {by, email}
+//!   POST /v1/teams/<id>/members/role        {by, email, role}
+//!   POST /v1/teams/<id>/byok                {by, key}
+//!   POST /v1/teams/<id>/byok/remove         {by}
+//!   GET  /v1/tasks/<n>?by=<email>
+
+use anyhow::{Context, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use crate::team::{self, Change};
+use crate::Ctx;
+
+const KEEP_TASKS: usize = 200;
+const MAX_BODY: u64 = 16 << 10;
+
+#[derive(Clone)]
+struct Task {
+    id: u64,
+    team: String,
+    action: String,
+    by: String,
+    state: &'static str,
+    log: Vec<String>,
+    error: String,
+    started: u64,
+    ended: u64,
+}
+
+impl Task {
+    fn json(&self) -> Value {
+        json!({ "id": self.id, "team": self.team, "action": self.action, "by": self.by, "state": self.state,
+                "log": self.log, "error": self.error, "started": self.started, "ended": self.ended })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    next: u64,
+    tasks: BTreeMap<u64, Task>,
+    busy: HashSet<String>,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The API's key (wgd-auth has the same, `wgd auth up --remote`): made once.
+pub fn cp_key(ctx: &Ctx) -> Result<String> {
+    let path = format!("{}/auth/cp-key", ctx.cfg.gopass.prefix);
+    match crate::util::secret_get(&path) {
+        Ok(k) if k.len() >= 32 => Ok(k),
+        _ => {
+            let k = crate::util::random_hex(32);
+            crate::util::secret_put(&path, &k)?;
+            Ok(k)
+        }
+    }
+}
+
+fn eq_ct(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+struct Reply(u16, Value);
+
+fn err(code: u16, msg: impl Into<String>) -> Reply {
+    Reply(code, json!({ "error": msg.into() }))
+}
+
+pub fn serve(ctx: Ctx) -> Result<()> {
+    let key = cp_key(&ctx)?;
+    let listen = ctx.cfg.server.listen.clone();
+    let from = ctx.cfg.server.allow_from.clone();
+    let server = tiny_http::Server::http(&listen).map_err(|e| anyhow::anyhow!("listen {listen}: {e}"))?;
+    eprintln!("wgd-cp: listening on {listen}, for {from} only");
+    let ctx = Arc::new(ctx);
+    let st = Arc::new(Mutex::new(State::default()));
+    for mut req in server.incoming_requests() {
+        let peer = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+        let given = req.headers().iter().find(|h| h.field.equiv("X-Wgd-Cp-Key")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+        let url = req.url().to_string();
+        let method = req.method().as_str().to_string();
+        let Reply(code, body) = if url == "/health" {
+            Reply(200, json!({ "ok": true }))
+        } else if peer != from {
+            eprintln!("wgd-cp: refused {method} {url} from {peer}");
+            err(403, "not from wgd-auth")
+        } else if !eq_ct(given.as_bytes(), key.as_bytes()) {
+            eprintln!("wgd-cp: bad key for {method} {url}");
+            err(401, "bad key")
+        } else {
+            let mut raw = String::new();
+            let read = req.as_reader().take(MAX_BODY).read_to_string(&mut raw);
+            match read {
+                Err(_) => err(400, "body"),
+                Ok(_) => {
+                    let body: Value = if raw.trim().is_empty() { Value::Null } else { serde_json::from_str(&raw).unwrap_or(Value::Null) };
+                    route(&ctx, &st, &method, &url, &body)
+                }
+            }
+        };
+        let resp = tiny_http::Response::from_string(body.to_string())
+            .with_status_code(code)
+            .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap());
+        let _ = req.respond(resp);
+    }
+    Ok(())
+}
+
+fn query(url: &str, k: &str) -> String {
+    let q = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+    q.split('&')
+        .find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='))
+        .map(|v| {
+            // %40 and + only: an email.
+            v.replace("%40", "@").replace("%2B", "+").replace("%2b", "+")
+        })
+        .unwrap_or_default()
+}
+
+fn s<'a>(b: &'a Value, k: &str) -> &'a str {
+    b.get(k).and_then(Value::as_str).unwrap_or("").trim()
+}
+
+fn route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, url: &str, body: &Value) -> Reply {
+    let path = url.split('?').next().unwrap_or("");
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match (method, parts.as_slice()) {
+        ("GET", ["v1", "tasks", n]) => {
+            let by = query(url, "by");
+            let Ok(n) = n.parse::<u64>() else { return err(404, "no such task") };
+            let t = st.lock().unwrap().tasks.get(&n).cloned();
+            match t {
+                Some(t) if team::may_manage(ctx, &t.team, &by) => Reply(200, t.json()),
+                _ => err(404, "no such task"),
+            }
+        }
+        (_, ["v1", "teams", id, rest @ ..]) => {
+            if crate::valid_id(id).is_err() || !ctx.ws(id).join("customer.toml").exists() {
+                return err(404, "no such team");
+            }
+            let by = if method == "GET" { query(url, "by") } else { s(body, "by").to_lowercase() };
+            if !team::may_manage(ctx, id, &by) {
+                eprintln!("wgd-cp: {by:?} may not manage {id}");
+                return err(403, "not an admin of this team");
+            }
+            team_route(ctx, st, method, id, rest, &by, body)
+        }
+        _ => err(404, "not found"),
+    }
+}
+
+fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, rest: &[&str], by: &str, b: &Value) -> Reply {
+    let text = || std::fs::read_to_string(ctx.ws(id).join("customer.toml")).unwrap_or_default();
+    // Checked here first (a clear answer at once), again by the task.
+    let check = |c: Change| team::edit_members(&text(), &c).map(|_| ()).map_err(|e| err(422, format!("{e:#}")));
+    match (method, rest) {
+        ("GET", []) => {
+            let cf = match ctx.customer_file(id) {
+                Ok(c) => c,
+                Err(e) => return err(500, format!("{e:#}")),
+            };
+            let members: Vec<Value> = cf
+                .users
+                .iter()
+                .map(|u| json!({ "email": u.email.to_lowercase(), "name": u.name, "role": u.role, "login": u.login(), "allowed": cf.customer.sso_domain.allows(&u.email) }))
+                .collect();
+            let last = st.lock().unwrap().tasks.values().rev().find(|t| t.team == id).map(Task::json);
+            Reply(
+                200,
+                json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
+                        "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
+                        "history": team::history(ctx, id, 30), "task": last }),
+            )
+        }
+        ("POST", ["members"]) => {
+            let (email, name, role) = (s(b, "email").to_lowercase(), s(b, "name"), if s(b, "role").is_empty() { "member" } else { s(b, "role") });
+            if let Err(r) = check(Change::Add { email: &email, name, role, login: None }) {
+                return r;
+            }
+            start(ctx, st, id, "member.add", by, vec!["member".into(), id.into(), "add".into(), email, "--name".into(), name.into(), "--role".into(), role.into()], None)
+        }
+        ("POST", ["members", "remove"]) => {
+            let email = s(b, "email").to_lowercase();
+            if let Err(r) = check(Change::Remove { email: &email }) {
+                return r;
+            }
+            start(ctx, st, id, "member.remove", by, vec!["member".into(), id.into(), "remove".into(), email], None)
+        }
+        ("POST", ["members", "role"]) => {
+            let (email, role) = (s(b, "email").to_lowercase(), s(b, "role"));
+            if let Err(r) = check(Change::Role { email: &email, role }) {
+                return r;
+            }
+            start(ctx, st, id, "member.role", by, vec!["member".into(), id.into(), "role".into(), email, role.into()], None)
+        }
+        ("POST", ["byok"]) => {
+            let key = s(b, "key");
+            if !key.starts_with("sk-or-") || key.len() < 20 || key.contains(char::is_whitespace) {
+                return err(422, "not an OpenRouter key (sk-or-…)");
+            }
+            start(ctx, st, id, "byok.set", by, vec!["byok".into(), id.into(), "set".into()], Some(key.to_string()))
+        }
+        ("POST", ["byok", "remove"]) => {
+            if ctx.byok_key(id).is_none() {
+                return err(422, "no key of the team's own");
+            }
+            start(ctx, st, id, "byok.remove", by, vec!["byok".into(), id.into(), "remove".into()], None)
+        }
+        _ => err(404, "not found"),
+    }
+}
+
+/// A task: this binary with `args` (and `--by`, `--remote`), `input` on
+/// its stdin; its output lines kept.
+#[allow(clippy::too_many_arguments)]
+fn start(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, id: &str, action: &str, by: &str, mut args: Vec<String>, input: Option<String>) -> Reply {
+    let n = {
+        let mut g = st.lock().unwrap();
+        if g.busy.contains(id) {
+            return err(409, "another change of this team is running: wait for it to end");
+        }
+        g.busy.insert(id.to_string());
+        g.next += 1;
+        let n = g.next;
+        g.tasks.insert(n, Task { id: n, team: id.into(), action: action.into(), by: by.into(), state: "running", log: vec![], error: String::new(), started: now(), ended: 0 });
+        while g.tasks.len() > KEEP_TASKS {
+            let first = *g.tasks.keys().next().unwrap();
+            g.tasks.remove(&first);
+        }
+        n
+    };
+    eprintln!("wgd-cp: task {n}: {action} on {id} by {by}");
+    args.extend(["--by".to_string(), by.to_string(), "--remote".to_string()]);
+    let (ctx, st, id) = (ctx.clone(), st.clone(), id.to_string());
+    std::thread::spawn(move || {
+        let r = run_task(&ctx, &st, n, &args, input.as_deref());
+        let mut g = st.lock().unwrap();
+        if let Some(t) = g.tasks.get_mut(&n) {
+            t.ended = now();
+            match r {
+                Ok(()) => t.state = "done",
+                Err(e) => {
+                    t.state = "failed";
+                    t.error = format!("{e:#}");
+                }
+            }
+            eprintln!("wgd-cp: task {n}: {}{}", t.state, if t.error.is_empty() { String::new() } else { format!(" ({})", t.error) });
+        }
+        g.busy.remove(&id);
+    });
+    Reply(202, json!({ "task": n }))
+}
+
+fn run_task(ctx: &Ctx, st: &Arc<Mutex<State>>, n: u64, args: &[String], input: Option<&str>) -> Result<()> {
+    let exe = std::env::current_exe().context("this binary")?;
+    let mut child = Command::new(exe)
+        .arg("--root")
+        .arg(&ctx.root)
+        .args(args)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("spawn wgd")?;
+    if let Some(i) = input {
+        child.stdin.take().unwrap().write_all(i.as_bytes())?;
+    }
+    let pump = |r: Box<dyn Read + Send>, st: Arc<Mutex<State>>, audit: bool| {
+        std::thread::spawn(move || {
+            for line in BufReader::new(r).lines().map_while(Result::ok) {
+                // The children's audit lines go to journald as they are.
+                if audit && line.starts_with("audit ") {
+                    eprintln!("{line}");
+                    continue;
+                }
+                if let Some(t) = st.lock().unwrap().tasks.get_mut(&n) {
+                    t.log.push(line);
+                }
+            }
+        })
+    };
+    let a = pump(Box::new(child.stdout.take().unwrap()), st.clone(), false);
+    let b = pump(Box::new(child.stderr.take().unwrap()), st.clone(), true);
+    let status = child.wait()?;
+    let _ = (a.join(), b.join());
+    if !status.success() {
+        let last = st.lock().unwrap().tasks.get(&n).and_then(|t| t.log.iter().rev().find(|l| l.starts_with("Error")).cloned());
+        anyhow::bail!("{}", last.unwrap_or_else(|| format!("exit {status}")).trim_start_matches("Error: "));
+    }
+    Ok(())
+}

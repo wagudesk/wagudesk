@@ -17,7 +17,7 @@
 //! come from WGD_AUTH_PROVIDERS (base64 JSON, e.g. a fake provider).
 
 use crate::remote;
-use crate::util::{gopass_get, gopass_put, random_hex, run, run_out, Cmd};
+use crate::util::{secret_get, secret_put, random_hex, run, Cmd};
 use crate::{read_env_var, Ctx};
 use anyhow::{bail, Context, Result};
 use base64::Engine;
@@ -121,7 +121,7 @@ pub fn render_users(ctx: &Ctx, remote: bool) -> Result<String> {
                 continue;
             }
             let login = u.login();
-            let hash = match gopass_get(&ctx.secret(&id, &format!("login/{login}"))) {
+            let hash = match secret_get(&ctx.secret(&id, &format!("login/{login}"))) {
                 Ok(pw) if ctx.cfg.auth.password && (!remote || pw.len() >= crate::MIN_PUBLIC_PASSWORD) => bcrypt::hash(pw, BCRYPT_COST)?,
                 Ok(_) if ctx.cfg.auth.password => {
                     println!("  auth: no password sign-in for {id}/{login} (password < {} chars)", crate::MIN_PUBLIC_PASSWORD);
@@ -165,7 +165,7 @@ fn providers(ctx: &Ctx) -> Result<String> {
 /// A provider's OAuth client: the fields `client_id` and `client_secret` of
 /// the gopass entry <prefix>/auth/<provider>.
 fn client(path: &str) -> (Option<String>, Option<String>) {
-    let Ok(full) = run_out(Cmd::new("gopass").args(["show", path]).null_stdin().quiet_stderr()) else { return (None, None) };
+    let Ok(full) = crate::secrets::get_full(path) else { return (None, None) };
     let field = |k: &str| {
         full.lines()
             .find_map(|l| l.strip_prefix(k)?.strip_prefix(':').map(|v| v.trim().to_string()))
@@ -186,7 +186,7 @@ pub fn set_provider(ctx: &Ctx, name: &str) -> Result<()> {
         bail!("stdin: the client id, then the client secret (one per line)");
     }
     let path = format!("{}/auth/{name}", ctx.cfg.gopass.prefix);
-    gopass_put(&path, &format!("\nclient_id: {id}\nclient_secret: {secret}\n"))?;
+    secret_put(&path, &format!("\nclient_id: {id}\nclient_secret: {secret}\n"))?;
     println!("{name}: client in gopass {path}; redirect URI to register: {}/callback/{name}", ctx.auth_url());
     println!("apply: wgd auth up --remote");
     Ok(())
@@ -204,11 +204,11 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
             bail!("wagudesk.toml [auth] mode is not \"sso\"");
         }
         let kpath = format!("{}/auth/key", ctx.cfg.gopass.prefix);
-        let key = match gopass_get(&kpath) {
+        let key = match secret_get(&kpath) {
             Ok(k) if k.len() >= 64 => k,
             _ => {
                 let k = key()?;
-                gopass_put(&kpath, &k)?;
+                secret_put(&kpath, &k)?;
                 k
             }
         };
@@ -219,6 +219,13 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
         if ctx.llm_central() {
             // The superadmin page reads and acts through wgd-llm's admin API.
             auth_env.push_str(&format!("LLM_URL=http://{}:8000\nLLM_ADMIN_KEY={}\n", crate::llm::LLM_IP, crate::llm::admin_key(ctx)?));
+        }
+        if ctx.cfg.deploy.cp {
+            // The pages act through wgd-cp (members, BYOK): its key, made by
+            // `wgd serve` in the server's vault, here after `wgd secrets export`.
+            let kp = format!("{}/auth/cp-key", ctx.cfg.gopass.prefix);
+            let k = secret_get(&kp).context("no wgd-cp key here: `wgd secrets export` first")?;
+            auth_env.push_str(&format!("CP_URL=http://{}\nCP_KEY={k}\n", ctx.cfg.server.listen));
         }
         remote::put_private(ctx, "auth/auth.env", &auth_env)?;
         remote::put_private(ctx, "auth/users.json", &render_users(ctx, true)?)?;

@@ -24,9 +24,11 @@
 //! AUTH_USERS_FILE (written by `wgd`: {customers: {<id>: {name, origin,
 //! users: [{email, login, role, name, password_hash}]}}, superadmins}),
 //! AUTH_BRAND (the assistant's name), AUTH_LISTEN; LLM_URL and LLM_ADMIN_KEY
-//! (wgd-llm's admin API, for the superadmin page `/admin`: admin.rs).
+//! (wgd-llm's admin API, for the superadmin page `/admin`: admin.rs); CP_URL
+//! and CP_KEY (wgd-cp's API: members and BYOK on both pages, manage.rs).
 
 mod admin;
+mod manage;
 mod team;
 mod oidc;
 mod token;
@@ -180,6 +182,8 @@ struct App {
     dummy: String,
     /// wgd-llm's admin API (LLM_URL, LLM_ADMIN_KEY): the superadmin page.
     llm: Option<(String, String)>,
+    /// wgd-cp's API (CP_URL, CP_KEY): members and BYOK (manage.rs).
+    cp: Option<(String, String)>,
 }
 type St = State<Arc<App>>;
 
@@ -214,6 +218,10 @@ async fn main() -> Result<()> {
             (Ok(u), Ok(k)) if !u.is_empty() && k.len() >= 32 => Some((u.trim_end_matches('/').to_string(), k)),
             _ => None,
         },
+        cp: match (std::env::var("CP_URL"), std::env::var("CP_KEY")) {
+            (Ok(u), Ok(k)) if !u.is_empty() && k.len() >= 32 => Some((u.trim_end_matches('/').to_string(), k)),
+            _ => None,
+        },
     });
     let n = app.users.get().customers.len();
     tracing::info!("{} provider(s), {n} customer(s), public {}", app.providers.len(), app.public);
@@ -232,6 +240,11 @@ async fn main() -> Result<()> {
         .route("/team/{id}", get(team::page))
         .route("/team/{id}/buy", post(team::buy))
         .route("/team/{id}/model", post(team::model))
+        .route("/team/{id}/members", post(manage::add))
+        .route("/team/{id}/members/remove", post(manage::remove))
+        .route("/team/{id}/members/role", post(manage::role))
+        .route("/team/{id}/byok", post(manage::byok))
+        .route("/team/{id}/byok/remove", post(manage::byok_remove))
         .route("/health", get(|| async { "ok" }))
         .route("/verify", get(verify))
         .route("/__wgd/auth/callback", get(host_callback))

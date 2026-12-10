@@ -26,7 +26,7 @@
 //! file, never argv.
 
 use crate::remote;
-use crate::util::{gopass_get_full, run, run_out, Cmd};
+use crate::util::{secret_get_full, run, run_out, Cmd};
 use crate::{valid_id, Ctx};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -146,7 +146,7 @@ fn creds(ctx: &Ctx) -> Result<Creds> {
         return Ok(Creds { access_key: a, secret_key: s });
     }
     let path = format!("{}/{}", ctx.cfg.gopass.prefix, ctx.cfg.backup.gopass);
-    let full = run_out(Cmd::new("gopass").args(["show", &path]).null_stdin().quiet_stderr())
+    let full = crate::secrets::get_full(&path)
         .with_context(|| format!("no S3 keys: gopass {path} (fields access_key, secret_key)"))?;
     let field = |k: &str| {
         full.lines()
@@ -192,7 +192,7 @@ fn env_file(vars: &[(&str, String)]) -> String {
 /// The team's age recipients: its own key's public part (from the private
 /// key in gopass, through stdin), then [backup] recipients.
 fn recipients(ctx: &Ctx, id: &str) -> Result<String> {
-    let key = gopass_get_full(&ctx.secret(id, "age")).with_context(|| format!("{id}: no age key in gopass"))?;
+    let key = secret_get_full(&ctx.secret(id, "age")).with_context(|| format!("{id}: no age key in gopass"))?;
     let public = run_out(Cmd::new("age-keygen").arg("-y").stdin(&key).quiet_stderr()).context("age-keygen -y")?;
     let public = public.trim();
     if !public.starts_with("age1") {
@@ -484,7 +484,7 @@ pub fn restore(ctx: &Ctx, a: RestoreArgs) -> Result<()> {
             fs::set_permissions(key_dir.join("key"), std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         }
         None => {
-            let key = gopass_get_full(&ctx.secret(id, "age")).with_context(|| format!("{id}: no age key in gopass"))?;
+            let key = secret_get_full(&ctx.secret(id, "age")).with_context(|| format!("{id}: no age key in gopass"))?;
             let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(key_dir.join("key"))?;
             f.write_all(key.as_bytes())?;
         }

@@ -24,14 +24,23 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::images;
-use crate::util::{gopass_get, gopass_get_full, gopass_put, run, Cmd, Phases};
+use crate::util::{secret_get, secret_get_full, secret_put, run, Cmd, Phases};
 use crate::{read_env_var, Ctx, MIN_PUBLIC_PASSWORD};
 
+/// A script on the server: over SSH, or here when this machine is the
+/// server ([server] local, wgd-cp).
 pub(crate) fn ssh(ctx: &Ctx, script: &str) -> Cmd {
+    if ctx.cfg.server.local {
+        return Cmd::new("sh").args(["-c", script]);
+    }
     Cmd::new("ssh").args(["-o", "BatchMode=yes", &ctx.cfg.deploy.ssh, script])
 }
 
 fn rsync(ctx: &Ctx, src: &str, dest_rel: &str, extra: &[&str]) -> Result<()> {
+    if ctx.cfg.server.local {
+        let dest = format!("{}/{dest_rel}", ctx.cfg.deploy.dir);
+        return run(Cmd::new("rsync").args(["-a", "--delete"]).args(extra.iter().copied()).arg(src).arg(dest));
+    }
     let dest = format!("{}:{}/{dest_rel}", ctx.cfg.deploy.ssh, ctx.cfg.deploy.dir);
     run(Cmd::new("rsync")
         .args(["-a", "--delete", "-e", "ssh -o BatchMode=yes"])
@@ -86,7 +95,7 @@ fn deploy_key(ctx: &Ctx, id: &str) -> Result<String> {
 /// `path`), made and registered the first time.
 fn deploy_key_for(ctx: &Ctx, id: &str, path: &str, repo: &str) -> Result<String> {
     let path = path.to_string();
-    if let Ok(k) = gopass_get_full(&path) {
+    if let Ok(k) = secret_get_full(&path) {
         if k.contains("PRIVATE KEY") {
             return Ok(format!("{}\n", k.trim_end()));
         }
@@ -107,7 +116,7 @@ fn deploy_key_for(ctx: &Ctx, id: &str, path: &str, repo: &str) -> Result<String>
         ctx.gh()?
             .add_deploy_key(repo, &format!("wagudesk mcp-git ({id})"), &public)
             .context("register the deploy key on GitHub (the token needs Administration: write on the repo)")?;
-        gopass_put(&path, &private)?;
+        secret_put(&path, &private)?;
         Ok(private)
     })();
     let _ = fs::remove_dir_all(&tmp);
@@ -162,9 +171,15 @@ const UP_SHIPPED: &str = "up -d --no-build --quiet-pull --remove-orphans --scale
 /// `--remote-build`: the former way.
 const UP_BUILD: &str = "up -d --build --quiet-pull --remove-orphans --scale edge=0";
 
-pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool) -> Result<()> {
+/// `images`: on the server (wgd-cp), the images the operator's machine
+/// built and shipped (`WGD_IMAGE_*=<reference>` …, cp/src/team.rs
+/// forward_deploy); else this root's own tags, which must be there.
+pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Option<&str>) -> Result<()> {
     if dry_run {
         return deploy_dry_run(ctx, id);
+    }
+    if ctx.cfg.server.local && remote_build {
+        bail!("on the server: no --remote-build (the images are built on the operator's machine)");
     }
     let cf = ctx.customer_file(id)?;
     let sso = ctx.sso(true);
@@ -172,7 +187,7 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool) -> Result<
     // anything moves (sign-in by wgd-auth: no passwords).
     for u in cf.users.iter().filter(|_| !sso) {
         let login = u.login();
-        if let Ok(pw) = gopass_get(&ctx.secret(id, &format!("login/{login}"))) {
+        if let Ok(pw) = secret_get(&ctx.secret(id, &format!("login/{login}"))) {
             if pw.len() < MIN_PUBLIC_PASSWORD {
                 bail!("{login}: gateway password < {MIN_PUBLIC_PASSWORD} chars; run `wgd set-password {id} {login} --generate` first");
             }
@@ -193,8 +208,15 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool) -> Result<
     let target = images::server_target(ctx)?;
     println!("  platform {}{}", target.platform, if target.zstd { "" } else { " (no zstd on the server: gzip)" });
     // The image tags (customer.env), also for a build on the server.
-    let refs = images::refs(ctx, &target.platform, images::CUSTOMER)?;
-    if remote_build {
+    let refs = match images {
+        Some(list) => images::refs_from_env(list, images::CUSTOMER)?,
+        None => images::refs(ctx, &target.platform, images::CUSTOMER)?,
+    };
+    if ctx.cfg.server.local {
+        t.next("build", "images: built on the operator's machine");
+        t.next("ship", "images: shipped by the operator's machine, checked here");
+        images::check_present(ctx, &refs)?;
+    } else if remote_build {
         t.next("build", "images: built on the server (--remote-build)");
         t.next("ship", "images: nothing to ship (--remote-build)");
     } else {
@@ -265,12 +287,7 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool) -> Result<
         env.push_str(&format!("{k}={v}\n"));
     }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
-    let key = ctx.llm_key(id)?;
-    put_private(
-        ctx,
-        &format!("customers/{id}/secrets.env"),
-        &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={accounts}\nDNS_TOKEN={dns_token}\nWGD_LLM_KEY={llm_service_key}\n", doli_key.unwrap_or_default()),
-    )?;
+    put_private(ctx, &format!("customers/{id}/secrets.env"), &secrets_env(ctx, id, &Secrets { doli_key, accounts, dns_token, llm_service_key })?)?;
     put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
     // wgd-agent's members (MCP bearers) and servers.
     ctx.push_agent_files(id)?;
@@ -333,6 +350,61 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool) -> Result<
     t.finish();
     println!("deployed {id}: {} (site), {} (chat)", ctx.site_url(id), ctx.chat_url(id));
     println!("next (first deployment): wgd sync-users {id} --remote && wgd connect-mcp {id} --remote");
+    Ok(())
+}
+
+/// The stack's secrets.env (0600 on the server).
+pub(crate) struct Secrets {
+    pub doli_key: Option<String>,
+    pub accounts: String,
+    pub dns_token: String,
+    pub llm_service_key: String,
+}
+
+fn secrets_env(ctx: &Ctx, id: &str, s: &Secrets) -> Result<String> {
+    let key = ctx.llm_key(id)?;
+    Ok(format!(
+        "LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={}\nDNS_TOKEN={}\nWGD_LLM_KEY={}\n",
+        s.doli_key.clone().unwrap_or_default(),
+        s.accounts,
+        s.dns_token,
+        s.llm_service_key
+    ))
+}
+
+/// After the team's LLM key changed (BYOK on or off, cp/src/team.rs): its
+/// secrets.env and LLM slot (customer.env) again, the services that use
+/// them recreated, wgd-llm told.
+pub fn push_llm(ctx: &Ctx, id: &str) -> Result<()> {
+    if !ctx.cdir(id).join("deployed").exists() {
+        bail!("{id} is not deployed");
+    }
+    let (_, doli_key) = ctx.compta_env(id)?;
+    let (_, accounts) = ctx.mail_env(id)?;
+    let (_, dns_token) = ctx.dns_env(id)?;
+    let (_, llm_service_key) = ctx.llm_mcp_env(id, true)?;
+    let d = &ctx.cfg.deploy.dir;
+    let env = crate::util::run_out(ssh(ctx, &format!("cat '{d}/customers/{id}/customer.env'")))?;
+    let slot = ctx.llm_env(id, true);
+    let mut out = String::new();
+    for l in env.lines() {
+        if !slot.iter().any(|(k, _)| l.starts_with(&format!("{k}="))) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    for (k, v) in &slot {
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    if ctx.llm_central() {
+        // wgd-llm first: it stops managing a BYOK team's key (and its preset).
+        crate::llm::central_push(ctx, None)?;
+    }
+    put_private(ctx, &format!("customers/{id}/customer.env"), &out)?;
+    put_private(ctx, &format!("customers/{id}/secrets.env"), &secrets_env(ctx, id, &Secrets { doli_key, accounts, dns_token, llm_service_key })?)?;
+    // Recreated only when their configuration changed.
+    run(ssh(ctx, &compose_remote(ctx, id, "up -d --no-build --no-deps agent mcp-site mcp-llm")))?;
+    println!("  {id}: LLM key and model applied (agent, mcp-site, mcp-llm)");
     Ok(())
 }
 

@@ -168,6 +168,35 @@ pub fn env(refs: &[Ref]) -> Vec<(&'static str, String)> {
     refs.iter().map(|r| (r.image.env, r.reference.clone())).collect()
 }
 
+/// The refs of `names` from `WGD_IMAGE_*=<reference>` (spaces or commas
+/// between), as `env` gives them: every name must be there.
+pub fn refs_from_env(list: &str, names: &[&str]) -> Result<Vec<Ref>> {
+    let mut out = Vec::new();
+    for n in names {
+        let image = image(n);
+        let reference = list
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .find_map(|kv| kv.strip_prefix(image.env)?.strip_prefix('='))
+            .with_context(|| format!("no {} in the images given", image.env))?;
+        if !reference.starts_with(&format!("wagudesk/{}:", image.name)) || reference.contains(|c: char| c == '\'' || c.is_whitespace()) {
+            bail!("{}: not a wagudesk/{} image: {reference:?}", image.env, image.name);
+        }
+        out.push(Ref { image, reference: reference.to_string() });
+    }
+    Ok(out)
+}
+
+/// On the server (wgd-cp): every image is there (shipped beforehand).
+pub fn check_present(ctx: &Ctx, refs: &[Ref]) -> Result<()> {
+    let present = remote_present(ctx, refs)?;
+    let missing: Vec<&str> = refs.iter().filter(|r| !present.contains(&r.reference)).map(|r| r.reference.as_str()).collect();
+    if !missing.is_empty() {
+        bail!("images not on the server: {} (ship them from the operator's machine: wgd images ship)", missing.join(" "));
+    }
+    println!("  {} image(s) present", refs.len());
+    Ok(())
+}
+
 fn local_inspect(reference: &str, format: &str) -> Option<String> {
     run_out(Cmd::new("docker").args(["image", "inspect", "-f", format, reference]).quiet_stderr())
         .ok()

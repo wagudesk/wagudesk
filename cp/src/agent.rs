@@ -11,7 +11,7 @@
 //! Its env: AGENT_GATEWAY_KEY (gopass <id>/agent-gateway-key, made once:
 //! the gateway adds it, the agent checks it), AGENT_DIR.
 
-use crate::util::{gopass_get, gopass_put, random_hex, write_private_replace};
+use crate::util::{secret_get, secret_put, random_hex, write_private_replace};
 use crate::Ctx;
 use anyhow::Result;
 use serde_json::json;
@@ -25,11 +25,11 @@ impl Ctx {
     /// AGENT_GATEWAY_KEY, AGENT_DIR for compose.
     pub fn agent_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
         let path = self.secret(id, "agent-gateway-key");
-        let key = match gopass_get(&path) {
+        let key = match secret_get(&path) {
             Ok(k) if k.len() >= 32 => k,
             _ => {
                 let k = random_hex(32);
-                gopass_put(&path, &k)?;
+                secret_put(&path, &k)?;
                 k
             }
         };
@@ -43,7 +43,7 @@ impl Ctx {
         for u in &cf.users {
             let login = u.login();
             // No bearer yet (`wgd connect-mcp` makes them): no tools for them.
-            let bearer = gopass_get(&self.secret(id, &format!("mcp/{login}"))).ok().filter(|b| b.starts_with("wmcp_")).unwrap_or_default();
+            let bearer = secret_get(&self.secret(id, &format!("mcp/{login}"))).ok().filter(|b| b.starts_with("wmcp_")).unwrap_or_default();
             members.push(json!({ "login": login, "email": u.email, "name": u.name, "role": u.role, "bearer": bearer }));
         }
         let server = |name: &str, host: &str| json!({ "name": name, "url": format!("http://{host}:8000/mcp") });

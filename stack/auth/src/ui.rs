@@ -190,6 +190,21 @@ tr:last-child td{border-bottom:0}
 td.who span,td .s{display:block;color:var(--faint);font-size:12px}
 td.when{white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
 code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+form.mini{display:inline}
+.acts{text-align:right;white-space:nowrap}
+.acts .link{border:0;background:none;padding:2px 6px;font:600 13px var(--sans);cursor:pointer;color:var(--muted)}
+.acts .link:hover{color:var(--text)}
+.acts .link.danger:hover{color:var(--danger,#b42318)}
+.acts .link[disabled],.btn[disabled]{opacity:.45;cursor:not-allowed}
+form.inline.add{margin-top:14px}
+form.inline.add input{width:100%}
+form.inline.add select{width:auto}
+.panel form.inline + form.inline{margin-top:8px}
+.flash.run{background:var(--accent-soft);color:var(--text)}
+.flash.run .log{display:block;margin-top:6px;color:var(--muted);font:12px/1.5 ui-monospace,monospace}
+.spin{flex:none;width:16px;height:16px;border-radius:50%;border:2px solid var(--accent-soft);border-top-color:var(--accent);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.stats.one{grid-template-columns:1fr}
 .pill{display:inline-flex;padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:12px;font-weight:600}
 .pill.pos{background:var(--positive-soft);color:var(--positive-text)}
 .pill.grey{background:var(--muted-bg);color:var(--muted)}
@@ -214,25 +229,24 @@ pub fn page(status: StatusCode, title: &str, card: &str, foot: &str) -> Response
     page_to(status, title, card, foot, "")
 }
 
-/// A wider page (the superadmin page).
-pub fn page_wide(status: StatusCode, title: &str, card: &str, foot: &str) -> Response {
-    render(status, title, card, foot, "", true)
-}
-
-/// A wider page whose forms may end on `form_to` (the team page: Stripe).
-pub fn page_wide_to(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str) -> Response {
-    render(status, title, card, foot, form_to, true)
-}
-
 /// A page whose form ends on another origin (`form_to`: the team's chat):
 /// browsers apply form-action to every redirect after the submit.
 pub fn page_to(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str) -> Response {
     render(status, title, card, foot, form_to, false)
 }
 
+/// Any page; `refresh`: reloads itself every so many seconds (a task runs).
+pub fn page_full(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str, wide: bool, refresh: Option<u32>) -> Response {
+    render_r(status, title, card, foot, form_to, wide, refresh)
+}
+
 fn render(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str, wide: bool) -> Response {
+    render_r(status, title, card, foot, form_to, wide, None)
+}
+
+fn render_r(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str, wide: bool, refresh: Option<u32>) -> Response {
     let html = format!(
-        r#"<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        r#"<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{refresh}
 <meta name="robots" content="noindex"><meta name="color-scheme" content="light dark">
 <title>{title} · wagudesk</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin>
@@ -242,6 +256,7 @@ fn render(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str
         title = esc(title),
         wide = if wide { " wide" } else { "" },
         bw = if wide { "wide" } else { "" },
+        refresh = refresh.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default(),
     );
     let mut r = (status, html).into_response();
     let h = r.headers_mut();

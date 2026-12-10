@@ -108,21 +108,18 @@ pub fn run_out(c: Cmd) -> Result<String> {
 
 /// A whole secret, every line (`gopass cat`): for multi-line values such as
 /// an age key or `stack-env` (`gopass show -o` only gives the first line).
-pub fn gopass_get_full(path: &str) -> Result<String> {
-    run_out(Cmd::new("gopass").args(["cat", path]).null_stdin().quiet_stderr()).with_context(|| format!("gopass cat {path}"))
+pub fn secret_get_full(path: &str) -> Result<String> {
+    crate::secrets::get_full(path)
 }
 
-/// The first line of a secret (`gopass show -o`): single-line values only.
-pub fn gopass_get(path: &str) -> Result<String> {
-    let s = run_out(Cmd::new("gopass").args(["show", "-o", path]).null_stdin().quiet_stderr())
-        .with_context(|| format!("gopass show {path}"))?;
-    Ok(s.trim_end_matches('\n').to_string())
+/// The first line of a secret: single-line values only.
+pub fn secret_get(path: &str) -> Result<String> {
+    crate::secrets::get(path)
 }
 
-/// Store a secret (stdin, not argv). Overwrites.
-pub fn gopass_put(path: &str, value: &str) -> Result<()> {
-    run(Cmd::new("gopass").args(["insert", "-f", path]).stdin(value).quiet_stderr())
-        .with_context(|| format!("gopass insert {path}"))
+/// Store a secret (gopass, or the server's vault). Overwrites.
+pub fn secret_put(path: &str, value: &str) -> Result<()> {
+    crate::secrets::put(path, value)
 }
 
 pub fn random_hex(bytes: usize) -> String {

@@ -1,0 +1,498 @@
+//! A team's self-service actions (docs/CONTROL-PLANE.md §5): members and
+//! BYOK. The same functions serve the CLI (`wgd member`, `wgd byok`) and
+//! wgd-cp's API (cp/src/serve.rs runs these commands as tasks).
+//!
+//! - Members live in customer.toml ([[users]]) in the team's workspace repo:
+//!   changed by a commit (author: who acted), pushed, then applied
+//!   (sync-users, connect-mcp). A push refused (the repo moved) undoes the
+//!   commit: nothing applied.
+//! - BYOK: the team's own OpenRouter key, checked with OpenRouter, kept as
+//!   <id>/openrouter/byok, then secrets.env and the LLM slot again
+//!   (remote::push_llm); wgd-llm stops managing its credit.
+//! - Each action: one line in the team's history
+//!   (.data/customers/<id>/history.jsonl, shown on the pages) and on stderr
+//!   (journald) as `audit {…}`.
+//!
+//! Also the operator's side of wgd-cp: `wgd secrets …`, and the commands
+//! of this machine that go through the server ([deploy] cp).
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{Read, Write};
+
+use crate::util::{run, run_out, Cmd};
+use crate::{remote, secrets, Ctx};
+
+pub const ROLES: [&str; 2] = ["admin", "member"];
+
+/// Someone allowed to act for the team: a superadmin, or one of its admins.
+pub fn may_manage(ctx: &Ctx, id: &str, email: &str) -> bool {
+    let email = email.trim().to_lowercase();
+    if email.is_empty() {
+        return false;
+    }
+    if ctx.cfg.auth.superadmins.iter().any(|s| s.trim().eq_ignore_ascii_case(&email)) {
+        return true;
+    }
+    ctx.customer_file(id)
+        .map(|cf| cf.users.iter().any(|u| u.email.eq_ignore_ascii_case(&email) && u.role == "admin" && cf.customer.sso_domain.allows(&u.email)))
+        .unwrap_or(false)
+}
+
+pub fn valid_email(e: &str) -> bool {
+    let Some((local, dom)) = e.split_once('@') else { return false };
+    !local.is_empty()
+        && dom.contains('.')
+        && e.len() <= 254
+        && e.chars().all(|c| c.is_ascii_alphanumeric() || "._%+-@".contains(c))
+        && !dom.starts_with('.')
+        && !dom.ends_with('.')
+}
+
+pub enum Change<'a> {
+    Add { email: &'a str, name: &'a str, role: &'a str, login: Option<&'a str> },
+    Remove { email: &'a str },
+    Role { email: &'a str, role: &'a str },
+}
+
+impl Change<'_> {
+    fn describe(&self) -> String {
+        match self {
+            Change::Add { email, role, .. } => format!("add {email} ({role})"),
+            Change::Remove { email } => format!("remove {email}"),
+            Change::Role { email, role } => format!("{email} becomes {role}"),
+        }
+    }
+    fn action(&self) -> &'static str {
+        match self {
+            Change::Add { .. } => "member.add",
+            Change::Remove { .. } => "member.remove",
+            Change::Role { .. } => "member.role",
+        }
+    }
+}
+
+/// customer.toml with the change (formatting and comments kept), or why
+/// not. Checks what wgd-cp also checks before it queues the task.
+pub fn edit_members(text: &str, change: &Change) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().context("customer.toml")?;
+    let domains: crate::Domains = {
+        let cf: crate::CustomerFile = toml::from_str(text).context("customer.toml")?;
+        cf.customer.sso_domain
+    };
+    if doc.get("users").is_none() {
+        doc["users"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    }
+    let users = doc["users"].as_array_of_tables_mut().context("customer.toml: users is not [[users]]")?;
+    let s = |t: &toml_edit::Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let find = |users: &toml_edit::ArrayOfTables, email: &str| users.iter().position(|t| s(t, "email").eq_ignore_ascii_case(email));
+    let role_of = |t: &toml_edit::Table| {
+        let r = s(t, "role");
+        if r.is_empty() { "member".to_string() } else { r }
+    };
+    let admins = |users: &toml_edit::ArrayOfTables| users.iter().filter(|t| role_of(t) == "admin" && domains.allows(&s(t, "email"))).count();
+    match change {
+        Change::Add { email, name, role, login } => {
+            let email = email.trim().to_lowercase();
+            if !valid_email(&email) {
+                bail!("invalid email {email:?}");
+            }
+            if !domains.allows(&email) {
+                bail!("{email}: the team signs in with {} only", domains.list());
+            }
+            if !ROLES.contains(role) {
+                bail!("role: admin or member");
+            }
+            if find(users, &email).is_some() {
+                bail!("{email} is already a member");
+            }
+            let name = name.trim();
+            if name.is_empty() || name.len() > 80 || name.chars().any(|c| c.is_control()) {
+                bail!("name: 1 to 80 characters");
+            }
+            let login = login.map(str::to_string).unwrap_or_else(|| email.split('@').next().unwrap_or_default().to_string());
+            if login.is_empty() || !login.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
+                bail!("login {login:?}: [A-Za-z0-9._-] only");
+            }
+            let taken = users.iter().any(|t| {
+                let l = s(t, "login");
+                let l = if l.is_empty() { s(t, "email").split('@').next().unwrap_or_default().to_string() } else { l };
+                l.eq_ignore_ascii_case(&login)
+            });
+            if taken {
+                bail!("login {login:?} already taken in the team (give another one)");
+            }
+            let mut t = toml_edit::Table::new();
+            t["email"] = toml_edit::value(email.clone());
+            t["name"] = toml_edit::value(name);
+            t["role"] = toml_edit::value(*role);
+            if login != email.split('@').next().unwrap_or_default() {
+                t["login"] = toml_edit::value(login);
+            }
+            users.push(t);
+        }
+        Change::Remove { email } => {
+            let i = find(users, email).with_context(|| format!("{email} is not a member"))?;
+            if role_of(users.get(i).unwrap()) == "admin" && admins(users) <= 1 {
+                bail!("{email} is the team's last admin: name another admin first");
+            }
+            users.remove(i);
+        }
+        Change::Role { email, role } => {
+            if !ROLES.contains(role) {
+                bail!("role: admin or member");
+            }
+            let i = find(users, email).with_context(|| format!("{email} is not a member"))?;
+            let cur = role_of(users.get(i).unwrap());
+            if cur == *role {
+                bail!("{email} is already {role}");
+            }
+            if cur == "admin" && admins(users) <= 1 {
+                bail!("{email} is the team's last admin: name another admin first");
+            }
+            users.get_mut(i).unwrap()["role"] = toml_edit::value(*role);
+        }
+    }
+    Ok(doc.to_string())
+}
+
+fn git(ctx: &Ctx, id: &str) -> Cmd {
+    Cmd::new("git").arg("-C").arg(ctx.ws(id))
+}
+
+/// GitHub's token for an https remote; none needed for another one (tests).
+fn with_auth(ctx: &Ctx, id: &str, c: Cmd) -> Result<Cmd> {
+    let url = run_out(git(ctx, id).args(["remote", "get-url", "origin"]))?;
+    if url.trim().starts_with("https://github.com/") {
+        return Ok(c.gh_auth(&ctx.gh()?));
+    }
+    Ok(c)
+}
+
+/// `wgd member <id> …`: customer.toml changed by a commit, pushed, applied.
+pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool) -> Result<()> {
+    let file = ctx.ws(id).join("customer.toml");
+    run(with_auth(ctx, id, git(ctx, id).args(["pull", "-q", "--ff-only"]))?).context("the workspace (git pull)")?;
+    let text = fs::read_to_string(&file)?;
+    let new = edit_members(&text, &change)?;
+    fs::write(&file, &new)?;
+    let msg = format!("members: {}\n\nBy {by}, through wgd.", change.describe());
+    let author = format!("{by} <{}>", if by.contains('@') { by } else { "wgd@localhost" });
+    run(git(ctx, id).args(["add", "customer.toml"]))?;
+    run(git(ctx, id).args(["-c", "user.name=wgd", "-c", "user.email=wgd@localhost", "commit", "-q", "--author", &author, "-m", &msg]))?;
+    if let Err(e) = run(with_auth(ctx, id, git(ctx, id).args(["push", "-q", "origin", "HEAD"]))?) {
+        let _ = run(git(ctx, id).args(["reset", "-q", "--hard", "HEAD~1"]));
+        return Err(e).context("push refused (the workspace moved?): nothing changed, try again");
+    }
+    println!("  customer.toml: {} (committed, pushed)", change.describe());
+    if let Change::Remove { email } = change {
+        // Its MCP bearer and gateway password go with it.
+        let login = text
+            .parse::<toml_edit::DocumentMut>()
+            .ok()
+            .and_then(|d| {
+                d["users"].as_array_of_tables()?.iter().find(|t| t.get("email").and_then(|v| v.as_str()).is_some_and(|e| e.eq_ignore_ascii_case(email))).map(|t| {
+                    t.get("login").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| email.split('@').next().unwrap_or_default().to_string())
+                })
+            });
+        if let Some(l) = login {
+            secrets::remove(&ctx.secret(id, &format!("mcp/{l}")))?;
+            secrets::remove(&ctx.secret(id, &format!("login/{l}")))?;
+        }
+    }
+    crate::sync_users(ctx, id, remote_stack)?;
+    crate::connect_mcp(ctx, id, remote_stack)?;
+    Ok(())
+}
+
+/// `wgd byok <id> set` (the key on stdin) or `remove`.
+pub fn byok(ctx: &Ctx, id: &str, set: bool, remote_stack: bool) -> Result<String> {
+    if ctx.cfg.llm.openrouter.is_none() {
+        bail!("wagudesk.toml: no [llm.openrouter]: no BYOK");
+    }
+    ctx.customer_file(id)?;
+    let path = ctx.secret(id, "openrouter/byok");
+    let before = ctx.byok_key(id);
+    let detail = if set {
+        let mut key = String::new();
+        std::io::stdin().read_to_string(&mut key)?;
+        let key = key.trim();
+        let info = crate::llm::check_byok(key)?;
+        secrets::put(&path, key)?;
+        let label = info.get("label").and_then(Value::as_str).unwrap_or("");
+        println!("  {id}: the team's OpenRouter key ({label}) checked and kept");
+        format!("key {label}")
+    } else {
+        if ctx.byok_key(id).is_none() {
+            bail!("{id} has no key of its own");
+        }
+        secrets::remove(&path)?;
+        println!("  {id}: back on wagudesk's key");
+        String::new()
+    };
+    if remote_stack {
+        if let Err(e) = remote::push_llm(ctx, id) {
+            // Not applied: the key as it was (the stack still runs on it).
+            let _ = match &before {
+                Some(k) => secrets::put(&path, k),
+                None => secrets::remove(&path),
+            };
+            return Err(e.context("not applied: the team's key is back as it was"));
+        }
+    } else {
+        println!("  local stack: `wgd up {id}` applies it");
+    }
+    Ok(detail)
+}
+
+/// One line of the team's history (and of the audit, on stderr).
+pub fn record(ctx: &Ctx, id: &str, by: &str, action: &str, detail: &str, ok: Result<(), String>) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut e = json!({ "at": now, "by": by, "action": action, "detail": detail, "ok": ok.is_ok() });
+    if let Err(m) = &ok {
+        e["error"] = json!(m);
+    }
+    eprintln!("audit {}", json!({ "team": id, "entry": e }));
+    if !ctx.cdir(id).exists() {
+        return;
+    }
+    let f = ctx.cdir(id).join("history.jsonl");
+    if let Ok(mut w) = fs::OpenOptions::new().create(true).append(true).open(f) {
+        let _ = writeln!(w, "{e}");
+    }
+}
+
+/// The last `n` entries, newest first.
+pub fn history(ctx: &Ctx, id: &str, n: usize) -> Vec<Value> {
+    let text = fs::read_to_string(ctx.cdir(id).join("history.jsonl")).unwrap_or_default();
+    let mut v: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    v.reverse();
+    v.truncate(n);
+    v
+}
+
+/// A member action from the CLI: done, then recorded either way.
+pub fn member_cmd(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool) -> Result<()> {
+    let (action, detail) = (change.action(), change.describe());
+    let r = member(ctx, id, change, by, remote_stack);
+    record(ctx, id, by, action, &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+    r
+}
+
+pub fn byok_cmd(ctx: &Ctx, id: &str, set: bool, by: &str, remote_stack: bool) -> Result<()> {
+    let action = if set { "byok.set" } else { "byok.remove" };
+    let r = byok(ctx, id, set, remote_stack);
+    let detail = r.as_ref().map(|d| d.clone()).unwrap_or_default();
+    record(ctx, id, by, action, &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+    r.map(|_| ())
+}
+
+// ---- The operator's machine and the server ------------------------------
+
+fn sh_quote(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=@:,+".contains(c)) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn ssh_wgd(ctx: &Ctx, args: &[String]) -> Cmd {
+    let line: Vec<String> = std::iter::once("wgd".to_string()).chain(args.iter().map(|a| sh_quote(a))).collect();
+    Cmd::new("ssh").args(["-o", "BatchMode=yes", &ctx.cfg.deploy.ssh, &line.join(" ")])
+}
+
+/// This machine's command line without `--root <dir>` (the server has its own).
+fn own_args() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in std::env::args().skip(1) {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a == "--root" {
+            skip = true;
+            continue;
+        }
+        if a.starts_with("--root=") {
+            continue;
+        }
+        out.push(a);
+    }
+    out
+}
+
+/// [deploy] cp on the operator's machine: run this command on the server
+/// (`ssh <ssh> wgd …`, stdin and output passed through).
+pub fn forward(ctx: &Ctx) -> Result<()> {
+    run(ssh_wgd(ctx, &own_args())).context("on the server (wgd-cp)")
+}
+
+/// `wgd deploy <id>` through wgd-cp: the images built here and shipped,
+/// stack/ to wgd-cp's root, the workspace pulled there, then the deploy
+/// there with these images.
+pub fn forward_deploy(ctx: &Ctx, id: &str) -> Result<()> {
+    let target = crate::images::server_target(ctx)?;
+    let refs = crate::images::refs(ctx, &target.platform, crate::images::CUSTOMER)?;
+    println!("images: build here");
+    crate::images::build(ctx, &target.platform, &refs)?;
+    println!("images: ship those the server lacks");
+    crate::images::ship(ctx, &target, &refs, false)?;
+    println!("stack/ to wgd-cp ({}:{})", ctx.cfg.deploy.ssh, ctx.cfg.deploy.cp_root);
+    run(Cmd::new("rsync")
+        .args(["-a", "--delete", "--exclude", "target/", "-e", "ssh -o BatchMode=yes"])
+        .arg(format!("{}/stack", ctx.root.display()))
+        .arg(format!("{}:{}/", ctx.cfg.deploy.ssh, ctx.cfg.deploy.cp_root)))?;
+    let images: Vec<String> = crate::images::env(&refs).into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    run(ssh_wgd(ctx, &["pull".into(), id.into()]))?;
+    run(ssh_wgd(ctx, &["deploy".into(), id.into(), "--images".into(), images.join(",")]))
+}
+
+/// The secrets wgd uses outside <prefix>/ (wagudesk.toml).
+fn config_secrets(ctx: &Ctx) -> Vec<String> {
+    let mut v = vec![ctx.cfg.github.token_gopass.clone()];
+    if let Some(p) = &ctx.cfg.llm.api_key_gopass {
+        v.push(p.clone());
+    }
+    if let Some(o) = &ctx.cfg.llm.openrouter {
+        v.extend([o.management_key_gopass.clone(), o.stripe_key_gopass.clone(), o.stripe_webhook_gopass.clone()]);
+    }
+    let pre = format!("{}/", ctx.cfg.gopass.prefix);
+    v.retain(|p| !p.is_empty() && !p.starts_with(&pre));
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// `wgd secrets migrate`: gopass's <prefix>/ (and the secrets of
+/// wagudesk.toml outside it) into the server's vault, over ssh stdin; the
+/// teams' state (.data/customers/) to wgd-cp's root.
+pub fn migrate(ctx: &Ctx) -> Result<()> {
+    if secrets::vault().is_some() {
+        bail!("run it on the operator's machine (gopass), not on the server");
+    }
+    let mut b = secrets::dump(&ctx.cfg.gopass.prefix)?;
+    for p in config_secrets(ctx) {
+        match secrets::get_full(&p) {
+            Ok(v) => {
+                b.insert(p, v);
+            }
+            Err(_) => println!("  (none: {p})"),
+        }
+    }
+    println!("{} secret(s) to the server's vault", b.len());
+    run(ssh_wgd(ctx, &["secrets".into(), "import".into()]).stdin(&serde_json::to_string(&b)?))?;
+    println!("teams' state to {}:{}/.data/customers/", ctx.cfg.deploy.ssh, ctx.cfg.deploy.cp_root);
+    run(Cmd::new("ssh").args(["-o", "BatchMode=yes", &ctx.cfg.deploy.ssh, &format!("mkdir -p {}", sh_quote(&format!("{}/.data/customers", ctx.cfg.deploy.cp_root)))]))?;
+    run(Cmd::new("rsync")
+        .args(["-a", "--exclude", ".keygen/", "-e", "ssh -o BatchMode=yes"])
+        .arg(format!("{}/.data/customers/", ctx.root.display()))
+        .arg(format!("{}:{}/.data/customers/", ctx.cfg.deploy.ssh, ctx.cfg.deploy.cp_root)))?;
+    Ok(())
+}
+
+/// `wgd secrets export`: the server's vault back into this machine's gopass
+/// (only what differs).
+pub fn export(ctx: &Ctx) -> Result<()> {
+    if secrets::vault().is_some() {
+        bail!("run it on the operator's machine (gopass), not on the server");
+    }
+    let out = run_out(ssh_wgd(ctx, &["secrets".into(), "dump".into()]))?;
+    let b: secrets::Bundle = serde_json::from_str(&out).context("the server's dump")?;
+    let (w, same) = secrets::load(&b, true)?;
+    println!("gopass: {w} secret(s) written, {same} unchanged");
+    Ok(())
+}
+
+/// `wgd secrets import` (on the server): a bundle on stdin into the vault.
+pub fn import() -> Result<()> {
+    if secrets::vault().is_none() {
+        bail!("no vault here ([server] vault)");
+    }
+    let mut s = String::new();
+    std::io::stdin().read_to_string(&mut s)?;
+    let b: secrets::Bundle = serde_json::from_str(&s).context("the bundle (JSON)")?;
+    let (w, same) = secrets::load(&b, true)?;
+    println!("vault: {w} secret(s) written, {same} unchanged");
+    Ok(())
+}
+
+/// `wgd secrets dump` (on the server): every secret of the vault, as JSON.
+pub fn dump() -> Result<()> {
+    if secrets::vault().is_none() {
+        bail!("no vault here ([server] vault)");
+    }
+    let b = secrets::dump("")?;
+    let mut o = std::io::stdout().lock();
+    o.write_all(serde_json::to_string(&b)?.as_bytes())?;
+    o.write_all(b"\n")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CT: &str = r#"# The team
+[customer]
+id = "acme"
+name = "Acme"
+sso_domain = "acme.test"
+
+[[users]]
+email = "ana@acme.test"
+name = "Ana"
+role = "admin"
+
+[[users]]
+email = "bob@acme.test"
+name = "Bob" # Bob from sales
+
+[modules]
+site = true
+"#;
+
+    #[test]
+    fn add_keeps_the_file() {
+        let out = edit_members(CT, &Change::Add { email: "Cy@Acme.test", name: "Cy", role: "member", login: None }).unwrap();
+        assert!(out.starts_with("# The team\n"));
+        assert!(out.contains("name = \"Bob\" # Bob from sales"));
+        assert!(out.contains("email = \"cy@acme.test\""));
+        let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
+        assert_eq!(cf.users.len(), 3);
+        assert!(toml::from_str::<toml::Value>(&out).unwrap()["modules"]["site"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn add_refuses() {
+        let e = |c| edit_members(CT, &c).unwrap_err().to_string();
+        assert!(e(Change::Add { email: "x@other.test", name: "X", role: "member", login: None }).contains("@acme.test only"));
+        assert!(e(Change::Add { email: "bob@acme.test", name: "B", role: "member", login: None }).contains("already a member"));
+        assert!(e(Change::Add { email: "zed@acme.test", name: "Z", role: "owner", login: None }).contains("role"));
+        assert!(e(Change::Add { email: "ana@sub.acme.test", name: "A", role: "member", login: None }).contains("only"));
+        assert!(e(Change::Add { email: "zed@acme.test", name: "", role: "member", login: None }).contains("name"));
+        assert!(e(Change::Add { email: "bob2@acme.test", name: "B", role: "member", login: Some("bob") }).contains("taken"));
+        assert!(e(Change::Add { email: "a b@acme.test", name: "B", role: "member", login: None }).contains("invalid"));
+    }
+
+    #[test]
+    fn last_admin_stays() {
+        let e = |c| edit_members(CT, &c).unwrap_err().to_string();
+        assert!(e(Change::Remove { email: "ana@acme.test" }).contains("last admin"));
+        assert!(e(Change::Role { email: "ana@acme.test", role: "member" }).contains("last admin"));
+        let two = edit_members(CT, &Change::Role { email: "BOB@acme.test", role: "admin" }).unwrap();
+        let out = edit_members(&two, &Change::Remove { email: "ana@acme.test" }).unwrap();
+        let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
+        assert_eq!(cf.users.len(), 1);
+        assert_eq!(cf.users[0].role, "admin");
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(sh_quote("deploy"), "deploy");
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+        assert_eq!(sh_quote("a b"), "'a b'");
+        assert_eq!(sh_quote(""), "''");
+    }
+}

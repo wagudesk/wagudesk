@@ -9,7 +9,7 @@
 //! of JSON, in secrets.env when deployed); a mailbox without a password is
 //! left out, with a warning.
 
-use crate::util::{gopass_get, gopass_put};
+use crate::util::{secret_get, secret_put};
 use crate::{CustomerFile, Ctx};
 use anyhow::{anyhow, bail, Result};
 use base64::Engine;
@@ -137,7 +137,7 @@ impl Ctx {
         let mut out: Vec<Value> = Vec::new();
         for a in &cf.mail.accounts {
             let (imap, smtp, copy) = a.servers()?;
-            let Ok(pw) = gopass_get(&self.mail_password_path(id, &a.id)) else {
+            let Ok(pw) = secret_get(&self.mail_password_path(id, &a.id)) else {
                 println!("  mail: {} left out (no password: wgd mail-password {id} {})", a.id, a.id);
                 continue;
             };
@@ -167,7 +167,7 @@ pub fn set_password(ctx: &Ctx, id: &str, account: &str) -> Result<()> {
         bail!("empty password (pass it on stdin)");
     }
     let path = ctx.mail_password_path(id, account);
-    gopass_put(&path, pw)?;
+    secret_put(&path, pw)?;
     println!("password of {} ({}) in gopass {path}; apply: wgd up {id} or wgd deploy {id}", a.id, a.email);
     Ok(())
 }
