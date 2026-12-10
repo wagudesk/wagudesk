@@ -198,7 +198,14 @@ function ready(info) {
 function terminal(kernel, login, reset) {
   const key = `wgd-vm-screen:${login}`
   const host = document.getElementById('term')
-  const term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 5000, theme: { background: '#12142a', foreground: '#f3f1ec', cursor: '#a08bff', selectionBackground: 'rgba(160, 139, 255, 0.3)' } })
+  // Nord (nordtheme.com), as the chat page (ui/src/app.css); the background
+  // is the page's code blocks'.
+  const NORD = {
+    background: '#262b35', foreground: '#d8dee9', cursor: '#d8dee9', cursorAccent: '#262b35', selectionBackground: 'rgba(136, 192, 208, 0.3)',
+    black: '#3b4252', red: '#bf616a', green: '#a3be8c', yellow: '#ebcb8b', blue: '#81a1c1', magenta: '#b48ead', cyan: '#88c0d0', white: '#e5e9f0',
+    brightBlack: '#4c566a', brightRed: '#bf616a', brightGreen: '#a3be8c', brightYellow: '#ebcb8b', brightBlue: '#81a1c1', brightMagenta: '#b48ead', brightCyan: '#8fbcbb', brightWhite: '#eceff4',
+  }
+  const term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 5000, theme: NORD })
   term.open(host)
   const dec = new TextDecoder()
   let screen = ''

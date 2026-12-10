@@ -11,7 +11,7 @@
   import { Compartment, EditorState } from '@codemirror/state'
   import { LanguageDescription } from '@codemirror/language'
   import { languages } from '@codemirror/language-data'
-  import { oneDark } from '@codemirror/theme-one-dark'
+  import { nord } from './nord-cm.js'
   import { vm, vmCall } from './vm.svelte.js'
   import Icon from './Icon.svelte'
 
@@ -73,7 +73,7 @@
 
   const extensions = () => [
     basicSetup,
-    oneDark,
+    nord,
     lang.of([]),
     keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { void save(); return true } }]),
     EditorView.updateListener.of((u) => { if (u.docChanged) dirty = u.state.doc.toString() !== file?.original }),
