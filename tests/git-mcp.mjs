@@ -246,6 +246,28 @@ try {
   i = await internal('POST', 'branch-delete', { repo: 'workspace', name: 'wagu/undo' })
   check(i.status === 200 && ghHead(gh, 'wagu/undo').length !== 40, 'branch delete (also on GitHub)', i.text)
 
+  // log by path, with its trailers (the agent's memory page: Wagu-Thread);
+  // diff between two revisions (a proposal shown to an admin).
+  const TH = '00000000-0000-0000-0000-000000000001'
+  i = await internal('POST', 'branch', { repo: 'workspace', name: 'wagu/trail', from: 'main' })
+  const trail0 = JSON.parse(i.text).commit
+  i = await internal('POST', 'commit', { repo: 'workspace', branch: 'wagu/trail', who: { login: 'ana', role: 'admin' }, message: `T\n\nWagu-Thread: ${TH}\nWagu-Task: x\nWagu-Task: y`, changes: [{ path: 'notes/t.md', content: '# T\nTRAIL-LINE\n' }] })
+  const trail = JSON.parse(i.text).commit
+  i = await internal('GET', 'log?repo=workspace&rev=wagu/trail&path=notes/t.md&n=5')
+  let lg = JSON.parse(i.text)
+  check(i.status === 200 && lg.length === 1 && lg[0].commit === trail && lg[0].subject === 'T' && lg[0].trailers['Wagu-Thread'] === TH && lg[0].trailers['Wagu-Task'] === 'y', 'log by path: that commit only, with its trailers (the last value wins)', i.text)
+  i = await internal('GET', 'log?repo=workspace&rev=wagu/trail&path=sites/main/content/p.md,README.md&n=20')
+  lg = JSON.parse(i.text)
+  check(i.status === 200 && lg.length > 0 && !lg.some((e) => e.commit === trail) && lg.every((e) => e.trailers && typeof e.trailers === 'object'), 'log by other paths: not that commit', i.text)
+  i = await internal('GET', `diff?repo=workspace&from=${trail0}&to=wagu/trail&path=notes/t.md`)
+  check(i.status === 200 && /\+\+\+ b\/notes\/t\.md/.test(i.text) && /\n\+TRAIL-LINE/.test(i.text), 'diff between two revisions, for a path', i.text)
+  i = await internal('GET', `diff?repo=workspace&from=${trail0}&to=wagu/trail&path=sites/main/hugo.toml`)
+  check(i.status === 200 && i.text === '', 'diff of an unchanged path: empty', i.text)
+  i = await internal('GET', 'log?repo=workspace&rev=main&path=../x')
+  const i2 = await internal('GET', `diff?repo=workspace&from=${trail0}&to=wagu/trail&path=a/../../x`)
+  check(i.status === 422 && i2.status === 422, `log and diff: a path out of the repository refused (${i.status}, ${i2.status})`)
+  await internal('POST', 'branch-delete', { repo: 'workspace', name: 'wagu/trail' })
+
   // GitHub moved (the operator): sync fast-forwards.
   const op = join(T, 'op'); sh(T, 'clone', '-q', gh, op)
   writeFileSync(join(op, 'README.md'), 'hi\n'); sh(op, 'add', '-A'); sh(op, 'commit', '-qm', 'readme'); sh(op, 'push', '-q', 'origin', 'main')

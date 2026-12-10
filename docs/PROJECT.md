@@ -910,10 +910,13 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   commit). Paths from the repository root (the site: `sites/main/…`).
 - **Internal API** (`/internal/*`, `INTERNAL_KEY`, never on the edge):
   `rev`, `archive`, `changes`, `merge-base`, `log` (first-parent, ranges,
-  parents), `branches`; `branch`, `branch-delete`, `commit` (`expect`),
+  parents, `path` = the commits touching these paths, `trailers` such as
+  `Wagu-Thread`), `diff` (unified, between two revisions, optional `path`,
+  cut at 64 KiB), `branches`; `branch`, `branch-delete`, `commit` (`expect`),
   `merge` (a merge commit, not applied), `update` (`expect`), `revert`,
   `sync`, `token`. mcp-site uses it for everything about the workspace;
-  the agent (code workspace) for tokens. Revisions are resolved (branch or hex commit) before
+  the agent for tokens (code workspace) and the memory (its page:
+  history by file, undo, a proposal's diff). Revisions are resolved (branch or hex commit) before
   reaching git.
 - **Git over HTTP** (`/r/<repo>/…`, smart protocol, stateless RPC) for the
   code workspace: a token per user and repositories (8 h,
@@ -927,7 +930,7 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   creates the repositories before listening), `mcp-git hook …`.
 - **Tests**: `tests/git-mcp.mjs` (self-contained: a local "GitHub", a
   seed, a fake check; tools, rules, the internal API, git over HTTP with
-  the hooks, sync), 53/53.
+  the hooks, sync), 75/75 (2026-12-10).
 
 ## 11b. The assistant's persona (Wagu)
 
@@ -1454,7 +1457,7 @@ Kept for the decisions it explains:
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
-| mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
+| mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API (log by path with trailers, diff), git over HTTP + hooks, check, sync | 75/75 (2026-12-10) |
 | Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password form (wrong password, by email, too many tries, no form token), screenshots (`SHOTS`), basic auth back after | 39/39 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
