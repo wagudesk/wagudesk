@@ -32,7 +32,7 @@
   - [x] vm_get(path, name) (lien de téléchargement, le propriétaire du fil seulement)
   - [x] vm_exec_background(description ,command, outpath, ?timeout=300s, ?filter: regex) (+ vm_job : état, sortie filtrée, arrêt)
 - [x] vm config, petit interface ui pour configurer cpu ram et disk de la vm inbrowser (« Réglages » du terminal, par utilisateur dans ce navigateur, au prochain démarrage)
-- [x] docker build une fois local et deploye en poussant les images sur le disque distant (`cp/src/images.rs`, `stack/images.yml` : tags = hash des sources, `docker save | zstd | ssh docker load` des seules images absentes, `wgd deploy --dry-run`, `--remote-build` en secours ; premier vrai deploy a faire)
+- [x] docker build une fois local et deploye en poussant les images sur le disque distant (`cp/src/images.rs`, `stack/images.yml` : tags = hash des sources, `docker save | zstd | ssh docker load` des seules images absentes, `wgd deploy --dry-run`, `--remote-build` en secours ; en prod depuis le 2026-12-10 : 132 Mio la première fois, rien ensuite)
 - [x] interface de gestion des pemrission des outils agents (fait : page « Confirmations », règles de l'équipe dans `assistant/permissions.toml`, admins seulement)
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
 - [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lot 1 fait ; lots 2 à 4)
@@ -69,9 +69,9 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [ ] À vérifier à la main dans un vrai navigateur : fichiers gardés après rechargement et « Réinitialiser », réglages appliqués au démarrage, l'éditeur, un vrai `git push` depuis la VM (`wagu/<id>` accepté, `main` et site cassé refusés)
 - [ ] Mémoire de l'agent (workspace) : à concevoir
 - [x] Côte à côte sous `/v2/` (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
-- [ ] Déployer wgd-agent en prod (wagulu ; `wgd deploy` retire aussi la route publique `mcp-<id>`)
+- [x] Déployer wgd-agent en prod (wagulu, 2026-12-10 ; route publique `mcp-<id>` retirée, images IronClaw supprimées du serveur)
 - [x] Persona sans « tu confirmes ? » en double : le gate de l'interface est la seule confirmation (persona, descriptions et réponses des outils, écritures compta ajoutées au gate)
 - [x] Bascule : `/` passe à l'agent, IronClaw retiré du repo (`/v2/…` redirige en 308)
 - [x] Route publique `mcp-<id>.<domaine>` retirée (n'existait que pour IronClaw) : les MCP ne sont joignables que dans la stack
 - [ ] Lot 3 : OpenTelemetry, pièces jointes, mémoire
-- [ ] Migration des équipes (wagulu, lagouttedor)
+- [x] Migration des équipes (wagulu, lagouttedor : 2026-12-10 ; les conversations IronClaw ne sont pas reprises dans le nouveau chat)

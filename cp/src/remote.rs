@@ -292,12 +292,14 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool) -> Result<
     // The gateway's Caddyfile is a single-file bind mount: rsync replaces the
     // file (a new inode), the running container keeps the old one. Restart
     // it when what it reads differs from the deployed file, else reload it
-    // (users.caddy, rendered by this deploy, may have changed).
+    // (users.caddy, rendered by this deploy, may have changed). A gateway
+    // just recreated by `up` may not listen on its admin port yet: the
+    // reload is tried again for a few seconds.
     let d = &ctx.cfg.deploy.dir;
     run(ssh(
         ctx,
         &format!(
-            "if {} | cmp -s - '{d}/app/stack/gateway/Caddyfile'; then {} >/dev/null; else echo '  gateway: new Caddyfile, restart'; {}; fi",
+            "if {} | cmp -s - '{d}/app/stack/gateway/Caddyfile'; then for i in 1 2 3 4 5 6 7 8 9 10; do {} >/dev/null 2>&1 && break; [ $i = 10 ] && {{ echo '  gateway: reload failed' >&2; exit 1; }}; sleep 1; done; else echo '  gateway: new Caddyfile, restart'; {}; fi",
             compose_remote(ctx, id, "exec -T gateway cat /etc/caddy/Caddyfile"),
             compose_remote(ctx, id, "exec -T gateway caddy reload --config /etc/caddy/Caddyfile"),
             compose_remote(ctx, id, "restart gateway")
