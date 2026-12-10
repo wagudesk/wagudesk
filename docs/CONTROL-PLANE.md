@@ -237,15 +237,37 @@ CLI et en service.
 
 ## 10. Installation sur quizz-vps (à faire ensemble)
 
-1. Le binaire `wgd` sur l'hôte (à décider : image dédiée construite ici et
-   extraite, comme les autres images) et l'utilisateur `wgd` (groupe docker,
-   sudo pour recharger Caddy seulement).
-2. `cp_root` (`/opt/wagudesk/cp`) : `wagudesk.toml` du serveur
-   (`[server] local, vault, listen, allow_from`), `stack/`.
-3. `wgd secrets init --operator <age1… de l'opérateur> --identity …`, la clé
-   du serveur en credential systemd (`LoadCredentialEncrypted=wgd-vault-key`).
-4. Depuis le laptop : `wgd secrets migrate`, puis `[deploy] cp = true`.
-5. Le service `wgd serve` (systemd durci), le pare-feu (8100 seulement sur
-   le pont `wagudesk-auth`), puis `wgd secrets export` et `wgd auth up
-   --remote` (CP_URL/CP_KEY dans auth.env).
-6. Vérifier : un `wgd deploy <id>` par wgd-cp donne la même stack.
+Choix faits à l'installation (2026-12-10) : wgd-cp tourne sous
+l'utilisateur SSH (`debian`), le même que les commandes passées par SSH
+(un seul propriétaire pour `/opt/wagudesk` ; le groupe docker vaut root de
+toute façon) ; la clé du coffre est un fichier 0400 de cet utilisateur,
+`/etc/wagudesk/vault-key` (`[server] identity`), lu pareil par le service
+et par SSH (un credential systemd ne serait pas lisible par SSH). Pas de
+règle de pare-feu : `172.30.250.1:8100` n'est joignable que de l'hôte et
+des conteneurs, et wgd-cp ne répond qu'à `172.30.250.10` avec sa clé.
+
+Chaque étape, depuis le laptop, avec accord :
+
+0. `wgd server install show` : le `wagudesk.toml` du serveur et l'unité
+   systemd, sans rien toucher.
+1. `wgd server install binary` : wgd statique (musl, `cp/Dockerfile`)
+   dans `/usr/local/lib/wagudesk/wgd`, l'enveloppe `/usr/local/bin/wgd`
+   (`--root /opt/wagudesk/cp`), `/etc/wagudesk` (0700).
+2. `wgd server install config` : `wagudesk.toml` du serveur (`[deploy] cp`
+   retiré, `[server] local, vault, identity, listen, allow_from`) et
+   `stack/` dans `/opt/wagudesk/cp`.
+3. Une clé age de l'opérateur (gopass `wagudesk/operator/age`), puis
+   `ssh quizz-vps wgd secrets init --operator <age1…>` (crée la clé du
+   serveur), puis `wgd secrets migrate` (gopass → coffre, `.data/customers`
+   → `cp_root`).
+4. `wgd server install service` : l'unité `wgd-cp` (durcie, User = SSH),
+   activée, `/health` vérifié.
+5. `[deploy] cp = true` dans le `wagudesk.toml` du laptop, puis
+   `wgd auth up --remote` : il rapatrie d'abord les secrets du serveur
+   (dont `auth/cp-key`, créée par wgd-cp) et les workspaces, puis donne
+   `CP_URL`/`CP_KEY` à wgd-auth.
+6. Vérifier : un membre de test ajouté puis retiré depuis la page d'équipe,
+   un `wgd deploy <id>` passé par wgd-cp.
+
+Retour arrière : `[deploy] cp = false` sur le laptop (gopass reste à jour
+par `wgd secrets export`), `systemctl disable --now wgd-cp`.
