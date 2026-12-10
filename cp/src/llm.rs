@@ -47,9 +47,32 @@ pub struct OpenRouterCfg {
     /// At most this much extra credit (USD) per request from a chat.
     #[serde(default = "default_max_credit")]
     pub max_credit_usd: f64,
+    /// What a team may buy with Stripe (wgd-llm).
+    #[serde(default)]
+    pub packs: Vec<PackCfg>,
+    /// Stripe's secret key (first line) and the event destination's signing
+    /// secret (made by `wgd stripe-setup`).
+    #[serde(default = "default_stripe_gopass")]
+    pub stripe_key_gopass: String,
+    #[serde(default = "default_stripe_webhook_gopass")]
+    pub stripe_webhook_gopass: String,
 }
 fn default_max_credit() -> f64 {
     50.0
+}
+fn default_stripe_gopass() -> String {
+    "wagudesk/stripe".into()
+}
+fn default_stripe_webhook_gopass() -> String {
+    "wagudesk/stripe-webhook".into()
+}
+
+/// wagudesk.toml [[llm.openrouter.packs]]: credit (USD) for a price (CHF).
+#[derive(Deserialize, serde::Serialize, Clone)]
+pub struct PackCfg {
+    pub name: String,
+    pub credit_usd: f64,
+    pub price_chf: f64,
 }
 
 /// wagudesk.toml [[llm.openrouter.models]] (wgd-llm's presets).
@@ -208,6 +231,8 @@ pub const PRESET_PREFIX: &str = "wagudesk-team-";
 /// wgd-llm on each customer's network: <net>.251 (wgd-auth is .250).
 const LLM_HOST: &str = "251";
 pub const LLM_CONTAINER: &str = "wagudesk-auth-llm-1";
+/// wgd-llm on its own network (stack/auth/compose.yml): the edge's upstream.
+pub const LLM_IP: &str = "172.30.250.11";
 
 impl Ctx {
     /// wgd-llm runs (on the server) when wagudesk.toml lists models.
@@ -264,9 +289,12 @@ pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
         ctx.llm_key(id)?;
         let hash = gopass_get(&ctx.secret(id, "openrouter/hash"))?;
         let key = ctx.llm_service_key(id)?;
+        let name = ctx.customer_file(id).map(|cf| cf.customer.name.clone()).unwrap_or_else(|_| id.clone());
         customers.insert(
             id.clone(),
             json!({
+                "name": name,
+                "chat_url": ctx.chat_url(id),
                 "key_sha256": hex::encode(Sha256::digest(key.as_bytes())),
                 "net": ctx.llm_net(id)?,
                 "hash": hash,
@@ -274,13 +302,27 @@ pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
             }),
         );
     }
-    Ok(serde_json::to_string_pretty(&json!({ "customers": customers, "models": or.models, "max_credit_usd": or.max_credit_usd }))?)
+    Ok(serde_json::to_string_pretty(&json!({
+        "customers": customers,
+        "models": or.models,
+        "max_credit_usd": or.max_credit_usd,
+        "packs": or.packs,
+        // Free extra credit: wagudesk's superadmins only.
+        "superadmins": ctx.cfg.auth.superadmins.iter().map(|e| e.trim().to_lowercase()).collect::<Vec<_>>(),
+    }))?)
 }
 
 /// wgd-llm's env file (0600): the management key.
 pub fn central_env(ctx: &Ctx) -> Result<String> {
     let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
-    Ok(format!("OPENROUTER_MANAGEMENT_KEY={}\nPRESET_PREFIX={PRESET_PREFIX}\n", gopass_get(&or.management_key_gopass)?))
+    let mut env = format!("OPENROUTER_MANAGEMENT_KEY={}\nPRESET_PREFIX={PRESET_PREFIX}\n", gopass_get(&or.management_key_gopass)?);
+    // Payments: without both secrets, wgd-llm sells nothing (says so).
+    match (gopass_get(&or.stripe_key_gopass), gopass_get(&or.stripe_webhook_gopass)) {
+        (Ok(k), Ok(w)) if !k.is_empty() && !w.is_empty() => env.push_str(&format!("STRIPE_SECRET_KEY={k}\nSTRIPE_WEBHOOK_SECRET={w}\n")),
+        (Ok(_), Err(_)) => println!("  stripe: no signing secret yet (`wgd stripe-setup`): no payments"),
+        _ => println!("  stripe: no key in gopass {}: no payments", or.stripe_key_gopass),
+    }
+    Ok(env)
 }
 
 /// The config on the server; then, for a team being deployed, wait until
@@ -311,4 +353,81 @@ pub fn central_connect(ctx: &Ctx, id: &str) -> Result<()> {
         ),
     ))
     .with_context(|| format!("wgd-llm on {id}'s network"))
+}
+
+fn stripe_call(key: &str, method: &str, path: &str, query: &[(&str, &str)], body: Option<Value>) -> Result<Value> {
+    let mut r = ureq::request(method, &format!("https://api.stripe.com{path}"))
+        .set("Authorization", &format!("Bearer {key}"))
+        .set("Stripe-Version", STRIPE_VERSION)
+        .set("User-Agent", "wagudesk-wgd");
+    for (k, v) in query {
+        r = r.query(k, v);
+    }
+    let res = match body {
+        Some(b) => r.send_json(b),
+        None => r.call(),
+    };
+    match res {
+        Ok(resp) => Ok(resp.into_json().unwrap_or(Value::Null)),
+        Err(ureq::Error::Status(code, resp)) => {
+            let v: Value = resp.into_json().unwrap_or(Value::Null);
+            bail!(
+                "Stripe {method} {path}: {code} {} {}",
+                v.pointer("/error/code").and_then(Value::as_str).unwrap_or(""),
+                v.pointer("/error/message").and_then(Value::as_str).unwrap_or("")
+            )
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// As wgd-llm (stack/llm/src/stripe.rs).
+const STRIPE_VERSION: &str = "2026-11-18.endive";
+
+/// `wgd stripe-setup`: Stripe's event destination (API v2, thin events:
+/// Checkout Sessions paid or expired) to wgd-llm's public endpoint
+/// (https://auth.<domain>/stripe/events); its signing secret, shown once by
+/// Stripe, into gopass. Then `wgd auth up --remote` gives wgd-llm both.
+pub fn stripe_setup(ctx: &Ctx) -> Result<()> {
+    let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
+    let key = gopass_get(&or.stripe_key_gopass).with_context(|| format!("Stripe's secret key in gopass {}", or.stripe_key_gopass))?;
+    let url = format!("{}/stripe/events", ctx.auth_url());
+    let list = stripe_call(&key, "GET", "/v2/core/event_destinations", &[("include[0]", "webhook_endpoint.url")], None)?;
+    for d in list.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
+        if d.pointer("/webhook_endpoint/url").and_then(Value::as_str) == Some(url.as_str()) {
+            let id = d.get("id").and_then(Value::as_str).unwrap_or("?");
+            if gopass_get(&or.stripe_webhook_gopass).is_ok_and(|s| !s.is_empty()) {
+                println!("Stripe event destination {id} -> {url}: already there (signing secret in gopass {})", or.stripe_webhook_gopass);
+                return Ok(());
+            }
+            bail!(
+                "Stripe event destination {id} already points to {url}, but its signing secret is not in gopass {} (Stripe shows it only once): delete it in Stripe's dashboard (Developers > Event destinations) and run this again",
+                or.stripe_webhook_gopass
+            );
+        }
+    }
+    let v = stripe_call(
+        &key,
+        "POST",
+        "/v2/core/event_destinations",
+        &[],
+        Some(json!({
+            "name": "wagudesk wgd-llm",
+            "description": "Extra AI credit paid by the teams (Checkout Sessions)",
+            "type": "webhook_endpoint",
+            "event_payload": "thin",
+            "enabled_events": ["v1.checkout.session.completed", "v1.checkout.session.async_payment_succeeded", "v1.checkout.session.expired"],
+            "webhook_endpoint": { "url": url },
+            "include": ["webhook_endpoint.signing_secret"],
+        })),
+    )?;
+    let secret = v.pointer("/webhook_endpoint/signing_secret").and_then(Value::as_str).context("Stripe: no signing secret in the answer")?;
+    gopass_put(&or.stripe_webhook_gopass, secret)?;
+    println!(
+        "Stripe event destination {} -> {url} ({}); signing secret in gopass {}. Next: `wgd auth up --remote`.",
+        v.get("id").and_then(Value::as_str).unwrap_or("?"),
+        if v.get("livemode").and_then(Value::as_bool) == Some(true) { "live" } else { "sandbox" },
+        or.stripe_webhook_gopass
+    );
+    Ok(())
 }

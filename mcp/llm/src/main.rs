@@ -216,8 +216,12 @@ impl Backend {
 
 #[derive(Deserialize, JsonSchema)]
 struct CreditArgs {
-    /// Extra credit to add, in USD (whole or with cents, from 1).
-    usd: f64,
+    /// The pack to buy (its name, from llm_usage).
+    #[serde(default)]
+    pack: Option<String>,
+    /// Superadmins only: extra credit in USD, without paying.
+    #[serde(default)]
+    usd: Option<f64>,
     /// The code the previous call (without code) gave for exactly this change.
     #[serde(default)]
     code: Option<String>,
@@ -248,9 +252,9 @@ enum Gate {
     Ask(String),
 }
 
-fn gate(parts: &http::request::Parts, what: &str, change: &str, k: &str, given: Option<&str>, confirmed: bool, warn: &str) -> Result<Gate, String> {
+fn gate(parts: &http::request::Parts, what: &str, change: &str, k: &str, given: Option<&str>, confirmed: bool, warn: &str, superadmin: bool) -> Result<Gate, String> {
     let c = caller(parts)?;
-    if c.role != "admin" {
+    if c.role != "admin" && !superadmin {
         return Err(format!("only an admin of the team may change this ({} is {}); an admin can do it from the chat", c.login, c.role));
     }
     let given = given.map(str::trim).unwrap_or("");
@@ -282,6 +286,14 @@ fn status_text(s: &Value) -> String {
     );
     if let Some(m) = s.get("model").filter(|m| !m.is_null()) {
         out.push_str(&format!("\nModel: {} ({})", m.get("label").and_then(Value::as_str).unwrap_or("?"), m.get("model").and_then(Value::as_str).unwrap_or("?")));
+    }
+    let packs = s.get("packs").and_then(Value::as_array).cloned().unwrap_or_default();
+    if !packs.is_empty() {
+        out.push_str(&format!("\nExtra credit packs (an admin buys one with llm_add_credit): {}", pack_list(&packs)));
+    }
+    let pending = s.get("pending_payments").and_then(Value::as_u64).unwrap_or(0);
+    if pending > 0 {
+        out.push_str(&format!("\nPayment pages opened and not paid yet: {pending} (a paid one is added within a minute)."));
     }
     out
 }
@@ -362,7 +374,7 @@ impl Llm {
             s.pointer("/model/label").and_then(Value::as_str).unwrap_or("?")
         );
         let k = code(&["model", &want, cur]);
-        match gate(&parts, "llm_use_model", &change, &k, a.code.as_deref(), a.confirmed, "It applies to everyone in the team, from the next message; a dearer model uses the credit faster.")? {
+        match gate(&parts, "llm_use_model", &change, &k, a.code.as_deref(), a.confirmed, "It applies to everyone in the team, from the next message; a dearer model uses the credit faster.", false)? {
             Gate::Ask(t) => Ok(t),
             Gate::Go(c) => {
                 let s = self.b.central(reqwest::Method::POST, "/v1/model", Some(json!({ "name": want, "by": c.login }))).await?;
@@ -372,36 +384,96 @@ impl Llm {
         }
     }
 
-    #[tool(description = "LLM, admins only: add extra AI credit to the team (USD), kept until used, on top of the monthly credit. Two calls: first without code (nothing changes; the answer is the exact change and a code); show it, ask for an explicit yes; then the same call with code and confirmed: true.")]
+    #[tool(description = "LLM, admins only: buy extra AI credit for the team, kept until used, on top of the monthly credit. Give `pack` (the packs are in llm_usage). Two calls: first without code (nothing happens; the answer is the exact purchase and a code); show it, ask for an explicit yes; then the same call with code and confirmed: true, which returns a Stripe payment link (valid one hour) to give the user. The credit is added as soon as the payment is confirmed. (wagudesk's superadmins add `usd` without paying.)")]
     async fn llm_add_credit(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<CreditArgs>) -> Result<String, String> {
-        caller(&parts)?;
-        let s = self.b.central(reqwest::Method::GET, "/v1/status", None).await?;
-        let max = s.get("max_credit_usd").and_then(Value::as_f64).unwrap_or(50.0);
-        if !(a.usd.is_finite() && a.usd >= 1.0 && a.usd <= max) {
-            return Err(format!("usd: from 1 to {max} at a time"));
-        }
-        let amount = (a.usd * 100.0).round() / 100.0;
+        let c = caller(&parts)?;
+        let s = self.b.central(reqwest::Method::GET, &format!("/v1/status?email={}", urlencode(&c.email)), None).await?;
         let f = |k: &str| s.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let packs = s.get("packs").and_then(Value::as_array).cloned().unwrap_or_default();
+        let pack = a.pack.as_deref().map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty());
+        let pack = match pack {
+            Some(p) => Some(packs.iter().find(|x| x.get("name").and_then(Value::as_str) == Some(p.as_str())).cloned().ok_or_else(|| format!("pack {p:?}: one of {}", pack_list(&packs)))?),
+            None => None,
+        };
+        // wagudesk's superadmins: free, any amount up to the maximum.
+        if s.get("free_credit").and_then(Value::as_bool) == Some(true) {
+            let max = s.get("max_credit_usd").and_then(Value::as_f64).unwrap_or(50.0);
+            let amount = a.usd.or_else(|| pack.as_ref().and_then(|p| p.get("credit_usd").and_then(Value::as_f64))).ok_or("usd: how much (superadmin: no payment)")?;
+            if !(amount.is_finite() && amount >= 1.0 && amount <= max) {
+                return Err(format!("usd: from 1 to {max} at a time"));
+            }
+            let amount = (amount * 100.0).round() / 100.0;
+            let change = format!(
+                "Add {} of extra AI credit to the team, free (superadmin {}).\n  now: {} left this month, extra credit {}\n  after: {} left this month, extra credit {}",
+                usd(amount),
+                c.email,
+                usd(f("remaining")),
+                usd(f("extra_left")),
+                usd(f("remaining") + amount),
+                usd(f("extra_left") + amount)
+            );
+            // Bound to the state too: once added, the same code does not add again.
+            let k = code(&["credit", &format!("{amount:.2}"), &format!("{:.2}", f("limit")), &format!("{:.2}", f("extra_left"))]);
+            return match gate(&parts, "llm_add_credit", &change, &k, a.code.as_deref(), a.confirmed, "No payment: superadmins only.", true)? {
+                Gate::Ask(t) => Ok(t),
+                Gate::Go(c) => {
+                    let s = self.b.central(reqwest::Method::POST, "/v1/credit", Some(json!({ "usd": amount, "by": c.login, "email": c.email }))).await?;
+                    self.b.forget_credit();
+                    tracing::info!(login = c.login, usd = amount, "free extra credit added");
+                    Ok(format!("Done: {} added.\n\n{}", usd(amount), status_text(&s)))
+                }
+            };
+        }
+        let Some(pack) = pack else {
+            if packs.is_empty() {
+                return Err("no credit pack is on sale yet (the wagudesk operator sets them)".into());
+            }
+            return Err(format!("which pack? pack: one of {}", pack_list(&packs)));
+        };
+        let g = |k: &str| pack.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let name = pack.get("name").and_then(Value::as_str).unwrap_or("");
         let change = format!(
-            "Add {} of extra AI credit to the team.\n  now: {} left this month, extra credit {}\n  after: {} left this month, extra credit {}",
-            usd(amount),
+            "Buy the pack \"{name}\": {} of extra AI credit for {:.2} CHF, paid on Stripe's secure page (card, TWINT…).\n  now: {} left this month, extra credit {}\n  once paid: {} left this month, extra credit {}",
+            usd(g("credit_usd")),
+            g("price_chf"),
             usd(f("remaining")),
             usd(f("extra_left")),
-            usd(f("remaining") + amount),
-            usd(f("extra_left") + amount)
+            usd(f("remaining") + g("credit_usd")),
+            usd(f("extra_left") + g("credit_usd"))
         );
-        // Bound to the state too: once added, the same code does not add again.
-        let k = code(&["credit", &format!("{amount:.2}"), &format!("{:.2}", f("limit")), &format!("{:.2}", f("extra_left"))]);
-        match gate(&parts, "llm_add_credit", &change, &k, a.code.as_deref(), a.confirmed, "The extra credit is billed to the team by wagudesk.")? {
+        let k = code(&["buy", name, &format!("{:.2}", g("price_chf")), &format!("{:.2}", g("credit_usd"))]);
+        match gate(&parts, "llm_add_credit", &change, &k, a.code.as_deref(), a.confirmed, "The yes only opens the payment page: nothing is charged until the user pays there.", false)? {
             Gate::Ask(t) => Ok(t),
             Gate::Go(c) => {
-                let s = self.b.central(reqwest::Method::POST, "/v1/credit", Some(json!({ "usd": amount, "by": c.login }))).await?;
-                self.b.forget_credit();
-                tracing::info!(login = c.login, usd = amount, "extra credit added");
-                Ok(format!("Done: {} added.\n\n{}", usd(amount), status_text(&s)))
+                let r = self.b.central(reqwest::Method::POST, "/v1/checkout", Some(json!({ "pack": name, "by": c.login, "email": c.email }))).await?;
+                let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+                tracing::info!(login = c.login, pack = name, "checkout opened");
+                Ok(format!(
+                    "Payment page (valid one hour): {url}\n\nGive this link to the user as is. Once the payment is confirmed, {} of credit is added within a minute (llm_usage shows it, and the credit at the top of the chat). Nothing is added if the page is closed without paying.",
+                    usd(g("credit_usd"))
+                ))
             }
         }
     }
+}
+
+fn pack_list(packs: &[Value]) -> String {
+    packs
+        .iter()
+        .map(|p| {
+            format!(
+                "{} ({} for {:.2} CHF)",
+                p.get("name").and_then(Value::as_str).unwrap_or("?"),
+                usd(p.get("credit_usd").and_then(Value::as_f64).unwrap_or(0.0)),
+                p.get("price_chf").and_then(Value::as_f64).unwrap_or(0.0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 #[tool_handler]

@@ -112,6 +112,9 @@ enum Command {
     DnsToken { id: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
+    /// Payments for extra AI credit: Stripe's event destination (API v2)
+    /// to wgd-llm, its signing secret into gopass (cp/src/llm.rs).
+    StripeSetup,
     /// Telemetry: wagudesk's part of the server's OpenTelemetry collector
     /// (cp/src/otel.rs; also run by deploy).
     Otel {
@@ -695,6 +698,7 @@ fn main() -> Result<()> {
         Command::Auth { cmd: AuthCommand::Provider { name } } => auth::set_provider(&ctx, &name),
         Command::Auth { cmd: AuthCommand::Up { remote } } => auth::up(&ctx, remote),
         Command::Otel { check } => otel::push(&ctx, check),
+        Command::StripeSetup => llm::stripe_setup(&ctx),
         Command::Backup { cmd } => match cmd {
             BackupCommand::Install => backup::install(&ctx),
             BackupCommand::Run { id, remote } => backup::run_now(&ctx, id.as_deref(), remote),

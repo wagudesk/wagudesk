@@ -313,8 +313,15 @@ pub fn edge_block(ctx: &Ctx) -> String {
          \t# The gateways' endpoints are for them (customer networks) only.\n\
          \t@internal path /verify /__wgd/*\n\
          \trespond @internal 404\n\
+         {}\
          \treverse_proxy {AUTH_IP}:8000\n\
          }}\n",
-        ctx.cfg.public.domain
+        ctx.cfg.public.domain,
+        if ctx.llm_central() {
+            // Stripe's events (signed) for wgd-llm: paid extra credit.
+            format!("\t@stripe path /stripe/events\n\thandle @stripe {{\n\t\treverse_proxy {}:8000\n\t}}\n", crate::llm::LLM_IP)
+        } else {
+            String::new()
+        }
     )
 }

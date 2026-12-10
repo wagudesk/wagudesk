@@ -19,6 +19,12 @@
 //! - `POST /v1/model` {name, by}: the team's model.
 //! - `GET /health`.
 //!
+//! - `POST /v1/checkout` {pack, by, email}: a Stripe Checkout link for a
+//!   pack (stripe.rs); credited when Stripe confirms the payment. Free
+//!   extra credit (`/v1/credit`) only for wagudesk's superadmins.
+//! - `POST /stripe/events`: Stripe's event destination (signed), public
+//!   through the edge (auth.<domain>/stripe/events).
+//!
 //! Every change is logged (journald -> Grafana: what was added, by whom).
 //!
 //! Files: LLM_CONFIG (written by wgd, re-read when it changes):
@@ -28,9 +34,11 @@
 //! Env: OPENROUTER_MANAGEMENT_KEY, OPENROUTER_URL (tests), PRESET_PREFIX,
 //! LLM_LISTEN.
 
+mod stripe;
+
 use anyhow::{Context, Result, bail};
 use axum::Router;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -53,6 +61,12 @@ struct Config {
     models: Vec<Model>,
     #[serde(default = "default_max")]
     max_credit_usd: f64,
+    /// wagudesk's superadmins (emails): extra credit without paying.
+    #[serde(default)]
+    superadmins: Vec<String>,
+    /// What a team may buy.
+    #[serde(default)]
+    packs: Vec<Pack>,
 }
 fn default_max() -> f64 {
     50.0
@@ -66,6 +80,20 @@ struct Team {
     /// The OpenRouter key's hash (its id for the management API).
     hash: String,
     monthly_usd: f64,
+    /// Shown on the payment page.
+    #[serde(default)]
+    name: String,
+    /// Back there after paying.
+    #[serde(default)]
+    chat_url: String,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+struct Pack {
+    name: String,
+    credit_usd: f64,
+    /// Price in CHF (VAT included, as set by the operator).
+    price_chf: f64,
 }
 
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -114,6 +142,15 @@ struct TeamState {
     /// The preset body last sent (sent again when it differs).
     #[serde(default)]
     preset_applied: String,
+    /// Its Stripe account (API v2, customer), once made.
+    #[serde(default)]
+    stripe_account: String,
+    /// Checkout Sessions not settled yet: id -> {pack, by, created}.
+    #[serde(default)]
+    pending: BTreeMap<String, Value>,
+    /// Checkout Sessions credited (never twice).
+    #[serde(default)]
+    paid: Vec<String>,
     #[serde(default)]
     history: Vec<Value>,
 }
@@ -126,6 +163,7 @@ struct App {
     api: String,
     mk: String,
     prefix: String,
+    stripe: stripe::Stripe,
     http: reqwest::Client,
     /// Config (with its file's modification time) and state, under one lock:
     /// changes are rare, one at a time.
@@ -271,6 +309,13 @@ impl App {
             if let Err(e) = self.reconcile(&mut inner, &id).await {
                 tracing::warn!(team = id, "reconcile: {e:#}");
             }
+            // Payments an event may not have brought (lost, or wgd-llm down).
+            let pending: Vec<String> = inner.state.get(&id).map(|s| s.pending.keys().cloned().collect()).unwrap_or_default();
+            for sid in pending {
+                if let Err(e) = self.settle(&mut inner, &sid).await {
+                    tracing::warn!(team = id, session = sid, "pending payment: {e:#}");
+                }
+            }
         }
     }
 
@@ -289,7 +334,52 @@ impl App {
             "model": current.map(|m| json!({ "name": m.name, "label": m.label, "model": m.model })),
             "models": cfg.models.iter().map(|m| json!({ "name": m.name, "label": m.label, "model": m.model, "note": m.note, "current": Some(&m.name) == current.map(|c| &c.name) })).collect::<Vec<_>>(),
             "max_credit_usd": cfg.max_credit_usd,
+            "packs": cfg.packs.iter().map(|p| json!({ "name": p.name, "credit_usd": p.credit_usd, "price_chf": p.price_chf })).collect::<Vec<_>>(),
+            "pending_payments": st.pending.len(),
         })
+    }
+
+    fn superadmin(cfg: &Config, email: &str) -> bool {
+        !email.is_empty() && cfg.superadmins.iter().any(|s| s.eq_ignore_ascii_case(email.trim()))
+    }
+
+    /// One Checkout Session, read back from Stripe: credited once when paid
+    /// with its pack's exact price; forgotten when expired.
+    async fn settle(&self, inner: &mut Inner, sid: &str) -> Result<()> {
+        let s = self.stripe.session(sid).await?;
+        let g = |p: &str| s.pointer(p).and_then(Value::as_str).unwrap_or("").to_string();
+        let team = g("/metadata/team");
+        if !inner.state.contains_key(&team) || !inner.cfg.customers.contains_key(&team) {
+            bail!("session {sid}: unknown team {team:?}");
+        }
+        if inner.state[&team].paid.iter().any(|p| p == sid) {
+            inner.state.get_mut(&team).expect("team").pending.remove(sid);
+            return Ok(());
+        }
+        if g("/payment_status") == "paid" {
+            let pack = inner.cfg.packs.iter().find(|p| p.name == g("/metadata/pack")).cloned();
+            let amount = s.get("amount_total").and_then(Value::as_i64).unwrap_or(-1);
+            let Some(pack) = pack.filter(|p| (p.price_chf * 100.0).round() as i64 == amount && g("/currency") == "chf") else {
+                tracing::error!(team, session = sid, amount, pack = g("/metadata/pack"), "paid session does not match a pack: not credited, check it in Stripe");
+                inner.state.get_mut(&team).expect("team").pending.remove(sid);
+                self.save(inner)?;
+                return Ok(());
+            };
+            let by = g("/metadata/by");
+            let st = inner.state.get_mut(&team).expect("team");
+            st.extra_left = round2(st.extra_left + pack.credit_usd);
+            st.paid.push(sid.to_string());
+            st.pending.remove(sid);
+            st.history.push(json!({ "at": now_secs(), "credit_usd": pack.credit_usd, "paid_chf": pack.price_chf, "pack": pack.name, "by": by, "session": sid }));
+            tracing::info!(team, session = sid, credit_usd = pack.credit_usd, paid_chf = pack.price_chf, by, extra_left = st.extra_left, "paid credit added");
+            self.save(inner)?;
+            self.reconcile(inner, &team).await?;
+        } else if g("/status") == "expired" {
+            inner.state.get_mut(&team).expect("team").pending.remove(sid);
+            tracing::info!(team, session = sid, "checkout expired");
+            self.save(inner)?;
+        }
+        Ok(())
     }
 }
 
@@ -320,17 +410,32 @@ fn team_of(inner: &Inner, headers: &HeaderMap, peer: &SocketAddr) -> Result<Stri
     Ok(id.clone())
 }
 
-async fn status(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct StatusQuery {
+    #[serde(default)]
+    email: String,
+}
+
+async fn status(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<StatusQuery>) -> Response {
     let mut inner = app.inner.lock().await;
     app.reload(&mut inner);
     let id = match team_of(&inner, &headers, &peer) {
         Ok(id) => id,
         Err(r) => return r,
     };
+    // Its open payment pages: one paid without an event shows now.
+    let pending: Vec<String> = inner.state.get(&id).map(|s| s.pending.keys().cloned().collect()).unwrap_or_default();
+    for sid in pending {
+        if let Err(e) = app.settle(&mut inner, &sid).await {
+            tracing::warn!(team = id, session = sid, "pending payment: {e:#}");
+        }
+    }
     match app.reconcile(&mut inner, &id).await {
         Ok(k) => {
             let team = &inner.cfg.customers[&id];
-            Json(App::status_json(&inner.cfg, team, &inner.state[&id], &k)).into_response()
+            let mut v = App::status_json(&inner.cfg, team, &inner.state[&id], &k);
+            v["free_credit"] = Value::from(App::superadmin(&inner.cfg, &q.email));
+            Json(v).into_response()
         }
         Err(e) => {
             tracing::warn!(team = id, "status: {e:#}");
@@ -345,6 +450,8 @@ use axum::Json;
 struct CreditReq {
     usd: f64,
     by: String,
+    #[serde(default)]
+    email: String,
 }
 
 async fn credit(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(req): Json<CreditReq>) -> Response {
@@ -354,6 +461,11 @@ async fn credit(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<Socket
         Ok(id) => id,
         Err(r) => return r,
     };
+    // Free only for wagudesk's superadmins; a team pays (/v1/checkout).
+    if !App::superadmin(&inner.cfg, &req.email) {
+        tracing::warn!(team = id, by = req.by, "free credit refused: not a superadmin");
+        return err(StatusCode::PAYMENT_REQUIRED, "extra credit is paid: buy a pack (llm_add_credit with pack)");
+    }
     let max = inner.cfg.max_credit_usd;
     if !(req.usd.is_finite() && req.usd >= 1.0 && req.usd <= max) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, format!("usd: from 1 to {max}"));
@@ -414,6 +526,130 @@ async fn model(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketA
     }
 }
 
+#[derive(Deserialize)]
+struct CheckoutReq {
+    pack: String,
+    by: String,
+    #[serde(default)]
+    email: String,
+}
+
+/// A Stripe Checkout link (one hour) for one pack; credited when paid.
+async fn checkout(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(req): Json<CheckoutReq>) -> Response {
+    let mut inner = app.inner.lock().await;
+    app.reload(&mut inner);
+    let id = match team_of(&inner, &headers, &peer) {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    if !app.stripe.configured() {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "payments are not set up yet (the wagudesk operator sets up Stripe)");
+    }
+    let Some(pack) = inner.cfg.packs.iter().find(|p| p.name == req.pack).cloned() else {
+        let names: Vec<&str> = inner.cfg.packs.iter().map(|p| p.name.as_str()).collect();
+        return err(StatusCode::UNPROCESSABLE_ENTITY, format!("pack {:?}: one of {}", req.pack, names.join(", ")));
+    };
+    let team = inner.cfg.customers[&id].clone();
+    let name = if team.name.is_empty() { id.clone() } else { team.name.clone() };
+    // The team's Stripe account (API v2), made once; without one if Stripe
+    // refuses (Accounts v2 not enabled): Checkout works as a guest.
+    let mut account = inner.state.get(&id).map(|s| s.stripe_account.clone()).unwrap_or_default();
+    if account.is_empty() {
+        match app.stripe.create_customer(&id, &name, &req.email, &format!("wagudesk-team-{id}")).await {
+            Ok(a) => {
+                tracing::info!(team = id, account = a, "Stripe account made");
+                account = a;
+            }
+            Err(e) => {
+                tracing::warn!(team = id, "Stripe account: {e:#} (checkout without one)");
+                account = "none".into();
+            }
+        }
+        inner.state.entry(id.clone()).or_default().stripe_account = account.clone();
+        if let Err(e) = app.save(&inner) {
+            tracing::warn!("state: {e:#}");
+        }
+    }
+    let back = if team.chat_url.is_empty() { "https://wagu.lu/".to_string() } else { team.chat_url.clone() };
+    let expires = now_secs() + 3600;
+    let cents = ((pack.price_chf * 100.0).round() as i64).to_string();
+    let label = format!("Crédit IA {} USD — {name}", pack.credit_usd);
+    let mut form: Vec<(String, String)> = vec![
+        ("mode".into(), "payment".into()),
+        ("line_items[0][quantity]".into(), "1".into()),
+        ("line_items[0][price_data][currency]".into(), "chf".into()),
+        ("line_items[0][price_data][unit_amount]".into(), cents),
+        ("line_items[0][price_data][product_data][name]".into(), label.clone()),
+        ("success_url".into(), back.clone()),
+        ("cancel_url".into(), back),
+        ("client_reference_id".into(), id.clone()),
+        ("metadata[team]".into(), id.clone()),
+        ("metadata[pack]".into(), pack.name.clone()),
+        ("metadata[by]".into(), req.by.clone()),
+        ("payment_intent_data[description]".into(), label),
+        ("payment_intent_data[metadata][team]".into(), id.clone()),
+        ("locale".into(), "fr".into()),
+        ("submit_type".into(), "pay".into()),
+        ("expires_at".into(), expires.to_string()),
+    ];
+    if account.starts_with("acct_") {
+        form.push(("customer_account".into(), account));
+    } else if !req.email.is_empty() {
+        form.push(("customer_email".into(), req.email.clone()));
+    }
+    let idem = format!("wagudesk-checkout-{id}-{}-{}", pack.name, now_secs() / 60);
+    match app.stripe.checkout(&form, &idem).await {
+        Ok(s) => {
+            let sid = s.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let url = s.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            if sid.is_empty() || url.is_empty() {
+                return err(StatusCode::BAD_GATEWAY, "Stripe: no session");
+            }
+            let st = inner.state.entry(id.clone()).or_default();
+            st.pending.insert(sid.clone(), json!({ "pack": pack.name, "by": req.by, "created": now_secs() }));
+            if let Err(e) = app.save(&inner) {
+                tracing::warn!("state: {e:#}");
+            }
+            tracing::info!(team = id, session = sid, pack = pack.name, by = req.by, "checkout opened");
+            Json(json!({ "url": url, "expires_at": expires, "pack": pack.name, "credit_usd": pack.credit_usd, "price_chf": pack.price_chf })).into_response()
+        }
+        Err(e) => {
+            tracing::warn!(team = id, "checkout: {e:#}");
+            err(StatusCode::BAD_GATEWAY, "Stripe unreachable or refused the payment page")
+        }
+    }
+}
+
+/// Stripe's event destination (thin events, signed): the related Checkout
+/// Session is read back from Stripe and settled. Any other event: 200.
+async fn stripe_events(State(app): State<Shared>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if let Err(e) = app.stripe.verify(sig, &body, now_secs()) {
+        tracing::warn!("Stripe event refused: {e:#}");
+        return err(StatusCode::BAD_REQUEST, "bad signature");
+    }
+    let ev: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let kind = ev.get("type").and_then(Value::as_str).unwrap_or("");
+    let sid = ev.pointer("/related_object/id").and_then(Value::as_str).unwrap_or("");
+    if !kind.contains("checkout.session") || !sid.starts_with("cs_") {
+        return "ignored".into_response();
+    }
+    let mut inner = app.inner.lock().await;
+    app.reload(&mut inner);
+    match app.settle(&mut inner, sid).await {
+        Ok(()) => "ok".into_response(),
+        Err(e) if e.to_string().contains("unknown team") => {
+            tracing::info!(session = sid, "Stripe event for another integration: {e:#}");
+            "ignored".into_response()
+        }
+        Err(e) => {
+            // Stripe retries; the 15-minute check catches it too.
+            tracing::warn!(session = sid, "Stripe event: {e:#}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, "retry later")
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -437,6 +673,12 @@ async fn main() -> Result<()> {
         mk,
         prefix: env("PRESET_PREFIX", "wagudesk-team-"),
         http: reqwest::Client::builder().user_agent("wagudesk-llm").build()?,
+        stripe: stripe::Stripe {
+            api: env("STRIPE_URL", "https://api.stripe.com").trim_end_matches('/').to_string(),
+            key: env("STRIPE_SECRET_KEY", ""),
+            webhook_secret: env("STRIPE_WEBHOOK_SECRET", ""),
+            http: reqwest::Client::builder().user_agent("wagudesk-llm").build()?,
+        },
         inner: Mutex::new(Inner { cfg: Config::default(), cfg_mtime: None, state }),
     });
     // Every team brought in line at start, when the config changes (checked
@@ -461,6 +703,8 @@ async fn main() -> Result<()> {
         .route("/v1/status", get(status))
         .route("/v1/credit", post(credit))
         .route("/v1/model", post(model))
+        .route("/v1/checkout", post(checkout))
+        .route("/stripe/events", post(stripe_events))
         .route("/health", get(|| async { "ok" }))
         .with_state(app);
     let listen = env("LLM_LISTEN", "0.0.0.0:8000");

@@ -36,7 +36,27 @@ reasoning = true
 # per team, @preset/wagudesk-team-<id>, set to the team's choice. Image
 # reading stays on [llm] model. Extra credit from a chat: at most
 # max_credit_usd per request, kept until used.
+# Extra credit sold to the teams (Stripe Checkout, CHF, VAT included as
+# set here; no invoice): llm_add_credit with `pack`. Superadmins add
+# credit without paying. Prices: OpenRouter's USD credit + its 5.5 % fee,
+# the exchange rate, Stripe's fees, and a margin.
+# Superadmins: up to max_credit_usd at a time, free.
 max_credit_usd = 50
+
+[[llm.openrouter.packs]]
+name = "10"
+credit_usd = 10
+price_chf = 12
+
+[[llm.openrouter.packs]]
+name = "25"
+credit_usd = 25
+price_chf = 28
+
+[[llm.openrouter.packs]]
+name = "50"
+credit_usd = 50
+price_chf = 54
 
 [[llm.openrouter.models]]
 name = "deepseek"

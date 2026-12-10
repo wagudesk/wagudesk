@@ -348,6 +348,8 @@ for the admin API.
 | `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, IronClaw master key, operator token, LLM settings, port, network |
 | `wagudesk/<id>/openrouter/key`, `…/hash` | the customer's OpenRouter key (made by `wgd llm`/`up`/`deploy`) and its hash (management API) |
 | `wagudesk/<id>/llm-service-key` | the team's key for wgd-llm (mcp-llm; made by `deploy`) |
+| `wagudesk/stripe` | Stripe secret key (live; first line), for wgd-llm |
+| `wagudesk/stripe-webhook` | signing secret of Stripe's event destination (`wgd stripe-setup`) |
 | `wagudesk/<id>/age` | the workspace's age key (multi-line) |
 | `wagudesk/<id>/users/<email>` | the user's IronClaw API token (per instance: replaced by the server's after `sync-users --remote`) |
 | `wagudesk/<id>/login/<login>` | gateway password |
@@ -396,6 +398,7 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
 | `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
+| `stripe-setup` | payments for extra AI credit: Stripe event destination (API v2, thin events, Checkout Sessions) to `https://auth.<domain>/stripe/events`, its signing secret into gopass `wagudesk/stripe-webhook` (once; then `auth up --remote`) |
 | `backup install` | backups on the server (below): timer, S3 keys and each deployed team's public key in `/etc/wagudesk-backup`, tools image; checks the bucket (run by `deploy` when `[backup] enabled`) |
 | `backup run [<id>] [--remote]` | back up now (every team, or `<id>`): on the server as the timer does, else the local stacks |
 | `backup list <id>` / `backup status` | a team's backups in the bucket / the server's timer and its last runs |
@@ -965,9 +968,9 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
 - **mcp-llm** (`mcp/llm/`, each stack, .18; public at
   `mcp-<id>.<domain>/llm/mcp`, a bearer per user as mcp-site). Tools:
   `llm_usage`, `llm_models` (prices from OpenRouter's public list) for
-  everyone; `llm_add_credit` (1 to `max_credit_usd` USD) and
-  `llm_use_model` for admins, in two calls as mcp-dns (a code bound to the
-  change and to the current state: a code cannot add twice). It reads the
+  everyone; `llm_add_credit` (a pack, paid: below) and `llm_use_model`
+  for admins, in two calls as mcp-dns (a code bound to the change and to
+  the current state: a code cannot add twice). It reads the
   team's own figures with the team's key; changes go to wgd-llm
   (`WGD_LLM_URL`, `WGD_LLM_KEY` in secrets.env; empty for a local stack:
   usage only). Also `GET /internal/credit` for the gateway (the chat's
@@ -978,11 +981,39 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   no longer sets the limit when wgd-llm runs (it would drop the extra);
   `connect-mcp` registers "LLM" (`mcp-llm`) with OpenRouter; `persona`
   adds `persona/capabilities-llm.md`.
-- **Billing**: extra credit added from a chat is billed to the team by
-  wagudesk (outside this system for now: the history in wgd-llm's state
-  and the logs say who added what, when).
-- **Test**: `tests/llm-mcp.mjs` (a fake OpenRouter in the script, both
-  binaries started by it).
+- **Payment (Stripe, `stack/llm/src/stripe.rs`)**: extra credit is paid,
+  except by wagudesk's superadmins (`[auth] superadmins`: `llm_add_credit`
+  with `usd`, up to `max_credit_usd`, free; wgd-llm refuses free credit to
+  anyone else with 402). A team buys a pack of
+  `[[llm.openrouter.packs]]` (credit in USD, price in CHF, VAT included as
+  set; no invoice):
+  1. after the admin's yes, wgd-llm makes the team's Stripe account once
+     (API v2 `POST /v2/core/accounts`, configuration `customer`; if Stripe
+     refuses, e.g. Accounts v2 not enabled, Checkout runs as a guest) and
+     a Checkout Session (`POST /v1/checkout/sessions`: payments exist only
+     in v1): one line, CHF, `customer_account`, metadata team/pack/login,
+     back to the team's chat, expires in one hour. The assistant gives
+     the link; the session is kept as pending.
+  2. Stripe's event destination (API v2, **thin** events
+     `v1.checkout.session.completed`, `…async_payment_succeeded`,
+     `…expired`) calls `https://auth.<domain>/stripe/events` (the edge
+     sends that path to wgd-llm, 172.30.250.11). Signature checked
+     (`Stripe-Signature`, HMAC-SHA256 of `t.body`, 5 min); the event is
+     only a pointer: the session is read back from Stripe, and credited
+     once if paid with exactly its pack's amount in CHF (else logged as an
+     error, never credited); expired: forgotten.
+  3. Pending sessions are also read back on each status request of the
+     team and every 15 minutes: a lost event still credits.
+  Every Stripe request carries `Stripe-Version: 2026-11-18.endive` and an
+  `Idempotency-Key`. History (session, pack, CHF, login) in wgd-llm's
+  state and the logs. Secrets: gopass `wagudesk/stripe` (the secret key,
+  first line) and `wagudesk/stripe-webhook` (the destination's signing
+  secret, made by `wgd stripe-setup`; Stripe shows it only once), both in
+  wgd-llm's env file; without them wgd-llm sells nothing (503, said so).
+  The operator keeps OpenRouter's balance funded: a key's limit only
+  allows spending from wagudesk's prepaid OpenRouter credit.
+- **Test**: `tests/llm-mcp.mjs` (a fake OpenRouter and a fake Stripe in the
+  script, both binaries started by it).
 
 
 ## 12. IronClaw: what we learned
@@ -1056,7 +1087,7 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
 | DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
-| LLM | `node tests/llm-mcp.mjs` (fake OpenRouter, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot change, max credit, code/confirmed, other amount, code not reusable, internal/credit, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 27/27 |
+| LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
@@ -1232,3 +1263,4 @@ Known issues:
 | 2026-12-10 | Telemetry through the server's existing OpenTelemetry collector: wgd adds an overlay config file (logs from journald named per compose service, Caddy metrics of each gateway on an internal :2020) rather than its own collector or Loki/Prometheus | user choice (the collector already exports to Grafana Cloud); the operator's config untouched; nothing new published |
 | 2026-12-10 | LLM credit and model from the chat: a central wgd-llm holds OpenRouter's management key (never in a team's stack); each stack's mcp-llm asks it with a per-team key from the team's network; extra credit kept until used (limit = monthly + extra left, settled each month); one preset per team; a curated model list in wagudesk.toml | user choices (admins after an explicit yes; credit kept until used; curated list); the management key can make and change every key |
 | 2026-12-10 | Backups: one archive per team per day, encrypted with age for the team's existing workspace key (public keys only on the server), to Infomaniak Object Storage (S3 on Ceph), by a systemd timer; restore decrypts on the operator's machine | user choice ("encrypter par organisation et mettre ça sur un s3 infomaniak"); a server or bucket leak reveals nothing; tools in an image, nothing installed on the host |
+| 2026-12-10 | Extra AI credit is paid with Stripe (superadmins free): fixed packs in CHF with a margin, no invoice, live keys; Stripe API v2 where it exists (customer accounts, event destination with thin events), Checkout Sessions v1 for the payment; the session read back from Stripe before crediting, pending ones re-checked | user choices (packs, CHF + margin, no invoice, live); v2 has no payment API; an event is only a pointer, a lost one still credits |
