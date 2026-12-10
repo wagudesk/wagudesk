@@ -128,7 +128,7 @@
   .title { flex: 1; min-width: 0; color: var(--ink); text-decoration: none; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title:hover { text-decoration: underline; }
   .chip { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--sand-2); color: var(--muted); }
-  .chip[data-status='running'], .chip[data-status='queued'] { background: var(--accent-soft); color: var(--accent); }
+  .chip[data-status='running'], .chip[data-status='queued'] { background: var(--accent-soft); color: var(--accent-text); }
   .chip[data-status='waiting'] { background: var(--warn-soft); color: var(--warn); }
   .chip[data-status='done'] { background: var(--ok-soft); color: var(--ok); }
   .chip[data-status='failed'], .chip[data-status='interrupted'] { background: var(--danger-soft); color: var(--danger); }

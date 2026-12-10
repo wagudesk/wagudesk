@@ -51,7 +51,7 @@
 
 <style>
   .note { margin: 8px 0; padding: 12px 14px; border-radius: 12px; border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); background: var(--surface); font-size: 14px; }
-  .head { display: flex; align-items: center; gap: 7px; color: var(--accent); font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+  .head { display: flex; align-items: center; gap: 7px; color: var(--accent-text); font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
   .title { display: block; margin: 6px 0 4px; font-size: 15px; }
   .lbl { margin-top: 8px; font-size: 12px; color: var(--faint); font-weight: 600; }
   p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

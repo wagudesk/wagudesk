@@ -1,7 +1,7 @@
 # wagudesk — spec d'interface (issue du visuel produit)
 
 Ce document en extrait les jetons pour les appliquer à l'UI réelle
-(le chat, à la racine `/` de `chat-<id>`).
+(le chat, à la racine `/` de `chat-<id>`). **Appliqué le 2026-12-10** : jetons dans `src/app.css`, anciens noms (`--paper`, `--ink`…) branchés dessus ; l'accent en texte passe par `--wg-accent-3` (`--accent-text`).
 
 ## 1. Intention
 

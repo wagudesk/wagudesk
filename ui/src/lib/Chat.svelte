@@ -20,6 +20,8 @@
   import Icon from './Icon.svelte'
 
   let { id = null } = $props()
+  // The assistant's avatar: its initial on the accent gradient.
+  const initial = $derived((app.me?.assistant || 'Wagu').trim().charAt(0).toUpperCase())
 
   let messages = $state([])
   // Sent while the assistant works: shown apart until its next step reads them.
@@ -311,7 +313,7 @@
             {@render user(turn.m)}
           {:else}
             <div class="assistant">
-              <div class="avatar"><img src="{base}/brand/icon.svg" alt="" width="28" height="28" /></div>
+              <div class="avatar" aria-hidden="true">{initial}</div>
               <div class="body">
                 {#each blocks(turn.parts) as b (b.key)}
                   {#if b.fold}
@@ -334,7 +336,7 @@
           {/if}
         {/each}
         {#if thinkingNow && lastTurnIsUser}
-          <div class="assistant"><div class="avatar"><img src="{base}/brand/icon.svg" alt="" width="28" height="28" /></div><div class="body"><span class="dots"><i></i><i></i><i></i></span></div></div>
+          <div class="assistant"><div class="avatar" aria-hidden="true">{initial}</div><div class="body"><span class="dots"><i></i><i></i><i></i></span></div></div>
         {/if}
         {#each queued as m (m.id)}{@render user(m, true)}{/each}
         {#if failure}<div class="fail"><Icon name="alert" size={15} /> {failure}</div>{/if}
@@ -398,8 +400,8 @@
 <style>
   .chat { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
-  .col, .foot { width: 100%; max-width: 780px; margin: 0 auto; padding: 0 20px; }
-  .col { padding-top: 24px; padding-bottom: 24px; display: flex; flex-direction: column; gap: 22px; }
+  .col, .foot { width: 100%; max-width: 800px; margin: 0 auto; padding: 0 26px; }
+  .col { padding-top: 26px; padding-bottom: 26px; display: flex; flex-direction: column; gap: 16px; }
   .foot { padding-bottom: max(16px, env(safe-area-inset-bottom)); padding-top: 4px; }
 
   /* The side panel: a column on a wide screen (Panel.svelte places itself). */
@@ -410,7 +412,7 @@
   .open-panel { position: absolute; top: 10px; right: 12px; z-index: 2; background: var(--paper); }
 
   .user.queued .bubble { background: transparent; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line)); }
-  .later { font-size: 12px; color: var(--accent); }
+  .later { font-size: 12px; color: var(--accent-text); }
   .files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
   .file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 13px; }
   a.file:hover { border-color: var(--accent); }
@@ -419,12 +421,12 @@
   .fsize { flex: none; font-size: 12px; color: var(--faint); }
 
   /* Compact mode: a run of actions in one line. */
-  .fold { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); margin: 6px 0; font-size: 13.5px; }
+  .fold { border: 1px solid var(--wg-code-line); border-radius: var(--wg-radius-md); background: var(--wg-code-bg); margin: 6px 0; font-size: 12.5px; }
   .fold-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 7px 10px; border: 0; background: none; cursor: pointer; text-align: left; }
   .fold-row:hover { background: var(--sand); border-radius: 10px; }
-  .fold .dot { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 6px; background: var(--ok-soft); color: var(--ok); flex: none; }
-  .fold[data-state='running'] .dot { background: var(--sand-2); color: var(--muted); }
-  .fold[data-state='error'] .dot { background: var(--danger-soft); color: var(--danger); }
+  .fold .dot { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 6px; border: 1px solid var(--wg-code-line); color: var(--wg-ok); flex: none; }
+  .fold[data-state='running'] .dot { color: var(--muted); }
+  .fold[data-state='error'] .dot { color: var(--wg-error); }
   .count { flex: none; font-weight: 550; }
   .labels { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12.5px; }
   .fold .chev { display: inline-flex; color: var(--faint); transition: transform .15s; flex: none; }
@@ -433,17 +435,16 @@
   .spin { width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  .user { align-self: flex-end; max-width: 85%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  .user { align-self: flex-end; max-width: min(570px, 85%); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
   .user.sending { opacity: .7; }
-  .bubble { background: var(--sand-2); padding: 9px 14px; border-radius: 18px 18px 6px 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .bubble { background: var(--wg-surface-2); border: 1px solid var(--wg-line-2); color: var(--wg-text); font-size: 13.5px; line-height: 1.55; padding: 12px 16px; border-radius: 15px 15px 4px 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .imgs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .imgs img { max-width: 220px; max-height: 220px; border-radius: 12px; border: 1px solid var(--line); display: block; object-fit: cover; }
 
-  .assistant { display: flex; gap: 12px; align-items: flex-start; }
-  .avatar { flex: none; padding-top: 1px; }
-  .avatar img { display: block; border-radius: 8px; }
+  .assistant { display: flex; gap: 11px; align-items: flex-start; }
+  .avatar { flex: none; width: 25px; height: 25px; border-radius: 50%; background: var(--wg-avatar); color: #fff; font-weight: 700; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
   .body { flex: 1; min-width: 0; }
-  .body :global(.md) { margin: 2px 0 6px; }
+  .body :global(.md) { margin: 2px 0 6px; font-size: 13.5px; line-height: 1.62; color: var(--wg-text-2); }
 
   .think { margin: 0 0 8px; font-size: 13.5px; color: var(--muted); }
   .think summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; padding: 2px 8px; border-radius: 8px; color: var(--faint); }
@@ -451,15 +452,15 @@
   .think summary:hover { background: var(--sand); }
   .think div { margin: 6px 0 0 6px; padding-left: 12px; border-left: 2px solid var(--line); white-space: pre-wrap; }
 
-  .fail { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 14px; margin-top: 8px; }
+  .fail { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: var(--wg-radius-md); border: 1px solid color-mix(in srgb, var(--wg-error) 45%, var(--wg-line)); color: var(--wg-error); font-size: 14px; margin-top: 8px; }
 
   .dots { display: inline-flex; gap: 4px; padding: 10px 2px; }
-  .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); animation: blink 1.2s infinite ease-in-out; }
+  .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); animation: blink .9s infinite steps(1); }
   .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
   .loading { display: flex; justify-content: center; }
 
-  .down { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: var(--shadow); }
+  .down { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--wg-line-2); background: var(--surface); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: var(--shadow); }
 
   .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; }
   .empty h1 { font: 600 26px/1.25 var(--title); margin: 0; letter-spacing: -.01em; max-width: 560px; }
@@ -468,5 +469,5 @@
   .sugg button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 7px 14px; cursor: pointer; font-size: 14px; color: var(--muted); }
   .sugg button:hover { border-color: var(--accent); color: var(--ink); }
   @media (max-width: 860px) { .chat.with-panel { display: flex; } .open-panel { display: none; } }
-  @media (max-width: 640px) { .col, .foot { padding-left: 12px; padding-right: 12px; } .empty h1 { font-size: 21px; } }
+  @media (max-width: 640px) { .col, .foot { padding-left: 14px; padding-right: 14px; } .empty h1 { font-size: 21px; } }
 </style>

@@ -302,10 +302,45 @@ pub struct Outcome {
 }
 
 /// What the assistant last said, in a few lines.
+/// Markdown as plain text for a one-line summary: code blocks and table
+/// rules dropped, emphasis, headings, list and quote marks, table pipes
+/// gone, links as their text.
+fn plain(md: &str) -> String {
+    let mut out = Vec::new();
+    let mut fence = false;
+    for line in md.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
+            continue;
+        }
+        if fence || (t.starts_with('|') && t.chars().all(|c| "|-: ".contains(c))) {
+            continue;
+        }
+        let t = t.trim_start_matches(['#', '>']).trim_start();
+        let t = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).unwrap_or(t);
+        let t = t.trim_matches('|').replace(" | ", " · ");
+        out.push(t);
+    }
+    let s = out.join(" ").replace(['*', '`'], "").replace("__", "");
+    // [text](address) -> text
+    let mut r = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(i) = rest.find("](") {
+        let Some(open) = rest[..i].rfind('[') else { break };
+        let Some(close) = rest[i + 2..].find(')') else { break };
+        r.push_str(&rest[..open]);
+        r.push_str(&rest[open + 1..i]);
+        rest = &rest[i + 2 + close + 1..];
+    }
+    r.push_str(rest);
+    r
+}
+
 pub fn summary(c: &Conversation) -> Option<String> {
     let m = c.messages().iter().rev().find(|m| m.metadata.user_visible && m.role == rmcp::model::Role::Assistant && m.error_kind().is_none() && m.content.iter().any(|b| matches!(b, MessageContentBlock::Text(t) if !t.text.trim().is_empty())))?;
     let text: Vec<&str> = m.content.iter().filter_map(|b| if let MessageContentBlock::Text(t) = b { Some(t.text.as_str()) } else { None }).collect();
-    let one: String = text.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let one: String = plain(&text.join("\n")).split_whitespace().collect::<Vec<_>>().join(" ");
     let mut s: String = one.chars().take(280).collect();
     if one.chars().count() > 280 {
         s.push('…');
@@ -545,6 +580,12 @@ async fn events(axum::extract::State(app): axum::extract::State<Arc<App>>, h: ax
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_is_plain_text() {
+        let md = "Voilà :\n\n1. J'ai **relu** la page.\n\n```bash\nhugo\n```\n\n| Page | État |\n|---|---|\n| Accueil | à jour |\n\nVoir [la doc](https://x.ch).";
+        assert_eq!(plain(md).split_whitespace().collect::<Vec<_>>().join(" "), "Voilà : 1. J'ai relu la page. Page · État Accueil · à jour Voir la doc.");
+    }
     use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 
     fn conv(ms: Vec<Message>) -> Conversation {

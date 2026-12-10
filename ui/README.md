@@ -65,7 +65,7 @@ pastille de crédit ni de déconnexion, c'est normal.
   et ses fichiers sont gardés dans le navigateur
   (`lib/vm.svelte.js`, `Terminal.svelte` ; le cadre est servi par l'agent
   sous `vm/`, docs/PROJECT.md §11c).
-- Thème clair et sombre (celui du système), aux couleurs de Wagu
+- Thème sombre seulement, jetons de `ui-respecs.md` (`--wg-*` dans `src/app.css`) ; l'accent violet pour les actions et l'assistant, le vert pour « fait »
   (`static/brand`, polices Inter et Space Grotesk auto-hébergées, OFL).
 
 Fichiers : `src/lib/Chat.svelte` (un fil : chargement, événements,

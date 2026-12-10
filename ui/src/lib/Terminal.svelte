@@ -131,45 +131,45 @@
 
 <style>
   .drawer { position: relative; flex: none; z-index: 5; display: flex; flex-direction: column;
-    background: #12142a; border-top: 1px solid #33375c; box-shadow: 0 -8px 24px rgba(0, 0, 0, .18); }
+    background: var(--wg-code-bg); border-top: 1px solid var(--wg-code-line); }
   .drawer[hidden] { display: none; }
   .grip { position: absolute; left: 0; right: 0; top: -4px; height: 9px; cursor: ns-resize; z-index: 1; touch-action: none; }
   .grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 40px; height: 4px; margin-left: -20px;
-    border-radius: 2px; background: #a9adc4; opacity: 0; transition: opacity .15s; }
+    border-radius: 2px; background: var(--wg-code-note); opacity: 0; transition: opacity .15s; }
   .drawer:hover .grip::after, .dragging .grip::after, .grip:focus-visible::after { opacity: .6; }
   .grip:focus-visible { outline: none; }
   .dragging iframe { pointer-events: none; }
   .bar { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 6px 0 14px; flex: none;
-    background: #1a1d3a; color: #f3f1ec; font-size: 13px; font-weight: 500; border-bottom: 1px solid #33375c; }
-  .state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: #a9adc4; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: #5b6075; flex: none; }
+    background: var(--wg-code-head); color: var(--wg-text); font-size: 13px; font-weight: 500; border-bottom: 1px solid var(--wg-code-line); }
+  .state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--wg-code-note); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--wg-faint); flex: none; }
   .state[data-state='booting'] .dot { background: #e5a823; animation: pulse 1s infinite alternate; }
-  .state[data-state='ready'] .dot { background: #3fb950; }
-  .state[data-state='error'] .dot { background: #f85149; }
+  .state[data-state='ready'] .dot { background: var(--wg-ok); }
+  .state[data-state='error'] .dot { background: var(--wg-error); }
   @keyframes pulse { to { opacity: .35; } }
   @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
   .bar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; border: 0; border-radius: 8px;
-    background: transparent; color: #a9adc4; cursor: pointer; font: inherit; font-size: 12px; }
-  .bar button:hover { background: #262a4d; color: #fff; }
-  .bar button:focus-visible { outline: 2px solid #8f73ff; outline-offset: 1px; }
+    background: transparent; color: var(--wg-code-note); cursor: pointer; font: inherit; font-size: 12px; }
+  .bar button:hover { background: var(--wg-surface); color: var(--wg-text); }
+  .bar button:focus-visible { outline: 2px solid var(--wg-accent-3); outline-offset: 1px; }
   .reset { margin-left: auto; padding: 0 8px; }
   .ghost { padding: 0 8px; }
   .close { width: 28px; }
   .tabs { display: flex; gap: 2px; margin-left: -8px; }
   .tabs button { padding: 0 9px; font-size: 13px; font-weight: 500; }
-  .tabs button.on { background: #262a4d; color: #fff; }
-  .settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; padding: 10px 14px; background: #1a1d3a; border-bottom: 1px solid #33375c; color: #d6d8e6; font-size: 13px; flex: none; }
-  .settings label { display: grid; gap: 4px; color: #a9adc4; font-size: 12px; }
-  .settings select { height: 30px; min-width: 110px; border: 1px solid #33375c; border-radius: 7px; background: #12142a; color: #f3f1ec; font: inherit; font-size: 13px; padding: 0 6px; }
-  .settings p { flex-basis: 100%; margin: 0; color: #a9adc4; font-size: 12px; }
+  .tabs button.on { background: var(--wg-surface); color: var(--wg-text); }
+  .settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; padding: 10px 14px; background: var(--wg-code-head); border-bottom: 1px solid var(--wg-code-line); color: var(--wg-text); font-size: 13px; flex: none; }
+  .settings label { display: grid; gap: 4px; color: var(--wg-code-note); font-size: 12px; }
+  .settings select { height: 30px; min-width: 110px; border: 1px solid var(--wg-code-line); border-radius: 7px; background: var(--wg-code-bg); color: var(--wg-code-text); font: inherit; font-size: 13px; padding: 0 6px; }
+  .settings p { flex-basis: 100%; margin: 0; color: var(--wg-code-note); font-size: 12px; }
   .settings .actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .settings .btn { height: 30px; font-size: 13px; }
-  .settings .btn.ghost { background: transparent; color: #d6d8e6; box-shadow: inset 0 0 0 1px #33375c; }
+  .settings .btn.ghost { background: transparent; color: var(--wg-text); box-shadow: inset 0 0 0 1px var(--wg-code-line); }
   .body { position: relative; flex: 1; min-height: 0; display: flex; }
   iframe { flex: 1; width: 100%; min-height: 0; border: 0; display: block; }
   /* Under the editor: still there (the machine runs in it), not in the way. */
   iframe.under { visibility: hidden; }
-  .off { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #a9adc4; font-size: 14px; padding: 16px; text-align: center; }
+  .off { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--wg-code-note); font-size: 14px; padding: 16px; text-align: center; }
   .off p { margin: 0; }
   @media (max-width: 640px) { .reset span, .ghost span, .tabs span { display: none; } }
 </style>

@@ -136,8 +136,8 @@
   h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--faint); }
   p { margin: 0; }
   .st { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-  .st.run { color: var(--accent); }
-  .st.wait { color: var(--accent); }
+  .st.run { color: var(--accent-text); }
+  .st.wait { color: var(--accent-text); }
   .st.fail { color: var(--danger); }
   .st.idle { color: var(--muted); }
   .sub { margin-top: 4px; font-size: 13px; color: var(--muted); }
@@ -150,7 +150,7 @@
   .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
   .size { flex: none; font-size: 12px; color: var(--faint); }
   .tag { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--ok-soft); color: var(--ok); }
-  .lnk { color: var(--accent); font-weight: 550; }
+  .lnk { color: var(--accent-text); font-weight: 550; }
   .credit { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink); font-variant-numeric: tabular-nums; }
   .gauge { width: 60px; height: 6px; border-radius: 3px; background: var(--sand-2); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); flex: none; }
   .gauge span { display: block; height: 100%; background: var(--accent); }
@@ -167,7 +167,7 @@
 
   /* A phone: a drawer from the right, over the chat. */
   @media (max-width: 860px) {
-    .panel { position: fixed; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 30; border-left: 1px solid var(--line); box-shadow: 0 0 40px rgba(0, 0, 0, .18); padding-bottom: env(safe-area-inset-bottom); }
-    .scrim { display: block; position: fixed; inset: 0; z-index: 25; border: 0; background: rgba(18, 20, 42, .35); }
+    .panel { position: fixed; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 30; border-left: 1px solid var(--line); border-left: 1px solid var(--wg-line-2); padding-bottom: env(safe-area-inset-bottom); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 25; border: 0; background: rgba(5, 6, 10, .6); }
   }
 </style>

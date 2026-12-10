@@ -17,7 +17,7 @@
   - ajouter une section continus improvments qui est un directive de relever les points douloureux de l'agents et de propser des idee pour ameliorer l'agent en cointinu (desactivable si besoin), L'agent mentionne quand il y a des chemins difficile ou manqunt ou ameliorable
   > a mettre dans une box particuliere et proposer a l'utilisateur de le publier sous forme d issue github.
   - [x] fait : outil `improvement_note` -> carte « Idée d'amélioration » (lien d'issue GitHub pré-rempli, `[github] issues_repo`), `improvements = false` dans assistant.toml l'éteint ; à faire : relire le ton avec `tests/run-persona.sh`
-- [ ] ui/ui-respecs.md
+- [x] ui/ui-respecs.md (thème sombre et géométrie appliqués : jetons `--wg-*`, bulles, carte technique, avatar, champ de saisie ; captures vérifiées)
 - [x] list_tools() donne la liste des tools une description et le chemin pour acceder a leur doc d utilisation (fait : `list_tools`, `tool=` pour la doc d'un outil, `server=` pour un serveur)
 - [ ] ajouter les fonctions d'ergonomie du chat:
   - [x] reqwest wrappe pour l'agent direct (fait : `http_fetch`, adresses publiques seulement, GET libre, le reste confirmé)

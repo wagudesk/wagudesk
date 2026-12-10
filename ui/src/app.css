@@ -1,67 +1,80 @@
-/* Wagu: ink #1A1D3A, purple #7C5CFF (the logo's dot; #6D4AE8 for filled
- * buttons and links, 5.5:1 on white; #A08BFF on dark), paper #FBFAF7, sand
- * #F3EEE6. Inter for text, Space Grotesk for titles (self-hosted, OFL). */
+/* The app's look (ui/ui-respecs.md): dark only, blue-violet background,
+ * one accent. The violet is for actions and the assistant only (--wg-accent
+ * as a fill; --wg-accent-3 for text: links, labels); green for "done /
+ * ready" only. No shadows in the panels: surface and border make the
+ * hierarchy. The --wg-* tokens are the spec's; the short names below
+ * (--paper, --ink, --sand…) map the components onto them. Inter for text,
+ * Space Grotesk for titles (self-hosted, OFL). */
 
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("./assets/fonts/inter-latin.woff2") format("woff2"); }
 @font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap; src: url("./assets/fonts/space-grotesk-latin.woff2") format("woff2"); }
 
 :root {
-  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
-  --title: "Space Grotesk", var(--sans);
-  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --paper: #fbfaf7;
-  --surface: #ffffff;
-  --sand: #f6f3ee;
-  --sand-2: #f0ebe3;
-  --line: #e6e1d8;
-  --ink: #1a1d3a;
-  --muted: #5b6075;
-  --faint: #6e7288;
-  --accent: #6d4ae8;
-  --accent-strong: #5536c9;
-  --accent-soft: #efebff;
+  --wg-bg: #0b0d14;
+  --wg-surface: #151b29;
+  --wg-surface-2: #2b3552;
+  --wg-line: #202942;
+  --wg-line-2: #3b476e;
+  --wg-rule: #1a2030;
+  --wg-text: #e6eaf4;
+  --wg-text-2: #d5deee;
+  --wg-muted: #a7b3ca;
+  --wg-faint: #8b97af;
+  --wg-placeholder: #8793ac;
+  --wg-accent: #4f46e5;
+  --wg-accent-2: #8b5cf6;
+  --wg-accent-3: #6366f1;
+  --wg-ok: #34d399;
+  --wg-value: #8be9c4;
+  --wg-error: #f87171;
+  --wg-code-head: #10151f;
+  --wg-code-bg: #0d1219;
+  --wg-code-line: #2c3760;
+  --wg-code-text: #cfd9ec;
+  --wg-code-note: #a9b6ce;
+  --wg-radius-sm: 8px;
+  --wg-radius-md: 11px;
+  --wg-radius-lg: 15px;
+  --wg-font: "Inter", system-ui, sans-serif;
+  --wg-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --wg-avatar: linear-gradient(140deg, #6366f1, #8b5cf6);
+
+  /* The components' names, on the tokens. */
+  --sans: var(--wg-font);
+  --title: "Space Grotesk", var(--wg-font);
+  --mono: var(--wg-mono);
+  --paper: var(--wg-bg);
+  --surface: var(--wg-surface);
+  --sand: var(--wg-code-head);
+  --sand-2: var(--wg-surface);
+  --line: var(--wg-line);
+  --ink: var(--wg-text);
+  --muted: var(--wg-muted);
+  --faint: var(--wg-faint);
+  --accent: var(--wg-accent);
+  --accent-strong: #4338ca;
+  --accent-text: var(--wg-accent-3);
+  --accent-soft: color-mix(in srgb, var(--wg-accent) 16%, var(--wg-bg));
   --on-accent: #ffffff;
-  --ok: #1a7f37;
-  --ok-soft: #e3f5e8;
-  --warn: #8a5a00;
-  --warn-soft: #fdf3d7;
-  --danger: #c42b2b;
-  --danger-soft: #fdeaea;
-  --shadow: 0 1px 2px rgba(26, 29, 58, .05), 0 4px 16px rgba(26, 29, 58, .04);
-  --radius: 12px;
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #12142a;
-    --surface: #1a1d3a;
-    --sand: #1e2142;
-    --sand-2: #262a4d;
-    --line: #2f3358;
-    --ink: #eceaf6;
-    --muted: #a7aac4;
-    --faint: #8e92b0;
-    --accent: #a08bff;
-    --accent-strong: #b9a8ff;
-    --accent-soft: #2a2557;
-    --on-accent: #12142a;
-    --ok: #6fd38a;
-    --ok-soft: #173326;
-    --warn: #f0c060;
-    --warn-soft: #3a3016;
-    --danger: #ff8a80;
-    --danger-soft: #3d1f27;
-    --shadow: none;
-    color-scheme: dark;
-  }
+  --ok: var(--wg-ok);
+  --ok-soft: color-mix(in srgb, var(--wg-ok) 12%, var(--wg-bg));
+  --warn: #f0c060;
+  --warn-soft: color-mix(in srgb, #f0c060 12%, var(--wg-bg));
+  --danger: var(--wg-error);
+  --danger-soft: color-mix(in srgb, var(--wg-error) 10%, var(--wg-bg));
+  --shadow: none;
+  --radius: var(--wg-radius-md);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
-body { margin: 0; font: 15px/1.55 var(--sans); background: var(--paper); color: var(--ink); -webkit-font-smoothing: antialiased; }
-a { color: var(--accent); }
+body { margin: 0; font: 14px/1.55 var(--sans); background: var(--paper); color: var(--ink); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+a { color: var(--accent-text); }
 button { font: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--wg-accent-3); outline-offset: 2px; }
+::placeholder { color: var(--wg-placeholder); }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px;
@@ -70,7 +83,7 @@ button { font: inherit; color: inherit; }
 .btn:hover { background: var(--accent-strong); }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
-.btn.ghost:hover { background: var(--sand); }
+.btn.ghost:hover { background: var(--wg-surface); }
 .btn.danger { background: transparent; color: var(--danger); border-color: var(--line); }
 .btn.danger:hover { background: var(--danger-soft); }
 .icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0;
@@ -87,12 +100,12 @@ button { font: inherit; color: inherit; }
 .md li + li { margin-top: .2em; }
 .md h3, .md h4, .md h5, .md h6 { font-family: var(--title); margin: 1em 0 .4em; line-height: 1.3; }
 .md h3 { font-size: 1.15em; } .md h4 { font-size: 1.05em; } .md h5, .md h6 { font-size: 1em; }
-.md code { font-family: var(--mono); font-size: .88em; background: var(--sand-2); padding: .1em .35em; border-radius: 5px; }
-.md pre { background: var(--sand); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; overflow: auto; }
-.md pre code { background: none; padding: 0; font-size: 13px; line-height: 1.5; }
+.md code { font-family: var(--mono); font-size: .88em; background: var(--wg-surface); color: var(--wg-code-text); padding: .1em .35em; border-radius: 5px; }
+.md pre { background: var(--wg-code-bg); border: 1px solid var(--wg-code-line); border-radius: var(--wg-radius-md); color: var(--wg-code-text); padding: 10px 12px; overflow: auto; }
+.md pre code { background: none; padding: 0; font-size: 11.5px; line-height: 1.6; }
 .md blockquote { border-left: 3px solid var(--line); padding-left: 12px; color: var(--muted); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
 .md .table { overflow: auto; }
 .md table { border-collapse: collapse; font-size: 14px; }
 .md th, .md td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
-.md th { background: var(--sand); font-weight: 600; }
+.md th { background: var(--wg-code-head); font-weight: 600; }
