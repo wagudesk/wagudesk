@@ -465,12 +465,12 @@ pub fn slots(ctx: &Ctx, id: &str) -> Result<Vec<Slot>> {
             account: a.id.clone(),
             label: a.email.clone(),
             owner: a.owner.clone().unwrap_or_default(),
-            path: ctx.secret(id, &format!("mail/{}", a.id)),
+            path: ctx.mail_password_path(id, &a.id),
             service: "mcp-mail",
         })
         .collect();
     if cf.modules.dns || !cf.dns.zones.is_empty() {
-        v.push(Slot { kind: "dns", account: String::new(), label: cf.dns.provider.clone(), owner: String::new(), path: ctx.secret(id, &format!("dns/{}", cf.dns.provider)), service: "mcp-dns" });
+        v.push(Slot { kind: "dns", account: String::new(), label: cf.dns.provider.clone(), owner: String::new(), path: ctx.dns_token_path(id, &cf.dns.provider), service: "mcp-dns" });
     }
     if cf.modules.compta || !cf.compta.url.is_empty() {
         v.push(Slot { kind: "compta", account: String::new(), label: cf.compta.url.clone(), owner: String::new(), path: ctx.secret(id, "dolibarr-api-key"), service: "mcp-compta" });

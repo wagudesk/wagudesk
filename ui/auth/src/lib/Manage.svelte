@@ -38,6 +38,8 @@
   const secrets = $derived(cp.secrets ?? [])
   const slotId = (x) => `${x.kind}:${x.account ?? ''}`
   let replacing = $state(''), secret = $state('')
+  // The team's history: the last 8 changes, all on demand.
+  let all = $state(false)
   async function saveSecret(e, x) {
     e.preventDefault()
     const value = secret
@@ -99,7 +101,7 @@
     <label>Rôle<select name="role" bind:value={role}><option value="member">membre</option><option value="admin">admin</option></select></label>
     <button class="btn sm primary" type="submit" disabled={off}>Ajouter</button>
   </form>
-  <p class="hint">N'importe quelle adresse. La personne se connecte ensuite avec ce compte ; le chat la reconnaît dans la minute.{#if repo} Avec un compte GitHub, elle est invitée sur <a href="https://github.com/{repo}">{repo}</a> (écriture) ; retirée de l'équipe, elle perd cet accès.{/if}</p>
+  <p class="hint">N'importe quelle adresse. La personne se connecte ensuite avec ce compte ; le chat la reconnaît dans la minute.{#if repo}{' '}Avec un compte GitHub, elle est invitée sur <a href="https://github.com/{repo}">{repo}</a> (écriture) ; retirée de l'équipe, elle perd cet accès.{/if}</p>
   {#if cp.github?.error}<p class="hint warn">GitHub : la dernière mise à jour des accès n'a pas abouti ({cp.github.error}).</p>{/if}
 </section>
 
@@ -172,14 +174,17 @@
     <div class="tbl"><table>
       <thead><tr><th>Date</th><th>Changement</th><th class="hide-sm">Par</th></tr></thead>
       <tbody>
-        {#each cp.history as h, i (i)}
+        {#each all ? cp.history : cp.history.slice(0, 8) as h, i (i)}
           <tr>
             <td class="when">{when(h.at)}</td>
-            <td>{#if h.ok}<span class="pill pos">fait</span>{:else}<span class="pill grey">échec</span>{/if} {actionLabel(h.action)}{#if h.detail && !h.detail.startsWith('key')} · {h.detail}{/if}</td>
+            <td>{#if h.ok}<span class="pill pos">fait</span>{:else}<span class="pill grey">échec</span>{/if} {actionLabel(h.action)}{#if h.detail && !h.detail.startsWith('key')}{' · '}{h.detail}{/if}</td>
             <td class="hide-sm">{h.by ?? '?'}</td>
           </tr>
         {/each}
       </tbody>
     </table></div>
+    {#if cp.history.length > 8}
+      <div class="more"><button class="link" type="button" onclick={() => (all = !all)}>{all ? 'Afficher les derniers' : `Tout afficher (${cp.history.length})`}</button></div>
+    {/if}
   {/if}
 </section>

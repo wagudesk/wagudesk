@@ -81,7 +81,7 @@ const or = http.createServer((req, res) => {
     if (m) {
       if (!jwtOk()) return send(401, { message: 'A JSON web token could not be decoded' })
       appCalls.push(`${req.method} ${req.url}`)
-      if (m[1] !== '77') return send(404, { message: 'Not Found' })
+      if (m[1] !== '77' || app.gone) return send(404, { message: 'Not Found' })
       if (req.method === 'GET') return send(200, { id: 77, account: { login: 'acme-gh', type: 'Organization' } })
       if (req.method === 'DELETE') return send(204, {})
       const t = `ghs_${++app.n}`
@@ -668,6 +668,27 @@ try {
   check(readFileSync(p('docker.log'), 'utf8').includes('restart mcp-git'), 'App: mcp-git restarted')
   d = (await getJ('/api/team/acme', ANA)).v
   check(d.cp.github_app.repos?.[0]?.repo === 'acme-gh/App' && d.cp.github_app.repos[0].writers === 'all', 'App: the page lists it', JSON.stringify(d.cp.github_app))
+  // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>): the team
+  // page with members' GitHub, the team's secrets and its own GitHub; the
+  // superadmin page with the settings and the new team form.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    for (const [name, scheme, width, path, who, click] of [['cp-team', 'dark', 1280, '/team/acme', ANA], ['cp-team-light', 'light', 1280, '/team/acme', ANA], ['cp-team-phone', 'dark', 390, '/team/acme', ANA], ['cp-team-addrepo', 'dark', 1280, '/team/acme', ANA, 'Ajouter un dépôt'], ['cp-admin', 'dark', 1280, '/admin?team=acme', BOSS], ['cp-admin-new', 'dark', 1280, '/admin?team=acme', BOSS, 'Nouvelle équipe']]) {
+      const page = await (await browser.createBrowserContext()).newPage()
+      await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: scheme }])
+      await page.setCookie({ name: 'wgd_sso', value: who.slice('wgd_sso='.length), url: AUTH })
+      await page.goto(AUTH + path, { waitUntil: 'networkidle0' })
+      if (click) {
+        await page.evaluate((t) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === t)?.click(), click)
+        await new Promise((r) => setTimeout(r, 600))
+      }
+      await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`), fullPage: true })
+    }
+    await browser.close()
+    log('screenshots in', process.env.SHOTS)
+  }
   res = await act('/api/team/acme/github/add', ANA, t, { name: 'app', repo: 'site' })
   check(res.v?.error === 'ghtaken', 'App: a name taken: refused', JSON.stringify(res))
   res = await act('/api/team/acme/github/add', ANA, t, { name: 'app2', repo: 'App' })
@@ -675,6 +696,16 @@ try {
   // The renewal (wgd serve every 50 min; the same as `wgd github … token`).
   r = await laptopAsync(['github', 'acme', 'token', '--remote'])
   check(r.ok && readFileSync(tokFile, 'utf8').trim() !== tok && app.tokens.has(readFileSync(tokFile, 'utf8').trim()), 'App: the token renewed in place', r.out)
+  // The App removed on GitHub's side: the renewal fails, the page says so;
+  // back, the next renewal clears it.
+  app.gone = true
+  r = await laptopAsync(['github', 'acme', 'token', '--remote'])
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(!r.ok && /404/.test(d.cp.github_app.error ?? ''), 'App: gone on GitHub: the renewal fails, the page shows it', JSON.stringify(d.cp.github_app))
+  app.gone = false
+  r = await laptopAsync(['github', 'acme', 'token', '--remote'])
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(r.ok && !d.cp.github_app.error, 'App: back: the error cleared', JSON.stringify(d.cp.github_app))
   res = await act('/api/team/acme/github/remove', ANA, t, { name: 'app' })
   gt = await done()
   check(gt?.state === 'done' && !existsSync(tokFile) && !gitJson().repos.some((x) => x.name === 'app') && !/owner =/.test(ctoml()), 'App: the repository removed: out of git.json, no token left', JSON.stringify(gt))

@@ -119,7 +119,7 @@ fn check(cf: &CustomerFile) -> Result<()> {
 }
 
 impl Ctx {
-    fn mail_password_path(&self, id: &str, account: &str) -> String {
+    pub(crate) fn mail_password_path(&self, id: &str, account: &str) -> String {
         self.secret(id, &format!("mail/{account}"))
     }
 

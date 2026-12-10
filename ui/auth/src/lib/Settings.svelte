@@ -14,11 +14,15 @@
   const off = $derived(busy || running)
 
   let name = $state(''), mods = $state({}), monthly = $state(null)
-  // The form follows the team (another one picked, or saved).
+  // The form follows the team when its values change on the server (another
+  // team picked, or saved), not on every reload of the page's data (every
+  // 2 s while a task runs): what is being typed stays.
+  const server = $derived(JSON.stringify([team.id, cp.name ?? team.name, cp.modules ?? {}, cp.monthly_usd ?? null]))
   $effect(() => {
-    name = cp.name ?? team.name
-    mods = { ...(cp.modules ?? {}) }
-    monthly = cp.monthly_usd ?? null
+    const [, n, m, x] = JSON.parse(server)
+    name = n
+    mods = { ...m }
+    monthly = x
   })
 
   async function save(e) {

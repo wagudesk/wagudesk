@@ -273,6 +273,25 @@ fn owned(cf: &crate::CustomerFile) -> Vec<String> {
 /// The token mcp-git uses for the team's own repositories, renewed (or
 /// removed: no repository, no GitHub).
 pub fn renew(ctx: &Ctx, id: &str) -> Result<bool> {
+    let r = renew_inner(ctx, id);
+    // The last failure, for the team page (the App removed on GitHub's
+    // side, a repository renamed there): kept until a renewal works.
+    let f = ctx.cdir(id).join(ERROR_FILE);
+    match &r {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&f);
+        }
+        Err(e) => {
+            let _ = std::fs::write(&f, format!("{e:#}"));
+        }
+    }
+    r
+}
+
+/// The last renewal's failure (.data/customers/<id>/), "" when it worked.
+const ERROR_FILE: &str = "github-app.error";
+
+fn renew_inner(ctx: &Ctx, id: &str) -> Result<bool> {
     let cf = ctx.customer_file(id)?;
     let rel = format!("customers/{id}/git/{TOKEN_FILE}");
     let repos = owned(&cf);
@@ -396,7 +415,8 @@ pub fn view(ctx: &Ctx, cf: &crate::CustomerFile) -> Value {
                     "description": r.description, "default_branch": r.default_branch, "writers": r.writers, "protected": r.protected })
         })
         .collect();
-    json!({ "on": true, "slug": app.slug, "installation": cf.github.installation, "account": cf.github.account, "repos": repos })
+    let error = std::fs::read_to_string(ctx.cdir(&cf.customer.id).join(ERROR_FILE)).unwrap_or_default();
+    json!({ "on": true, "slug": app.slug, "installation": cf.github.installation, "account": cf.github.account, "repos": repos, "error": error.trim() })
 }
 
 #[cfg(test)]

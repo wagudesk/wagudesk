@@ -196,6 +196,10 @@ code { font: 13px var(--mono); }
   h1 { font-size: 23px; }
   .stats b { font-size: 20px; }
   .hide-sm { display: none; }
+  /* Tables fit a phone: the actions one under the other, the dates on two lines. */
+  .acts { white-space: normal; }
+  .acts .link { display: block; margin-left: auto; padding: 4px 0; }
+  td.when { white-space: normal; font-size: 12px; min-width: 78px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 td.gh { white-space: nowrap; }
@@ -219,3 +223,7 @@ label.check { display: flex; flex-direction: row; align-items: baseline; gap: 8p
 label.check input { width: auto; height: auto; }
 label.check small { color: var(--faint); }
 td.acts form.ghedit input { width: 180px; }
+/* The team's history: the last changes, all on demand. */
+.more { margin-top: 8px; }
+.more .link { border: 0; background: none; padding: 2px 0; font: 600 13px var(--sans); color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.more .link:hover { color: var(--text); }

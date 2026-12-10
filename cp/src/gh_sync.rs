@@ -62,7 +62,11 @@ pub fn load(ctx: &Ctx, id: &str) -> State {
 
 fn save(ctx: &Ctx, id: &str, st: &State) {
     if ctx.cdir(id).exists() {
-        let _ = fs::write(path(ctx, id), serde_json::to_string_pretty(st).unwrap_or_default());
+        // Whole or not at all (two page views may save it at once).
+        let tmp = ctx.cdir(id).join(format!(".github.json.{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+        if fs::write(&tmp, serde_json::to_string_pretty(st).unwrap_or_default()).is_ok() {
+            let _ = fs::rename(&tmp, path(ctx, id));
+        }
     }
 }
 

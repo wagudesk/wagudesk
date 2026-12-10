@@ -49,6 +49,9 @@
         <a class="btn sm primary" href={install}>Connecter GitHub</a>
       {/if}
     {:else}
+      {#if g.error}
+        <p class="hint warn">GitHub ne donne plus accès aux dépôts : l'application a peut-être été retirée de {g.account}, ou un dépôt renommé. L'assistant ne peut plus les mettre à jour. Réinstallez l'application ou déconnectez GitHub, puis reconnectez-le. <small>({g.error})</small></p>
+      {/if}
       {#if repos.length}
         <div class="tbl"><table>
           <thead><tr><th>Nom</th><th>Dépôt</th><th class="hide-sm">Écriture</th><th class="hide-sm">Protégées</th><th></th></tr></thead>
@@ -80,7 +83,7 @@
       {:else if seen === null}
         <p class="hint">Les dépôts visibles sur GitHub…</p>
       {:else if !free.length}
-        <p class="hint">L'application ne voit pas d'autre dépôt.{#if install} <a href={install}>Choisir les dépôts sur GitHub</a>.{/if}</p>
+        <p class="hint">L'application ne voit pas d'autre dépôt.{#if install}{' '}<a href={install}>Choisir les dépôts sur GitHub</a>.{/if}</p>
       {:else}
         <form class="inline add" onsubmit={add}>
           <label class="grow">Dépôt<select name="repo" value={pick} onchange={(e) => choose(e.currentTarget.value)}>
@@ -94,7 +97,7 @@
           <button class="btn sm" type="button" onclick={() => (adding = false)}>Annuler</button>
         </form>
       {/if}
-      <p class="hint">L'assistant lit ces dépôts et y écrit sur des branches ; la branche principale et les branches protégées ne changent jamais depuis l'assistant. Personne d'autre que l'équipe n'y a accès.{#if install} <a href={install}>Choisir les dépôts visibles sur GitHub</a>.{/if}</p>
+      <p class="hint">L'assistant lit ces dépôts et y écrit sur des branches ; la branche principale et les branches protégées ne changent jamais depuis l'assistant. Personne d'autre que l'équipe n'y a accès.{#if install}{' '}<a href={install}>Choisir les dépôts visibles sur GitHub</a>.{/if}</p>
       <form class="inline" onsubmit={(e) => { e.preventDefault(); confirm(`Déconnecter GitHub ${g.account} ? Ses dépôts sortent de l'assistant et l'application est retirée de ${g.account}. Les dépôts restent tels quels.`) && act('github/disconnect', {}) }}>
         <button class="btn sm" type="submit" disabled={off}>Déconnecter GitHub</button>
       </form>

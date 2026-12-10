@@ -106,7 +106,19 @@ pub fn serve(ctx: Ctx) -> Result<()> {
     // The teams' tokens for their own GitHub, now and every 50 minutes.
     crate::gh_app::renew_loop(ctx.clone());
     let st = Arc::new(Mutex::new(State::default()));
-    for mut req in server.incoming_requests() {
+    let key = Arc::new(key);
+    // One thread per request: a slow call to GitHub (a connection, the
+    // repositories) does not hold the others up. What must not run twice at
+    // once is guarded: a team's tasks (start), the creations (CREATE).
+    for req in server.incoming_requests() {
+        let (ctx, st, key, from) = (ctx.clone(), st.clone(), key.clone(), from.clone());
+        std::thread::spawn(move || answer(&ctx, &st, &key, &from, req));
+    }
+    Ok(())
+}
+
+fn answer(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, key: &str, from: &str, mut req: tiny_http::Request) {
+    {
         let peer = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
         let given = req.headers().iter().find(|h| h.field.equiv("X-Wgd-Cp-Key")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
         let url = req.url().to_string();
@@ -126,7 +138,7 @@ pub fn serve(ctx: Ctx) -> Result<()> {
                 Err(_) => err(400, "body"),
                 Ok(_) => {
                     let body: Value = if raw.trim().is_empty() { Value::Null } else { serde_json::from_str(&raw).unwrap_or(Value::Null) };
-                    route(&ctx, &st, &method, &url, &body)
+                    route(ctx, st, &method, &url, &body)
                 }
             }
         };
@@ -135,7 +147,6 @@ pub fn serve(ctx: Ctx) -> Result<()> {
             .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap());
         let _ = req.respond(resp);
     }
-    Ok(())
 }
 
 fn query(url: &str, k: &str) -> String {
@@ -204,7 +215,11 @@ fn create_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, b: &Value) -> Reply {
     if !team::valid_email(&format!("x@{domain}")) {
         return err(422, format!("invalid domain {domain:?}"));
     }
-    // One creation at a time (each takes the next network and port).
+    // One creation at a time (each takes the first free network and port):
+    // the check and the task's start under one lock (requests run in
+    // threads).
+    static CREATE: Mutex<()> = Mutex::new(());
+    let _one = CREATE.lock().unwrap_or_else(|e| e.into_inner());
     if st.lock().unwrap().tasks.values().any(|t| t.action == "team.create" && t.state == "running") {
         return err(409, "another team is being created: wait for it to end");
     }

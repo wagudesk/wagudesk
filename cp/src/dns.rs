@@ -27,7 +27,7 @@ fn infomaniak() -> String {
 }
 
 impl Ctx {
-    fn dns_token_path(&self, id: &str, provider: &str) -> String {
+    pub(crate) fn dns_token_path(&self, id: &str, provider: &str) -> String {
         self.secret(id, &format!("dns/{provider}"))
     }
 
