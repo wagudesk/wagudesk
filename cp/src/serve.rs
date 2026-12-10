@@ -15,6 +15,11 @@
 //!   POST /v1/teams/<id>/members/remove      {by, email}
 //!   POST /v1/teams/<id>/members/role        {by, email, role}
 //!   POST /v1/teams/<id>/members/github      {by, email, github} ("": none)
+//!   GET  /v1/teams/<id>/github/repos         the repositories its App sees
+//!   POST /v1/teams/<id>/github/connect       {by, installation, code} (code: the user GitHub sent back)
+//!   POST /v1/teams/<id>/github/add           {by, name, repo, description, writers, protected[]}
+//!   POST /v1/teams/<id>/github/remove        {by, name}
+//!   POST /v1/teams/<id>/github/disconnect    {by}
 //!   POST /v1/teams/<id>/byok                {by, key}
 //!   POST /v1/teams/<id>/byok/remove         {by}
 //!   GET  /v1/tasks/<n>?by=<email>
@@ -26,6 +31,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::gh_app::{self, Edit};
 use crate::team::{self, Change};
 use crate::Ctx;
 
@@ -93,6 +99,8 @@ pub fn serve(ctx: Ctx) -> Result<()> {
     let server = tiny_http::Server::http(&listen).map_err(|e| anyhow::anyhow!("listen {listen}: {e}"))?;
     eprintln!("wgd-cp: listening on {listen}, for {from} only");
     let ctx = Arc::new(ctx);
+    // The teams' tokens for their own GitHub, now and every 50 minutes.
+    crate::gh_app::renew_loop(ctx.clone());
     let st = Arc::new(Mutex::new(State::default()));
     for mut req in server.incoming_requests() {
         let peer = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
@@ -195,7 +203,8 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
                         "history": team::history(ctx, id, 30), "task": last,
-                        "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error } }),
+                        "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error },
+                        "github_app": crate::gh_app::view(ctx, &cf) }),
             )
         }
         ("POST", ["members"]) => {
@@ -247,6 +256,78 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 return err(422, "not an OpenRouter key (sk-or-…)");
             }
             start(ctx, st, id, "byok.set", by, vec!["byok".into(), id.into(), "set".into()], Some(key.to_string()))
+        }
+        // The team's own GitHub (cp/src/gh_app.rs).
+        ("GET", ["github", "repos"]) => match gh_app::available(ctx, id) {
+            Ok(v) => Reply(200, json!({ "repos": v })),
+            Err(e) => err(502, format!("{e:#}")),
+        },
+        ("POST", ["github", "connect"]) => {
+            let Some(n) = b.get("installation").and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())) else {
+                return err(422, "installation: a number");
+            };
+            let app = match gh_app::App::of(ctx) {
+                Ok(a) => a,
+                Err(e) => return err(422, format!("{e:#}")),
+            };
+            if ctx.customer_file(id).map(|cf| cf.github.installation == Some(n)).unwrap_or(false) {
+                // Back from GitHub after a change of its repositories there.
+                return Reply(200, json!({ "same": true }));
+            }
+            // An installation id proves nothing: the user who came back
+            // from GitHub must see it.
+            match app.user_sees(s(b, "code"), n) {
+                Ok(true) => {}
+                Ok(false) => return err(403, "this GitHub installation is not yours"),
+                Err(e) => return err(502, format!("{e:#}")),
+            }
+            let account = match app.account(n) {
+                Ok(a) => a,
+                Err(e) => return err(502, format!("{e:#}")),
+            };
+            if let Err(e) = gh_app::edit(&text(), &Edit::Connect { installation: n, account: &account }) {
+                return err(422, format!("{e:#}"));
+            }
+            start(ctx, st, id, "github.connect", by, vec!["github".into(), id.into(), "connect".into(), n.to_string()], None)
+        }
+        ("POST", ["github", "add"]) => {
+            let name = s(b, "name");
+            let repo = if s(b, "repo").is_empty() { name } else { s(b, "repo") };
+            let writers = if s(b, "writers").is_empty() { "admin" } else { s(b, "writers") };
+            let protected: Vec<String> = b.get("protected").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            let description = s(b, "description");
+            let available = match gh_app::available(ctx, id) {
+                Ok(v) => v,
+                Err(e) => return err(502, format!("{e:#}")),
+            };
+            let Some(found) = available.iter().find(|r| r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(repo))) else {
+                return err(422, format!("{repo}: the App does not see it (pick it in the App's settings on GitHub)"));
+            };
+            let repo = found["name"].as_str().unwrap_or(repo).to_string();
+            let branch = found["default_branch"].as_str().unwrap_or("main").to_string();
+            let edit = Edit::Add { name, repo: &repo, description, default_branch: &branch, writers, protected: &protected };
+            if let Err(e) = gh_app::edit(&text(), &edit) {
+                return err(422, format!("{e:#}"));
+            }
+            let mut args: Vec<String> = vec!["github".into(), id.into(), "add".into(), name.into()];
+            args.extend([format!("--repo={repo}"), format!("--description={description}"), format!("--branch={branch}"), format!("--writers={writers}")]);
+            if !protected.is_empty() {
+                args.push(format!("--protected={}", protected.join(",")));
+            }
+            start(ctx, st, id, "github.add", by, args, None)
+        }
+        ("POST", ["github", "remove"]) => {
+            let name = s(b, "name");
+            if let Err(e) = gh_app::edit(&text(), &Edit::Remove { name }) {
+                return err(422, format!("{e:#}"));
+            }
+            start(ctx, st, id, "github.remove", by, vec!["github".into(), id.into(), "remove".into(), name.into()], None)
+        }
+        ("POST", ["github", "disconnect"]) => {
+            if let Err(e) = gh_app::edit(&text(), &Edit::Disconnect) {
+                return err(422, format!("{e:#}"));
+            }
+            start(ctx, st, id, "github.disconnect", by, vec!["github".into(), id.into(), "disconnect".into()], None)
         }
         ("POST", ["byok", "remove"]) => {
             if ctx.byok_key(id).is_none() {

@@ -15,6 +15,17 @@ export function errorText(code, domains = '', max = 50) {
     case 'ghuser': return "Ce compte GitHub n'existe pas : vérifiez l'identifiant (celui de github.com/<identifiant>)."
     case 'ghlogin': return 'Identifiant GitHub invalide : lettres, chiffres et tirets, 39 au plus.'
     case 'noghaccount': return "Ce membre n'a pas de compte GitHub enregistré."
+    case 'ghnotyours': return "Cette installation GitHub n'est pas visible depuis votre compte GitHub : installez l'application vous-même, ou demandez à un propriétaire de l'organisation."
+    case 'ghoff': return "La connexion à GitHub n'est pas encore ouverte."
+    case 'ghconnected': return "Un GitHub est déjà connecté : déconnectez-le d'abord."
+    case 'ghnone': return "Aucun GitHub n'est connecté."
+    case 'ghname': return "Nom invalide : lettres, chiffres, - et _, 40 au plus (ni workspace, ni user-…)."
+    case 'ghtaken': return 'Ce nom est déjà pris par un autre dépôt.'
+    case 'ghthere': return 'Ce dépôt est déjà ajouté.'
+    case 'ghnotseen': return "L'application ne voit pas ce dépôt : ajoutez-le dans ses réglages sur GitHub."
+    case 'ghorg': return "Ce dépôt est géré par wagudesk, pas depuis cette page."
+    case 'ghnorepo': return "Ce dépôt n'est plus là : rechargez la page."
+    case 'ghbranch': return 'Nom de branche invalide.'
     case 'cp': return "Le changement n'a pas pu être lancé : réessayez dans un instant."
     case 'expired': return 'La page a expiré : rechargez-la et recommencez.'
     case 'payoff': return "Le paiement en ligne n'est pas encore ouvert. Réessayez plus tard ou écrivez à wagudesk."
@@ -32,6 +43,10 @@ export const ACTIONS = {
   'member.github': "Compte GitHub d'un membre",
   'byok.set': "Clé OpenRouter de l'équipe",
   'byok.remove': 'Retour au crédit wagudesk',
+  'github.connect': 'Connexion de GitHub',
+  'github.disconnect': 'Déconnexion de GitHub',
+  'github.add': "Dépôt ajouté à l'assistant",
+  'github.remove': "Dépôt retiré de l'assistant",
 }
 export const actionLabel = (a) => ACTIONS[a] ?? a ?? ''
 

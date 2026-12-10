@@ -55,7 +55,7 @@
 - [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)
 - [ ] Config GitHub perso (et donc des projets perso)
   - [x] Le compte GitHub de chaque membre, invité sur le dépôt de l'équipe (écriture) et retiré quand il part — wgd member github, pages ; installé, essayé sur wagulu (westixy)
-  - [ ] Le GitHub de l'équipe
+  - [ ] Le GitHub de l'équipe — l'App wagudesk, wgd github, page d'équipe ; codé et testé en local (faux GitHub), reste à créer l'App sur GitHub (docs/CONTROL-PLANE.md §11) puis installer
 - [ ] Superadmin : créer, modifier, supprimer une organisation
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
 - [x] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), 2026-12-10

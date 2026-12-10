@@ -149,7 +149,7 @@ devra modifier depuis le serveur.
 | BYOK : poser ou retirer sa clé OpenRouter | admin d'équipe | vérifie la clé (un appel à OpenRouter), la range dans le coffre, réécrit `secrets.env`, redémarre l'agent ; dit à wgd-llm « BYOK » (plus de gestion de limite, pastille de crédit cachée, packs non proposés) |
 | Secrets de l'équipe (mail, DNS, hébergement) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné |
 | Ajouter un site | admin d'équipe, dans la limite de l'équipe | dossier Hugo dans le workspace (commit), nom d'hôte `<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build |
-| GitHub perso | le membre | connexion à sa GitHub App (OAuth) ; ses dépôts deviennent des `[[git.repos]]` personnels |
+| GitHub de l'équipe | admin d'équipe | l'App GitHub de wagudesk installée sur l'org (ou le compte) de l'équipe ; ses dépôts choisis deviennent des `[[git.repos]]` (`owner`), joints par mcp-git en HTTPS avec un jeton d'installation (`cp/src/gh_app.rs`) |
 | Créer une équipe | superadmin | `new-customer` + `deploy` + `sync-users` + `connect-mcp`, en une tâche |
 | Modifier une équipe (nom, modules, forfait) | superadmin | commit dans `customer.toml` + redéploiement |
 | Supprimer une équipe | superadmin, en tapant l'identifiant pour confirmer | sauvegarde d'abord, puis arrêt, retrait du Caddy de l'hôte, des clés (OpenRouter, wgd-llm, GitHub) ; le dépôt est **archivé**, pas supprimé ; les données sont gardées 30 jours puis effacées |
@@ -175,7 +175,7 @@ Chaque phase est livrable et testable seule.
 4. **Équipes depuis la page superadmin** : créer, modifier, supprimer.
 5. **Ajouter un site**, avec une limite par équipe (gratuit pour
    l'instant).
-6. **GitHub perso**, via la GitHub App (D6).
+6. **GitHub de l'équipe**, via la GitHub App (D6) : codé et testé en local (2026-12-10), l'App reste à créer (§11).
 
 La phase 1 est la plus grosse : sortir la logique de `wgd` des
 `println!` et des appels gopass directs, pour qu'elle tourne pareil en
@@ -238,6 +238,7 @@ CLI et en service.
   et une ligne `audit {…}` sur stderr.
 - **API** (`wgd serve`, `cp/src/serve.rs`) : clé + adresse source, droits
   revérifiés, une tâche à la fois par équipe (409), log de la tâche.
+- **GitHub de l'équipe** (`cp/src/gh_app.rs`) : §11.
 - **Pages** (`ui/auth`, l'API de wgd-auth `api.rs`, `CP_URL`/`CP_KEY`) :
   membres modifiables (avec leur compte GitHub et son état) et clé de
   l'équipe sur la page d'équipe et la page
@@ -281,3 +282,62 @@ Chaque étape, depuis le laptop, avec accord :
 
 Retour arrière : `[deploy] cp = false` sur le laptop (gopass reste à jour
 par `wgd secrets export`), `systemctl disable --now wgd-cp`.
+
+## 11. Le GitHub de l'équipe (l'App wagudesk)
+
+Codé et testé en local le 2026-12-10 (`cp/src/gh_app.rs`, `tests/cp.mjs`
+avec un faux GitHub, `tests/git-mcp.mjs` pour le HTTPS à jeton).
+
+- **Connexion** : sur la page d'équipe, « Connecter GitHub » mène à
+  `github.com/apps/<slug>/installations/new?state=…` (état signé par
+  wgd-auth : l'équipe, qui, 30 min). L'admin installe l'App sur son org ou
+  son compte et choisit les dépôts qu'elle voit. GitHub revient sur
+  `https://auth.<domaine>/github/callback` avec l'installation et un code
+  OAuth de l'utilisateur. wgd-auth vérifie l'état (même personne
+  connectée, toujours admin), wgd-cp échange le code et ne prend
+  l'installation que si cet utilisateur la voit (`GET /user/installations`) :
+  un numéro d'installation seul ne prouve rien. `customer.toml` reçoit
+  `[github] installation, account` (commit, auteur = qui agit).
+- **Dépôts** : la page liste ce que l'App voit ; l'admin en ajoute un
+  (nom pour l'assistant, description, écriture admins ou tous, branches
+  protégées en plus de la principale), qui devient un `[[git.repos]]` avec
+  `owner = <account>`. mcp-git le joint en HTTPS avec **un jeton
+  d'installation** limité aux dépôts ajoutés (Contents: write, 1 h) dans
+  `customers/<id>/git/github.token`, renouvelé sur place toutes les 50 min
+  par `wgd serve` (`wgd github <id> token` à la main). Pas de clé de
+  déploiement, aucun droit d'administration chez eux.
+- **Déconnexion** : leurs dépôts sortent de `customer.toml`, le jeton
+  disparaît, l'installation est supprimée. Leurs dépôts ne sont jamais
+  touchés.
+- **CLI** : `wgd github <id> connect <installation> | disconnect | repos |
+  add <nom> [--repo --description --branch --writers --protected] |
+  remove <nom> | token`.
+
+**À faire une fois (Esteban)** : créer l'App dans l'org wagudesk
+(Settings → Developer settings → GitHub Apps → New) :
+
+- nom (donne le slug), page d'accueil `https://desk.wagu.lu` ;
+- *Callback URL* et *Setup URL* : `https://auth.desk.wagu.lu/github/callback` ;
+  cocher *Request user authorization (OAuth) during installation* et
+  *Redirect on update* ;
+- webhook désactivé ;
+- permissions de dépôt : **Contents : Read and write**, Metadata : Read
+  (rien d'autre) ;
+- *Any account* peut l'installer.
+
+Puis : générer une clé privée (PEM) et un client secret, les ranger dans
+gopass (`wagudesk/github-app/key`, `wagudesk/github-app/client-secret`)
+et dans `wagudesk.toml` :
+
+```toml
+[github.app]
+id = 123456
+slug = "wagudesk"
+client_id = "Iv23…"
+key_gopass = "wagudesk/github-app/key"
+client_secret_gopass = "wagudesk/github-app/client-secret"
+```
+
+Ensuite `wgd secrets migrate`, `wgd server install binary` puis `config`,
+redémarrer wgd-cp, `wgd --debug auth up --remote`, et redéployer les
+équipes (l'image mcp-git sait le HTTPS à jeton).

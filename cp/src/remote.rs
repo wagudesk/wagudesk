@@ -55,6 +55,20 @@ pub(crate) fn put_private(ctx: &Ctx, rel: &str, content: &str) -> Result<()> {
     run(ssh(ctx, &format!("umask 077 && cat > '{path}.tmp' && mv '{path}.tmp' '{path}'")).stdin(content))
 }
 
+/// Remove <dir>/<rel> on the server (absent: nothing).
+pub(crate) fn remove(ctx: &Ctx, rel: &str) -> Result<()> {
+    run(ssh(ctx, &format!("rm -f '{}/{rel}'", ctx.cfg.deploy.dir)))
+}
+
+/// mcp-git's repositories (git.json) to the server, mcp-git restarted (it
+/// reads them at start).
+pub(crate) fn push_git(ctx: &Ctx, id: &str) -> Result<()> {
+    rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])?;
+    run(ssh(ctx, &compose_remote(ctx, id, "restart mcp-git")))?;
+    println!("  {id}: mcp-git restarted (its repositories)");
+    Ok(())
+}
+
 /// <dir>/<rel> on the server.
 pub(crate) fn ensure_dir(ctx: &Ctx, rel: &str) -> Result<()> {
     run(ssh(ctx, &format!("mkdir -p '{}/{rel}'", ctx.cfg.deploy.dir)))
@@ -297,10 +311,14 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     // wgd-agent's members (MCP bearers) and servers.
     ctx.push_agent_files(id)?;
     // The team's other repositories (customer.toml [[git.repos]]): a key each.
-    for r in &cf.git.repos {
+    for r in cf.git.repos.iter().filter(|r| r.owner.is_none()) {
         let repo = r.github.clone().unwrap_or_else(|| r.name.clone());
         let key = deploy_key_for(ctx, id, &ctx.secret(id, &format!("git/{}/deploy-key", r.name)), &repo)?;
         put_private(ctx, &format!("customers/{id}/git/{}.key", r.name), &key)?;
+    }
+    // Its own GitHub's repositories: the App's token (wgd-cp renews it).
+    if cf.github.installation.is_some() {
+        crate::gh_app::renew(ctx, id).context("the team's GitHub (the App's token)")?;
     }
 
     t.next("up", if remote_build { "stack up (build on the server)" } else { "stack up (no build)" });

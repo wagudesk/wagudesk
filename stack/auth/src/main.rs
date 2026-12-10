@@ -240,7 +240,9 @@ async fn main() -> Result<()> {
         .route("/api/login", get(api::login))
         .route("/api/password", post(api::password))
         .route("/api/team/{id}", get(api::team))
+        .route("/api/team/{id}/github/repos", get(api::github_repos))
         .route("/api/team/{id}/{*action}", post(api::team_act))
+        .route("/github/callback", get(api::github_callback))
         .route("/api/admin", get(api::admin))
         .route("/api/admin/{action}", post(api::admin_act))
         .route("/health", get(|| async { "ok" }))
@@ -270,7 +272,7 @@ fn set_cookie(name: &str, value: &str, path: &str, max_age: u64, secure: bool) -
     HeaderValue::from_str(&format!("{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax{sec}")).expect("cookie")
 }
 
-fn redirect(to: &str) -> Response {
+pub(crate) fn redirect(to: &str) -> Response {
     let mut r = StatusCode::FOUND.into_response();
     r.headers_mut().insert(header::LOCATION, HeaderValue::from_str(to).unwrap_or(HeaderValue::from_static("/")));
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

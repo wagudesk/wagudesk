@@ -14,7 +14,10 @@
 
   const id = page.params.id
   let data = $state(null), refused = $state(''), busy = $state(false)
-  let ok = $state(page.url.searchParams.get('ok') === 'back' ? 'back' : ''), err = $state(''), asked = $state(null)
+  // Back from GitHub (/github/callback): what happened there.
+  const gh = page.url.searchParams.get('github') ?? ''
+  const ghOk = ['connecting', 'updated', 'requested'].includes(gh)
+  let ok = $state(page.url.searchParams.get('ok') === 'back' ? 'back' : ghOk ? `gh-${gh}` : ''), err = $state(gh && !ghOk ? gh : ''), asked = $state(null)
 
   async function load() {
     try { data = await get(`/api/team/${encodeURIComponent(id)}`) } catch (e) {

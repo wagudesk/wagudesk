@@ -239,7 +239,19 @@ fn code_of(status: u16, v: &Value) -> &'static str {
     let m = v.get("error").and_then(Value::as_str).unwrap_or("");
     match status {
         409 => "busy",
+        403 if m.contains("not yours") => "ghnotyours",
         403 => "denied",
+        // The team's own GitHub (cp/src/gh_app.rs), before the members' codes.
+        422 if m.contains("no [github.app]") => "ghoff",
+        422 if m.contains("already connected") => "ghconnected",
+        422 if m.contains("no GitHub connected") => "ghnone",
+        422 if m.contains("not workspace") => "ghname",
+        422 if m.contains("already named") => "ghtaken",
+        422 if m.contains("is already there") => "ghthere",
+        422 if m.contains("does not see it") => "ghnotseen",
+        422 if m.contains("wagudesk's repositories") => "ghorg",
+        422 if m.starts_with("no repository") => "ghnorepo",
+        422 if m.starts_with("branch") => "ghbranch",
         422 if m.contains("GitHub account") && m.contains("not found") => "ghuser",
         422 if m.contains("hyphens") => "ghlogin",
         422 if m.contains("no GitHub account") => "noghaccount",
@@ -288,6 +300,7 @@ fn team_view(app: &App, id: &str, c: &Customer, email: &str, llm: Value, cp: Opt
         "token": team_token(app, email, id),
         "llm": llm,
         "cp_on": app.cp.is_some(),
+        "github_install": github_install(app, id, email, cp.as_ref()),
         "cp": cp,
     })
 }
@@ -391,11 +404,107 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
             tracing::info!(email, team = id, "manage: team key (BYOK) set");
             cp_act(&app, &id, "/byok", json!({ "by": email, "key": s(&b, "key") })).await
         }
+        "github/add" => {
+            tracing::info!(email, team = id, name = s(&b, "name"), repo = s(&b, "repo"), "manage: GitHub repository added");
+            let protected = b.get("protected").cloned().unwrap_or(json!([]));
+            cp_act(&app, &id, "/github/add", json!({ "by": email, "name": s(&b, "name"), "repo": s(&b, "repo"), "description": s(&b, "description"), "writers": s(&b, "writers"), "protected": protected })).await
+        }
+        "github/remove" => {
+            tracing::info!(email, team = id, name = s(&b, "name"), "manage: GitHub repository removed");
+            cp_act(&app, &id, "/github/remove", json!({ "by": email, "name": s(&b, "name") })).await
+        }
+        "github/disconnect" => {
+            tracing::info!(email, team = id, "manage: GitHub disconnected");
+            cp_act(&app, &id, "/github/disconnect", json!({ "by": email })).await
+        }
         "byok/remove" => {
             tracing::info!(email, team = id, "manage: team key (BYOK) removed");
             cp_act(&app, &id, "/byok/remove", json!({ "by": email })).await
         }
         _ => err(404, "action"),
+    }
+}
+
+// ---------- the team's own GitHub (wagudesk's App; cp/src/gh_app.rs) ----------
+
+/// What the App's installation carries through GitHub (`state`), to know
+/// on the way back which team and who: signed, 30 minutes.
+#[derive(Serialize, Deserialize)]
+struct GhState {
+    t: String,
+    e: String,
+    exp: u64,
+}
+impl Expiring for GhState {
+    fn exp(&self) -> u64 {
+        self.exp
+    }
+}
+
+/// The App's install link for this team (connected: GitHub shows its
+/// settings there, the repositories it sees).
+fn github_install(app: &App, id: &str, email: &str, cp: Option<&Value>) -> Option<String> {
+    let g = cp?.get("github_app")?;
+    if g.get("on").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let slug = g.get("slug").and_then(Value::as_str)?;
+    let st = app.signer.sign("ghstate", &GhState { t: id.into(), e: email.to_lowercase(), exp: now() + 1800 });
+    Some(format!("https://github.com/apps/{}/installations/new?state={}", enc(slug), enc(&st)))
+}
+
+/// GET /api/team/<id>/github/repos: what the App sees on their GitHub.
+pub async fn github_repos(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
+    let email = match team_admin(&app, &h, &id) {
+        Ok(e) => e,
+        Err(r) => return r,
+    };
+    match cp(&app, reqwest::Method::GET, &format!("/v1/teams/{}/github/repos?by={}", enc(&id), enc(&email)), None).await {
+        Ok((200, v)) => ok(v),
+        Ok((code, v)) => err(if code == 502 { 502 } else { code }, code_of(code, &v)),
+        Err(_) => err(502, "cp"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct GhBack {
+    #[serde(default)]
+    installation_id: Option<u64>,
+    #[serde(default)]
+    setup_action: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    state: String,
+}
+
+/// GET /github/callback: back from installing the App on GitHub (its
+/// "Setup URL" and its OAuth callback). The signed state names the team
+/// and who started; the same person must be signed in here, and still an
+/// admin of the team. wgd-cp checks with `code` that the installation is
+/// theirs. Back to the team page with `?github=<what happened>`.
+pub async fn github_callback(State(app): St, h: HeaderMap, Query(q): Query<GhBack>) -> Response {
+    let Some(s) = session(&app, &h) else { return crate::redirect("/login") };
+    let Some(st) = app.signer.verify::<GhState>("ghstate", &q.state) else {
+        tracing::warn!(email = s.e, "github callback: bad or expired state");
+        return crate::redirect("/?github=expired");
+    };
+    let back = |what: &str| crate::redirect(&format!("/team/{}?github={what}", enc(&st.t)));
+    if !st.e.eq_ignore_ascii_case(&s.e) {
+        tracing::warn!(email = s.e, started = st.e, team = st.t, "github callback: not who started it");
+        return back("denied");
+    }
+    if let Err(r) = team_admin(&app, &h, &st.t) {
+        return r;
+    }
+    // An org's member without the right to install: GitHub asks its owners.
+    let Some(n) = q.installation_id.filter(|_| q.setup_action != "request") else { return back("requested") };
+    tracing::info!(email = s.e, team = st.t, installation = n, action = q.setup_action, "manage: GitHub connect");
+    match cp(&app, reqwest::Method::POST, &format!("/v1/teams/{}/github/connect", enc(&st.t)), Some(json!({ "by": s.e, "installation": n, "code": q.code }))).await {
+        Ok((202, _)) => back("connecting"),
+        Ok((200, _)) => back("updated"),
+        Ok((code, v)) => back(code_of(code, &v)),
+        Err(_) => back("cp"),
     }
 }
 

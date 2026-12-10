@@ -14,6 +14,7 @@ mod agent;
 mod auth;
 mod backup;
 mod gh;
+mod gh_app;
 mod gh_sync;
 mod images;
 mod llm;
@@ -179,6 +180,19 @@ enum Command {
         #[arg(long, global = true)]
         remote: bool,
     },
+    /// The team's own GitHub (wagudesk's App on their org): connect, its
+    /// repositories for the assistant (cp/src/gh_app.rs).
+    Github {
+        id: String,
+        #[command(subcommand)]
+        cmd: GithubCommand,
+        /// Who acts (the commit's author, the team's history).
+        #[arg(long, global = true)]
+        by: Option<String>,
+        /// Apply to the deployed stack (else the local one).
+        #[arg(long, global = true)]
+        remote: bool,
+    },
     /// The team's own OpenRouter key (BYOK): `set` (on stdin, checked with
     /// OpenRouter) or `remove` (back on wagudesk's key, its credit).
     Byok {
@@ -227,6 +241,39 @@ enum MemberCommand {
     /// Their GitHub account (invited to the team's repo, with write
     /// access); none: no access any more.
     Github { email: String, login: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum GithubCommand {
+    /// wagudesk's App installed on their org or account (the installation's
+    /// id; the team page checks it is theirs).
+    Connect { installation: u64 },
+    /// Their repositories out, the App removed from their org.
+    Disconnect,
+    /// The repositories the App sees (* added).
+    Repos,
+    /// One of them for the assistant (mcp-git).
+    Add {
+        /// Its name for the assistant.
+        name: String,
+        /// Its name on GitHub (default: the same).
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Default: GitHub's.
+        #[arg(long)]
+        branch: Option<String>,
+        /// admin or all.
+        #[arg(long, default_value = "admin")]
+        writers: String,
+        /// Branches nobody changes from the assistant (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        protected: Vec<String>,
+    },
+    Remove { name: String },
+    /// Renew the token mcp-git uses (wgd serve does it every 50 min).
+    Token,
 }
 
 #[derive(Subcommand)]
@@ -407,6 +454,23 @@ pub struct GithubCfg {
     /// offers a prefilled new-issue link there (tools.json `issues_repo`).
     #[serde(default)]
     pub issues_repo: Option<String>,
+    /// wagudesk's GitHub App: a team connects its own GitHub with it
+    /// (cp/src/gh_app.rs).
+    #[serde(default)]
+    pub app: Option<GithubAppCfg>,
+}
+/// wagudesk.toml [github.app]: the App (Contents: write, Metadata: read;
+/// "Request user authorization (OAuth) during installation" on, its
+/// callback https://auth.<domain>/github/callback).
+#[derive(Deserialize, Clone)]
+pub struct GithubAppCfg {
+    pub id: u64,
+    /// Its name in its URLs: github.com/apps/<slug>.
+    pub slug: String,
+    pub client_id: String,
+    /// Secret paths (gopass, the vault): its private key (PEM), its client secret.
+    pub key_gopass: String,
+    pub client_secret_gopass: String,
 }
 pub use llm::LlmCfg;
 #[derive(Deserialize)]
@@ -482,12 +546,25 @@ pub struct CustomerFile {
     pub dns: dns::DnsSettings,
     #[serde(default)]
     pub git: GitSettings,
+    /// [github]: the team's own GitHub (the App's installation).
+    #[serde(default)]
+    pub github: TeamGithub,
     #[serde(default)]
     pub llm: llm::CustomerLlm,
 }
 /// customer.toml [git]: the team's code repositories besides the workspace
 /// (mcp-git), each a repository of the GitHub org with its own deploy key
 /// (gopass <id>/git/<name>/deploy-key, made and registered by `wgd deploy`).
+/// customer.toml [github]: wagudesk's GitHub App installed on the team's
+/// own org or account (cp/src/gh_app.rs).
+#[derive(Deserialize, Default)]
+pub struct TeamGithub {
+    #[serde(default)]
+    pub installation: Option<u64>,
+    /// The org or account it is installed on.
+    #[serde(default)]
+    pub account: String,
+}
 #[derive(Deserialize, Default)]
 pub struct GitSettings {
     #[serde(default)]
@@ -500,6 +577,10 @@ pub struct GitRepo {
     /// The repository in the org (default: the same name).
     #[serde(default)]
     pub github: Option<String>,
+    /// On the team's own GitHub ([github] account): the App's token, no
+    /// deploy key. None: a repository of wagudesk's org.
+    #[serde(default)]
+    pub owner: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default = "default_main")]
@@ -617,6 +698,14 @@ pub struct Ctx {
 impl Ctx {
     fn customers(&self) -> PathBuf {
         self.root.join(".data/customers")
+    }
+    /// The teams with a workspace here (customer.toml), sorted.
+    fn team_ids(&self) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(self.customers())
+            .map(|d| d.flatten().filter(|e| e.path().join("ws/customer.toml").exists()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
     }
     fn cdir(&self, id: &str) -> PathBuf {
         self.customers().join(id)
@@ -771,10 +860,18 @@ impl Ctx {
             if r.name == "workspace" || r.name.is_empty() || !r.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 bail!("customer.toml [[git.repos]]: invalid name {:?}", r.name);
             }
+            let gh_name = r.github.as_deref().unwrap_or(&r.name);
+            // On the team's own GitHub: HTTPS and the App's token
+            // (cp/src/gh_app.rs); else the org's, SSH and a deploy key.
+            let (url, key, token) = match &r.owner {
+                Some(o) => (format!("https://github.com/{o}/{gh_name}.git"), None, Some(format!("/etc/wgd-git/{}", gh_app::TOKEN_FILE))),
+                None => (format!("git@github.com:{gh_org}/{gh_name}.git"), Some(format!("/etc/wgd-git/{}.key", r.name)), None),
+            };
             repos.push(serde_json::json!({
                 "name": r.name,
-                "url": format!("git@github.com:{gh_org}/{}.git", r.github.as_deref().unwrap_or(&r.name)),
-                "key": format!("/etc/wgd-git/{}.key", r.name),
+                "url": url,
+                "key": key,
+                "token_file": token,
                 "default_branch": r.default_branch,
                 "protected": r.protected,
                 "writers": r.writers,
@@ -872,7 +969,7 @@ fn main() -> Result<()> {
     if ctx.cfg.deploy.cp && !ctx.cfg.server.local {
         let through = match &cli.cmd {
             Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
-            Command::Member { remote, .. } | Command::Byok { remote, .. } => *remote,
+            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } => *remote,
             Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } => true,
             Command::Deploy { id, remote_build, dry_run, .. } if !dry_run => {
                 if *remote_build {
@@ -933,6 +1030,37 @@ fn main() -> Result<()> {
                 MemberCommand::Github { email, login } => team::Change::Github { email, github: login.as_deref().unwrap_or("") },
             };
             team::member_cmd(&ctx, &id, change, &by, remote)
+        }
+        Command::Github { id, cmd, by, remote } => {
+            let by = by.unwrap_or_else(operator);
+            let account;
+            let change = match &cmd {
+                GithubCommand::Repos => return gh_app::repos_cmd(&ctx, &id),
+                GithubCommand::Token => {
+                    let on = gh_app::renew(&ctx, &id)?;
+                    println!("  {id}: {}", if on { "GitHub token renewed" } else { "no repository on its own GitHub: no token" });
+                    return Ok(());
+                }
+                GithubCommand::Connect { installation } => {
+                    account = gh_app::App::of(&ctx)?.account(*installation)?;
+                    gh_app::Edit::Connect { installation: *installation, account: &account }
+                }
+                GithubCommand::Disconnect => gh_app::Edit::Disconnect,
+                GithubCommand::Add { name, repo, description, branch, writers, protected } => {
+                    let repo = repo.as_deref().unwrap_or(name);
+                    account = match branch {
+                        Some(b) => b.clone(),
+                        None => gh_app::available(&ctx, &id)?
+                            .iter()
+                            .find(|r| r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(repo)))
+                            .and_then(|r| r["default_branch"].as_str().map(str::to_string))
+                            .unwrap_or_else(|| "main".into()),
+                    };
+                    gh_app::Edit::Add { name, repo, description, default_branch: &account, writers, protected }
+                }
+                GithubCommand::Remove { name } => gh_app::Edit::Remove { name },
+            };
+            gh_app::change_cmd(&ctx, &id, change, &by, remote)
         }
         Command::Byok { id, cmd, by, remote } => team::byok_cmd(&ctx, &id, matches!(cmd, ByokCommand::Set), &by.unwrap_or_else(operator), remote),
         Command::Secrets { cmd } => match cmd {

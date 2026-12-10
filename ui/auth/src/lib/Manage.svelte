@@ -6,8 +6,9 @@
   import Icon from '#lib/Icon.svelte'
   import { when } from './fmt.js'
   import { actionLabel } from './messages.js'
+  import TeamGithub from './TeamGithub.svelte'
 
-  let { cp, act, busy = false } = $props()
+  let { cp, act, busy = false, install = null, team = '' } = $props()
 
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)
@@ -88,6 +89,8 @@
   <p class="hint">N'importe quelle adresse. La personne se connecte ensuite avec ce compte ; le chat la reconnaît dans la minute.{#if repo} Avec un compte GitHub, elle est invitée sur <a href="https://github.com/{repo}">{repo}</a> (écriture) ; retirée de l'équipe, elle perd cet accès.{/if}</p>
   {#if cp.github?.error}<p class="hint warn">GitHub : la dernière mise à jour des accès n'a pas abouti ({cp.github.error}).</p>{/if}
 </section>
+
+<TeamGithub {cp} {install} {act} {off} {team} />
 
 {#if cp.byok_possible}
   {#if cp.byok}

@@ -16,6 +16,11 @@ fn api() -> String {
     std::env::var("WGD_GITHUB_API").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| API.to_string())
 }
 
+/// github.com itself (OAuth): WGD_GITHUB_WEB for tests.
+pub fn web() -> String {
+    std::env::var("WGD_GITHUB_WEB").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "https://github.com".to_string())
+}
+
 impl Github {
     pub fn new(org: &str, token: String) -> Result<Self> {
         Ok(Github { org: org.to_string(), token })
@@ -50,7 +55,7 @@ impl Github {
             Err(e) => Err(e.into()),
         }
     }
-    fn expect(&self, method: &str, path: &str, body: Option<Value>, ok: &[u16]) -> Result<Value> {
+    pub(crate) fn expect(&self, method: &str, path: &str, body: Option<Value>, ok: &[u16]) -> Result<Value> {
         let (code, v) = self.send(method, path, body)?;
         if !ok.contains(&code) {
             let detail = v.get("errors").map(|e| format!(" {e}")).unwrap_or_default();

@@ -18,7 +18,7 @@
 //      stack/auth/target/debug/wgd-auth). Needs git, rsync, age (PATH).
 import http from 'node:http'
 import { spawn, execFileSync } from 'node:child_process'
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHmac, randomBytes, generateKeyPairSync, verify as rsaVerify } from 'node:crypto'
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -38,7 +38,9 @@ const sh = (cmd, opts = {}) => execFileSync('sh', ['-c', cmd], { encoding: 'utf8
 
 // ---------- fake OpenRouter ----------
 const GOOD = 'sk-or-v1-' + 'a'.repeat(40), BAD = 'sk-or-v1-' + 'b'.repeat(40), MK = 'mk-' + randomBytes(6).toString('hex')
-const orCalls = [], ghCalls = []
+const orCalls = [], ghCalls = [], appCalls = []
+const APP_KEYS = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } })
+const app = { n: 0, tokens: new Map() }
 const gh = { collabs: new Set(["org-bot"]), invites: new Map(), next: 0 }
 const accept = (login) => { for (const [id, l] of gh.invites) if (l === login) { gh.invites.delete(id); gh.collabs.add(l) } }
 const or = http.createServer((req, res) => {
@@ -65,6 +67,40 @@ const or = http.createServer((req, res) => {
       if (kind === 'collaborators' && req.method === 'DELETE') { gh.collabs.delete(who); return send(204, {}) }
       if (kind === 'invitations' && req.method === 'DELETE') { gh.invites.delete(Number(who)); return send(204, {}) }
     }
+    // A fake GitHub App (cp/src/gh_app.rs): its JWT checked with the App's
+    // public key, installation 77 on "acme-gh", OAuth codes of two users.
+    const jwtOk = () => {
+      const [h, p, s] = (req.headers.authorization ?? '').replace(/^Bearer /, '').split('.')
+      if (!s) return false
+      const claims = JSON.parse(Buffer.from(p, 'base64url').toString())
+      return rsaVerify('RSA-SHA256', Buffer.from(`${h}.${p}`), APP_KEYS.publicKey, Buffer.from(s, 'base64url')) && claims.iss === 'Iv1.test' && claims.exp > Date.now() / 1000
+    }
+    m = req.url.match(/^\/app\/installations\/(\d+)(\/access_tokens)?$/)
+    if (m) {
+      if (!jwtOk()) return send(401, { message: 'A JSON web token could not be decoded' })
+      appCalls.push(`${req.method} ${req.url}`)
+      if (m[1] !== '77') return send(404, { message: 'Not Found' })
+      if (req.method === 'GET') return send(200, { id: 77, account: { login: 'acme-gh', type: 'Organization' } })
+      if (req.method === 'DELETE') return send(204, {})
+      const t = `ghs_${++app.n}`
+      app.tokens.set(t, JSON.parse(body || '{}'))
+      return send(201, { token: t, expires_at: '2099-01-01T00:00:00Z' })
+    }
+    if (req.url.startsWith('/installation/repositories')) {
+      if (!app.tokens.has((req.headers.authorization ?? '').replace(/^Bearer /, ''))) return send(401, { message: 'Bad credentials' })
+      return send(200, { repositories: [
+        { name: 'App', full_name: 'acme-gh/App', default_branch: 'trunk', private: true, description: 'The app' },
+        { name: 'site', full_name: 'acme-gh/site', default_branch: 'main', private: false, description: null }] })
+    }
+    if (req.method === 'POST' && req.url === '/login/oauth/access_token') {
+      const b = JSON.parse(body || '{}')
+      if (b.client_id !== 'Iv1.test' || b.client_secret !== 'app-secret') return send(200, { error: 'incorrect_client_credentials' })
+      return send(200, b.code === 'good' ? { access_token: 'ghu_ana' } : b.code === 'other' ? { access_token: 'ghu_eve' } : { error: 'bad_verification_code' })
+    }
+    if (req.url.startsWith('/user/installations')) {
+      const u = (req.headers.authorization ?? '').replace(/^Bearer /, '')
+      return u === 'ghu_ana' ? send(200, { installations: [{ id: 77 }] }) : u === 'ghu_eve' ? send(200, { installations: [{ id: 12 }] }) : send(401, {})
+    }
     if (req.method === 'GET' && req.url === '/key') {
       return req.headers.authorization === `Bearer ${GOOD}` ? send(200, { data: { label: 'sk-or-v1-aaa...aaa', limit: null, usage: 0 } }) : send(401, { error: { message: 'No auth credentials found' } })
     }
@@ -84,6 +120,13 @@ org = "wagudesk"
 template_repo = "workspace-template"
 repo_prefix = "ws-"
 token_gopass = "ops/github"
+
+[github.app]
+id = 1
+slug = "wagudesk-test"
+client_id = "Iv1.test"
+key_gopass = "ops/github-app-key"
+client_secret_gopass = "ops/github-app-secret"
 
 [llm]
 base_url = "https://openrouter.ai/api/v1"
@@ -148,7 +191,7 @@ esac`)
 shim('docker', `echo "$*" >> "${p('docker.log')}"; [ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
 writeFileSync(join(p('srvbin'), 'wgd'), `#!/bin/sh\nexec "${WGD}" --root "${SERVER}" "$@"\n`); chmodSync(join(p('srvbin'), 'wgd'), 0o755)
 const PATHV = `${SHIMS}:${process.env.PATH}`
-const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, WGD_GITHUB_WEB: OR, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const laptop = (args, input) => execFileSync(WGD, ['--root', LAPTOP, ...args], { env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 const server = (args, input) => execFileSync(WGD, ['--root', SERVER, ...args], { env: { ...env, WGD_VAULT_IDENTITY: SKEY }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 // Async: the fake OpenRouter lives in this process.
@@ -164,6 +207,8 @@ const tryRun = (f) => { try { return { ok: true, out: f() } } catch (e) { return
 // The operator's gopass.
 const put = (k, v) => { mkdirSync(join(STORE, k, '..'), { recursive: true }); writeFileSync(join(STORE, k), v) }
 put('ops/github', 'ghp_test\n')
+put('ops/github-app-key', APP_KEYS.privateKey)
+put('ops/github-app-secret', 'app-secret\n')
 put('ops/openrouter-mk', MK + '\n')
 put('wagudesk/acme/mcp/ana', 'wmcp_' + 'a'.repeat(64) + '\n')
 put('wagudesk/acme/openrouter/key', 'sk-or-v1-managed\n')
@@ -206,7 +251,7 @@ try {
   let r = tryRun(() => server(['secrets', 'init', '--operator', opPub, '--identity', SKEY]))
   check(r.ok && existsSync(SKEY) && (statSync(SKEY).mode & 0o777) === 0o400 && readFileSync(join(VAULT, '.recipients'), 'utf8').includes(opPub), 'secrets init: server key (0400), recipients: server + operator', r.out)
   r = tryRun(() => laptop(['secrets', 'migrate']))
-  check(r.ok && /6 secret\(s\) to the server's vault/.test(r.out), 'migrate: gopass (prefix + config secrets) to the vault, over ssh', r.out)
+  check(r.ok && /8 secret\(s\) to the server's vault/.test(r.out), 'migrate: gopass (prefix + config secrets) to the vault, over ssh', r.out)
   const age = (path) => sh(`age -d -i "${p('operator.key')}" "${join(VAULT, path + '.age')}"`)
   check(age('wagudesk/acme/mcp/ana').startsWith('wmcp_aaaa') && age('ops/openrouter-mk').trim() === MK && age('wagudesk/acme/age').includes('AGE-SECRET-KEY-1TEST'),
     "vault: every value readable with the operator's own key (multi-line too)")
@@ -273,7 +318,7 @@ try {
   check(tk.status === 404, 'a member does not see the task')
   rmSync(p('slow'))
   let task = await waitTask(t1)
-  check(task.state === 'done' && task.log.some((l) => /customer\.toml: add cy@acme\.test/.test(l)), `add: done, logged (${task.state})`, JSON.stringify(task))
+  check(task.state === 'done' && task.log.some((l) => /customer\.toml: members: add cy@acme\.test/.test(l)), `add: done, logged (${task.state})`, JSON.stringify(task))
   const head = sh(`git --git-dir="${ORIGIN}" log -1 --format='%an <%ae>|%s'`)
   check(head.trim() === 'ana@acme.test <ana@acme.test>|members: add cy@acme.test (member)', 'commit pushed, author: who acted', head)
   const toml = sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)
@@ -322,7 +367,7 @@ try {
 
   // The operator's commands through the server.
   r = tryRun(() => laptop(['member', 'acme', 'add', 'zoe@acme.test', '--name', 'Zoé', '--remote']))
-  check(r.ok && /customer\.toml: add zoe@acme\.test/.test(r.out) && sh(`git --git-dir="${ORIGIN}" log -1 --format=%an`).trim() === 'operator', '[deploy] cp: `wgd member … --remote` runs on the server', r.out)
+  check(r.ok && /customer\.toml: members: add zoe@acme\.test/.test(r.out) && sh(`git --git-dir="${ORIGIN}" log -1 --format=%an`).trim() === 'operator', '[deploy] cp: `wgd member … --remote` runs on the server', r.out)
   r = await laptopAsync(['byok', 'acme', 'set', '--remote'], GOOD)
   check(r.ok && existsSync(join(VAULT, 'wagudesk/acme/openrouter/byok.age')) && !existsSync(join(STORE, 'wagudesk/acme/openrouter/byok')), '[deploy] cp: `wgd byok … set` (key on stdin) into the vault, not gopass', r.out)
   r = tryRun(() => laptop(['secrets', 'export']))
@@ -407,6 +452,67 @@ try {
   check(gt?.state === 'done' && !gh.collabs.has('zoe-gh') && gh.collabs.has('org-bot') && !d.cp.members.find((m) => m.email === 'zoe@acme.test').github, 'GitHub: zoe without an account: access taken away; org-bot (added by hand) kept', JSON.stringify([...gh.collabs]))
   const ws = readFileSync(join(SERVER, '.data/customers/acme/ws/customer.toml'), 'utf8')
   check(!/github/.test(ws) && /members: zoe@acme\.test: no GitHub account/.test(sh(`git -C ${join(SERVER, '.data/customers/acme/ws')} log -1 --format=%s`)), 'GitHub: customer.toml and its commit follow')
+
+  // The team's own GitHub: wagudesk's App (cp/src/gh_app.rs).
+  const SW = join(SERVER, '.data/customers/acme/ws')
+  const ctoml = () => readFileSync(join(SW, 'customer.toml'), 'utf8')
+  const back = async (q, cookie = ANA) => {
+    const r = await fetch(`${AUTH}/github/callback?${new URLSearchParams(q)}`, { headers: { Cookie: cookie }, redirect: 'manual' })
+    return r.headers.get('location') ?? `(${r.status})`
+  }
+  d = (await getJ('/api/team/acme', ANA)).v
+  const link = d.github_install ? new URL(d.github_install) : null
+  const state = link?.searchParams.get('state')
+  check(link?.pathname === '/apps/wagudesk-test/installations/new' && state && d.cp.github_app?.on === true && d.cp.github_app.installation == null, 'App: the install link (signed state), not connected', JSON.stringify(d.cp.github_app) + d.github_install)
+  let loc = await back({ installation_id: 77, setup_action: 'install', code: 'other', state })
+  check(loc === '/team/acme?github=ghnotyours' && !/installation/.test(ctoml()), "App: someone else's installation (the user cannot see it): refused, nothing changed", loc)
+  loc = await back({ installation_id: 77, setup_action: 'install', code: 'good', state: state.slice(0, -2) + 'xx' })
+  check(loc === '/?github=expired', 'App: a forged state: refused', loc)
+  loc = await back({ installation_id: 77, setup_action: 'install', code: 'good', state }, ZOE)
+  check(loc === '/team/acme?github=denied', 'App: the state of someone else (zoe signed in): refused', loc)
+  loc = await back({ setup_action: 'request', state })
+  check(loc === '/team/acme?github=requested', 'App: asked of the org owners: said so', loc)
+  loc = await back({ installation_id: 77, setup_action: 'install', code: 'good', state })
+  gt = await done()
+  check(loc === '/team/acme?github=connecting' && gt?.state === 'done' && gt.action === 'github.connect' && d.cp.github_app.installation === 77 && d.cp.github_app.account === 'acme-gh' && /installation = 77/.test(ctoml()),
+    'App: connected (installation 77 on acme-gh, in customer.toml)', JSON.stringify({ loc, gt, g: d.cp.github_app }))
+  check(/GitHub acme-gh connected/.test(sh(`git -C ${SW} log -1 --format=%s`)) && sh(`git -C ${SW} log -1 --format=%ae`).trim() === 'ana@acme.test', 'App: the commit, by ana')
+  loc = await back({ installation_id: 77, setup_action: 'update', code: 'good', state })
+  check(loc === '/team/acme?github=updated', 'App: back after a change of its repositories on GitHub', loc)
+  res = await getJ('/api/team/acme/github/repos', ANA)
+  check(res.status === 200 && res.v.repos.length === 2 && res.v.repos[0].full_name === 'acme-gh/App' && res.v.repos.every((r) => r.added === false), 'App: the repositories it sees', JSON.stringify(res))
+  res = await act('/api/team/acme/github/add', ANA, t, { name: 'app', repo: 'nope' })
+  check(res.status === 422 && res.v?.error === 'ghnotseen', 'App: a repository it does not see: refused', JSON.stringify(res))
+  res = await act('/api/team/acme/github/add', ANA, t, { name: 'workspace', repo: 'App' })
+  check(res.v?.error === 'ghname', 'App: a reserved name: refused', JSON.stringify(res))
+  res = await act('/api/team/acme/github/add', ZOE, t, { name: 'app', repo: 'App' })
+  check(res.status === 403, `App: a member cannot add (${res.status})`)
+  res = await act('/api/team/acme/github/add', ANA, t, { name: 'app', repo: 'app', description: 'The app', writers: 'all', protected: ['release'] })
+  gt = await done()
+  const tokFile = join(DIR, 'customers/acme/git/github.token')
+  const gitJson = () => JSON.parse(readFileSync(join(DIR, 'customers/acme/mcp/git.json'), 'utf8'))
+  let gj = gitJson().repos.find((r) => r.name === 'app')
+  const tok = existsSync(tokFile) ? readFileSync(tokFile, 'utf8').trim() : ''
+  check(res.status === 202 && gt?.state === 'done' && /owner = "acme-gh"/.test(ctoml()) && /default_branch = "trunk"/.test(ctoml()) && /github = "App"/.test(ctoml()), 'App: a repository added (its name and default branch from GitHub)', JSON.stringify(gt) + ctoml())
+  check(gj?.url === 'https://github.com/acme-gh/App.git' && gj.token_file === '/etc/wgd-git/github.token' && !gj.key && gj.writers === 'all' && gj.protected.includes('release'), "App: mcp-git's git.json (HTTPS, the token, no key)", JSON.stringify(gj))
+  check(/^ghs_\d+$/.test(tok) && (statSync(tokFile).mode & 0o777) === 0o600 && app.tokens.get(tok)?.repositories?.join() === 'App' && app.tokens.get(tok).permissions?.contents === 'write', 'App: the token (0600), for that repository only, contents: write', JSON.stringify([tok, app.tokens.get(tok)]))
+  check(readFileSync(p('docker.log'), 'utf8').includes('restart mcp-git'), 'App: mcp-git restarted')
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(d.cp.github_app.repos?.[0]?.repo === 'acme-gh/App' && d.cp.github_app.repos[0].writers === 'all', 'App: the page lists it', JSON.stringify(d.cp.github_app))
+  res = await act('/api/team/acme/github/add', ANA, t, { name: 'app', repo: 'site' })
+  check(res.v?.error === 'ghtaken', 'App: a name taken: refused', JSON.stringify(res))
+  res = await act('/api/team/acme/github/add', ANA, t, { name: 'app2', repo: 'App' })
+  check(res.v?.error === 'ghthere', 'App: the same repository twice: refused', JSON.stringify(res))
+  // The renewal (wgd serve every 50 min; the same as `wgd github … token`).
+  r = await laptopAsync(['github', 'acme', 'token', '--remote'])
+  check(r.ok && readFileSync(tokFile, 'utf8').trim() !== tok && app.tokens.has(readFileSync(tokFile, 'utf8').trim()), 'App: the token renewed in place', r.out)
+  res = await act('/api/team/acme/github/remove', ANA, t, { name: 'app' })
+  gt = await done()
+  check(gt?.state === 'done' && !existsSync(tokFile) && !gitJson().repos.some((x) => x.name === 'app') && !/owner =/.test(ctoml()), 'App: the repository removed: out of git.json, no token left', JSON.stringify(gt))
+  res = await act('/api/team/acme/github/disconnect', ANA, t, {})
+  gt = await done()
+  check(gt?.state === 'done' && !/installation/.test(ctoml()) && appCalls.includes('DELETE /app/installations/77') && d.cp.github_app.installation == null, 'App: disconnected, the App removed from acme-gh', JSON.stringify({ gt, calls: appCalls }))
+  check(d.cp.history.some((h) => h.action === 'github.add' && h.by === 'ana@acme.test'), "App: in the team's history")
 } catch (e) {
   check(false, 'no exception', e.stack)
 } finally {

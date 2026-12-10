@@ -118,7 +118,7 @@
   {/if}
 
   {#if team.cp}
-    <Manage cp={team.cp} {act} {busy} />
+    <Manage cp={team.cp} {act} {busy} install={team.github_install} team={team.id} />
   {:else}
     <section class="panel full">
       <h2>Membres <span class="n">{team.members.length} · {admins} admin{admins > 1 ? 's' : ''} · {withPw} avec mot de passe</span></h2>

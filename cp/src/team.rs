@@ -192,14 +192,16 @@ fn with_auth(ctx: &Ctx, id: &str, c: Cmd) -> Result<Cmd> {
     Ok(c)
 }
 
-/// `wgd member <id> …`: customer.toml changed by a commit, pushed, applied.
-pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool) -> Result<()> {
+/// customer.toml changed by `edit` (the text as it is, after a pull),
+/// committed (author: who acts), pushed. A push refused undoes the commit.
+/// The text as it was is returned.
+pub fn commit_customer(ctx: &Ctx, id: &str, by: &str, subject: &str, edit: impl FnOnce(&str) -> Result<String>) -> Result<String> {
     let file = ctx.ws(id).join("customer.toml");
     run(with_auth(ctx, id, git(ctx, id).args(["pull", "-q", "--ff-only"]))?).context("the workspace (git pull)")?;
     let text = fs::read_to_string(&file)?;
-    let new = edit_members(&text, &change)?;
+    let new = edit(&text)?;
     fs::write(&file, &new)?;
-    let msg = format!("members: {}\n\nBy {by}, through wgd.", change.describe());
+    let msg = format!("{subject}\n\nBy {by}, through wgd.");
     let author = format!("{by} <{}>", if by.contains('@') { by } else { "wgd@localhost" });
     run(git(ctx, id).args(["add", "customer.toml"]))?;
     run(git(ctx, id).args(["-c", "user.name=wgd", "-c", "user.email=wgd@localhost", "commit", "-q", "--author", &author, "-m", &msg]))?;
@@ -207,7 +209,13 @@ pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool)
         let _ = run(git(ctx, id).args(["reset", "-q", "--hard", "HEAD~1"]));
         return Err(e).context("push refused (the workspace moved?): nothing changed, try again");
     }
-    println!("  customer.toml: {} (committed, pushed)", change.describe());
+    println!("  customer.toml: {subject} (committed, pushed)");
+    Ok(text)
+}
+
+/// `wgd member <id> …`: customer.toml changed by a commit, pushed, applied.
+pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool) -> Result<()> {
+    let text = commit_customer(ctx, id, by, &format!("members: {}", change.describe()), |t| edit_members(t, &change))?;
     if let Change::Remove { email } = change {
         // Its MCP bearer and gateway password go with it.
         let login = text
@@ -379,6 +387,9 @@ pub fn forward_deploy(ctx: &Ctx, id: &str) -> Result<()> {
 /// The secrets wgd uses outside <prefix>/ (wagudesk.toml).
 fn config_secrets(ctx: &Ctx) -> Vec<String> {
     let mut v = vec![ctx.cfg.github.token_gopass.clone()];
+    if let Some(a) = &ctx.cfg.github.app {
+        v.extend([a.key_gopass.clone(), a.client_secret_gopass.clone()]);
+    }
     if let Some(p) = &ctx.cfg.llm.api_key_gopass {
         v.push(p.clone());
     }
