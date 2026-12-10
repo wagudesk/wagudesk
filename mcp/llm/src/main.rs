@@ -13,9 +13,8 @@
 //!   code; the user says yes; the same call with that code and
 //!   `confirmed: true` applies it.
 //!
-//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), also behind the public edge
-//!             (`mcp-<id>.<domain>/llm/mcp`). Auth as mcp-site: a bearer per
-//!             user, its SHA-256 in MCP_USERS_FILE.
+//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), inside the stack only.
+//!             Auth as mcp-site: a bearer per user, its SHA-256 in MCP_USERS_FILE.
 //! - `/internal/credit` for the gateway (the chat page's credit): INTERNAL_KEY.
 //! - `/health` open.
 
@@ -225,7 +224,7 @@ struct CreditArgs {
     /// The code the previous call (without code) gave for exactly this change.
     #[serde(default)]
     code: Option<String>,
-    /// true only after the user said yes to the change shown.
+    /// true on the confirming call, after the change was shown (the chat asks the user to confirm it).
     #[serde(default)]
     confirmed: bool,
 }
@@ -269,7 +268,7 @@ fn gate(parts: &http::request::Parts, what: &str, change: &str, k: &str, given: 
         "Nothing changed: confirmed is not true."
     };
     Ok(Gate::Ask(format!(
-        "{why} Show the user this change exactly and ask for an explicit yes:\n\n{change}\n\nThen call {what} again with the same fields, code: \"{k}\" and confirmed: true. {warn}"
+        "{why} Show the user this change exactly:\n\n{change}\n\nThen call {what} again with the same fields, code: \"{k}\" and confirmed: true (the chat asks the user to confirm that call; don't also ask in text). {warn}"
     )))
 }
 
@@ -349,7 +348,7 @@ impl Llm {
         Ok(out)
     }
 
-    #[tool(description = "LLM, admins only: switch the team's model (one of llm_models). Two calls: first without code (nothing changes; the answer is the exact change and a code); show it, ask for an explicit yes; then the same call with code and confirmed: true.")]
+    #[tool(description = "LLM, admins only: switch the team's model (one of llm_models). Two calls: first without code (nothing changes; the answer is the exact change and a code); show it; then the same call with code and confirmed: true (the chat asks the user to confirm that call: don't also ask in text).")]
     async fn llm_use_model(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ModelArgs>) -> Result<String, String> {
         caller(&parts)?;
         let s = self.b.central(reqwest::Method::GET, "/v1/status", None).await?;
@@ -384,7 +383,7 @@ impl Llm {
         }
     }
 
-    #[tool(description = "LLM, admins only: buy extra AI credit for the team, kept until used, on top of the monthly credit. Give `pack` (the packs are in llm_usage). Two calls: first without code (nothing happens; the answer is the exact purchase and a code); show it, ask for an explicit yes; then the same call with code and confirmed: true, which returns a Stripe payment link (valid one hour) to give the user. The credit is added as soon as the payment is confirmed. (wagudesk's superadmins add `usd` without paying.)")]
+    #[tool(description = "LLM, admins only: buy extra AI credit for the team, kept until used, on top of the monthly credit. Give `pack` (the packs are in llm_usage). Two calls: first without code (nothing happens; the answer is the exact purchase and a code); show it; then the same call with code and confirmed: true (the chat asks the user to confirm that call: don't also ask in text), which returns a Stripe payment link (valid one hour) to give the user. The credit is added as soon as the payment is confirmed. (wagudesk's superadmins add `usd` without paying.)")]
     async fn llm_add_credit(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<CreditArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
         let s = self.b.central(reqwest::Method::GET, &format!("/v1/status?email={}", urlencode(&c.email)), None).await?;
@@ -527,9 +526,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("no WGD_LLM_URL: usage only, no credit or model changes");
     }
     let mut config = StreamableHttpServerConfig::default();
-    let mut hosts: Vec<String> = vec!["mcp-llm".into(), "mcp-llm:8000".into(), "localhost".into(), "127.0.0.1".into()];
-    hosts.extend(std::env::var("PUBLIC_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-    config.allowed_hosts = hosts;
+    config.allowed_hosts = vec!["mcp-llm".into(), "mcp-llm:8000".into(), "localhost".into(), "127.0.0.1".into()];
     let tb = b.clone();
     let service = StreamableHttpService::new(move || Ok(Llm::new(tb.clone())), Arc::new(LocalSessionManager::default()), config);
     let app = axum::Router::new()

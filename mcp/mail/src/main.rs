@@ -12,9 +12,8 @@
 //!   a code (a digest of it); the user says yes; the same call again with
 //!   that code and `confirmed: true` sends it. Any change gives a new code.
 //!
-//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), also behind the public edge
-//!             (`mcp-<id>.<domain>/mail/mcp`). Auth as mcp-site: a bearer
-//!             per user, its SHA-256 in MCP_USERS_FILE.
+//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), inside the stack only.
+//!             Auth as mcp-site: a bearer per user, its SHA-256 in MCP_USERS_FILE.
 //! - `/health` open.
 
 mod config;
@@ -189,7 +188,7 @@ struct SendArgs {
     /// The code the previous call (without code) gave for exactly this message.
     #[serde(default)]
     code: Option<String>,
-    /// true only after the user said yes to the message shown.
+    /// true on the confirming call, after the message was shown (the chat asks the user to confirm it).
     #[serde(default)]
     confirmed: bool,
 }
@@ -420,7 +419,7 @@ impl Mail {
         .await
     }
 
-    #[tool(description = "Mail: send a message. Two calls. First without code: nothing is sent, the answer is the exact message and a code; show it to the user and ask for an explicit yes. Then, only after that yes, the same call with the same fields, code and confirmed: true. Any change gives a new code (show it again). For a reply give reply_to_uid.")]
+    #[tool(description = "Mail: send a message. Two calls. First without code: nothing is sent, the answer is the exact message and a code; show it to the user. Then the same call with the same fields, code and confirmed: true: the chat asks the user to confirm that call (don't also ask in text). Any change gives a new code (show it again). For a reply give reply_to_uid.")]
     async fn mail_send(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<SendArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
         let acc = pick(&c.login, a.account.as_deref())?;
@@ -447,7 +446,7 @@ impl Mail {
                     "Not sent: confirmed is not true."
                 };
                 return Ok(format!(
-                    "{why} Show the user this message exactly and ask for an explicit yes:\n\n{}\nThen call mail_send again with the same fields, code: \"{k}\" and confirmed: true.",
+                    "{why} Show the user this message exactly:\n\n{}\nThen call mail_send again with the same fields, code: \"{k}\" and confirmed: true (the chat asks the user to confirm that call; don't also ask in text).",
                     preview(&acc, &o)
                 ));
             }
@@ -490,9 +489,7 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => tracing::error!("{e}"),
     }
     let mut config = StreamableHttpServerConfig::default();
-    let mut hosts: Vec<String> = vec!["mcp-mail".into(), "mcp-mail:8000".into(), "localhost".into(), "127.0.0.1".into()];
-    hosts.extend(std::env::var("PUBLIC_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-    config.allowed_hosts = hosts;
+    config.allowed_hosts = vec!["mcp-mail".into(), "mcp-mail:8000".into(), "localhost".into(), "127.0.0.1".into()];
     let service = StreamableHttpService::new(|| Ok(Mail::new()), Arc::new(LocalSessionManager::default()), config);
     let app = axum::Router::new()
         .route_service("/mcp", service)

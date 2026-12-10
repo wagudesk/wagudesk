@@ -12,9 +12,8 @@
 //! - Never: NS, SOA, DS, DNSKEY records, nor the names in DNS_PROTECTED
 //!   ("desk.wagu.lu", "*.desk.wagu.lu": what wagudesk itself runs on).
 //!
-//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), also behind the public edge
-//!             (`mcp-<id>.<domain>/dns/mcp`). Auth as mcp-site: a bearer
-//!             per user, its SHA-256 in MCP_USERS_FILE.
+//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), inside the stack only.
+//!             Auth as mcp-site: a bearer per user, its SHA-256 in MCP_USERS_FILE.
 //! - `/health` open.
 
 mod ik;
@@ -191,7 +190,7 @@ struct AddArgs {
     /// The code the previous call (without code) gave for exactly this change.
     #[serde(default)]
     code: Option<String>,
-    /// true only after the user said yes to the change shown.
+    /// true on the confirming call, after the change was shown (the chat asks the user to confirm it).
     #[serde(default)]
     confirmed: bool,
 }
@@ -264,7 +263,7 @@ impl Dns {
             "Nothing changed: confirmed is not true."
         };
         Ok(Gate::Ask(format!(
-            "{why} Show the user this change exactly and ask for an explicit yes:\n\n{change}\n\nThen call {what} again with the same fields, code: \"{k}\" and confirmed: true. DNS changes reach visitors within the TTL; a wrong record can take a site or the mail down."
+            "{why} Show the user this change exactly:\n\n{change}\n\nThen call {what} again with the same fields, code: \"{k}\" and confirmed: true (the chat asks the user to confirm that call; don't also ask in text). DNS changes reach visitors within the TTL; a wrong record can take a site or the mail down."
         )))
     }
 
@@ -329,7 +328,7 @@ impl Dns {
         Ok(out)
     }
 
-    #[tool(description = "DNS, admins only: add a record (A, AAAA, CNAME, MX, TXT, SRV, CAA). Two calls: first without code (nothing changes; the answer is the exact change and a code); show it, ask for an explicit yes; then the same call with code and confirmed: true.")]
+    #[tool(description = "DNS, admins only: add a record (A, AAAA, CNAME, MX, TXT, SRV, CAA). Two calls: first without code (nothing changes; the answer is the exact change and a code); show it; then the same call with code and confirmed: true (the chat asks the user to confirm that call: don't also ask in text).")]
     async fn dns_add(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<AddArgs>) -> Result<String, String> {
         let zone = self.settings.zone(a.zone.as_deref())?;
         let (rel, full) = name_in(&zone, &a.name)?;
@@ -365,7 +364,7 @@ impl Dns {
         }
     }
 
-    #[tool(description = "DNS, admins only: change a record's value or TTL (id from dns_records). Same two calls as dns_add: without code first, then code and confirmed: true after the user's yes.")]
+    #[tool(description = "DNS, admins only: change a record's value or TTL (id from dns_records). Same two calls as dns_add: without code first, then code and confirmed: true (the chat asks the user to confirm it).")]
     async fn dns_update(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<UpdateArgs>) -> Result<String, String> {
         let zone = self.settings.zone(a.zone.as_deref())?;
         let r = self.record(&zone, a.id).await?;
@@ -391,7 +390,7 @@ impl Dns {
         }
     }
 
-    #[tool(description = "DNS, admins only: delete a record (id from dns_records). Same two calls as dns_add: without code first, then code and confirmed: true after the user's yes.")]
+    #[tool(description = "DNS, admins only: delete a record (id from dns_records). Same two calls as dns_add: without code first, then code and confirmed: true (the chat asks the user to confirm it).")]
     async fn dns_delete(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<DeleteArgs>) -> Result<String, String> {
         let zone = self.settings.zone(a.zone.as_deref())?;
         let r = self.record(&zone, a.id).await?;
@@ -435,9 +434,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("zones: {} (protected: {})", settings.zones.join(", "), settings.protected.join(", "));
     }
     let mut config = StreamableHttpServerConfig::default();
-    let mut hosts: Vec<String> = vec!["mcp-dns".into(), "mcp-dns:8000".into(), "localhost".into(), "127.0.0.1".into()];
-    hosts.extend(std::env::var("PUBLIC_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-    config.allowed_hosts = hosts;
+    config.allowed_hosts = vec!["mcp-dns".into(), "mcp-dns:8000".into(), "localhost".into(), "127.0.0.1".into()];
     let service = StreamableHttpService::new(move || Ok(Dns::new(api.clone(), settings.clone())), Arc::new(LocalSessionManager::default()), config);
     let app = axum::Router::new()
         .route_service("/mcp", service)

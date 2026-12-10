@@ -1,5 +1,8 @@
 # Spec minimale — serveur d'agent à la place d'IronClaw (base : oi-kit)
 
+> **Historique.** Spec de départ de wgd-agent, dépassée par `docs/AGENT.md` puis par
+> le code (`agent/`). IronClaw n'est plus là depuis le 2026-12-10.
+
 But : écrire le plus petit serveur qui remplace `ironclaw:3000` dans le stack, sans
 toucher à `cp/`, à `mcp/`, au template de workspace, ni à `stack/gateway/Caddyfile`.
 

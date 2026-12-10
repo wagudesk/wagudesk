@@ -145,7 +145,7 @@ impl Ctx {
     pub fn llm_env(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
         let l = &self.cfg.llm;
         let model = if remote && self.llm_central() { format!("@preset/{PRESET_PREFIX}{id}") } else { l.model.clone() };
-        vec![("LLM_PROVIDER", l.provider.clone()), ("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", model), ("VISION_MODEL", l.model.clone())]
+        vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", model), ("VISION_MODEL", l.model.clone())]
     }
     /// The customer's LLM key; with OpenRouter, made on first use.
     pub fn llm_key(&self, id: &str) -> Result<String> {

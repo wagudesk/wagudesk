@@ -5,9 +5,9 @@
 //! chat/completions, the customer's LLM key), then returns the answer.
 //!
 //! Attachments: ATTACH_ROOT is the stack's `attach` volume (the agent's,
-//! read-only here): <root>/tenants/<tenant>/users/<user>/attachments/….
-//! The batch directory is a random UUID: knowing the path is having the
-//! attachment. Site photos come from the site (repo::media).
+//! read-only here): <root>/tenants/wgd/users/<login>/attachments/<thread>/
+//! <file> (agent/src/api.rs). The thread directory is a random UUID:
+//! knowing the path is having the attachment. Site photos come from the site (repo::media).
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;

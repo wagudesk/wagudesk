@@ -7,7 +7,7 @@
 //! env: AGENT_LISTEN (0.0.0.0:3000), DATABASE_URL, AGENT_GATEWAY_KEY (>= 32
 //! chars), AGENT_MEMBERS (JSON file written by wgd: [{login, email, name,
 //! role, bearer}]: bearer = their MCP bearer), AGENT_TOOLS (MCP servers and
-//! the gate, tools.rs), AGENT_SYSTEM (the persona, SYSTEM.md; optional), AGENT_NAME
+//! the gate, tools.rs), AGENT_SYSTEM (the persona, AGENT.md from `wgd persona`; optional), AGENT_NAME
 //! (the assistant's name, default Wagu), LLM_API_KEY, LLM_MODEL,
 //! LLM_BASE_URL (default https://openrouter.ai/api/v1), LLM_PARAMS (JSON
 //! object merged into every request, e.g. {"provider": {...}}; optional),

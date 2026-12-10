@@ -6,9 +6,8 @@
 //! only, and only with `confirmed: true`: the assistant asks first and the
 //! user says yes (the persona says so too).
 //!
-//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), also behind the public edge
-//!             (`mcp-<id>.<domain>/compta/mcp`). Auth as mcp-site: a bearer
-//!             per user, its SHA-256 in MCP_USERS_FILE
+//! - `/mcp`    MCP (streamable HTTP) for the agent (wgd-agent), inside the stack only.
+//!             Auth as mcp-site: a bearer per user, its SHA-256 in MCP_USERS_FILE
 //!             ([{sha256, login, email, role}], re-read on each request).
 //! - `/health` open.
 //!
@@ -142,7 +141,7 @@ struct NewThirdparty {
     /// VAT number, if any.
     #[serde(default)]
     vat_number: Option<String>,
-    #[doc = "Set to true only after the user has explicitly said yes to this exact operation (show them what will be written, then ask)."]
+    #[doc = "Set to true on the call that writes, after showing the user exactly what will be written (the chat asks them to confirm that call)."]
     confirmed: bool,
 }
 
@@ -195,7 +194,7 @@ struct NewProposal {
     /// Note printed on the document.
     #[serde(default)]
     public_note: Option<String>,
-    #[doc = "Set to true only after the user has explicitly said yes to this exact operation (show them what will be written, then ask)."]
+    #[doc = "Set to true on the call that writes, after showing the user exactly what will be written (the chat asks them to confirm that call)."]
     confirmed: bool,
 }
 
@@ -215,7 +214,7 @@ struct NewInvoice {
     /// Note printed on the document.
     #[serde(default)]
     public_note: Option<String>,
-    #[doc = "Set to true only after the user has explicitly said yes to this exact operation (show them what will be written, then ask)."]
+    #[doc = "Set to true on the call that writes, after showing the user exactly what will be written (the chat asks them to confirm that call)."]
     confirmed: bool,
 }
 
@@ -223,7 +222,7 @@ struct NewInvoice {
 struct ConfirmId {
     /// Dolibarr id (the number after #).
     id: u64,
-    #[doc = "Set to true only after the user has explicitly said yes to this exact operation (show them what will be written, then ask)."]
+    #[doc = "Set to true on the call that writes, after showing the user exactly what will be written (the chat asks them to confirm that call)."]
     confirmed: bool,
 }
 
@@ -233,7 +232,7 @@ struct CloseProposal {
     id: u64,
     /// true: the customer signed (accepted); false: refused.
     signed: bool,
-    #[doc = "Set to true only after the user has explicitly said yes to this exact operation (show them what will be written, then ask)."]
+    #[doc = "Set to true on the call that writes, after showing the user exactly what will be written (the chat asks them to confirm that call)."]
     confirmed: bool,
 }
 
@@ -253,7 +252,7 @@ struct NewPayment {
     /// Bank reference, cheque number…
     #[serde(default)]
     reference: Option<String>,
-    #[doc = "Set to true only after the user has explicitly said yes to this exact operation (show them what will be written, then ask)."]
+    #[doc = "Set to true on the call that writes, after showing the user exactly what will be written (the chat asks them to confirm that call)."]
     confirmed: bool,
 }
 
@@ -306,7 +305,7 @@ impl Compta {
             return Err(format!("{what}: only an admin of the team may write to the accounting ({} is {})", c.login, c.role));
         }
         if !confirmed {
-            return Err(format!("{what}: not done. Show the user exactly what will be written and ask for an explicit yes, then call again with confirmed: true"));
+            return Err(format!("{what}: not done. Show the user exactly what will be written, then call again with confirmed: true (the chat asks the user to confirm that call; don't also ask in text)"));
         }
         tracing::info!(login = c.login, what, "write");
         Ok(c)
@@ -419,7 +418,7 @@ impl Compta {
         Ok(out)
     }
 
-    #[tool(description = "Accounting (Dolibarr), write, admins only: create a customer (thirdparty). Ask the user first; call with confirmed: true once they said yes.")]
+    #[tool(description = "Accounting (Dolibarr), write, admins only: create a customer (thirdparty). Show what will be written, then call with confirmed: true: the chat asks the user to confirm.")]
     async fn compta_create_thirdparty(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<NewThirdparty>) -> Result<String, String> {
         self.may_write(&parts, a.confirmed, "create a customer")?;
         let cc = a.country_code.as_deref().unwrap_or("CH").to_ascii_uppercase();
@@ -437,7 +436,7 @@ impl Compta {
         Ok(format!("created: {}", thirdparty_line(&t)))
     }
 
-    #[tool(description = "Accounting (Dolibarr), write, admins only: create a draft quote (proposal) for a customer. Ask the user first (customer, lines, VAT); call with confirmed: true once they said yes. Then compta_validate_proposal gives it its number.")]
+    #[tool(description = "Accounting (Dolibarr), write, admins only: create a draft quote (proposal) for a customer. Show what will be written (customer, lines, VAT), then call with confirmed: true: the chat asks the user to confirm. Then compta_validate_proposal gives it its number.")]
     async fn compta_create_proposal(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<NewProposal>) -> Result<String, String> {
         self.may_write(&parts, a.confirmed, "create a quote")?;
         if a.lines.is_empty() {
@@ -453,7 +452,7 @@ impl Compta {
         Ok(format!("draft quote created:\n{}", doc_detail(&p, proposal_status(&p))))
     }
 
-    #[tool(description = "Accounting (Dolibarr), write, admins only: validate a draft quote (it gets its final number and can be sent). Ask first; confirmed: true once the user said yes.")]
+    #[tool(description = "Accounting (Dolibarr), write, admins only: validate a draft quote (it gets its final number and can be sent). confirmed: true; the chat asks the user to confirm.")]
     async fn compta_validate_proposal(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ConfirmId>) -> Result<String, String> {
         self.may_write(&parts, a.confirmed, "validate a quote")?;
         self.doli.post(&format!("/proposals/{}/validate", a.id), json!({ "notrigger": 0 })).await?;
@@ -461,7 +460,7 @@ impl Compta {
         Ok(format!("validated: {}", doc_line(&p, proposal_status(&p))))
     }
 
-    #[tool(description = "Accounting (Dolibarr), write, admins only: record a validated quote as signed (accepted) or refused by the customer. Ask first; confirmed: true once the user said yes.")]
+    #[tool(description = "Accounting (Dolibarr), write, admins only: record a validated quote as signed (accepted) or refused by the customer. confirmed: true; the chat asks the user to confirm.")]
     async fn compta_close_proposal(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<CloseProposal>) -> Result<String, String> {
         self.may_write(&parts, a.confirmed, "close a quote")?;
         self.doli.post(&format!("/proposals/{}/close", a.id), json!({ "status": if a.signed { 2 } else { 3 }, "notrigger": 0 })).await?;
@@ -469,7 +468,7 @@ impl Compta {
         Ok(format!("closed: {}", doc_line(&p, proposal_status(&p))))
     }
 
-    #[tool(description = "Accounting (Dolibarr), write, admins only: create a draft customer invoice, from lines or from a quote (from_proposal_id). Ask the user first; confirmed: true once they said yes. Then compta_validate_invoice gives it its number.")]
+    #[tool(description = "Accounting (Dolibarr), write, admins only: create a draft customer invoice, from lines or from a quote (from_proposal_id). Show what will be written, then confirmed: true: the chat asks the user to confirm. Then compta_validate_invoice gives it its number.")]
     async fn compta_create_invoice(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<NewInvoice>) -> Result<String, String> {
         self.may_write(&parts, a.confirmed, "create an invoice")?;
         let date = a.date.as_deref().map(doli::date_ts).transpose()?.unwrap_or_else(today);
@@ -513,7 +512,7 @@ impl Compta {
         Ok(format!("draft invoice created:\n{}{note}", doc_detail(&i, invoice_status(&i))))
     }
 
-    #[tool(description = "Accounting (Dolibarr), write, admins only: validate a draft invoice (it gets its final number; it can no longer be edited freely). Ask first; confirmed: true once the user said yes.")]
+    #[tool(description = "Accounting (Dolibarr), write, admins only: validate a draft invoice (it gets its final number; it can no longer be edited freely). confirmed: true; the chat asks the user to confirm.")]
     async fn compta_validate_invoice(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ConfirmId>) -> Result<String, String> {
         self.may_write(&parts, a.confirmed, "validate an invoice")?;
         self.doli.post(&format!("/invoices/{}/validate", a.id), json!({ "idwarehouse": 0, "notrigger": 0 })).await?;
@@ -521,7 +520,7 @@ impl Compta {
         Ok(format!("validated: {}", doc_line(&i, invoice_status(&i))))
     }
 
-    #[tool(description = "Accounting (Dolibarr), write, admins only: record a payment received for a validated invoice (whole remaining amount, or `amount`). The invoice is marked paid when nothing remains. Ask first; confirmed: true once the user said yes.")]
+    #[tool(description = "Accounting (Dolibarr), write, admins only: record a payment received for a validated invoice (whole remaining amount, or `amount`). The invoice is marked paid when nothing remains. confirmed: true; the chat asks the user to confirm.")]
     async fn compta_add_payment(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<NewPayment>) -> Result<String, String> {
         self.may_write(&parts, a.confirmed, "record a payment")?;
         let date = doli::date_ts(&a.date)?;
@@ -570,9 +569,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("no DOLIBARR_URL or DOLIBARR_API_KEY: the tools answer \"not connected\"");
     }
     let mut config = StreamableHttpServerConfig::default();
-    let mut hosts: Vec<String> = vec!["mcp-compta".into(), "mcp-compta:8000".into(), "localhost".into(), "127.0.0.1".into()];
-    hosts.extend(std::env::var("PUBLIC_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-    config.allowed_hosts = hosts;
+    config.allowed_hosts = vec!["mcp-compta".into(), "mcp-compta:8000".into(), "localhost".into(), "127.0.0.1".into()];
     let service = StreamableHttpService::new(move || Ok(Compta::new(doli.clone())), Arc::new(LocalSessionManager::default()), config);
     let app = axum::Router::new()
         .route_service("/mcp", service)

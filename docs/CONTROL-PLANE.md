@@ -1,7 +1,9 @@
 # Étape 3 : le control plane sur le serveur (conception)
 
-État : **proposition, à valider**. Rien n'est codé. Les points marqués
-**Décision** attendent un choix ; chacun a une recommandation.
+État : **proposition**. Rien n'est codé. Choix fait le 2026-12-10 : un
+**control plane complet** sur le serveur (ce document), pas d'agent léger.
+Les points marqués **Décision** (D1 à D6) attendent encore un choix ;
+chacun a une recommandation.
 
 ## 1. Pourquoi
 
@@ -9,7 +11,7 @@ Aujourd'hui, toute action qui change une équipe passe par `wgd` sur le
 laptop de l'opérateur, parce que lui seul a :
 
 - les **secrets** (gopass `wagudesk/…`) : clés OpenRouter des équipes,
-  mots de passe de la passerelle, jetons IronClaw, mots de passe mail,
+  mots de passe de la passerelle, bearers MCP des membres, mots de passe mail,
   jeton DNS, clés age des workspaces, PAT GitHub de l'org ;
 - le **droit d'agir** sur le serveur : `ssh quizz-vps` (groupe docker),
   `rsync`, rechargement du Caddy de l'hôte ;
@@ -21,8 +23,8 @@ la stack d'une équipe. Ce qui est bloqué :
 
 | Besoin (TODO) | Pourquoi c'est bloqué |
 |---|---|
-| BYOK (clé OpenRouter de l'équipe) | la clé est dans `secrets.env` de la stack, écrit par `wgd deploy` ; il faut le réécrire et redémarrer IronClaw |
-| Membres : ajouter, retirer, changer le rôle | `wgd sync-users` : comptes IronClaw, jetons dans gopass, `users.caddy`, fichier de wgd-auth |
+| BYOK (clé OpenRouter de l'équipe) | la clé est dans `secrets.env` de la stack, écrit par `wgd deploy` ; il faut le réécrire et redémarrer l'agent (et mcp-site, mcp-llm, qui l'ont aussi) |
+| Membres : ajouter, retirer, changer le rôle | `wgd sync-users` et `connect-mcp` : `users.caddy`, fichier de wgd-auth, `members.json` de l'agent, bearers MCP dans gopass, `users.json` des serveurs MCP |
 | Secrets de l'équipe en libre-service (mail, DNS, hébergement) | dans gopass et dans `secrets.sops.yaml` (clé age sur le laptop) |
 | Ajouter un site | nouveau dossier Hugo dans le workspace, nom d'hôte, route du Caddy de l'hôte |
 | GitHub perso (projets perso) | dépôts et clés de déploiement créés avec le PAT de l'org |
@@ -41,7 +43,7 @@ devient un client.
                                                    │ (serveur)    │── Caddy de l'hôte
  laptop: wgd ── ssh quizz-vps wgd … ──────────────>│              │── GitHub (dépôts, clés)
                                                    │  coffre de   │── wgd-llm (config)
-                                                   │  secrets     │── IronClaw (comptes)
+                                                   │  secrets     │── wgd-agent (membres)
                                                    └──────────────┘
 ```
 
@@ -146,7 +148,7 @@ devra modifier depuis le serveur.
 | Voir l'équipe | admin d'équipe, superadmin | lecture (déjà fait côté LLM) |
 | Ajouter ou retirer un membre, changer un rôle | admin d'équipe, superadmin | commit dans `customer.toml`, puis `sync-users` et `connect-mcp` pour ce membre, puis le fichier de wgd-auth |
 | Mot de passe de la passerelle | le membre lui-même | `set-password` + `sync-users` |
-| BYOK : poser ou retirer sa clé OpenRouter | admin d'équipe | vérifie la clé (un appel à OpenRouter), la range dans le coffre, réécrit `secrets.env`, redémarre IronClaw ; dit à wgd-llm « BYOK » (plus de gestion de limite, pastille de crédit cachée, packs non proposés) |
+| BYOK : poser ou retirer sa clé OpenRouter | admin d'équipe | vérifie la clé (un appel à OpenRouter), la range dans le coffre, réécrit `secrets.env`, redémarre l'agent ; dit à wgd-llm « BYOK » (plus de gestion de limite, pastille de crédit cachée, packs non proposés) |
 | Secrets de l'équipe (mail, DNS, hébergement) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné |
 | Ajouter un site | admin d'équipe, dans la limite de l'équipe | dossier Hugo dans le workspace (commit), nom d'hôte `<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build |
 | GitHub perso | le membre | connexion à sa GitHub App (OAuth) ; ses dépôts deviennent des `[[git.repos]]` personnels |

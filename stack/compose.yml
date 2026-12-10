@@ -2,7 +2,7 @@
 # Postgres (TLS), the MCP servers, the login gateway and a local edge.
 # Driven by `wgd up|down <customer>` locally and `wgd deploy <customer>` on
 # the server (env: customer.env [+ secrets.env]). Fixed addresses on the
-# stack network: gateway .10, mcp-site .11 (targets of the edges).
+# stack network: gateway .10 (target of the edges), mcp-site .11.
 name: wagudesk-${CUSTOMER:-demo}
 
 x-restart: &restart
@@ -51,8 +51,7 @@ services:
 
   # The customer's site: proposals (branches of the workspace in mcp-git),
   # preview, publish; the check of every commit of the workspace (build).
-  # The agent calls it on this network; the public edge also serves it
-  # (https://mcp-<id>.<domain>/mcp, Let's Encrypt). Bearer per user
+  # The agent calls it on this network (never public). Bearer per user
   # (users.json from `wgd connect-mcp`, SHA-256 only).
   mcp-site:
     <<: *restart
@@ -60,7 +59,6 @@ services:
     environment:
       RUST_LOG: info
       LISTEN: 0.0.0.0:8000
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       # Site editor: live site and preview addresses (the public edge).
       SITE_URL: https://${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
@@ -91,7 +89,7 @@ services:
   # mirrored on GitHub with a deploy key each (GIT_KEY_DIR), their rules
   # (MCP_DIR/git.json from wgd). The workspace repository is the site:
   # proposals = branches wagu/*, every commit checked by mcp-site. MCP tools
-  # for the assistant (public edge: mcp-<id>.<domain>/git/mcp only), git
+  # for the assistant (on this network only), git
   # over HTTP for the code workspace (git.internal, through the agent), the
   # internal API for mcp-site and the agent. The first start seeds the
   # workspace repository from the former clone (WORKSPACE_DIR, read-only).
@@ -101,7 +99,6 @@ services:
     environment:
       RUST_LOG: info
       LISTEN: 0.0.0.0:8000
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       GIT_CONFIG_FILE: /etc/wgd/git.json
       INTERNAL_KEY: ${INTERNAL_KEY:-}
@@ -124,7 +121,6 @@ services:
     environment:
       RUST_LOG: info
       LISTEN: 0.0.0.0:8000
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       DOLIBARR_URL: ${COMPTA_URL:-}
       DOLIBARR_API_KEY: ${DOLIBARR_API_KEY:-}
@@ -144,7 +140,6 @@ services:
     environment:
       RUST_LOG: info
       LISTEN: 0.0.0.0:8000
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       MAIL_ACCOUNTS: ${MAIL_ACCOUNTS:-}
     volumes:
@@ -163,7 +158,6 @@ services:
     environment:
       RUST_LOG: info
       LISTEN: 0.0.0.0:8000
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       DNS_PROVIDER: ${DNS_PROVIDER:-infomaniak}
       DNS_ZONES: ${DNS_ZONES:-}
@@ -185,7 +179,6 @@ services:
     environment:
       RUST_LOG: info
       LISTEN: 0.0.0.0:8000
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       MCP_USERS_FILE: /etc/wgd/users.json
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -235,7 +228,7 @@ services:
       # team's repositories in the VM: git.internal -> mcp-git (tokens from
       # its /internal/token with the shared key).
       AGENT_VM: ${VM:-off}
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost},chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
+      PUBLIC_HOSTS: chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       GIT_URL: http://mcp-git:8000
       INTERNAL_KEY: ${INTERNAL_KEY:-}
     volumes:

@@ -39,11 +39,11 @@
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`
 - [ ] Premier vrai achat d'un pack (12 CHF) de bout en bout
 - [ ] Lien depuis le chat (pastille de crédit) vers la page d'équipe pour les admins
-- [ ] Traces OpenTelemetry (à revoir avec la réimplémentation d'IronClaw)
+- [ ] Traces OpenTelemetry dans wgd-agent
 - [ ] ajouter un vscode (web version) dans la meme idee que le terminal qui permet d'editer les fichiers de la vm.
 - [ ] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (peut-etre rester simple ici, vu que l'agent a deja la main mise dessus)
 
-### Libre-service (attend le control plane, voir docs/CONTROL-PLANE.md, pas encore validé)
+### Libre-service (attend le control plane complet, voir docs/CONTROL-PLANE.md ; décisions D1–D6 à prendre)
 
 - [ ] Gérer les secrets de sa propre organisation (mail, DNS, hébergement ; écriture seule)
 - [ ] Ajouter un site (gratuit pour l'instant, limite par équipe)
@@ -51,7 +51,7 @@
 - [ ] Ajouter ou retirer des membres, changer les rôles
 - [ ] Config GitHub perso (et donc des projets perso)
 - [ ] Superadmin : créer, modifier, supprimer une organisation
-- [ ] Choisir : control plane complet ou agent léger sur le serveur
+- [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
 
 ## Side quest : remplacer IronClaw
 
@@ -66,8 +66,9 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [ ] Retester sur la nouvelle page : fichiers gardés après rechargement, règles de push git (anciens tests vm-persist, vm-git supprimés)
 - [ ] Mémoire de l'agent (workspace) : à concevoir
 - [x] Côte à côte sous `/v2/` (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
-- [ ] Déployer `/v2/` en prod (wagulu)
-- [ ] Persona sans « tu confirmes ? » en double
-- [ ] Bascule : `/` passe à l'agent
+- [ ] Déployer wgd-agent en prod (wagulu ; `wgd deploy` retire aussi la route publique `mcp-<id>`)
+- [x] Persona sans « tu confirmes ? » en double : le gate de l'interface est la seule confirmation (persona, descriptions et réponses des outils, écritures compta ajoutées au gate)
+- [x] Bascule : `/` passe à l'agent, IronClaw retiré du repo (`/v2/…` redirige en 308)
+- [x] Route publique `mcp-<id>.<domaine>` retirée (n'existait que pour IronClaw) : les MCP ne sont joignables que dans la stack
 - [ ] Lot 3 : OpenTelemetry, pièces jointes, mémoire
 - [ ] Migration des équipes (wagulu, lagouttedor)

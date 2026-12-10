@@ -30,9 +30,9 @@ try {
   let r = await get(`${CHAT}/`, { Accept: 'text/html' })
   const loc = r.headers.get('location') || ''
   check(r.status === 302 && loc.startsWith(`${AUTH}/login?rd=`) && decodeURIComponent(loc).includes(`${CHAT}/`), 'page load without a session: to the sign-in, with the way back', `${r.status} ${loc}`)
-  r = await get(`${CHAT}/__wgd/whoami`)
+  r = await get(`${CHAT}/api/v1/me`)
   check(r.status === 401, 'a script request without a session: 401', r.status)
-  r = await get(`${CHAT}/__wgd/whoami`, { 'X-Wgd-User': LOGIN, Cookie: 'wgd_session=forged.sig' })
+  r = await get(`${CHAT}/api/v1/me`, { 'X-Wgd-User': LOGIN, Cookie: 'wgd_session=forged.sig' })
   check(r.status === 401, 'forged cookie and X-Wgd-User header: 401', r.status)
 
   // --- sign in (the member)
@@ -49,18 +49,15 @@ try {
   await signIn(page, MEMBER.toUpperCase())
   check(page.url().startsWith(`${CHAT}/`), 'signed in (email in capitals): back in the chat', page.url())
   check(tickets.length === 1, 'the hand-off went through one ticket', tickets.length)
-  await page.waitForSelector('#wgd-vm-btn', { timeout: 30_000 }).catch(() => {})
-  const who = await page.evaluate(() => fetch('/__wgd/whoami').then((r) => r.text()))
-  check(who === LOGIN, `the gateway knows the user: ${who}`)
-  const so = await page.waitForSelector('header #wgd-signout', { timeout: 15_000 }).then((e) => e.evaluate((a) => a.getAttribute('href'))).catch(() => null)
-  check(so === '/__wgd/auth/logout', 'sign-out icon in the top bar', so)
-  const token = await page.evaluate(() => sessionStorage.getItem('ironclaw_token'))
-  check(/^wgk_/.test(token || ''), 'boot.js gave the WebUI its gateway key')
-  const api = await page.evaluate(() => fetch('/api/webchat/v2/threads', { headers: { Authorization: `Bearer ${sessionStorage.getItem('ironclaw_token')}` } }).then((r) => r.status))
-  check(api === 200, `IronClaw API with the gateway key: ${api}`)
+  const who = await page.evaluate(() => fetch('/api/v1/me').then((r) => r.json()).then((j) => j.login).catch(() => null))
+  check(who === LOGIN, `the agent knows the user: ${who}`)
+  const so = await page.waitForSelector('a[href="/__wgd/auth/logout"]', { timeout: 15_000 }).then(() => true).catch(() => false)
+  check(so, 'sign-out icon in the sidebar')
+  const api = await page.evaluate(() => fetch('/api/v1/threads').then((r) => r.status))
+  check(api === 200, `the agent's API with the session cookie only: ${api}`)
   // WebSockets (code workspace: the VM's network) pass the sign-in too.
   const ws = await page.evaluate(() => new Promise((res) => {
-    const s = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/__wgd/vm/wisp/`)
+    const s = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/vm/wisp/`)
     s.onopen = () => { s.close(); res('open') }
     s.onerror = () => res('error')
     setTimeout(() => res('timeout'), 5000)
@@ -81,8 +78,8 @@ try {
 
   // --- the cookie works from outside the browser too (and only for this customer)
   const cookie = `wgd_session=${sess.value}`
-  r = await get(`${CHAT}/__wgd/whoami`, { Cookie: cookie })
-  check(r.status === 200 && (await r.text()) === LOGIN, 'session cookie: signed in', r.status)
+  r = await get(`${CHAT}/api/v1/me`, { Cookie: cookie })
+  check(r.status === 200 && (await r.json()).login === LOGIN, 'session cookie: signed in', r.status)
   r = await get(`${AUTH}/verify`, { Cookie: cookie, 'X-Wgd-Customer': 'another' })
   check(r.status === 403 || r.status === 401, "this customer's cookie for another customer: refused", r.status)
 
@@ -104,11 +101,11 @@ try {
   for (const c of Object.values(u.customers)) c.users = c.users.filter((m) => m.email !== MEMBER.toLowerCase())
   fs.writeFileSync(USERS_FILE + '.tmp', JSON.stringify(u)); fs.renameSync(USERS_FILE + '.tmp', USERS_FILE)
   await new Promise((s) => setTimeout(s, 1100))
-  r = await get(`${CHAT}/__wgd/whoami`, { Cookie: cookie })
+  r = await get(`${CHAT}/api/v1/me`, { Cookie: cookie })
   check(r.status === 401, 'user removed from the team: the session no longer works', r.status)
   fs.writeFileSync(USERS_FILE + '.tmp', users0); fs.renameSync(USERS_FILE + '.tmp', USERS_FILE)
   await new Promise((s) => setTimeout(s, 1100))
-  r = await get(`${CHAT}/__wgd/whoami`, { Cookie: cookie })
+  r = await get(`${CHAT}/api/v1/me`, { Cookie: cookie })
   check(r.status === 200, 'back in the team: works again', r.status)
 
   // --- sign out
@@ -156,7 +153,7 @@ try {
   const err4 = await p4.$eval('main', (m) => m.textContent)
   check(/incorrect/.test(err4) && (await p4.$eval('details', (d) => d.open)) && (await p4.$eval('input[name=login]', (e) => e.value)) === LOGIN, 'wrong password: said, form open, login kept', err4.slice(0, 200))
   await pwForm(LOGIN, process.env.PASSWORD)
-  const who4 = await p4.evaluate(() => fetch('/__wgd/whoami').then((r) => r.text()))
+  const who4 = await p4.evaluate(() => fetch('/api/v1/me').then((r) => r.json()).then((j) => j.login).catch(() => null))
   check(new URL(p4.url()).origin === CHAT && who4 === LOGIN, `password sign-in: in the chat as ${who4}`, p4.url())
   check((await c4.cookies(CHAT)).some((c) => c.name === 'wgd_session'), 'password sign-in: the same session cookie')
   await c4.close()

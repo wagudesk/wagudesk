@@ -28,14 +28,18 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// What asks the user by default: publishing, accounting that cannot be
-/// undone, and the confirming call of mail, DNS and LLM changes.
+/// What asks the user by default: publishing, accounting writes (the call
+/// with confirmed: true), and the confirming call of mail, DNS and LLM
+/// changes. The persona does not ask again in text: this is the yes.
 pub const DEFAULT_ASK: &[&str] = &[
     "proposal_publish",
-    "compta_validate_proposal",
-    "compta_close_proposal",
-    "compta_validate_invoice",
-    "compta_add_payment",
+    "compta_create_thirdparty+confirmed=true",
+    "compta_create_proposal+confirmed=true",
+    "compta_create_invoice+confirmed=true",
+    "compta_validate_proposal+confirmed=true",
+    "compta_close_proposal+confirmed=true",
+    "compta_validate_invoice+confirmed=true",
+    "compta_add_payment+confirmed=true",
     "mail_send+code",
     "dns_add+code",
     "dns_update+code",
@@ -133,8 +137,9 @@ pub fn asks(rule: &str, name: &str, args: Option<&Map<String, Value>>) -> bool {
     }
     match arg.map(|a| a.split_once('=').map_or((a, None), |(k, v)| (k, Some(v)))) {
         None => true,
-        // `tool+arg=value`: only when that argument has that value.
-        Some((a, Some(want))) => args.and_then(|m| m.get(a)).and_then(Value::as_str).is_some_and(|v| v == want),
+        // `tool+arg=value`: only when that argument has that value (a
+        // string, or a boolean or number written as JSON: `confirmed=true`).
+        Some((a, Some(want))) => args.and_then(|m| m.get(a)).is_some_and(|v| v.as_str().map_or_else(|| v.to_string() == want, |s| s == want)),
         Some((a, None)) => args.and_then(|m| m.get(a)).is_some_and(|v| !v.is_null() && v.as_str() != Some("")),
     }
 }
@@ -158,5 +163,30 @@ impl ToolApproval<Session> for Gate {
                 _ => ApprovalDecision::Allow,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asks;
+    use serde_json::{json, Map, Value};
+
+    fn args(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn rules() {
+        let yes = args(json!({"confirmed": true, "code": "k1", "scope": "team"}));
+        let no = args(json!({"confirmed": false, "code": "", "scope": "me"}));
+        assert!(asks("proposal_publish", "site__proposal_publish", None));
+        assert!(!asks("proposal_publish", "site__proposal_list", None));
+        assert!(asks("compta_create_invoice+confirmed=true", "compta__compta_create_invoice", Some(&yes)));
+        assert!(!asks("compta_create_invoice+confirmed=true", "compta__compta_create_invoice", Some(&no)));
+        assert!(!asks("compta_create_invoice+confirmed=true", "compta_create_invoice", None));
+        assert!(asks("mail_send+code", "mail_send", Some(&yes)));
+        assert!(!asks("mail_send+code", "mail_send", Some(&no)));
+        assert!(asks("memory_write+scope=team", "memory_write", Some(&yes)));
+        assert!(!asks("memory_write+scope=team", "memory_write", Some(&no)));
     }
 }

@@ -1,6 +1,8 @@
 # Remplacer IronClaw : inventaire et esquisse
 
-État : inventaire fait ; serveur `agent/` : lot 1 fait (pas encore déployé), lot 2 à venir.
+> **Historique.** Document de conception du remplacement d'IronClaw (décembre 2026).
+> C'est fait : wgd-agent (`agent/`) a remplacé IronClaw le 2026-12-10. L'état
+> actuel est dans `docs/PROJECT.md` ; ce qui reste dans `TODO.md`.
 
 Pourquoi : IronClaw a peu de chances d'être maintenu. On le remplace par
 notre propre serveur d'agent en Rust, en s'inspirant de la pile de goose
@@ -53,7 +55,7 @@ l'utilisateur.
 Un conteneur par équipe, à la place d'`ironclaw` (même adresse `.12`).
 Point de départ : la spec `docs/AGENT-SPEC.md` (oi-kit, un process par
 équipe, le `gate` comme confort et l'autorité dans les MCP). Mais **on
-fait mieux** que le contrat d'IronClaw (`docs/webchat-v2.md`) au lieu de
+fait mieux** que le contrat d'IronClaw (relevé dans `docs/webchat-v2.md`, supprimé depuis : voir l'historique git) au lieu de
 le recopier.
 
 - **Moteur** : oi-kit (`oi-kit-agent`, `oi-kit-providers`,

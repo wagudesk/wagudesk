@@ -701,7 +701,7 @@ pub fn preview(cfg: &Cfg, id: &str) -> Result<String> {
     save(cfg, &all)?;
     Ok(format!(
         "preview of `{}` (\"{}\"): {url}\nChanges compared with the live site:\n{changed}\n\
-         Share the link; publish only after an explicit yes (proposal_publish, admins only).",
+         Share the link; publish when an admin decides (proposal_publish: the chat asks them to confirm).",
         p.id, p.title
     ))
 }

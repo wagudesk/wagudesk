@@ -322,7 +322,7 @@ impl Site {
         op(|cfg| repo::preview(cfg, &a.proposal))
     }
 
-    #[tool(description = "Publish a proposal on the live website. Admins only, and only after the user explicitly said yes to the preview.")]
+    #[tool(description = "Publish a proposal on the live website. Admins only, after the preview, when an admin decides (the chat asks them to confirm the call).")]
     async fn proposal_publish(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -432,13 +432,8 @@ async fn main() -> anyhow::Result<()> {
     }
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let mut config = StreamableHttpServerConfig::default();
-    // Host header: the public name through the edge (PUBLIC_HOSTS, comma
-    // separated), or local names for tests.
-    let mut hosts: Vec<String> = vec!["mcp-site".into(), "mcp-site:8000".into(), "localhost".into(), "127.0.0.1".into()];
-    if let Ok(p) = std::env::var("PUBLIC_HOSTS") {
-        hosts.extend(p.split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-    }
-    config.allowed_hosts = hosts;
+    // Host header: the name inside the stack (the agent), or local names for tests.
+    config.allowed_hosts = vec!["mcp-site".into(), "mcp-site:8000".into(), "localhost".into(), "127.0.0.1".into()];
     let service = StreamableHttpService::new(|| Ok(Site::new()), Arc::new(LocalSessionManager::default()), config);
     let app = axum::Router::new()
         .route_service("/mcp", service)

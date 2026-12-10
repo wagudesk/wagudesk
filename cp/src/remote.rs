@@ -11,7 +11,6 @@
 //!                        <id>.<domain> -> www/live/current (the site),
 //!                        preview-<id>.<domain> -> www/preview/<token>,
 //!                        chat-<id>.<domain> -> gateway (the chat: wgd-agent),
-//!                        mcp-<id>.<domain> -> mcp-site,
 //!                        auth.<domain> -> wgd-auth (sign-in, [auth] mode = "sso")
 //!   auth/                wgd-auth: auth.env (0600), users.json (cp/src/auth.rs)
 //! Secrets travel over SSH stdin, never on a command line.
@@ -265,12 +264,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         // This customer's public key among the backups' (and the timer).
         crate::backup::install(ctx)?;
     }
-    println!(
-        "deployed {id}: {} (site), {} (chat), {} (MCP)",
-        ctx.site_url(id),
-        ctx.chat_url(id),
-        ctx.mcp_endpoint(id)
-    );
+    println!("deployed {id}: {} (site), {} (chat)", ctx.site_url(id), ctx.chat_url(id));
     println!("next (first deployment): wgd sync-users {id} --remote && wgd connect-mcp {id} --remote");
     Ok(())
 }
@@ -303,11 +297,6 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
     for id in ids {
         let env = ctx.env_file(&id);
         let gw = read_env_var(&env, "GATEWAY_IP")?;
-        let mcp = read_env_var(&env, "MCP_IP")?;
-        // mcp-compta .14, mcp-git .15, mcp-mail .16, mcp-dns .17, mcp-llm .18 of the customer's network (Ctx::vm_env, Ctx::compta_env; .13 was mcp-vm).
-        let net = gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default();
-        let (compta, git, mail, dns) = (format!("{net}.14"), format!("{net}.15"), format!("{net}.16"), format!("{net}.17"));
-        let llm = format!("{net}.18");
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
         // cookie and redirects to /, and /<token>/<page> (a link to one page
@@ -343,38 +332,7 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \t\trespond \"Aperçu introuvable : ouvrez le lien d'aperçu donné par l'assistant.\" 404\n\
              \t}}\n\
              }}\n\
-             \nchat-{id}.{dom} {{\n\treverse_proxy {gw}:80\n}}\n\
-             \nmcp-{id}.{dom} {{\n\
-             \t# Between the stack's servers only (internal key): never from outside.\n\
-             \thandle /internal/* {{\n\t\trespond 404\n\t}}\n\
-             \t# Accounting: mcp-compta's MCP endpoint (a bearer per user, as /mcp).\n\
-             \thandle_path /compta/* {{\n\
-             \t\thandle /mcp {{\n\t\t\treverse_proxy {compta}:8000\n\t\t}}\n\
-             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
-             \t}}\n\
-             \t# Mail: mcp-mail's MCP endpoint (a bearer per user, as /mcp).\n\
-             \thandle_path /mail/* {{\n\
-             \t\thandle /mcp {{\n\t\t\treverse_proxy {mail}:8000\n\t\t}}\n\
-             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
-             \t}}\n\
-             \t# LLM: mcp-llm's MCP endpoint (a bearer per user, as /mcp).\n\
-             \thandle_path /llm/* {{\n\
-             \t\thandle /mcp {{\n\t\t\treverse_proxy {llm}:8000\n\t\t}}\n\
-             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
-             \t}}\n\
-             \t# DNS: mcp-dns's MCP endpoint (a bearer per user, as /mcp).\n\
-             \thandle_path /dns/* {{\n\
-             \t\thandle /mcp {{\n\t\t\treverse_proxy {dns}:8000\n\t\t}}\n\
-             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
-             \t}}\n\
-             \t# The code repositories: mcp-git's MCP endpoint (its git over HTTP\n\
-             \t# is for the code workspace, inside the stack).\n\
-             \thandle_path /git/* {{\n\
-             \t\thandle /mcp {{\n\t\t\treverse_proxy {git}:8000\n\t\t}}\n\
-             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
-             \t}}\n\
-             \thandle {{\n\t\treverse_proxy {mcp}:8000\n\t}}\n\
-             }}\n"
+             \nchat-{id}.{dom} {{\n\treverse_proxy {gw}:80\n}}\n"
         ));
     }
     s.push_str(&crate::auth::edge_block(ctx));

@@ -67,7 +67,7 @@ enum Command {
     /// wgd-auth's), the agent's members.
     SyncUsers {
         id: String,
-        /// Against the deployed stack (SSH tunnel) instead of the local one.
+        /// Against the deployed stack (over SSH) instead of the local one.
         #[arg(long)]
         remote: bool,
     },
@@ -224,7 +224,7 @@ pub struct GopassCfg {
 }
 #[derive(Deserialize)]
 pub struct PublicCfg {
-    /// Customer <id> is served at <id>.<domain>, its MCP at mcp-<id>.<domain>.
+    /// Customer <id> is served at <id>.<domain>, its chat at chat-<id>.<domain>.
     pub domain: String,
 }
 fn default_caddy_bin() -> String {
@@ -426,9 +426,6 @@ impl Ctx {
     }
     fn project(id: &str) -> String {
         format!("wagudesk-{id}")
-    }
-    fn mcp_endpoint(&self, id: &str) -> String {
-        format!("https://mcp-{id}.{}/mcp", self.cfg.public.domain)
     }
     fn site_url(&self, id: &str) -> String {
         format!("https://{id}.{}/", self.cfg.public.domain)
@@ -1015,8 +1012,7 @@ fn render_gateway(ctx: &Ctx, id: &str, cf: &CustomerFile, public: bool) -> Resul
 /// One bearer per user for the team's MCP servers (gopass `mcp/<login>`):
 /// the servers only get their SHA-256 (mcp/users.json, with login and role:
 /// who is calling), the agent the bearers themselves (members.json), to
-/// call them as that user. The same bearers work on the public edge
-/// (https://mcp-<id>.<domain>/mcp).
+/// call them as that user (inside the stack only).
 fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     use sha2::{Digest, Sha256};
     let cf = ctx.customer_file(id)?;

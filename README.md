@@ -1,46 +1,41 @@
 # wagudesk
 
 PoC: give small companies (several users each, isolated from each other) a chat
-assistant — [IronClaw](https://github.com/nearai/ironclaw) — that manages their
-website, mail and accounting ("add this article to my shop", live preview,
-publish after a yes).
-
-![The chat (Wagu) with the code workspace open: the assistant reports a site change and its preview link; below, a throwaway Alpine VM running in the browser](docs/images/chat.png)
+assistant that manages their website, mail, DNS and accounting ("add this
+article to my shop", live preview, publish after a yes).
 
 ## Model
 
-- **One IronClaw instance per customer** (its own container, Postgres DB,
-  master key, SSO restricted to the customer's domain). IronClaw does not
-  document isolation between tenants inside one instance.
-- **Company credentials never reach IronClaw**: they live in the customer's
-  workspace repo (sops/age) and are read by custom **MCP servers** (Rust, HTTP),
-  which expose narrow tools (`site.propose`, `site.publish`, `dns.update`, …).
+- **One stack per customer** (its own containers, Postgres DB, network,
+  sign-in restricted to the customer's members): a gateway (Caddy), the
+  team's agent (**wgd-agent**, our own Rust agent server, with its chat page
+  and an in-browser code workspace), the MCP servers.
+- **Company credentials never reach the agent**: they are held by custom
+  **MCP servers** (Rust, HTTP, inside the stack only) that expose narrow
+  tools (site proposals and publication, mail, DNS, accounting, LLM credit)
+  and check who is calling (one bearer per member).
 - **One workspace repo per customer** (private GitHub repo generated from
-  `template/workspace`): sites (Hugo), Dolibarr config, mail/DNS settings,
-  customer skills, encrypted secrets. Every site change is a git branch → preview
-  → merge: history, audit and revert for free.
+  `template/workspace`): sites (Hugo), the assistant's memory and skills,
+  customer settings. Every site change is a git branch → preview → merge:
+  history, audit and revert for free.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `cp/` | control plane CLI: `new-customer`, `up`/`down`/`status`, `add-user` |
-| `mcp/` | custom MCP servers (Rust workspace): `site`, `mail`, `compta`, `dns`, `common` |
-| `stack/` | per-customer stack: IronClaw image, compose template |
+| `cp/` | control plane CLI `wgd`: customers, stacks, users, deploy, backups |
+| `agent/` | `wgd-agent`: the team's agent server (threads, tools, gates, memory, code workspace) |
+| `ui/` | the chat page (SvelteKit), served by wgd-agent |
+| `mcp/` | MCP servers (one crate each): `site`, `git`, `mail`, `compta`, `dns`, `llm` |
+| `stack/` | per-customer stack: `compose.yml`, `gateway/`, `persona/`, `brand/`, `pki/`, `backup/`; shared services `auth/` (sign-in), `llm/` (credit), `edge*/` |
 | `template/workspace/` | the customer workspace repo template (private repos `ws-<customer>` in the GitHub org `wagudesk`) |
-| `skills/` | skills shared by all customers (`SKILL.md`) |
-| `docs/` | plan, findings, decisions |
+| `tests/` | end-to-end tests (see docs/PROJECT.md §13) |
+| `docs/` | project documentation |
 
 ## Documentation
 
 - [docs/PROJECT.md](docs/PROJECT.md): the whole project (architecture,
-  stack, auth, secrets, `wgd`, IronClaw findings, tests, runbooks, status).
-- [docs/plan.md](docs/plan.md): steps and findings log.
-
-## Deploy / continue elsewhere
-
-See [docs/deploy.md](docs/deploy.md).
-
-## Status
-
-See [docs/plan.md](docs/plan.md).
+  stack, auth, secrets, `wgd`, tests, runbooks, status).
+- [docs/deploy.md](docs/deploy.md): deploy / continue on another machine.
+- [docs/AGENT.md](docs/AGENT.md): design of wgd-agent (replacing IronClaw).
+- [TODO.md](TODO.md): what's next.

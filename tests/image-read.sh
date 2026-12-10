@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # mcp-site image_read end to end, without a stack: a chat attachment laid
-# out as IronClaw keeps it (ATTACH_ROOT/tenants/<t>/users/<u>/attachments/
-# <date>/<batch>/<file>), read by its path as the assistant sees it
-# (/workspace/attachments/…) and sent to the real vision model with a
+# out as wgd-agent keeps it (ATTACH_ROOT/tenants/wgd/users/<login>/
+# attachments/<thread>/<file>, agent/src/api.rs attach), read by its path as
+# the assistant sees it (/workspace/attachments/<thread>/<file>) and sent to the real vision model with a
 # customer's key (wagudesk.toml [llm]; costs a fraction of a cent).
 #   tests/image-read.sh <customer> [mcp-site binary]
 # The key goes from gopass to mcp-site through the environment (never
@@ -18,8 +18,8 @@ t=$(mktemp -d)
 trap 'kill $pid 2>/dev/null || true; rm -rf "$t"' EXIT
 
 code=$((RANDOM % 9000 + 1000))
-batch=$(cat /proc/sys/kernel/random/uuid)
-dir="$t/ws/tenants/reborn-cli/users/$(cat /proc/sys/kernel/random/uuid)/attachments/2026-12-09/$batch"
+thread=$(cat /proc/sys/kernel/random/uuid)
+dir="$t/ws/tenants/wgd/users/aline/attachments/$thread"
 mkdir -p "$dir" "$t/etc"
 docker run --rm -v "$dir:/out" alpine:3.20 sh -c \
   "apk add --no-cache imagemagick font-dejavu >/dev/null && magick -size 640x240 xc:white -font DejaVu-Sans-Bold -pointsize 56 -fill black -gravity center -annotate +0+0 'TICKET $code' /out/1-ticket.png && chown $(id -u):$(id -g) /out/1-ticket.png"
@@ -58,12 +58,12 @@ call() { # $1 args json
 fails=0
 check() { if echo "$2" | jq -e "$3" >/dev/null; then echo "ok   $1"; else echo "FAIL $1: $2"; fails=$((fails + 1)); fi; }
 
-p="/workspace/attachments/2026-12-09/$batch/1-ticket.png"
+p="/workspace/attachments/$thread/1-ticket.png"
 r=$(call "$(jq -nc --arg p "$p" '{path:$p}')"); check "reads the attachment (code $code)" "$r" "(.isError | not) and (.text | test(\"$code\"))"
 echo "     $(echo "$r" | jq -r .text | head -c 160)"
 r=$(call "$(jq -nc --arg p "$p" '{path:$p, question:"Quel nombre est écrit ? Réponds seulement le nombre."}')"); check "answers a question" "$r" "(.isError | not) and (.text | test(\"$code\"))"
 r=$(call '{"path":"/workspace/attachments/../../../etc/passwd"}'); check "refuses .." "$r" '.isError and (.text | test("invalid"))'
-r=$(call '{"path":"/workspace/attachments/2026-12-09/nope/1-x.png"}'); check "missing attachment" "$r" '.isError and (.text | test("no attachment"))'
-r=$(call "$(jq -nc --arg p "/workspace/attachments/2026-12-09/$batch/2-photo.heic" '{path:$p}')"); check "HEIC refused with advice" "$r" '.isError and (.text | test("JPEG"))'
+r=$(call "$(jq -nc --arg p "/workspace/attachments/$(cat /proc/sys/kernel/random/uuid)/1-x.png" '{path:$p}')"); check "missing attachment" "$r" '.isError and (.text | test("no attachment"))'
+r=$(call "$(jq -nc --arg p "/workspace/attachments/$thread/2-photo.heic" '{path:$p}')"); check "HEIC refused with advice" "$r" '.isError and (.text | test("JPEG"))'
 echo "failed=$fails"
 [ "$fails" = 0 ]

@@ -60,7 +60,7 @@ check(want.every((t) => tools.includes(t)), `tools listed (${tools.length})`, to
 
 const name = `Test Atelier ${Date.now() % 100000}`
 let r = await admin.call('compta_create_thirdparty', { name, email: 'atelier@example.ch', town: 'Lausanne', zip: '1003', confirmed: false })
-check(r.error && /explicit yes/.test(r.text), 'write without confirmed: refused, asks for a yes', r.text)
+check(r.error && /confirmed: true/.test(r.text), 'write without confirmed: refused, says how to confirm', r.text)
 r = await member.call('compta_create_thirdparty', { name, confirmed: true })
 check(r.error && /only an admin/.test(r.text), 'member cannot write', r.text)
 r = await admin.call('compta_create_thirdparty', { name, email: 'atelier@example.ch', town: 'Lausanne', zip: '1003', confirmed: true })

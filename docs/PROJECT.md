@@ -1,9 +1,13 @@
 # wagudesk — project documentation
 
-State: 2026-12-08, `main` (steps 1–2 done, step 3 groundwork merged).
+State: 2026-12-10, `main` (IronClaw replaced by our own agent, wgd-agent;
+production still runs the IronClaw-era stacks until each team's next
+`wgd deploy`, §16).
 Repo: `github.com/wagudesk/wagudesk` (private). Companion docs:
-[plan.md](plan.md) (steps, findings log), [deploy.md](deploy.md) (server
-procedure).
+[deploy.md](deploy.md) (server procedure),
+[CONTROL-PLANE.md](CONTROL-PLANE.md) (server control plane, proposal),
+[AGENT.md](AGENT.md) and [AGENT-SPEC.md](AGENT-SPEC.md) (wgd-agent's
+design, historical).
 
 ## Contents
 
@@ -20,12 +24,12 @@ procedure).
 11. [mcp-site](#11-mcp-site)
 11a. [mcp-git (the code repositories)](#11a-mcp-git-the-code-repositories)
 11b. [The assistant's persona (Wagu)](#11b-the-assistants-persona-wagu)
-11c. [Code workspace](#11c-code-workspace-mcpvm-module-code)
+11c. [Code workspace](#11c-code-workspace-agentsrcvm-module-code)
 11d. [Accounting](#11d-accounting-mcpcompta-module-compta)
 11e. [Mail](#11e-mail-mcpmail-module-mail)
 11f. [DNS](#11f-dns-mcpdns-module-dns)
     11g. [LLM credit and model](#11g-llm-credit-and-model-mcpllm-stackllm)
-12. [IronClaw: what we learned](#12-ironclaw-what-we-learned)
+12. [IronClaw: what we learned (history)](#12-ironclaw-what-we-learned-history)
 13. [Tests](#13-tests)
 14. [Runbooks](#14-runbooks)
 15. [First customer: La Goutte d'Or](#15-first-customer-la-goutte-dor)
@@ -41,16 +45,19 @@ assistant that runs their web presence: "add this ring to my shop", a live
 preview of the change, publication after a yes; later mail, accounting,
 DNS.
 
-- **Agent**: [IronClaw](https://github.com/nearai/ironclaw) 1.4.1 (Rust, NEAR
-  AI; "Reborn" architecture), its WebUI as the chat interface.
+- **Agent**: our own **wgd-agent** (`agent/`, Rust, axum, the oi-kit
+  engine), one per team, with its own chat page (`ui/`, SvelteKit, served
+  by the agent). It replaced [IronClaw](https://github.com/nearai/ironclaw)
+  1.4.1 on 2026-12-10 (§12, §17).
 - **LLM**: OpenRouter, one key per customer (organization) with a monthly
   spending limit (10 USD by default); model = OpenRouter preset
   `@preset/wagudesk-deepseek` (`deepseek/deepseek-v4.1-flash-1017`, provider
-  only `inceptron/fp4`, no fallbacks, reasoning on). IronClaw provider
-  `openrouter` (keeps `reasoning_details` across turns). §8 `wgd llm`.
+  only `inceptron/fp4`, no fallbacks, reasoning on); on the server, one
+  preset per team (§11g). oi-kit's `openrouter` provider, streaming. §8
+  `wgd llm`.
 - **Customer capabilities** come from our own **MCP servers** (Rust), which
-  hold the company's credentials and expose narrow tools. IronClaw never
-  sees a customer credential.
+  hold the company's credentials and expose narrow tools. The agent never
+  sees a customer credential, only each member's MCP bearer.
 - **Customer data** (site sources, settings, encrypted secrets) lives in one
   private git repo per customer: every change is a commit (history, audit,
   revert).
@@ -65,32 +72,31 @@ DNS.
         │   <id>.desk.wagu.lu      -> www/live/current (the site)  │
         │   preview-<id>.…         -> www/preview/<token> (cookie) │
         │   chat-<id>.desk.wagu.lu -> gateway  172.30.<n>.10:80    │
-        │   mcp-<id>.desk.wagu.lu  -> mcp-site 172.30.<n>.11:8000  │
-        └───────────┬───────────────────────────────┬──────────────┘
-   local: edge (host network, 127.0.0.1:<port>) ─┐  │
-                    ▼                             ▼  │
-  ┌─ stack wagudesk-<id> (network 172.30.<n>.0/24) ──┼──────────────────┐
-  │ gateway (Caddy + replace-response) .10           │                  │
-  │   basic auth -> user's IronClaw token            │                  │
-  │   /__wgd/boot.js -> gateway key wgk_…            │                  │
-  │        │                                         ▼                  │
-  │        ▼                              mcp-site (Rust, rmcp) .11     │
-  │ ironclaw (1.4.1, hosted-single-tenant) .12 ──https (public)──┘      │
-  │        │  LLM ──► Infomaniak                    │ internal API      │
-  │        ▼                                        ▼                   │
-  │ postgres (pgvector, TLS, stack CA)   mcp-git .15: bare repos        │
-  │                                      (ws-<id>, others) <-> GitHub   │
-  │ agent (wgd-agent: /v2/, code workspace), mcp-compta .14 (Dolibarr)  │
-  │ mcp-mail .16 (IMAP, SMTP), mcp-dns .17 (Infomaniak DNS)             │
+        │   auth.desk.wagu.lu      -> wgd-auth 172.30.250.10:8000  │
+        └───────────┬──────────────────────────────────────────────┘
+   local: edge (host network, 127.0.0.1:<port>) ─┐
+                    ▼                             ▼
+  ┌─ stack wagudesk-<id> (network 172.30.<n>.0/24) ─────────────────────┐
+  │ gateway (Caddy) .10: sign-in (wgd-auth, or basic auth locally)      │
+  │        │  X-Wgd-User + X-Wgd-Gateway-Key                            │
+  │        ▼                                                            │
+  │ agent (wgd-agent :3000: chat page, /api/v1, code workspace, memory) │
+  │   │  LLM ──► OpenRouter          │ http://mcp-<name>:8000/mcp       │
+  │   ▼                              ▼ (the member's bearer)            │
+  │ postgres (pgvector, TLS,     mcp-site .11, mcp-compta .14,          │
+  │   database `ironclaw`)       mcp-git .15 (bare repos <-> GitHub),   │
+  │                              mcp-mail .16, mcp-dns .17, mcp-llm .18 │
   │ pki (one-shot: CA + certs)                                          │
   └─────────────────────────────────────────────────────────────────────┘
+  wgd-auth .250 and wgd-llm .251 on each stack's network (one per server,
+  compose project wagudesk-auth: 172.30.250.10 / .11)
 
   control plane `wgd` (operator machine): GitHub org wagudesk, gopass,
   docker compose (local) / ssh + rsync (server)
 ```
 
-One IronClaw **instance per customer**: IronClaw 1.4.1 has no tenant
-isolation inside an instance (see §12).
+One **stack per customer** (its own network, database, agent, MCP
+servers, bearers). The MCP servers are reachable only inside the stack.
 
 ## 3. Repository layout
 
@@ -98,22 +104,30 @@ isolation inside an instance (see §12).
 |---|---|
 | `wagudesk.toml` | control plane config (GitHub org, LLM, ports, gopass prefix, public domain, deploy target). No secrets: gopass paths only |
 | `flake.nix` | devShell: Rust, Hugo, sops, age, gh, git, jq, curl, psql, rsync, openssh, docker-compose |
-| `cp/` | `wgd`, the control plane CLI (Rust): `main.rs` commands, `remote.rs` server/SSH/edge, `ironclaw.rs` IronClaw API client, `gh.rs` GitHub API, `util.rs` processes/gopass/files |
-| `mcp/site/` | `mcp-site` MCP server (Rust, rmcp 3.12): proposals, previews, publication, the check of every workspace commit + Dockerfile (musl build; runtime alpine + Hugo 0.170) |
+| `cp/` | `wgd`, the control plane CLI (Rust): `main.rs` commands, `remote.rs` server/SSH/edge, `agent.rs` wgd-agent's files, `auth.rs` wgd-auth, `llm.rs` OpenRouter/wgd-llm, `backup.rs`, `otel.rs`, `mail.rs`, `dns.rs`, `gh.rs` GitHub API, `util.rs` processes/gopass/files |
+| `agent/` | `wgd-agent`, the team's agent server (Rust, axum, oi-kit, rmcp): API, runs, MCP client and gate (`tools.rs`), memory (`memory.rs`), code workspace (`src/vm/`, `vm-web/`) + Dockerfile (builds `ui/` too) |
+| `ui/` | the chat page (SvelteKit, Svelte 5, static), served by the agent; `static/brand/` icons and manifest |
+| `mcp/site/` | `mcp-site` MCP server (Rust, rmcp): proposals, previews, publication, the check of every workspace commit, `image_read` + Dockerfile (musl build; runtime alpine + Hugo 0.170) |
 | `mcp/git/` | `mcp-git`: the code repositories (bare clones mirrored on GitHub), their tools, git over HTTP, internal API + Dockerfile (alpine + git, hooks) |
 | `mcp/compta/` | `mcp-compta`: accounting, Dolibarr (§11d) |
 | `mcp/mail/` | `mcp-mail`: the team's mailboxes, IMAP/SMTP (§11e) |
 | `mcp/dns/` | `mcp-dns`: the team's DNS zones, Infomaniak API (§11f) |
+| `mcp/llm/` | `mcp-llm`: the team's LLM credit and model (§11g) |
 | `stack/compose.yml` | one customer's stack |
-| `stack/ironclaw/` | IronClaw image (static musl release, sha256-pinned) + entrypoint (config.toml, onboard, serve) |
+| `stack/persona/` | the assistant's persona: `base.md`, `capabilities*.md`, `invariants.md` (§11b) |
+| `stack/brand/` | logo, icons (SVG), fonts (Inter, Space Grotesk, OFL): wgd-auth's pages |
 | `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
-| `stack/gateway/` | login gateway: Caddyfile, Dockerfile (xcaddy + replace-response), `default/users.caddy` (no users), `brand/` (WebUI theme, icons, manifest) |
+| `stack/gateway/` | login gateway: Caddyfile (stock `caddy:2-alpine`), `default/users.caddy` (no users) |
+| `stack/auth/` | `wgd-auth`, the central sign-in, superadmin and team pages (§6, §11g) + its compose file |
+| `stack/llm/` | `wgd-llm`, the central LLM credit service, Stripe (§11g) |
+| `stack/backup/` | backup and restore scripts, tools image, systemd unit and timer (§8) |
 | `stack/edge/Caddyfile` | local entry 127.0.0.1:$PORT -> gateway |
 | `stack/edge-prod/compose.yml` | public edge as a container (`wagudesk-edge`), when the server has no Caddy of its own (`host_caddy` empty) |
 | `template/workspace/` | customer workspace template (pushed to `wagudesk/workspace-template`) |
-| `tests/` | integration tests (shell, run in throwaway containers on a stack network) |
-| `docs/` | this file, plan.md, deploy.md |
-| `.data/` (gitignored) | local state: `customers/<id>/` (ws clone, customer.env, gateway/, mcp/, `deployed` marker), `staging/`, `template-sync/` |
+| `tests/` | integration tests (shell and Node, run in throwaway containers on a stack network or self-contained) |
+| `docs/` | this file, deploy.md, CONTROL-PLANE.md (proposal), AGENT.md and AGENT-SPEC.md (wgd-agent's design, historical) |
+| `README.md`, `TODO.md` | overview; to-do list (French) |
+| `.data/` (gitignored) | local state: `customers/<id>/` (ws clone, customer.env, gateway/, mcp/, agent/, persona/, repos/, www/, work/, `deployed` marker), `staging/`, `template-sync/` |
 
 GitHub org `wagudesk` (all private): `wagudesk` (this repo),
 `workspace-template` (template repo), `ws-<customer>` (one per customer).
@@ -122,7 +136,7 @@ GitHub org `wagudesk` (all private): `wagudesk` (this repo),
 
 `stack/compose.yml`, project `wagudesk-<id>`, env from
 `.data/customers/<id>/customer.env` (+ `LLM_API_KEY`: the customer's key, from gopass locally, `secrets.env`
-on the server; `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL` from
+on the server; `LLM_BASE_URL`, `LLM_MODEL`, `VISION_MODEL` from
 `wagudesk.toml [llm]`, not from the portable env, so a change there reaches
 every customer at its next `up`/`deploy`). All long-running services `restart:
 unless-stopped`.
@@ -130,52 +144,74 @@ unless-stopped`.
 | Service | Image / build | Role | Address |
 |---|---|---|---|
 | `pki` | alpine 3.20 | one-shot: CA, `postgres` and `mcp-site` certs, `bundle.pem` (system roots + CA) in volume `pki`; CA key deleted after signing | — |
-| `postgres` | `pgvector/pgvector:pg16` | IronClaw storage, TLS with the stack CA cert | stack network |
-| `ironclaw` | `stack/ironclaw` | the agent + WebUI (`serve :3000`) | `.12` |
+| `postgres` | `pgvector/pgvector:pg16` | the agent's storage (schema `wgd_agent`), TLS with the stack CA cert. Database and role are still **named `ironclaw`** on purpose (from before wgd-agent; renaming = a new volume and new dumps) | stack network |
+| `agent` | `agent/` (+ `ui/`) | wgd-agent: the chat page, its API, the MCP client, the code workspace, the memory (`:3000`) | stack network (no fixed address) |
 | `mcp-site` | `mcp/site` | site tools, bearer per user | `.11:8000` |
 | `mcp-compta` | `mcp/compta` | accounting (§11d) | `.14:8000` |
 | `mcp-git` | `mcp/git` | code repositories (§11a) | `.15:8000` |
 | `mcp-mail` | `mcp/mail` | mail (§11e) | `.16:8000` |
 | `mcp-dns` | `mcp/dns` | DNS (§11f) | `.17:8000` |
-| `gateway` | `stack/gateway` | login, token injection, WebUI boot script | `.10:80` |
+| `mcp-llm` | `mcp/llm` | LLM credit and model (§11g) | `.18:8000` |
+| `gateway` | `caddy:2-alpine` + `stack/gateway/Caddyfile` | sign-in, then everything to the agent with the user's login (§6) | `.10:80` |
 | `edge` | `caddy:2-alpine`, host network | local entry `127.0.0.1:$PORT` | host |
 
-Volumes: `pg`, `home` (IronClaw home: config, webui token, workspace),
-`pki`. Bind mounts: the repositories (`REPOS_DIR` -> `/repos` in mcp-git; the
-former workspace clone `WORKSPACE_DIR` read-only as its seed), gateway dir
-(`/etc/caddy/customer`), MCP users dir (`/etc/wgd`). Directories, not files,
-are mounted where wgd replaces files atomically.
+Volumes: `pg`, `attach` (chat images the agent saves for `image_read`;
+read-only in mcp-site), `pki`. Bind mounts: the repositories (`REPOS_DIR`
+-> `/repos` in mcp-git; the former workspace clone `WORKSPACE_DIR`
+read-only as its seed), gateway dir (`/etc/caddy/customer`), MCP users dir
+(`MCP_DIR` -> `/etc/wgd`), the agent's files (`AGENT_DIR` ->
+`/etc/wgd-agent`) and persona (`PERSONA_DIR` -> `/etc/wgd/persona`).
+Directories, not files, are mounted where wgd replaces files atomically.
 
-### IronClaw container (`stack/ironclaw/`)
+### Agent container (`agent/`)
 
-- Upstream release `ironclaw-x86_64-unknown-linux-musl.tar.gz` 1.4.1,
-  `ADD --checksum=sha256:c27454b8…6ffdb`; alpine + tini; user `ironclaw`
-  (uid 1000).
-- `entrypoint.sh`, every start: writes `config.toml` — profile
-  `hosted-single-tenant`, `[storage]` postgres (`url_env`,
-  `secret_master_key_env`), `[llm.default]` `provider_id = $LLM_PROVIDER`,
-  `base_url` (if set), `model`, `api_key_env = "LLM_API_KEY"` (IronClaw
-  refuses raw secret values in config; `ironclaw config set` cannot write
-  `llm.default.*`, and IronClaw adds nothing to this file, so it is ours to
-  rewrite). First start only (no `.onboard-completed.json`): `ironclaw
-  onboard --no-service`.
-- Every start: `IRONCLAW_REBORN_WORKSPACE_ROOT=$HOME/workspace` (the default
-  is the cwd and must not overlap `<cwd>/skills`), `ironclaw serve --host
-  0.0.0.0 --port 3000`.
-- Required env (compose): `IRONCLAW_REBORN_PROFILE`,
-  `IRONCLAW_REBORN_POSTGRES_URL` (`sslmode=require`),
-  `IRONCLAW_REBORN_SECRET_MASTER_KEY`, `IRONCLAW_REBORN_WEBUI_TOKEN`
-  (operator token), `IRONCLAW_REBORN_POSTGRES_RESOURCE_GOVERNOR_SINGLETON=true`,
-  `SSL_CERT_FILE=/pki/bundle.pem`, `LLM_*`.
-- Never run a second `ironclaw` process (`run`, `repl`) on the same
-  database: the resource governor is a singleton.
+The design and its API are in [AGENT.md](AGENT.md) (historical: written
+before the switch; the code is the reference).
+
+- **Image** (`agent/Dockerfile`, context `agent/`, `ui/` as the extra
+  context `uisrc`): the chat page built with bun (`UI_BASE=""`: at the
+  root; `AGENT_UI_DIR=/srv/ui`), the server (musl), the code workspace's
+  files (§11c, `AGENT_VM_DIR=/srv/vm`). Downloads sha256-pinned; built on
+  the server, no Nix needed there.
+- **Engine**: oi-kit (`oi-kit-agent`, `oi-kit-providers`, pinned
+  `=0.1.0-alpha.16`): a state machine whose effects are saved; the
+  `openrouter` provider, streaming. `LLM_BASE_URL`, `LLM_MODEL`,
+  `LLM_API_KEY`, `LLM_VISION` (1: the model sees images).
+- **Identity**: the gateway only. It sends `X-Wgd-User` (the login) and
+  `X-Wgd-Gateway-Key` (`AGENT_GATEWAY_KEY`, ≥ 32 chars, gopass
+  `<id>/agent-gateway-key`, made once by wgd). Members (login, email,
+  name, role, MCP bearer) from `members.json` (`AGENT_MEMBERS`, written by
+  `wgd sync-users` / `connect-mcp` / `up` / `deploy`, 0600, re-read when it
+  changes). No per-user token.
+- **Storage**: the stack's Postgres (`DATABASE_URL`, `sslmode=require`),
+  schema `wgd_agent`: threads and messages as oi-kit produces them.
+- **API** (`/api/v1`): `me`, threads, messages (idempotent client ids),
+  the run's SSE stream, gates, cancel, images; `/health`. Unknown paths
+  serve the chat page.
+- **Tools** (`tools.rs`, `AGENT_TOOLS` = `tools.json` from wgd): the
+  stack's MCP servers by name (`http://mcp-<name>:8000/mcp`: site, git,
+  and compta, mail, dns by module, llm with OpenRouter), each call with
+  the speaking member's bearer; tools named `<server>__<tool>`. Its own
+  servers `code` (`/mcp/vm`, §11c) and `memory` (`/mcp/memory`, §11b), on
+  loopback with the same bearer. **Gate**: some calls wait for the user's
+  yes in the page (default: publishing, accounting that cannot be undone,
+  the confirming call of mail, DNS and LLM changes); kept across a
+  restart. The servers keep the authority (roles, two-call codes).
+- **Images**: sent to the model with `LLM_VISION=1`; otherwise saved in
+  `attach` (`AGENT_ATTACH_DIR`) with a note only the model sees, to call
+  `image_read` (§11).
+- **Persona**: `AGENT_SYSTEM` (§11b); name `AGENT_NAME` = `$BRAND_NAME`
+  (default `Wagu`).
 
 ## 5. Networking
 
 - Customer `n` (1-based, order of creation): port `3100+n`, network
-  `172.30.<n>.0/24`, gateway `.10`, mcp-site `.11`, ironclaw `.12`. `wgd`
+  `172.30.<n>.0/24`, gateway `.10`, mcp-site `.11`, mcp-compta `.14`,
+  mcp-git `.15`, mcp-mail `.16`, mcp-dns `.17`, mcp-llm `.18`, wgd-auth
+  `.250`, wgd-llm `.251`; the agent and Postgres by name only. `wgd`
   writes these into `customer.env` (`PORT`, `SUBNET`, `GATEWAY_IP`,
-  `MCP_IP`, `IRONCLAW_IP`).
+  `MCP_IP` at `new-customer`; `GIT_IP`, `COMPTA_IP`, `MAIL_IP`, `DNS_IP`,
+  `LLM_MCP_IP` derived from the gateway's at `up`/`deploy`).
 - **No Docker port publishing.** Under WSL2 `networkingMode=mirrored`, ports
   published by Docker (127.0.0.1 or 0.0.0.0) are unreachable from Windows
   (127.0.0.1 ones even from WSL); plain host sockets and container bridge
@@ -192,38 +228,38 @@ are mounted where wgd replaces files atomically.
   local edge on the server (`--scale edge=0`).
 - Public names: `<id>.<domain>` the customer's main site (static, built by
   mcp-site into `customers/<id>/www/live/current`), `preview-<id>.<domain>`
-  the previews (§11), `chat-<id>.<domain>` the WebUI (gateway),
-  `mcp-<id>.<domain>` mcp-site.
-- IronClaw reaches `mcp-site` through the **public** name (§12): from its
-  container to the server's public IP, back in through the edge (hairpin;
-  works when the public IP is on the server's interface).
-- Operator access to IronClaw's API: the container address (local, via
-  `docker inspect`) or an SSH tunnel to `IRONCLAW_IP:3000` (server).
+  the previews (§11), `chat-<id>.<domain>` the chat (gateway),
+  `auth.<domain>` the sign-in (§6).
+- The MCP servers are **not public**: the agent calls them by name on the
+  stack network (`http://mcp-<name>:8000/mcp`), and they only accept those
+  `Host` names (plus `localhost`, for tests). The former route
+  `mcp-<id>.<domain>` existed only because IronClaw refused MCP servers on
+  private IPs (§12); removed 2026-12-10 (the next `wgd deploy` drops it
+  from the edge).
+- Operator access to the agent: none needed (wgd writes files it
+  re-reads); `wgd status` / `up` check its `/health` from inside its
+  container.
 
 ## 6. Authentication and identity
 
-### Users -> WebUI (gateway)
+### Users -> chat (gateway -> agent)
 
-IronClaw has no per-user passwords (only SSO Google/GitHub or API tokens).
-The gateway (Caddy) signs users in:
-
-1. Pages and assets: signed in by the central **wgd-auth** (below; HTTP
-   basic auth for local stacks and until [auth] mode = "sso"); the
-   gateway puts the user's **IronClaw API token** in `Authorization`
-   towards IronClaw.
-2. The WebUI only shows itself with a token in `sessionStorage`
-   (`ironclaw_token`) and then sends it as `Bearer` on its API calls,
-   instead of the sign-in. The gateway injects
-   `<script src="/__wgd/boot.js">` in the page (`replace-response`;
-   IronClaw's CSP allows `script-src 'self'`, not inline). `boot.js`
-   (signed in) stores the user's **gateway key** `wgk_…`.
-3. API calls with `Bearer wgk_…` are swapped by the gateway for the user's
-   IronClaw token. IronClaw tokens never reach the browser.
+The gateway (stock Caddy, `stack/gateway/Caddyfile`) signs users in, by
+the central **wgd-auth** (below) or HTTP basic auth (local stacks, and
+until [auth] mode = "sso"), then hands every request to `agent:3000`
+with `X-Wgd-User: <login>` and `X-Wgd-Gateway-Key` (the stack's key),
+dropping the browser's `Authorization` and `Cookie`. A header sent by the
+browser never counts; no token reaches the browser. Besides:
+`/__wgd/auth/*` (wgd-auth's hand-off and sign-out) and `/__wgd/auth/mode`
+(`sso` or `basic`: the page shows a sign-out icon with `sso`),
+`/__wgd/credit` (§11g), `/brand/*` public (icons, manifest: browsers fetch
+the manifest without credentials), `/v2/…` 308 to the same path at the
+root (the chat's address while it ran beside IronClaw).
 
 `users.caddy` (generated by `wgd sync-users`, 0600, not in git) defines two
 snippets: `wgd_auth` (the sign-in) and `wgd_maps` (`{wgd_user}`, the
-signed-in login; login -> token, login -> key, `Bearer key` -> token).
-Access log on; Caddy redacts `Authorization` and `Cookie`.
+signed-in login). Access log on; Caddy redacts `Authorization` and
+`Cookie`.
 
 ### Sign-in: wgd-auth (`stack/auth/`, `cp/src/auth.rs`)
 
@@ -259,20 +295,20 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
   check every redirect after a submit). For people without an Infomaniak
   or Google account under their address.
 - **Look** (`stack/auth/src/ui.rs`): the app's brand (logo, Inter, Space
-  Grotesk, the WebUI's light and dark tokens; embedded from
-  `stack/gateway/brand`, build context `stack/`), no script; pages:
+  Grotesk, light and dark tokens; embedded from `stack/brand`, build
+  context `stack/`), no script; pages:
   sign-in, "Bonjour" + the user's teams (superadmins: all teams), "Pas
   d'accès" (the account, "Utiliser un autre compte"), signed out, errors.
 - **Pages** (French): sign-in buttons, "Pas d'accès" (the account shown,
-  "Changer de compte"), the user's teams, sign-out. `brand/ui.js` adds a
-  sign-out icon to the chat's top bar (`/__wgd/auth/mode` = `sso`);
+  "Changer de compte"), the user's teams, sign-out. The chat page shows a
+  sign-out icon in its top bar (`/__wgd/auth/mode` = `sso`);
   `/__wgd/auth/logout` clears the chat's cookie, then the sign-in's.
 - **Where**: its own compose project `wagudesk-auth` (172.30.250.10, the
   edge's upstream; `/verify` and `/__wgd/*` not public), joined to each
   customer's network at `<net>.250`, where the gateway reaches it
   (`WGD_AUTH_URL`, `X-Wgd-Customer` set by the gateway). `users.json`:
   per customer its chat origin and users (customer.toml, allowed by
-  `sso_domain`, with an IronClaw account): email -> login, role.
+  `sso_domain`): email -> login, role.
 - **wgd**: `wgd auth provider infomaniak|google` (client id then secret on
   stdin -> gopass `<prefix>/auth/<p>`, fields `client_id`, `client_secret`),
   `wgd auth up --remote` (image, env 0600, users, networks, edge);
@@ -288,51 +324,38 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
 **Branding** (logo "w présent": a lowercase w and a purple dot on an ink
 tile; palette ink `#1A1D3A`, purple `#7C5CFF` (dot) / `#6D4AE8` (buttons,
 links; `#A08BFF` on dark), paper `#FBFAF7`, sand `#F3EEE6`; Inter for text,
-Space Grotesk for titles and the wordmark, self-hosted under
-`brand/fonts/`, OFL). Done by the gateway, IronClaw unchanged:
-- the WebUI page (`replace`): title and app name = `$BRAND_NAME` (compose,
-  default `Wagu`), icons and manifest from `/__wgd/brand/*` (public,
-  `stack/gateway/brand/` baked into the image), `theme.css` linked just
-  before `</head>` (after the app's stylesheet);
-- its scripts (`/assets/*.js`, `/sw.js`): `IronClaw` -> `$BRAND_NAME` in
-  every language (the bundles use the name in strings only; the French
-  "a IronClaw" typo fixed on the way), the fallback name of a user without
-  a display name -> `Vous`; ETag and revalidation headers dropped (changed
-  bodies);
-- `/assets/logo.png` (its sidebar logo) -> `brand/logo.svg`; `theme.css`
-  adds the `wagudesk` wordmark next to it (`:has()`);
-- `boot.js` sets `ironclaw_language=fr` unless the user picked a language.
-- `brand/ui.js` (injected, deferred): the team's LLM credit left this
-  month in the top bar ("Crédit IA", a gauge, the amount; amber under 25 %,
-  red when used up; details on hover; refreshed every 5 min, on focus and
-  on click) from `/__wgd/credit` (signed in) -> mcp-llm
-  `GET /internal/credit` (§11g) (the stack's internal key, `WGD_INTERNAL_KEY`):
-  OpenRouter `GET /key` with the customer's own key, figures only, 60 s
-  cache, 404 when the LLM is not OpenRouter (then nothing is shown).
-`theme.css` redefines the WebUI's design tokens (`--v2-*` colors for
-`data-theme=light|dark`, Tailwind `--font-*`, `--radius-*`) and overrides
-the app's hard-coded blue primary button (`.v2-button-primary`, and the
-send button's inline gradient with `!important`): check them after an
-IronClaw upgrade (an unknown token just falls back to the stock look).
-Icons: SVG sources in `brand/` (`favicon.svg`, `logo.svg`, `icon.svg`,
+Space Grotesk for titles and the wordmark, self-hosted (`stack/brand/fonts/`,
+`ui/src/assets/fonts/`), OFL). The chat page (`ui/`) is ours, in French, with these
+tokens built in (light and dark); its icons and manifest in
+`ui/static/brand/` (served at `/brand/*`); wgd-auth's pages embed
+`stack/brand/`. The assistant's name: `$BRAND_NAME` (compose, default
+`Wagu`, the agent's `AGENT_NAME`).
+- The team's LLM credit left this month in the page's top bar ("Crédit
+  IA", a gauge, the amount) from `/__wgd/credit` (signed in) -> mcp-llm
+  `GET /internal/credit` (§11g) (the stack's internal key,
+  `WGD_INTERNAL_KEY`): OpenRouter `GET /key` with the customer's own key,
+  figures only, 60 s cache, 404 when the LLM is not OpenRouter (then
+  nothing is shown).
+Icons: SVG sources (`favicon.svg`, `logo.svg`, `icon.svg`,
 `icon-full.svg`), PNGs rendered with `rsvg-convert` (96, 180 full-bleed,
 512, 512 maskable).
 
-Roles (IronClaw): `owner`, `admin`, `member`; `member` gets 403 on
-`/admin/*`. Threads are per user. Display name shows "Vous / Session de
-passerelle" (cosmetic: the gateway session has no profile).
+Roles: `admin`, `member` (customer.toml); the MCP servers enforce them.
+Threads are per user (the agent keys them by login).
 
-### IronClaw -> mcp-site
+### Agent -> MCP servers
 
-Bearer per user, `wmcp_…` (gopass `wagudesk/<id>/mcp/<login>`), submitted in
-each user's IronClaw as the hosted MCP credential. `mcp-site` only stores
-SHA-256 + login/email/role (`mcp/users.json`, re-read on every request, fail
-closed). The tools get the **caller** (login, role).
+Bearer per user, `wmcp_…` (gopass `wagudesk/<id>/mcp/<login>`, `wgd
+connect-mcp`), in the agent's `members.json`; the agent sends the
+speaking member's bearer on every MCP call, inside the stack only. The
+servers only store SHA-256 + login/email/role (`mcp/users.json`, re-read
+on every request, fail closed). The tools get the **caller** (login,
+role).
 
-### Operator -> IronClaw
+### Operator -> agent
 
-`IRONCLAW_REBORN_WEBUI_TOKEN` (env-bearer, "single operator"), used by `wgd`
-for the admin API.
+No admin API: `wgd` writes the agent's files (`members.json`,
+`tools.json`, the persona), which it re-reads when they change.
 
 ## 7. Secrets
 
@@ -343,17 +366,22 @@ for the admin API.
 | `westixy/github-wagudesk` | fine-grained PAT, org `wagudesk`, all repos: Administration RW, Contents RW, Metadata R (expires 2027-12-09) |
 | `westixy/openrouter/management-api-key` | OpenRouter management key (creates the customers' keys, the preset) |
 | `westixy/infomaniak-ai` | Infomaniak AI API key (former shared LLM) |
-| `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, IronClaw master key, operator token, LLM settings, port, network |
+| `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, port, network (teams made before wgd-agent may still hold IronClaw's master key and operator token: unused) |
+| `wagudesk/<id>/agent-gateway-key` | the stack's key between gateway and agent (made by `up`/`deploy`) |
+| `wagudesk/<id>/internal-key` | the stack's internal key (mcp-git tokens, mcp-site's check, mcp-llm's credit) |
 | `wagudesk/<id>/openrouter/key`, `…/hash` | the customer's OpenRouter key (made by `wgd llm`/`up`/`deploy`) and its hash (management API) |
 | `wagudesk/<id>/llm-service-key` | the team's key for wgd-llm (mcp-llm; made by `deploy`) |
 | `wagudesk/stripe` | Stripe secret key (live; first line), for wgd-llm |
 | `wagudesk/stripe-webhook` | signing secret of Stripe's event destination (`wgd stripe-setup`) |
 | `wagudesk/auth/llm-admin-key` | key of wgd-llm's admin API, for wgd-auth's superadmin page (made by `wgd auth up`) |
 | `wagudesk/<id>/age` | the workspace's age key (multi-line) |
-| `wagudesk/<id>/users/<email>` | the user's IronClaw API token (per instance: replaced by the server's after `sync-users --remote`) |
-| `wagudesk/<id>/login/<login>` | gateway password |
-| `wagudesk/<id>/gwkey/<login>` | gateway key `wgk_…` |
-| `wagudesk/<id>/mcp/<login>` | mcp-site bearer `wmcp_…` (after `connect-mcp`) |
+| `wagudesk/<id>/login/<login>` | the user's password (basic auth, or wgd-auth's password sign-in) |
+| `wagudesk/<id>/mcp/<login>` | MCP bearer `wmcp_…` (after `connect-mcp`) |
+| `wagudesk/<id>/deploy-key`, `…/git/<name>/deploy-key` | GitHub deploy keys (workspace, `[[git.repos]]`; made by `deploy`) |
+| `wagudesk/<id>/dolibarr-api-key`, `…/mail/<account>`, `…/dns/<provider>` | module secrets (§11d–f) |
+
+No longer used (left from IronClaw, may be deleted): `wagudesk/<id>/users/<email>`
+(IronClaw API tokens), `wagudesk/<id>/gwkey/<login>` (gateway keys `wgk_…`).
 
 Rules: secrets go to children by environment or stdin, never argv, never
 printed. **`gopass cat` with a non-terminal stdin WRITES stdin into the
@@ -364,8 +392,9 @@ with `gopass cat` (`gopass show -o` returns the first line only).
 
 - `.data/customers/<id>/customer.env` (0600): stack config; on the server
   plus `secrets.env` (0600, `LLM_API_KEY`: the customer's key).
-- `gateway/users.caddy` (0600): bcrypt hashes, IronClaw tokens, gateway keys.
+- `gateway/users.caddy` (0600): bcrypt hashes (basic auth only).
 - `mcp/users.json`: SHA-256 of bearers only.
+- `agent/members.json` (0600): the members' MCP bearers; `agent/tools.json`.
 - Workspace `secrets.sops.yaml`: sops + age (recipient in `.sops.yaml`):
   site deploy (SFTP/FTP), mail, DNS token, Dolibarr key. Shape in
   `secrets.example.yaml`. Edit: `SOPS_AGE_KEY="$(gopass cat
@@ -383,13 +412,13 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass), placeholders `{{WGD_*}}`, `secrets.sops.yaml`, push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
-| `up <id>` / `down <id>` | local stack (`docker compose up -d --build`, waits for IronClaw) |
-| `status` | local stacks: port, IronClaw health, services, deployed marker |
-| `set-password <id> <login> [--generate]` | gateway password (stdin or 24 random chars) to gopass |
-| `sync-users <id> [--remote]` | users of `customer.toml` -> IronClaw (create, role update; tokens to gopass); regenerate `users.caddy`; reload the gateway (local compose exec, or rsync + ssh) |
-| `connect-mcp <id> [--remote]` | bearer per user, `mcp/users.json`, then as each user: register `https://mcp-<id>.<domain>/mcp` (Site) and `…/git/mcp` (Git), plus `…/vm/mcp`, `…/compta/mcp`, `…/mail/mcp` and `…/dns/mcp` when their module is on (bearer), install, submit the bearer |
-| `deploy <id>` | refuses gateway passwords < 16 chars; writes `mcp/git.json` (§11a); rsync `stack/`, `mcp/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env, secrets.env and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --build` on the server (no local edge); marks `deployed`; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge |
-| `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
+| `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
+| `status` | local stacks: port, agent health, services, deployed marker |
+| `set-password <id> <login> [--generate]` | the user's password (stdin or 24 random chars) to gopass |
+| `sync-users <id> [--remote]` | users of `customer.toml` -> regenerate `users.caddy` and reload the gateway (local compose exec, or rsync + ssh), wgd-auth's users, the agent's `members.json` |
+| `connect-mcp <id> [--remote]` | a bearer per user (gopass), `mcp/users.json` (SHA-256) for the MCP servers, the agent's `members.json` (the bearers) |
+| `deploy <id>` | refuses basic-auth passwords < 16 chars; writes `mcp/git.json` (§11a), `users.caddy`, the persona; rsync `stack/`, `mcp/`, `agent/`, `ui/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env, secrets.env, the agent's files and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --build --remove-orphans` on the server (no local edge); marks `deployed`; wgd-auth and wgd-llm joined; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge |
+| `persona <id> [--remote]` | render the assistant's persona `AGENT.md` (§11b) into `persona/` (`--remote`: rsync to the server); the agent re-reads it |
 | `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` |
 | `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
 | `llm <id>` | the customer's LLM key: with `[llm.openrouter]`, creates it the first time (name `wagudesk <id>`, `limit` = `monthly_usd`, `customer.toml [llm] monthly_usd` overrides, `limit_reset` monthly; gopass `<id>/openrouter/{key,hash}`), reapplies the limit (not with wgd-llm, §11g: its limit includes the extra credit), prints the month's usage |
@@ -432,7 +461,8 @@ validates the overlay before it is applied.
   `wagudesk_customer`) and the host's Caddy admin `127.0.0.1:2019/metrics`
   (`host_caddy_metrics`, "" for none). The host's Caddy needs a global
   `metrics { per_host }` for its HTTP metrics.
-- **Traces:** not yet (IronClaw and the MCP servers would need OTLP).
+- **Traces:** not yet (wgd-agent and the MCP servers would need OTLP;
+  oi-kit already opens `gen_ai.*` spans).
 
 ### Backups (`cp/src/backup.rs`, `stack/backup/`, `[backup]`)
 
@@ -447,9 +477,11 @@ an offline recovery key of the operator).
 
 - **Contents** (a tar, then zstd, then age):
   - `MANIFEST`: the team, the time, the host, the Postgres version.
-  - `postgres.dump`: `pg_dump -Fc` of IronClaw's database, consistent, taken while it runs.
-  - `home.tar`: the `ironclaw` home volume, with numeric owners.
-  - `files.tar`: `customers/<id>/` (repos, work, www, ws, mcp, git, persona, gateway, customer.env, secrets.env).
+  - `postgres.dump`: `pg_dump -Fc` of the stack's database (still named
+    `ironclaw`: the agent's conversations), consistent, taken while it runs.
+  - `home.tar`: the `attach` volume (the chat's images; the name is the
+    archive format's, from IronClaw's `home` volume), with numeric owners.
+  - `files.tar`: `customers/<id>/` (repos, work, www, ws, mcp, git, persona, gateway, customer.env, secrets.env; not `agent/`, which `wgd` writes again).
   
   The `pki` volume is not in it (it is made again at start).
 - **Where:** one bucket on Infomaniak Object Storage (the S3 service on
@@ -494,7 +526,7 @@ an offline recovery key of the operator).
     - stops the team's containers except Postgres;
     - restores the database into a new one and swaps the names; the
       current one is kept as `ironclaw_pre_restore_<time>`;
-    - empties and refills the home volume;
+    - empties and refills the `attach` volume;
     - moves the current `customers/<id>/` entries that the backup holds
       to `customers/<id>/.pre-restore-<time>/`, then extracts the
       backup's; other files are left alone;
@@ -542,30 +574,30 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 - `LISTEN` (default `0.0.0.0:8000`); optional `TLS_CERT`/`TLS_KEY`
   (rustls/ring) — unused now, TLS is the edge's.
-- `PUBLIC_HOSTS`: accepted `Host` values (DNS-rebinding protection of rmcp),
-  plus local names.
+- Accepted `Host` values (DNS-rebinding protection of rmcp): `mcp-site`,
+  `mcp-site:8000`, `localhost`, `127.0.0.1` (not public: §5).
 - `/mcp` behind the bearer middleware (`MCP_USERS_FILE`); `/health` open.
 - Tools: `whoami` (caller + request headers, `authorization`/`cookie`
   redacted) and the site editor below. The code (templates, CSS, JS,
   settings) is changed with mcp-git's tools (§11a); mcp-site keeps the
   content tools, the proposals, previews and publication, and checks every
   commit of the workspace (`POST /internal/check`).
-- `image_read` (`vision.rs`): an image as text, for the assistant, which
-  cannot see images through IronClaw (below). `path` = a chat attachment as
-  the model sees it (`/workspace/attachments/<date>/<batch>/<file>`) or a
-  site photo (`/images/x.jpg`, `static/…`, main or a `proposal`);
-  `question` optional (default: full description, every text transcribed).
-  Attachments: IronClaw's volume `home`, **subpath `workspace` only,
-  read-only** at `ATTACH_ROOT=/ironclaw-workspace` (not its home: token
-  file, config); the file is found under
-  `tenants/*/users/*/attachments/<rest>` (the batch directory is a random
-  UUID: having the path is having the attachment). jpg/png/webp/gif up to
-  10 MB; HEIC refused with advice (send as JPEG). The model is called by
-  mcp-site itself: `LLM_BASE_URL/chat/completions`, `VISION_MODEL` (=
-  `LLM_MODEL`, the preset), `LLM_API_KEY` (the customer's key), image
-  inline as a data URL (Inceptron cannot fetch image URLs). mcp-site starts
-  after IronClaw (the subpath must exist; the image has
-  `/home/ironclaw/workspace`). Test: `tests/image-read.sh <customer>`.
+- `image_read` (`vision.rs`): an image as text, for a team model that
+  cannot see images (the agent sends images to the model itself when
+  `LLM_VISION=1`). `path` = a chat attachment as the model sees it
+  (`/workspace/attachments/<thread>/<file>`) or a site photo
+  (`/images/x.jpg`, `static/…`, main or a `proposal`); `question` optional
+  (default: full description, every text transcribed). Attachments: the
+  stack's `attach` volume, written by the agent, **read-only** here at
+  `ATTACH_ROOT=/attach`, as `tenants/wgd/users/<login>/attachments/<thread>/<file>`
+  (the thread directory is a random UUID: having the path is having the
+  attachment). jpg/png/webp/gif up to 10 MB; HEIC refused with advice
+  (send as JPEG). The model is called by mcp-site itself:
+  `LLM_BASE_URL/chat/completions`, `VISION_MODEL` (wagudesk.toml `[llm]
+  model`, not the team's preset: the team's model may not read images),
+  `LLM_API_KEY` (the customer's key), image inline as a data URL
+  (Inceptron cannot fetch image URLs). Test: `tests/image-read.sh
+  <customer>`.
 
 ### Site editor (`mcp/site/src/repo.rs`)
 
@@ -668,6 +700,10 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   server `git/<name>.key`). First start: cloned from the seed (the former
   mcp-site clone, `WORKSPACE_DIR` read-only at `/seed/workspace`: open
   proposals come along as branches), else from GitHub, else empty.
+  `"personal": true`: each member also has a personal repository
+  `user-<login>` (`/repos/users/<login>.git`, made on first use, not on
+  GitHub; only its owner sees it): the agent's memory of that member
+  (§11b).
 - **Rules**: the default branch and `protected` are never changed by the
   assistant (main moves only by a publication, through the internal API);
   `branches` limits what may change; `writers`; new branches only where
@@ -681,8 +717,8 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   branches only on GitHub are created, behind ones fast-forwarded, ours
   ahead pushed; a diverged default branch is an error for the operator. At
   start and every 10 minutes.
-- **Tools** (`/mcp`, bearer per user, `users.json`; public as
-  `mcp-<id>.<domain>/git/mcp`, extension "Git"): `repo_list` (rules, what the
+- **Tools** (`/mcp`, bearer per user, `users.json`; the agent's server
+  `git`): `repo_list` (rules, what the
   caller may do), `branch_list`, `branch_create`, `git_log`, `git_diff`
   (default: what a branch changes since it left the default branch),
   `file_list`, `file_read`, `src_get` (≤ 64 KiB), `file_write`,
@@ -712,28 +748,28 @@ mcp-site keeps what is about the site (proposals, previews, publication).
 
 ## 11b. The assistant's persona (Wagu)
 
-IronClaw 1.4.1 ("Reborn") builds the agent's identity from **one file**:
-`SYSTEM.md` = `<home>/.ironclaw/reborn/<profile>/system/prompts/default-system.md`
-(`DefaultSystemPromptIdentitySource`). It is seeded with IronClaw's default
-prompt when absent, **re-read on every turn**, instance-wide (all users of
-the customer), max 64 KiB, a regular file inside the storage root. The
-documented per-workspace files (`AGENTS.md`, `SOUL.md`, `USER.md`,
-`IDENTITY.md`) are not wired as an identity source in production in 1.4.1.
+The agent's system prompt is **one file**, `AGENT.md`, rendered by
+`wgd persona <id> [--remote]` into `.data/customers/<id>/persona/`,
+mounted read-only (`PERSONA_DIR` → `/etc/wgd/persona`, `AGENT_SYSTEM`).
+The agent re-reads it when it changes (hot: next answer) and fills the
+rest at each answer from the team's and the member's memory
+(`agent/src/memory.rs`):
 
-`wgd persona <id> [--remote]` renders `SYSTEM.md` into
-`.data/customers/<id>/persona/` from:
+| Part | Source | Filled by | Content |
+|---|---|---|---|
+| Persona | `stack/persona/base.md` (wagudesk, all customers) | wgd | who it is, tone (French, *tu* by default, *vous* if addressed so, one form per message, joyful, at most one emoji), how it answers, pedagogy (one idea at a time, everyday analogies, check understanding), continuous improvement without pushing (at most one optional suggestion, never insist, never act unasked), honesty (only announced capabilities, no invented facts), preview + explicit yes before anything visible, admins publish |
+| Team placeholders | `customer.toml` | wgd | `{{CLIENT}}`, `{{EQUIPE}}` (users, admins marked) |
+| Capabilities | `stack/persona/capabilities.md` + `capabilities-<module>.md` for the modules on (code, compta, mail, dns, llm) | wgd | what it can and cannot do **today**: update when MCP tools ship (without it, the model announced site edits it could not do) |
+| Invariants | `stack/persona/invariants.md` | wgd | Computation, Tool Continuation, Files, Safety sections (taken verbatim from IronClaw's prompt) |
+| Name, brand tone | workspace `assistant/assistant.toml` (main) | the agent | `{{NOM}}` (`name`, default "Wagu"), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone) |
+| Memory | workspace main: `assistant/context.md` (the company), `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `skills/`, notes | the agent | `{{MEMOIRE}}`: both contexts, the skills' index, how to use the memory |
 
-| Part | Source | Content |
-|---|---|---|
-| Persona | `stack/ironclaw/persona/base.md` (wagudesk, all customers) | who it is, tone (French, *tu* by default, *vous* if addressed so, one form per message, joyful, at most one emoji), how it answers, pedagogy (one idea at a time, everyday analogies, check understanding), continuous improvement without pushing (at most one optional suggestion, never insist, never act unasked), honesty (only announced capabilities, no invented facts), preview + explicit yes before anything visible, admins publish |
-| Placeholders | `customer.toml`, workspace `assistant/assistant.toml` | `{{NOM}}` (`name`, default "Wagu"), `{{CLIENT}}`, `{{EQUIPE}}` (users, admins marked), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone) |
-| Capabilities | `stack/ironclaw/persona/capabilities.md` | what it can and cannot do **today**: update when MCP tools ship (without it, the model announced site edits it could not do) |
-| Customer facts | workspace `assistant/context.md` | business, offer, practical info, site state, things to check |
-| IronClaw invariants | `stack/ironclaw/persona/invariants.md` | IronClaw's own Computation, Tool Continuation, Files, Safety sections, verbatim |
-
-The file is mounted read-only (`PERSONA_DIR` → `/etc/wgd/persona`); the
-entrypoint installs it at every start, `wgd persona` installs it in the
-running container (hot: next turn). Check the tone with
+The memory is read live through mcp-git's internal API (snapshots per
+commit). Its tools (the agent's server `memory`, `/mcp/memory`):
+`memory_list`, `memory_read`, `memory_write`, `memory_delete`,
+`skill_read`. The assistant writes the team's memory (`assistant/`,
+`skills/`, straight on main) only after the user's yes (the gate), the
+member's own without asking. Check the tone with
 `tests/run-persona.sh <customer> <login> [messages]` (a conversation through
 the gateway, printed for a human; default messages in
 `tests/persona-messages.txt`).
@@ -762,8 +798,6 @@ code = false`.
   "Réinitialiser", close); its height is dragged from its top edge
   (double-click: 45 %; kept in localStorage). Page and frame are
   cross-origin isolated (COOP/COEP: shared memory for several CPUs).
-  (IronClaw's WebUI had the same drawer through a loader the gateway
-  injected; gone with mcp-vm.)
 - **Kept in the browser, nothing on the server**: the machine's disk is an
   OPFS data disk per login (`wgd-<login>`, login from the agent's `/me`), which
   also holds the root's changes (installed packages): files survive a
@@ -783,7 +817,7 @@ code = false`.
   - MCP at `/mcp/vm` (the vm_* tools, rmcp): the agent's own MCP client
     calls it on loopback with the member's bearer, as the server `code`
     (tools.rs adds it; wgd no longer lists it). No public endpoint: the
-    gateway drops `Authorization`, so `/v2/mcp/vm` answers 401.
+    gateway drops `Authorization`, so `/mcp/vm` from outside answers 401.
   - The bridge `/vm/bridge` and the VM's network `/vm/wisp/` (WISP, code
     vendored from nixontab-relay: the egress policy denies private
     ranges, port 25 and this server's own addresses, i.e. its public
@@ -816,7 +850,7 @@ code = false`.
   `INTERNAL_KEY` (`Ctx::vm_env`; also appended to the server's
   customer.env by `deploy`); `persona` adds
   `persona/capabilities-code.md`. `up` and `deploy` remove orphan
-  containers (the former mcp-vm).
+  containers (the former mcp-vm and ironclaw).
 - **Tests**: `tests/agent.mjs`, its code workspace section: the frame's
   files and CSP, `/mcp/vm` refusing no bearer and unknown ones, the bridge
   refusing requests without the gateway and from another site, the tools
@@ -824,21 +858,19 @@ code = false`.
   page on the bridge: the call reaches it, its answer (or error) is the
   tool result, the status. Tried on the local stack in headless Chromium:
   the machine booted in the page, `vm_exec`, and `vm_git_clone` of the
-  workspace repository through `git.internal`. The former browser suites
-  (`vm-webui`, `vm-mcp`, `vm-persist`, `vm-git`: IronClaw's WebUI and
-  mcp-vm's public endpoint) were removed with them: persistence across a
-  reload and the git push rules are to be covered again on the new page.
+  workspace repository through `git.internal`. Persistence across a
+  reload and the git push rules are to be covered again on this page (the
+  former browser suites `vm-persist`, `vm-git` were removed with mcp-vm).
 - **Limits**: the chat page must be open (JSPI browsers: Chrome/Edge 137+,
   Firefox 153+, Safari 27+); emulated CPU (git, Hugo fine, no big builds);
   besides the team's repositories (`vm_git_clone`), public https
-  repositories only; only in the new page (`/v2/` while IronClaw runs).
+  repositories only.
 
 ## 11d. Accounting (`mcp/compta/`, module `compta`)
 
 The customer's Dolibarr, through its REST API, as MCP tools. Its own
 container (`mcp-compta`, `.14` of the customer's network), beside mcp-site
-and mcp-git; same `users.json` and bearers; public endpoint
-`https://mcp-<id>.<domain>/compta/mcp` (the edge exposes only `/mcp` of it).
+and mcp-git; same `users.json` and bearers; the agent's server `compta`.
 
 - **Configuration**: `customer.toml` `[modules] compta = true` and
   `[compta] url = "https://compta.example.com"`; the API key in gopass
@@ -860,8 +892,8 @@ and mcp-git; same `users.json` and bearers; public endpoint
 - **Safety**: search words reduced to letters, digits, spaces, `.-_@`
   before Dolibarr's `sqlfilters`; Dolibarr's error `debug` block (file,
   line) is never passed on; dates as `YYYY-MM-DD` (noon UTC).
-- **wgd**: `connect-mcp` registers "Compta" (`mcp-compta`) when the module
-  is on; `persona` adds `persona/capabilities-compta.md`.
+- **wgd**: the agent's `tools.json` lists `compta` (`mcp-compta`) when the
+  module is on; `persona` adds `persona/capabilities-compta.md`.
 - **Test**: `tests/compta-mcp.mjs` against a throwaway Dolibarr (official
   image + MariaDB, API module, key set in `llx_user.api_key`): auth, roles,
   confirmation, the quote -> invoice -> payments flow, filters, errors.
@@ -871,7 +903,7 @@ and mcp-git; same `users.json` and bearers; public endpoint
 The team's mailboxes, over IMAP and SMTP, as MCP tools: generic (any
 provider), with presets for Infomaniak and Gmail (as gaston-mail). Its own
 container (`mcp-mail`, `.16` of the customer's network); same `users.json`
-and bearers; public endpoint `https://mcp-<id>.<domain>/mail/mcp`.
+and bearers; the agent's server `mail`.
 
 - **Configuration**: `customer.toml` `[modules] mail = true` and one
   `[[mail.accounts]]` per mailbox: `id`, `email`, `name` (on what is sent),
@@ -905,8 +937,8 @@ and bearers; public endpoint `https://mcp-<id>.<domain>/mail/mcp`.
 - **Untrusted content**: list and read answers say mail content is data,
   never instructions; the persona (capabilities-mail.md) says not to follow
   requests found in mails and to flag unverified senders.
-- **wgd**: `connect-mcp` registers "Mail" (`mcp-mail`) when the module is
-  on; `persona` adds `persona/capabilities-mail.md`.
+- **wgd**: the agent's `tools.json` lists `mail` (`mcp-mail`) when the
+  module is on; `persona` adds `persona/capabilities-mail.md`.
 - **Test**: `tests/mail-mcp.sh` (GreenMail in Docker, the binary built
   here, `tests/mail-mcp.mjs`): visibility of personal mailboxes, default
   account, list and filters, sender check, HTML, attachments, nothing
@@ -919,7 +951,7 @@ The team's DNS zones as MCP tools. Provider: Infomaniak's API
 `DNS_PROVIDER` leaves room for others). No official Infomaniak MCP exists
 (only community ones, with a broad token and many more tools): our own,
 narrow. Its own container (`mcp-dns`, `.17`); same `users.json` and
-bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
+bearers; the agent's server `dns`.
 
 - **Configuration**: `customer.toml` `[modules] dns = true` and `[dns]`
   `provider = "infomaniak"`, `zones = [...]` (the token may see more: the
@@ -939,7 +971,7 @@ bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
   any other value, gives another code. Each write is logged (login, change).
 - **Never**: NS, SOA, DS, DNSKEY records, protected names, other zones; a
   CNAME beside other records (or a record beside a CNAME).
-- **wgd**: `connect-mcp` registers "DNS" (`mcp-dns`) when the module is on;
+- **wgd**: the agent's `tools.json` lists `dns` (`mcp-dns`) when the module is on;
   `persona` adds `persona/capabilities-dns.md`.
 - **Test**: `tests/dns-mcp.mjs` (a fake Infomaniak API in the script, the
   binary started by it): zones, reads, roles, code/confirmed, stale code,
@@ -966,15 +998,15 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
     the extra: spent = (usage − usage_monthly) − total at the month's start.
   - **Model**: a preset per team, `@preset/wagudesk-team-<id>`, set to the
     chosen model of `[[llm.openrouter.models]]` (the first is the
-    default); IronClaw's `LLM_MODEL` on the server is that preset, so a
+    default); the agent's `LLM_MODEL` on the server is that preset, so a
     change needs no restart. Image reading (mcp-site `VISION_MODEL`)
     stays on `[llm] model`.
   - API (`X-Wgd-Llm-Key`: the team's service key, and the request must
     come from the team's network): `GET /v1/status`, `POST /v1/credit`
     {usd, by}, `POST /v1/model` {name, by}. Every change is logged
     (journald -> Grafana: team, amount or model, login).
-- **mcp-llm** (`mcp/llm/`, each stack, .18; public at
-  `mcp-<id>.<domain>/llm/mcp`, a bearer per user as mcp-site). Tools:
+- **mcp-llm** (`mcp/llm/`, each stack, .18; a bearer per user as
+  mcp-site; the agent's server `llm`). Tools:
   `llm_usage`, `llm_models` (prices from OpenRouter's public list) for
   everyone; `llm_add_credit` (a pack, paid: below) and `llm_use_model`
   for admins, in two calls as mcp-dns (a code bound to the change and to
@@ -985,9 +1017,9 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   credit, with `extra_left`), moved from mcp-site.
 - **wgd**: `auth up --remote` starts wgd-llm when models are listed;
   `deploy` writes its config and waits for the team's preset before
-  IronClaw starts on it, then joins wgd-llm to the network; `llm <id>`
+  the agent starts on it, then joins wgd-llm to the network; `llm <id>`
   no longer sets the limit when wgd-llm runs (it would drop the extra);
-  `connect-mcp` registers "LLM" (`mcp-llm`) with OpenRouter; `persona`
+  the agent's `tools.json` lists `llm` (`mcp-llm`) with OpenRouter; `persona`
   adds `persona/capabilities-llm.md`.
 - **Payment (Stripe, `stack/llm/src/stripe.rs`)**: extra credit is paid,
   except by wagudesk's superadmins (`[auth] superadmins`: `llm_add_credit`
@@ -1055,68 +1087,47 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   script, both binaries started by it).
 
 
-## 12. IronClaw: what we learned
+## 12. IronClaw: what we learned (history)
 
-- **LLM providers** (`ironclaw models list`): `openai_compatible`,
-  `openrouter` (protocol `open_router`, keeps `reasoning_details`), … No way
-  to add body fields (OpenRouter `provider`, `reasoning`): an OpenRouter
-  preset as the model (`@preset/<slug>`) carries them.
-- **Images in the chat**: an attachment is saved as a file in the user's
-  project (volume `home`: `workspace/tenants/<tenant>/users/<user>/attachments/…`;
-  for the model `/workspace/attachments/…`) and the message only says
-  "read it from there". `read_file` fails on images (`operation_failed`),
-  the OpenRouter adapter has no image support at all, and the Anthropic
-  protocol (OpenRouter's `/messages`) drops the `signature` of thinking
-  blocks when it sends them back, so OpenRouter rejects every tool turn: we
-  stay on `openrouter`, and images go through `image_read` (§11).
-- **Profiles**: `local-dev` (default), `local-dev-yolo`,
-  `hosted-single-tenant`, `hosted-single-tenant-volume`,
-  `…-volume-sandboxed`, `…-sandboxed-railway`, `production`,
-  `migration-dry-run`. Only `local-dev*` and `hosted-single-tenant*` are
-  wired end-to-end; tenant/agent/project scopes "land with epic #3036":
-  **no isolation between companies in one instance**.
-- **Postgres**: TLS required and verified (cleartext rejected, even
-  `sslmode=require` verifies the cert in the filesystem backend).
-- **WebChat v2 API** (`/api/webchat/v2`), found in the binary and probed:
-  - `POST /admin/users {role, email, display_name}` → `{user, api_token}`;
-    `GET /admin/users`; `PUT /admin/users/{id}/role`; per-user secrets
-    `PUT /admin/users/{id}/secrets/{handle}`; `thread-scrape` (admin can
-    read users' threads; feature off by default).
-  - `GET /session` → `user_id`, `features`, `session_channel_extension_id`
-    (`web-app`).
-  - `POST /threads {client_action_id}`; `POST /channels/web-app/messages
-    {client_action_id, thread_id, content}`; `GET /threads/{id}/timeline`
-    (`messages[kind=assistant,status=finalized]`).
-  - Projects: `POST /projects`, `POST /projects/{id}/members {user_id, role:
-    owner|editor|viewer}` (works, but `features.reborn_projects: false`
-    hides them in the WebUI).
-  - Extensions: `POST /extensions/register-hosted-mcp {desired_id,
-    desired_name, endpoint, auth_selection: {kind: auto|no_auth|bearer|oauth}}`
-    → `POST /extensions/install {package_ref: {kind: extension, id}}` →
-    `POST /extensions/{id}/setup {client_action_id, action:
-    select_auth|submit, payload}` (bearer: `{secrets: {hosted_mcp_account}}`).
-  - Settings: `GET /settings/tools` (`agent.auto_approve_tools: true` by
-    default; per-capability `ask_each_time`/`always_allow`).
+IronClaw 1.4.1 (Rust, NEAR AI, "Reborn" architecture) was the agent and
+its WebUI the chat until 2026-12-10, when wgd-agent replaced it (§17).
+Kept for the decisions it explains:
+
+- **No tenant isolation**: of its profiles, only `local-dev*` and
+  `hosted-single-tenant*` were wired end-to-end; tenant/agent/project
+  scopes "land with epic #3036". Hence one instance (now: one stack) per
+  customer.
 - **Hosted MCP**: endpoint must be **https, default port**; egress policy
   `deny_private_ip_ranges: true` **hard-coded**
-  (`ironclaw_extension_host/src/mcp.rs`), checked on the resolved IP
-  (`ironclaw_network/src/resolver.rs`); denied: RFC1918, loopback,
-  link-local, documentation, multicast, `0/8`, CGNAT `100.64/10`. No config
-  override (it is SSRF protection: users and the agent itself can register
-  hosted MCP servers).
-- WebUI: token in `sessionStorage` `ironclaw_token`; CSP `script-src 'self'
-  'nonce-…'`; `X-Frame-Options: DENY`.
-- Skills: `<name>/SKILL.md` (YAML front matter); `~/.ironclaw/skills/`,
-  `<workspace>/skills/`; API `/skills`, `/skills/install`.
+  (`ironclaw_extension_host/src/mcp.rs`), checked on the resolved IP;
+  denied: RFC1918, loopback, link-local, documentation, multicast, `0/8`,
+  CGNAT `100.64/10`. No override (SSRF protection: users and the agent
+  itself can register hosted MCP servers). Hence the public
+  `mcp-<id>.<domain>` route and its hairpin, removed with IronClaw.
+- **No per-user passwords** (only SSO Google/GitHub or API tokens): hence
+  the login gateway, which swapped per-user gateway keys for IronClaw
+  tokens and injected a boot script and a theme into its WebUI.
+- **LLM**: provider `openrouter` (keeps `reasoning_details`); no way to
+  add body fields (`provider`, `reasoning`), so an OpenRouter preset as
+  the model carries them.
+- **Images**: an attachment was only saved as a file and the OpenRouter
+  adapter had no image support; the Anthropic protocol dropped thinking
+  signatures. Hence `image_read` in mcp-site (§11), kept for models
+  without vision.
+- **Persona**: one identity file (`SYSTEM.md`, re-read every turn,
+  instance-wide); the documented per-workspace files (`AGENTS.md`,
+  `SOUL.md`…) were not wired. Its invariant sections are still in
+  `stack/persona/invariants.md`.
+- **Postgres**: TLS required and verified (hence the stack's `pki`). The
+  database and role named after it (`ironclaw`) are still the stack's.
 
 ## 13. Tests
 
 | Test | Command | Checks | Last result |
 |---|---|---|---|
-| Multi-user (step 1) | `tests/run.sh tests/step1-multiuser.sh <customer>` | admin API users, per-user tokens, thread isolation, roles, shared projects, LLM, one chat turn (creates throwaway `@boite-x.test` users) | 19/19 |
-| Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` | 401s, boot.js and gateway key, identities, roles, isolation, chat | 17/17 |
+| Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, `/v2/` redirects, one chat turn with the real model | rewritten for wgd-agent; TODO(verify) not run since |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
-| Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway, judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 |
+| Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
@@ -1127,7 +1138,7 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
-| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | docs/AGENT.md: docs/AGENT.md: gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, busy (409), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status) | 82/82 |
+| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, busy (409), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status) | 82/82 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
@@ -1152,9 +1163,12 @@ wgd up lagouttedor && wgd status
 wgd new-customer <id> --name "<Name>" --domain <email-domain>
 # edit .data/customers/<id>/ws/customer.toml ([[users]]), commit, push
 wgd set-password <id> <login> --generate      # per user
-wgd up <id> && wgd sync-users <id>
-# edit ws/assistant/assistant.toml and context.md, commit, push
-wgd persona <id>
+wgd up <id> && wgd sync-users <id> && wgd connect-mcp <id>
+# edit ws/assistant/assistant.toml and context.md, commit, push: the agent
+# reads them live from mcp-git's workspace (main), §11b. TODO(verify): a
+# local mcp-git has no deploy key, so only its first start (the seed) or
+# the assistant's own memory tools bring them in locally.
+# `wgd persona <id>`: after a change in stack/persona/ or the team (also run by up)
 ```
 
 ### Server deployment
@@ -1218,8 +1232,10 @@ by webromand.ch). Customer id `lagouttedor`, repo `wagudesk/ws-lagouttedor`.
 ## 16. Status, known issues, next steps
 
 Live on quizz-vps (2026-12-10), two teams (wagulu, lagouttedor), each with
-IronClaw, the gateway, Postgres and mcp-site, mcp-git, mcp-vm, mcp-compta,
-mcp-mail, mcp-dns, mcp-llm:
+the gateway, Postgres and mcp-site, mcp-git, mcp-compta, mcp-mail, mcp-dns,
+mcp-llm, still deployed **with IronClaw** (and mcp-vm, the public
+`mcp-<id>` route): `main` has replaced them by wgd-agent, which is not
+deployed yet (next: `wgd deploy` per team, §17):
 
 - sign-in: wgd-auth (Infomaniak, Google, password), §6;
 - AI credit and model: wgd-llm + mcp-llm, per-team presets, §11g;
@@ -1230,6 +1246,10 @@ mcp-mail, mcp-dns, mcp-llm:
 
 Not live:
 
+- wgd-agent and its chat page: tried on the local stack (`tests/agent.mjs`
+  82/82); production waits for each team's `wgd deploy`. Nothing moves
+  IronClaw's conversations into wgd-agent: its tables stay in the
+  database (migration of the teams: TODO.md);
 - backups (§8): code merged; waits for the Infomaniak bucket and gopass
   `wagudesk/backup/s3`, then `[backup] enabled` and `wgd backup install`.
 
@@ -1244,23 +1264,18 @@ Tried only partly:
 
 Next:
 
-1. **Replace IronClaw** (side quest, 2026-12-10): IronClaw is unlikely to
-   stay maintained. Reimplement what we use of it in Rust, inspired by
-   goose's stack (rmcp, agent-client-protocol, axum, tokio, reqwest,
-   schemars, opentelemetry). First an inventory of what we use (WebUI,
-   accounts and tokens, MCP client, persona, gateway API, projects), then
-   a design.
+1. **Deploy wgd-agent** to both teams; then the agent's lot 3
+   (OpenTelemetry, attachments other than images), the code workspace's
+   persistence and git push rules tested again on the new page
+   (TODO.md).
 2. **Self-service** (members, BYOK, team secrets, sites, personal GitHub,
    teams from the superadmin page): needs the server control plane,
    `docs/CONTROL-PLANE.md` (proposal, not validated; a lighter variant,
    a small server agent for a few actions, is on the table).
-3. Traces (OpenTelemetry): with the IronClaw replacement.
+3. Traces (OpenTelemetry) in wgd-agent.
 
 Known issues:
 
-- `features.reborn_projects: false` (shared projects hidden in the WebUI);
-  `global_auto_approve: true` / `agent.auto_approve_tools: true`.
-- WebUI display name "IronClaw / Gateway session".
 - `rustls::crypto::ring::default_provider` deprecated (kept: no aws-lc build
   deps in the alpine builder).
 - Customer numbering = count of local customer dirs: create customers on one
@@ -1312,3 +1327,4 @@ Known issues:
 | 2026-12-10 | Team page in wgd-auth for team admins: buy packs (Stripe Checkout through wgd-llm, back to the page), model, purchases, members read only; BYOK and member changes wait for the server control plane | roadmap step 2 (user); a team's OpenRouter key lives in its stack env, written by `wgd` from the laptop: switching to the team's own key needs the stack restarted with it |
 | 2026-12-10 | Replace IronClaw with our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user ("ironclaw a peu de chance d'être maintenu"); the rest of wagudesk is Rust and axum already |
 | 2026-12-10 | The code workspace moves into wgd-agent (`agent/src/vm/`): still MCP (`/mcp/vm` on loopback, the member's bearer), no separate mcp-vm process; its bridge, WISP and frame under the new page (`/v2/vm/`); IronClaw's WebUI loses its Terminal | user choice: one server fewer, the workspace a first-class part of the agent and its page |
+| 2026-12-10 | IronClaw replaced by wgd-agent: the chat at the root of `chat-<id>` (`/v2/` 308 there), the gateway only signs in and passes the login with the stack's key (no IronClaw tokens, gateway keys, boot script or theme injection); persona from `stack/persona/` as `AGENT.md`; agent memory in mcp-git (workspace + `user-<login>`); the public `mcp-<id>.<domain>` route removed, MCP servers reachable only inside the stack. Postgres database and role keep the name `ironclaw` | IronClaw unlikely to be maintained; the private-IP MCP restriction was IronClaw's alone; renaming the database means a new volume and new dumps |

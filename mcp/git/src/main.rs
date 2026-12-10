@@ -7,7 +7,7 @@
 //! branches, with the site's check on every commit).
 //!
 //! - `/mcp`        the assistant's tools (bearer per user, MCP_USERS_FILE),
-//!                 behind the edge at `mcp-<id>.<domain>/git/mcp`.
+//!                 for the agent, inside the stack only.
 //! - `/internal/*` the stack's servers (INTERNAL_KEY): internal.rs.
 //! - `/r/<repo>/…` git smart HTTP for the code workspace (token): smart.rs.
 //! - `/health`     open.
@@ -748,9 +748,7 @@ async fn serve() -> anyhow::Result<()> {
         });
     }
     let mut config = StreamableHttpServerConfig::default();
-    let mut hosts: Vec<String> = vec!["mcp-git".into(), "mcp-git:8000".into(), "localhost".into(), "127.0.0.1".into()];
-    hosts.extend(std::env::var("PUBLIC_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-    config.allowed_hosts = hosts;
+    config.allowed_hosts = vec!["mcp-git".into(), "mcp-git:8000".into(), "localhost".into(), "127.0.0.1".into()];
     let tools_rs = rs.clone();
     let service = StreamableHttpService::new(move || Ok(Git::new(tools_rs.clone())), Arc::new(LocalSessionManager::default()), config);
     let open = axum::Router::new()
