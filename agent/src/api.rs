@@ -44,7 +44,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/threads/{id}/gates/{call}", post(gate))
         .route("/api/v1/threads/{id}/messages/{mid}/images/{n}", get(image))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
-        .with_state(app);
+        .with_state(app.clone())
+        .merge(crate::vm::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
         None => r,
@@ -82,7 +83,7 @@ fn internal(e: anyhow::Error) -> Response {
 }
 
 /// The member speaking, as the gateway says.
-fn who(app: &App, h: &HeaderMap) -> Result<Member, Response> {
+pub(crate) fn who(app: &App, h: &HeaderMap) -> Result<Member, Response> {
     let key = h.get("x-wgd-gateway-key").and_then(|v| v.to_str().ok()).unwrap_or("");
     let want = app.gateway_key.as_bytes();
     let same = key.len() == want.len() && key.bytes().zip(want.iter()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
@@ -115,7 +116,7 @@ fn uuid(s: &str) -> Result<Uuid, Response> {
 
 async fn me(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
-    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "code": app.tools.get().servers.iter().any(|s| s.name == "code") })).into_response()
+    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "code": app.vm.is_some() })).into_response()
 }
 
 async fn threads(State(app): St, h: HeaderMap) -> Response {

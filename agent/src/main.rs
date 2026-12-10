@@ -21,6 +21,7 @@ mod run;
 mod store;
 mod tools;
 mod view;
+mod vm;
 
 use anyhow::{Context, Result, bail};
 use oi_kit_provider_types::{base::Provider, model::ModelConfig};
@@ -86,6 +87,8 @@ pub struct App {
     pub attach_dir: Option<PathBuf>,
     /// The chat page's files (ui/build), served for every other path.
     pub ui_dir: Option<PathBuf>,
+    /// The code workspace (module `code`), when on.
+    pub vm: Option<Arc<vm::Workspace>>,
     pub name: String,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
@@ -129,6 +132,8 @@ async fn main() -> Result<()> {
     if let Ok(v) = std::env::var("LLM_VISION") {
         model = model.with_vision_support(matches!(v.trim(), "1" | "true" | "yes"));
     }
+    let listen = std::env::var("AGENT_LISTEN").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let workspace = vm::Workspace::from_env(&listen).await;
     let db = store::Db::connect(&env("DATABASE_URL")?).await?;
     let app = Arc::new(App {
         db,
@@ -139,13 +144,13 @@ async fn main() -> Result<()> {
         extensions: tools::manager(),
         attach_dir: std::env::var("AGENT_ATTACH_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
         ui_dir: std::env::var("AGENT_UI_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.join("index.html").is_file()),
+        vm: workspace,
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
         provider,
         model,
         live: Mutex::new(HashMap::new()),
     });
-    tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, "ready");
-    let listen = std::env::var("AGENT_LISTEN").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");
     axum::serve(l, api::router(app)).with_graceful_shutdown(async {

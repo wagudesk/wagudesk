@@ -124,40 +124,13 @@ services:
       default:
         ipv4_address: ${MCP_IP:-172.30.0.11}
 
-  # Code workspace (module `code` of customer.toml): a throwaway Linux VM
-  # that runs in the user's browser, in the chat page. mcp-vm serves its
-  # files and its network (WISP, egress policy) through the gateway, and
-  # relays the assistant's vm_* tools to the page (MCP: the public edge
-  # exposes only mcp-<id>.<domain>/vm/mcp; same bearers as mcp-site). Light:
-  # it runs even when the module is off (the gateway then hides it).
-  mcp-vm:
-    <<: *restart
-    build: ../mcp/vm
-    environment:
-      RUST_LOG: info
-      LISTEN: 0.0.0.0:8000
-      # The MCP Host header, and the server's own names (their addresses are
-      # denied to the VM).
-      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost},chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
-      MCP_USERS_FILE: /etc/wgd/users.json
-      BRIDGE_KEY: ${VM_BRIDGE_KEY:-}
-      # The team's repositories in the VM (git.internal -> mcp-git; tokens
-      # from its /internal/token with the shared key).
-      GIT_URL: http://mcp-git:8000
-      INTERNAL_KEY: ${INTERNAL_KEY:-}
-    volumes:
-      - ${MCP_DIR:?}:/etc/wgd:ro
-    networks:
-      default:
-        ipv4_address: ${VM_IP:?VM_IP (set by wgd)}
-
   # The code repositories (mcp-git): one bare clone each (REPOS_DIR),
   # mirrored on GitHub with a deploy key each (GIT_KEY_DIR), their rules
   # (MCP_DIR/git.json from wgd). The workspace repository is the site:
   # proposals = branches wagu/*, every commit checked by mcp-site. MCP tools
   # for the assistant (public edge: mcp-<id>.<domain>/git/mcp only), git
-  # over HTTP for the code workspace (git.internal, through mcp-vm), the
-  # internal API for mcp-site and mcp-vm. The first start seeds the
+  # over HTTP for the code workspace (git.internal, through the agent), the
+  # internal API for mcp-site and the agent. The first start seeds the
   # workspace repository from the former clone (WORKSPACE_DIR, read-only).
   mcp-git:
     <<: *restart
@@ -269,6 +242,9 @@ services:
   # this network with each member's bearer (AGENT_DIR: members.json and
   # tools.json from wgd). Chat images for a model without vision: in
   # IronClaw's workspace, where mcp-site's image_read reads attachments.
+  # The code workspace too (module `code`, agent/src/vm): the frame's files,
+  # the VM's network (WISP) and the vm_* tools, for the VM in each user's
+  # page.
   agent:
     <<: *restart
     build:
@@ -294,6 +270,14 @@ services:
       LLM_MODEL: ${LLM_MODEL:?set by wgd}
       LLM_API_KEY: ${LLM_API_KEY:?from gopass (local) or secrets.env (server)}
       LLM_VISION: ${LLM_VISION:-}
+      # Code workspace: on/off (customer.toml [modules] code). What the VM may
+      # never reach besides private ranges: this server's public names. The
+      # team's repositories in the VM: git.internal -> mcp-git (tokens from
+      # its /internal/token with the shared key).
+      AGENT_VM: ${VM:-off}
+      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost},chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
+      GIT_URL: http://mcp-git:8000
+      INTERNAL_KEY: ${INTERNAL_KEY:-}
     volumes:
       - ${AGENT_DIR:?}:/etc/wgd-agent:ro
       - ${PERSONA_DIR:?}:/etc/wgd/persona:ro
@@ -310,10 +294,6 @@ services:
     environment:
       # Name in the browser tab / installed app (Caddyfile, {$WGD_BRAND_NAME}).
       WGD_BRAND_NAME: ${BRAND_NAME:-Wagu}
-      # Code workspace: on/off (customer.toml [modules] code), the key the
-      # gateway adds to what it forwards to mcp-vm (wgd, from gopass).
-      WGD_VM: ${VM:-off}
-      WGD_VM_BRIDGE_KEY: ${VM_BRIDGE_KEY:-}
       # The LLM credit left (/__wgd/credit -> mcp-llm /internal/credit).
       WGD_INTERNAL_KEY: ${INTERNAL_KEY:-}
       # Sign-in: the central wgd-auth on this network (empty: basic auth,

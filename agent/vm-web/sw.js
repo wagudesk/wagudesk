@@ -3,7 +3,7 @@
 // runs; from then on this worker answers the VM's reads (Range requests)
 // from it, with the same ETag (unkernel checks every range against the
 // image first seen). Not cached yet, another version or anything else:
-// the network, untouched. Scope: /__wgd/vm/ only.
+// the network, untouched. Scope: the frame's folder (<page>/vm/) only.
 const CACHE = 'wgd-vm-image'
 
 self.addEventListener('install', () => self.skipWaiting())

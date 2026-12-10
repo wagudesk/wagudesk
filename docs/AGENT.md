@@ -170,13 +170,21 @@ Plus tard :
    - images envoyées par l'utilisateur.
 
    Reste : le persona ne doit plus demander « tu confirmes ? » dans le
-   texte pour ce que le `gate` demande déjà ; l'onglet code (mcp-vm) a
-   besoin du pont de la page de chat, à refaire dans `ui/`.
-3. **Le confort** : OpenTelemetry, pièces jointes, mémoire, puis la
+   texte pour ce que le `gate` demande déjà.
+3. **L'espace de code dans l'agent** (fait, `tests/agent.mjs` 82/82) :
+   ce qu'était mcp-vm vit dans `src/vm/` (docs/PROJECT.md §11c).
+   - Les outils vm_* restent un serveur MCP (`/mcp/vm`), appelé en local
+     par le client de l'agent avec le bearer du membre (le serveur
+     `code`).
+   - Le pont vers la page, le réseau de la VM (WISP) et les fichiers du
+     cadre sont sous `/v2/vm/`, derrière la connexion de la passerelle.
+   - Le tiroir Terminal est dans `ui/`.
+   - Un conteneur de moins ; l'interface d'IronClaw perd son Terminal.
+4. **Le confort** : OpenTelemetry, pièces jointes, mémoire, puis la
    bascule (`/` passe à l'agent, IronClaw s'en va).
 
 L'interface (`ui/`, voir `ui/README.md`) parle `/api/v1` : fils, flux,
-outils, confirmations, images. Reste l'espace de code (mcp-vm).
+outils, confirmations, images, et le Terminal de l'espace de code.
 
 ### Côte à côte : `/v2/`
 

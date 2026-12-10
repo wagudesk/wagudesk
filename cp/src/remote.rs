@@ -167,7 +167,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in ctx.llm_env(id, true) {
         env.push_str(&format!("{k}={v}\n"));
     }
-    // Code workspace settings (module on/off, mcp-vm's address, bridge key).
+    // Code workspace settings (module on/off, mcp-git, the internal key).
     for (k, v) in ctx.vm_env(id)? {
         env.push_str(&format!("{k}={v}\n"));
     }
@@ -228,7 +228,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         crate::llm::central_push(ctx, Some(id)).context("wgd-llm not running? `wgd auth up --remote` first")?;
     }
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
-    run(ssh(ctx, &compose_remote(ctx, id, "up -d --build --quiet-pull --scale edge=0")))?;
+    run(ssh(ctx, &compose_remote(ctx, id, "up -d --build --quiet-pull --remove-orphans --scale edge=0")))?;
     // The gateway's Caddyfile is a single-file bind mount: rsync replaces the
     // file (a new inode), the running container keeps the old one. Restart
     // it when what it reads differs from the deployed file, else reload it
@@ -305,9 +305,9 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let env = ctx.env_file(&id);
         let gw = read_env_var(&env, "GATEWAY_IP")?;
         let mcp = read_env_var(&env, "MCP_IP")?;
-        // mcp-vm .13, mcp-compta .14, mcp-git .15, mcp-mail .16, mcp-dns .17, mcp-llm .18 of the customer's network (Ctx::vm_env, Ctx::compta_env).
+        // mcp-compta .14, mcp-git .15, mcp-mail .16, mcp-dns .17, mcp-llm .18 of the customer's network (Ctx::vm_env, Ctx::compta_env; .13 was mcp-vm).
         let net = gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default();
-        let (vm, compta, git, mail, dns) = (format!("{net}.13"), format!("{net}.14"), format!("{net}.15"), format!("{net}.16"), format!("{net}.17"));
+        let (compta, git, mail, dns) = (format!("{net}.14"), format!("{net}.15"), format!("{net}.16"), format!("{net}.17"));
         let llm = format!("{net}.18");
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
@@ -346,12 +346,6 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              }}\n\
              \nchat-{id}.{dom} {{\n\treverse_proxy {gw}:80\n}}\n\
              \nmcp-{id}.{dom} {{\n\
-             \t# Code workspace: only mcp-vm's MCP endpoint is public (its page,\n\
-             \t# network and bridge go through the gateway, signed in).\n\
-             \thandle_path /vm/* {{\n\
-             \t\thandle /mcp {{\n\t\t\treverse_proxy {vm}:8000\n\t\t}}\n\
-             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
-             \t}}\n\
              \t# Between the stack's servers only (internal key): never from outside.\n\
              \thandle /internal/* {{\n\t\trespond 404\n\t}}\n\
              \t# Accounting: mcp-compta's MCP endpoint (a bearer per user, as /mcp).\n\

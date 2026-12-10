@@ -5,7 +5,8 @@
 //! - members.json: [{login, email, name, role, bearer}], the team's users
 //!   with their MCP bearer (gopass <id>/mcp/<login>, `wgd connect-mcp`);
 //! - tools.json: the stack's MCP servers by their names on its network,
-//!   per module, the same names as the extensions IronClaw registers.
+//!   per module, the same names as the extensions IronClaw registers (the
+//!   code workspace: the agent's own, agent/src/vm).
 //!
 //! Its env: AGENT (on|off, for the gateway), AGENT_GATEWAY_KEY (gopass
 //! <id>/agent-gateway-key, made once: the gateway adds it, the agent
@@ -48,10 +49,8 @@ impl Ctx {
             members.push(json!({ "login": login, "email": u.email, "name": u.name, "role": u.role, "bearer": bearer }));
         }
         let server = |name: &str, host: &str| json!({ "name": name, "url": format!("http://{host}:8000/mcp") });
+        // The code workspace (module `code`) is the agent's own (AGENT_VM).
         let mut servers = vec![server("site", "mcp-site"), server("git", "mcp-git")];
-        if cf.modules.code {
-            servers.push(server("code", "mcp-vm"));
-        }
         if cf.modules.compta {
             servers.push(server("compta", "mcp-compta"));
         }

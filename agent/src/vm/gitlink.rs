@@ -8,7 +8,7 @@
 //! issued for that user and repository (`vm_git_clone` asks for it with
 //! the stack's INTERNAL_KEY); the push rules are mcp-git's.
 
-use crate::wisp::{Internal, Serving};
+use super::wisp::{Internal, Serving};
 use serde_json::{Value, json};
 use std::time::Duration;
 

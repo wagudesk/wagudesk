@@ -1,6 +1,7 @@
 // The code workspace: an unkernel VM (Alpine, fixed image) in this frame,
-// with a terminal. Served at /__wgd/vm/ by the gateway, embedded in the
-// WebUI by vm.js, which relays the assistant's calls (mcp-vm) here.
+// with a terminal. Served by wgd-agent at <page>/vm/ (src/vm), embedded in
+// the chat page (ui/src/lib/vm.svelte.js), which relays the assistant's
+// calls here.
 //
 // Kept in this browser only (nothing on the server):
 // - the machine's files: a data disk in the origin private file system
@@ -38,11 +39,11 @@ const status = (state, text) => {
   parent.postMessage({ type: 'wgd-vm', state, text }, location.origin)
 }
 
-/** The signed-in login (the gateway's): one disk and one screen per user of this browser. */
+/** The signed-in login (the agent's /me): one disk and one screen per user of this browser. */
 async function whoami() {
   try {
-    const r = await fetch('/__wgd/whoami', { cache: 'no-store' })
-    const t = (await r.text()).trim()
+    const r = await fetch(new URL('../api/v1/me', BASE), { cache: 'no-store' })
+    const t = r.ok ? String((await r.json()).login ?? '') : ''
     if (r.ok && /^[A-Za-z0-9._-]{1,64}$/.test(t)) return t
   } catch {}
   return 'user'

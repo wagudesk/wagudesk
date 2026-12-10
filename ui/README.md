@@ -42,6 +42,12 @@ pastille de crédit ni de déconnexion, c'est normal.
   (`AGENT_ATTACH_DIR`).
 - **Reprise** : flux perdu → relecture du fil puis nouveau flux ; un run
   en cours se retrouve avec son texte partiel.
+- **Terminal** (espace de code, si `/api/v1/me` dit `code`) : la VM de
+  l'utilisateur, dans un tiroir sous la conversation. Elle tient le pont
+  avec les outils vm_* de l'agent. Elle reste allumée d'un fil à l'autre,
+  et ses fichiers sont gardés dans le navigateur
+  (`lib/vm.svelte.js`, `Terminal.svelte` ; le cadre est servi par l'agent
+  sous `vm/`, docs/PROJECT.md §11c).
 - Thème clair et sombre (celui du système), aux couleurs de Wagu
   (`static/brand`, polices Inter et Space Grotesk auto-hébergées, OFL).
 
@@ -82,7 +88,6 @@ Le rendu est plus strict que le leur :
 
 ## À faire
 
-- **L'espace de code (mcp-vm)** : il a besoin d'un lien avec la page de
-  chat. Il est à reprendre de `mcp/vm/web` (le tiroir et son script).
-- **La mise en service** : la passerelle sert `build/` sur `chat2-<id>`,
-  et `/api` part vers `wgd-agent` avec les en-têtes.
+- **Les tests du navigateur** pour l'espace de code : les fichiers gardés
+  après un rechargement, et un push git depuis la VM.
+- **La mémoire de l'agent** (le « workspace ») : à concevoir.

@@ -323,7 +323,7 @@ impl Default for Modules {
 /// customer.toml [modules] (only those wgd acts on).
 #[derive(Deserialize)]
 pub struct Modules {
-    /// Code workspace: a throwaway VM in the users' chat page (mcp-vm).
+    /// Code workspace: a VM in the users' chat page (the agent, agent/src/vm).
     /// On unless `code = false`.
     #[serde(default = "yes")]
     pub code: bool,
@@ -497,24 +497,14 @@ impl Ctx {
         }
         Ok(c)
     }
-    /// The code workspace's settings for compose (mcp-vm, gateway): VM=on|off
-    /// from customer.toml [modules] code, VM_IP (.13 of the customer's
-    /// network), VM_BRIDGE_KEY (gopass <id>/vm-bridge-key, made once),
-    /// INTERNAL_KEY (mcp-site <-> mcp-vm, gopass <id>/internal-key, made once).
+    /// The code workspace's settings for compose (the agent: agent/src/vm):
+    /// VM=on|off from customer.toml [modules] code, GIT_IP (mcp-git, .15 of
+    /// the customer's network), INTERNAL_KEY (between the stack's servers:
+    /// mcp-git's tokens, mcp-llm's credit; gopass <id>/internal-key, made once).
     fn vm_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
         let on = self.customer_file(id).map(|cf| cf.modules.code).unwrap_or(true);
         let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
         let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
-        let path = self.secret(id, "vm-bridge-key");
-        let key = match gopass_get(&path) {
-            Ok(k) if k.len() >= 32 => k,
-            _ => {
-                let k = random_hex(32);
-                gopass_put(&path, &k)?;
-                k
-            }
-        };
-        // mcp-site <-> mcp-vm (site archives): their own shared key.
         let ipath = self.secret(id, "internal-key");
         let internal = match gopass_get(&ipath) {
             Ok(k) if k.len() >= 32 => k,
@@ -526,15 +516,10 @@ impl Ctx {
         };
         Ok(vec![
             ("VM", if on { "on" } else { "off" }.into()),
-            ("VM_IP", format!("{net}.13")),
             // mcp-git (the code repositories): .15.
             ("GIT_IP", format!("{net}.15")),
-            ("VM_BRIDGE_KEY", key),
             ("INTERNAL_KEY", internal),
         ])
-    }
-    fn vm_mcp_endpoint(&self, id: &str) -> String {
-        format!("https://mcp-{id}.{}/vm/mcp", self.cfg.public.domain)
     }
     /// Accounting (mcp-compta): COMPTA_IP (.14 of the customer's network) and,
     /// when the module is on, COMPTA_URL (customer.toml [compta] url); the
@@ -880,7 +865,7 @@ fn up(ctx: &Ctx, id: &str) -> Result<()> {
     if let Ok(cf) = ctx.customer_file(id) {
         render_gateway(ctx, id, &cf.users, false)?;
     }
-    run(ctx.compose(id, true)?.args(["up", "-d", "--build", "--quiet-pull"]))?;
+    run(ctx.compose(id, true)?.args(["up", "-d", "--build", "--quiet-pull", "--remove-orphans"]))?;
     if ctx.sso(false) {
         // The local wgd-auth (`wgd auth up`) on this network, and its users.
         auth::connect(ctx, id, false).context("no local wgd-auth? `wgd auth up` first")?;
@@ -1133,19 +1118,8 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
             Ok(phase) => println!("  {login}: git bearer submitted, phase {phase}"),
             Err(e) => println!("  {login}: git setup: {e}"),
         }
-        // Code workspace (module `code`): mcp-vm, same users.json, same bearer.
-        if cf.modules.code {
-            let vm = ctx.vm_mcp_endpoint(id);
-            match as_user.register_hosted_mcp("code", "Espace de code", &vm) {
-                Ok(()) => println!("  {login}: registered {vm}"),
-                Err(e) => println!("  {login}: register code: {e} (continuing: may already exist)"),
-            }
-            as_user.install_extension("mcp-code")?;
-            match as_user.extension_setup("mcp-code", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
-                Ok(phase) => println!("  {login}: code bearer submitted, phase {phase}"),
-                Err(e) => println!("  {login}: code setup: {e}"),
-            }
-        }
+        // The code workspace (module `code`) is the agent's own (agent/src/vm):
+        // not registered in IronClaw.
         // Accounting (module `compta`): mcp-compta, same users.json, same bearer.
         if cf.modules.compta {
             let ep = ctx.compta_mcp_endpoint(id);

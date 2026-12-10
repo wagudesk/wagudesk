@@ -80,7 +80,7 @@ DNS.
   │        ▼                                        ▼                   │
   │ postgres (pgvector, TLS, stack CA)   mcp-git .15: bare repos        │
   │                                      (ws-<id>, others) <-> GitHub   │
-  │ mcp-vm .13 (code workspace), mcp-compta .14 (Dolibarr)              │
+  │ agent (wgd-agent: /v2/, code workspace), mcp-compta .14 (Dolibarr)  │
   │ mcp-mail .16 (IMAP, SMTP), mcp-dns .17 (Infomaniak DNS)             │
   │ pki (one-shot: CA + certs)                                          │
   └─────────────────────────────────────────────────────────────────────┘
@@ -101,7 +101,6 @@ isolation inside an instance (see §12).
 | `cp/` | `wgd`, the control plane CLI (Rust): `main.rs` commands, `remote.rs` server/SSH/edge, `ironclaw.rs` IronClaw API client, `gh.rs` GitHub API, `util.rs` processes/gopass/files |
 | `mcp/site/` | `mcp-site` MCP server (Rust, rmcp 3.12): proposals, previews, publication, the check of every workspace commit + Dockerfile (musl build; runtime alpine + Hugo 0.170) |
 | `mcp/git/` | `mcp-git`: the code repositories (bare clones mirrored on GitHub), their tools, git over HTTP, internal API + Dockerfile (alpine + git, hooks) |
-| `mcp/vm/` | `mcp-vm`: the code workspace (§11c) |
 | `mcp/compta/` | `mcp-compta`: accounting, Dolibarr (§11d) |
 | `mcp/mail/` | `mcp-mail`: the team's mailboxes, IMAP/SMTP (§11e) |
 | `mcp/dns/` | `mcp-dns`: the team's DNS zones, Infomaniak API (§11f) |
@@ -134,7 +133,6 @@ unless-stopped`.
 | `postgres` | `pgvector/pgvector:pg16` | IronClaw storage, TLS with the stack CA cert | stack network |
 | `ironclaw` | `stack/ironclaw` | the agent + WebUI (`serve :3000`) | `.12` |
 | `mcp-site` | `mcp/site` | site tools, bearer per user | `.11:8000` |
-| `mcp-vm` | `mcp/vm` | code workspace (§11c) | `.13:8000` |
 | `mcp-compta` | `mcp/compta` | accounting (§11d) | `.14:8000` |
 | `mcp-git` | `mcp/git` | code repositories (§11a) | `.15:8000` |
 | `mcp-mail` | `mcp/mail` | mail (§11e) | `.16:8000` |
@@ -696,7 +694,7 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   parents), `branches`; `branch`, `branch-delete`, `commit` (`expect`),
   `merge` (a merge commit, not applied), `update` (`expect`), `revert`,
   `sync`, `token`. mcp-site uses it for everything about the workspace;
-  mcp-vm for tokens. Revisions are resolved (branch or hex commit) before
+  the agent (code workspace) for tokens. Revisions are resolved (branch or hex commit) before
   reaching git.
 - **Git over HTTP** (`/r/<repo>/…`, smart protocol, stateless RPC) for the
   code workspace: a token per user and repositories (8 h,
@@ -740,7 +738,7 @@ running container (hot: next turn). Check the tone with
 the gateway, printed for a human; default messages in
 `tests/persona-messages.txt`).
 
-## 11c. Code workspace (`mcp/vm/`, module `code`)
+## 11c. Code workspace (`agent/src/vm/`, module `code`)
 
 A Linux VM that runs **in the user's browser**, in the chat page,
 driven by the assistant. On by default; off for a customer with `customer.toml` `[modules]
@@ -749,22 +747,25 @@ code = false`.
 - **VM**: [unkernel](https://github.com/pithings/unkernel) (Linux compiled
   to WebAssembly, aarch64 user programs on a JIT), its official Alpine image
   plus bash, git, openssh-client, ripgrep, hugo, less, nano, built in
-  `mcp/vm/Dockerfile` (erofs-utils 1.9.4 with zstd; apk installs the aarch64
+  `agent/Dockerfile` (erofs-utils 1.9.4 with zstd; apk installs the aarch64
   packages without emulation).
-- **Page**: the gateway injects `/__wgd/vm.js` into the WebUI (empty when
-  the module is off). It opens a WebSocket to mcp-vm (`/__wgd/vm/bridge`)
-  at once; the VM starts at the first `vm_use`, in a same-origin iframe
-  (`frame.html`: unkernel's workers are `blob:` URLs, which inherit the
-  creating page's CSP, and the WebUI's forbids them and WebAssembly). The
-  "Terminal" button, put in the WebUI's top bar (first of its icons;
-  re-inserted when the app re-renders it, floating only without a top bar),
-  shows it in a drawer over the chat column (the drawer stays in `<body>`:
-  moving an iframe reloads it, and the machine with it), with its own bar
-  (state, "Réinitialiser", close); its height is dragged from its top edge
-  (double-click: 45 %; kept in localStorage). WebUI page and frame are
+- **Page** (the new chat page, `ui/`: `lib/vm.svelte.js`,
+  `lib/Terminal.svelte`; shown when `/me` says `code`): it opens a
+  WebSocket to the agent (`<page>/vm/bridge`) at once; the VM starts at the
+  first `vm_use` (or the Terminal button), in a same-origin iframe
+  (`<page>/vm/frame.html`: unkernel's workers are `blob:` URLs, which
+  inherit the creating page's CSP, and the page's forbids them and
+  WebAssembly). The "Terminal" entry of the sidebar (an icon in the mobile
+  top bar) shows it in a drawer under the chat, in its column: the
+  conversation and its composer stay visible above. The drawer is in the
+  layout, so the machine survives switching threads; its own bar (state,
+  "Réinitialiser", close); its height is dragged from its top edge
+  (double-click: 45 %; kept in localStorage). Page and frame are
   cross-origin isolated (COOP/COEP: shared memory for several CPUs).
+  (IronClaw's WebUI had the same drawer through a loader the gateway
+  injected; gone with mcp-vm.)
 - **Kept in the browser, nothing on the server**: the machine's disk is an
-  OPFS data disk per login (`wgd-<login>`, login from `/__wgd/whoami`), which
+  OPFS data disk per login (`wgd-<login>`, login from the agent's `/me`), which
   also holds the root's changes (installed packages): files survive a
   reload and the next sessions, until "Réinitialiser" (`resetDataDisk`, the
   machine booted again). Running programs do not survive a reload. After a
@@ -774,18 +775,24 @@ code = false`.
   the disk, or no OPFS (private window): a temporary machine, said in the
   bar and in `vm_use`'s answer. The base image (`alpine-dev.erofs`, 59 MB) is
   read as `?v=<ETag>`; once the machine runs, the frame puts it whole in
-  Cache Storage and `sw.js` (scope `/__wgd/vm/`) answers the VM's Range
+  Cache Storage and `sw.js` (scope `<page>/vm/`) answers the VM's Range
   requests from it: no download after the first boot, a new image (new
-  ETag) replaces it.
-- **mcp-vm** (Rust, `.13`): MCP `/mcp` (bearer per user: mcp-site's
-  `users.json` and bearers; public only as `mcp-<id>.<domain>/vm/mcp`), the
-  bridge, the VM's network (WISP, code vendored from nixontab-relay: egress
-  policy denies private ranges, port 25 and this server's own addresses,
-  i.e. its public names resolved at start), and the page's files with the
-  frame's CSP. Bridge and WISP only through the gateway: it signs the user
-  in, sets `X-Wgd-User` and the shared key `X-Wgd-Bridge-Key` (gopass
-  `<id>/vm-bridge-key`, `VM_BRIDGE_KEY`). The latest tab of a user gets the
-  calls; another user's calls never reach it.
+  ETag or Last-Modified) replaces it.
+- **In the agent** (`agent/src/vm/`, `AGENT_VM=on`; was the separate
+  mcp-vm server, `.13`, until 2026-12-10):
+  - MCP at `/mcp/vm` (the vm_* tools, rmcp): the agent's own MCP client
+    calls it on loopback with the member's bearer, as the server `code`
+    (tools.rs adds it; wgd no longer lists it). No public endpoint: the
+    gateway drops `Authorization`, so `/v2/mcp/vm` answers 401.
+  - The bridge `/vm/bridge` and the VM's network `/vm/wisp/` (WISP, code
+    vendored from nixontab-relay: the egress policy denies private
+    ranges, port 25 and this server's own addresses, i.e. its public
+    names, `PUBLIC_HOSTS`, resolved at start). Both are signed in by the
+    gateway like the API (`X-Wgd-User` + the stack's key), same origin
+    only. The latest tab of a user gets the calls; another user's calls
+    never reach it.
+  - The frame's files (`AGENT_VM_DIR`, `/srv/vm` in the image) with the
+    frame's CSP.
 - **Tools**: `vm_use(packages?, repo?)` (starts the machine or reuses the
   running one, extra apk packages, public https repo cloned into `~/work`,
   or `~/work/<name>` when `~/work` is not empty), `vm_exec`, `vm_read`,
@@ -805,32 +812,32 @@ code = false`.
   site's check; refusals with their reason). Calling it again on the same
   folder renews the access and fetches. The site's proposal is its branch
   `wagu/<id>`; the preview and the publication stay mcp-site's.
-- **wgd**: compose gets `VM`, `VM_IP`, `VM_BRIDGE_KEY`, `GIT_IP`, `INTERNAL_KEY` (`Ctx::vm_env`; also
-  appended to the server's customer.env by `deploy`); `connect-mcp`
-  registers "Espace de code" (`mcp-code`) when the module is on; `persona`
-  adds `persona/capabilities-code.md`.
-- **Tests**: `tests/vm-webui.mjs` (the VM in the WebUI) and
-  `tests/vm-mcp.mjs` (an MCP client in IronClaw's place: tools, errors,
-  isolation, gateway key, files kept), headless Chromium with JSPI.
-  `tests/vm-persist.mjs`: files across a reload, machine and drawer back,
-  screen restored, image from Cache Storage (no network read), height
-  dragged and kept, "Réinitialiser" (files gone), 15/15.
-  `tests/vm-git.mjs`: a proposal's branch cloned in the VM, built with
-  Hugo, pushed (checked, authored by the user), a broken push refused with
-  the reason, main protected, no new branch, access renewed, only
-  `git.internal:80`, the internal API needing the key, the preview showing
-  the VM's changes, 25/25.
+- **wgd**: compose gets `VM` (the agent's `AGENT_VM`), `GIT_IP`,
+  `INTERNAL_KEY` (`Ctx::vm_env`; also appended to the server's
+  customer.env by `deploy`); `persona` adds
+  `persona/capabilities-code.md`. `up` and `deploy` remove orphan
+  containers (the former mcp-vm).
+- **Tests**: `tests/agent.mjs`, its code workspace section: the frame's
+  files and CSP, `/mcp/vm` refusing no bearer and unknown ones, the bridge
+  refusing requests without the gateway and from another site, the tools
+  advertised as `code__vm_*`, "not connected" without a page, then a fake
+  page on the bridge: the call reaches it, its answer (or error) is the
+  tool result, the status. Tried on the local stack in headless Chromium:
+  the machine booted in the page, `vm_exec`, and `vm_git_clone` of the
+  workspace repository through `git.internal`. The former browser suites
+  (`vm-webui`, `vm-mcp`, `vm-persist`, `vm-git`: IronClaw's WebUI and
+  mcp-vm's public endpoint) were removed with them: persistence across a
+  reload and the git push rules are to be covered again on the new page.
 - **Limits**: the chat page must be open (JSPI browsers: Chrome/Edge 137+,
   Firefox 153+, Safari 27+); emulated CPU (git, Hugo fine, no big builds);
   besides the team's repositories (`vm_git_clone`), public https
-  repositories only; the drawer
-  covers the chat's composer.
+  repositories only; only in the new page (`/v2/` while IronClaw runs).
 
 ## 11d. Accounting (`mcp/compta/`, module `compta`)
 
 The customer's Dolibarr, through its REST API, as MCP tools. Its own
 container (`mcp-compta`, `.14` of the customer's network), beside mcp-site
-and mcp-vm; same `users.json` and bearers; public endpoint
+and mcp-git; same `users.json` and bearers; public endpoint
 `https://mcp-<id>.<domain>/compta/mcp` (the edge exposes only `/mcp` of it).
 
 - **Configuration**: `customer.toml` `[modules] compta = true` and
@@ -1114,15 +1121,13 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
 | Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password form (wrong password, by email, too many tries, no form token), screenshots (`SHOTS`), basic auth back after | 39/39 |
-| Code workspace kept | `CHROMIUM=… BASE_URL=… BASIC_AUTH=… GATEWAY_LOG_CMD="docker logs <gateway> 2>&1" node tests/vm-persist.mjs` (local stack, module code on) | §11c: OPFS disk across a reload, screen, image in Cache Storage, drawer height, reset | 15/15 |
-| Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
 | DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
-| Agent (lots 1, 2) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server; wgd-agent built) | docs/AGENT.md: docs/AGENT.md: gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, busy (409), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees) | 68/68 |
+| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | docs/AGENT.md: docs/AGENT.md: gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, busy (409), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status) | 82/82 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
@@ -1306,3 +1311,4 @@ Known issues:
 | 2026-12-10 | Superadmin page in wgd-auth (sessions and superadmins already there), LLM actions through a separate admin API of wgd-llm (own key, wgd-auth's address only) rather than giving wgd-auth the management key | roadmap step 1 (user); the management key stays in one place |
 | 2026-12-10 | Team page in wgd-auth for team admins: buy packs (Stripe Checkout through wgd-llm, back to the page), model, purchases, members read only; BYOK and member changes wait for the server control plane | roadmap step 2 (user); a team's OpenRouter key lives in its stack env, written by `wgd` from the laptop: switching to the team's own key needs the stack restarted with it |
 | 2026-12-10 | Replace IronClaw with our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user ("ironclaw a peu de chance d'être maintenu"); the rest of wagudesk is Rust and axum already |
+| 2026-12-10 | The code workspace moves into wgd-agent (`agent/src/vm/`): still MCP (`/mcp/vm` on loopback, the member's bearer), no separate mcp-vm process; its bridge, WISP and frame under the new page (`/v2/vm/`); IronClaw's WebUI loses its Terminal | user choice: one server fewer, the workspace a first-class part of the agent and its page |

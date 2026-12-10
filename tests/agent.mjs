@@ -1,12 +1,12 @@
-// wgd-agent (agent/), lots 1 and 2, end to end: a throwaway Postgres, a
+// wgd-agent (agent/), lots 1 and 2 and the code workspace, end to end: a throwaway Postgres, a
 // fake OpenRouter that streams (in this script; a script of answers makes it
-// call tools), a fake MCP server, the agent binary.
+// call tools), a fake MCP server, a fake page on the VM bridge, the agent binary.
 // Run: nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs
 // env: WGD_AGENT_BIN (default agent/target/release/wgd-agent).
 import http from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -399,6 +399,61 @@ try {
   check(sent.includes(`/workspace/attachments/${T2}/${um?.id}-0.png`) && sent.includes('image_read') && !sent.includes(`base64,${img.data}`), 'model told to use image_read (no image to it)', requests[reqs0]?.messages?.slice(-2))
   x = await call('GET', `/api/v1/threads/${T2}`)
   check(!JSON.stringify(x.json.messages).includes('image_read'), 'the note is not shown to the user')
+
+  // The code workspace (module `code`, agent/src/vm): the agent's own MCP
+  // server for the vm_* tools, the bridge to the user's page (a fake page
+  // here, answering as frame.js does), the frame's files.
+  agent.kill(); await sleep(400)
+  const vmDir = join(dir, 'vm')
+  mkdirSync(vmDir)
+  writeFileSync(join(vmDir, 'frame.html'), '<!doctype html>FRAME')
+  await startAgent({ AGENT_VM: 'on', AGENT_VM_DIR: vmDir })
+  x = await call('GET', '/api/v1/me')
+  check(x.json.code === true, 'me: code workspace on', x.json)
+  let r = await fetch(`${BASE}/vm/frame.html`)
+  check(r.status === 200 && (await r.text()).includes('FRAME') && /wasm-unsafe-eval/.test(r.headers.get('content-security-policy') || '') && r.headers.get('cross-origin-embedder-policy') === 'require-corp',
+    'frame served with its own CSP, cross-origin isolated', [r.status, r.headers.get('content-security-policy')])
+  const vmMcp = (bearer) => fetch(`${BASE}/mcp/vm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
+  })
+  check((await vmMcp()).status === 401, 'vm MCP without a bearer: 401')
+  check((await vmMcp('wmcp_nobody_000')).status === 401, 'vm MCP with an unknown bearer: 401')
+  check((await vmMcp('wmcp_ana_0123456789')).status === 200, 'vm MCP with the member\'s bearer: 200')
+  const wsUrl = `ws://127.0.0.1:${port}/vm/bridge`
+  const opened = (ws) => new Promise((ok) => { ws.onopen = () => ok(true); ws.onerror = () => ok(false); ws.onclose = () => ok(false) })
+  check(!(await opened(new WebSocket(wsUrl))), 'bridge without the gateway: refused')
+  check(!(await opened(new WebSocket(wsUrl, { headers: { ...H('ana'), Origin: 'https://evil.example' } }))), 'bridge from another site: refused')
+
+  const T4 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T4}`)
+  const result = (tt) => tt.parts.find((p) => p.type === 'tool_result')
+  script.push({ tool: 'code__vm_status', args: {} }, { text: 'Pas de page.' })
+  reqs0 = requests.length
+  t = await turn(T4, { text: 'Statut ?' })
+  const vmTools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  check(['code__vm_use', 'code__vm_exec', 'code__vm_git_clone', 'code__vm_status'].every((n) => vmTools.includes(n)) && vmTools.includes('site__echo'), 'vm_* tools advertised as the server `code`, next to the others', vmTools)
+  check(/not connected/.test(result(t)?.text || ''), 'no page open: the tool says so', result(t))
+
+  const page = new WebSocket(wsUrl, { headers: H('ana') })
+  check(await opened(page), 'bridge: the page connects (signed in by the gateway)')
+  const ops = []
+  let answer = (m) => ({ id: m.id, ok: true, result: `exit 0\n${m.args.command} ran` })
+  page.onmessage = (e) => { const m = JSON.parse(e.data); if (m.op) { ops.push(m); page.send(JSON.stringify(answer(m))) } }
+  page.send(JSON.stringify({ event: 'state', state: 'ready', text: 'Prête' }))
+  script.push({ tool: 'code__vm_exec', args: { command: 'echo bonjour' } }, { text: 'Fait.' })
+  t = await turn(T4, { text: 'Lance-le' })
+  check(ops[0]?.op === 'exec' && ops[0].args.command === 'echo bonjour', 'the call reaches the member\'s page', ops)
+  check(result(t)?.ok === true && /echo bonjour ran/.test(result(t)?.text || ''), 'the page\'s answer is the tool result', result(t))
+  answer = (m) => ({ id: m.id, ok: false, error: 'no such file: x.txt' })
+  script.push({ tool: 'code__vm_read', args: { path: 'x.txt' } }, { text: 'Absent.' })
+  t = await turn(T4, { text: 'Lis x.txt' })
+  check(result(t)?.ok === false && /no such file/.test(result(t)?.text || ''), 'an error from the page: a failed tool result', result(t))
+  script.push({ tool: 'code__vm_status', args: {} }, { text: 'Prête.' })
+  t = await turn(T4, { text: 'Et maintenant ?' })
+  check(/page connected; machine: ready/.test(result(t)?.text || ''), 'status: page connected, machine ready', result(t))
+  page.close()
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {

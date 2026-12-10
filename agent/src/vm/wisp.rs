@@ -23,7 +23,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-use crate::policy::Egress;
+use super::policy::Egress;
 
 /// A boxed future, for an internal service's connection.
 pub type Serving = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;

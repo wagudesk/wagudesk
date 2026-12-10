@@ -1,16 +1,19 @@
 // The user's code workspace (module `code`, docs/PROJECT.md §11a): a Linux
-// VM in this tab, which the assistant drives through mcp-vm's vm_* tools.
-// - The bridge: a WebSocket to mcp-vm (/__wgd/vm/bridge, signed in by the
+// VM in this tab, which the assistant drives through the agent's vm_* tools
+// (agent/src/vm).
+// - The bridge: a WebSocket to the agent (<base>/vm/bridge, signed in by the
 //   gateway, which adds the login): the tool calls arrive here, and go to
 //   the machine.
-// - The machine: mcp-vm's frame (/__wgd/vm/frame.html: unkernel in workers,
+// - The machine: the agent's frame (<base>/vm/frame.html: unkernel in workers,
 //   its own CSP) in an iframe that Terminal.svelte holds, in the layout:
 //   it stays across threads. Its files stay in this browser (OPFS) until
 //   "Réinitialiser". A reload starts it again if it was running.
 // One bridge per user: another tab of this user takes over, focusing this
 // one takes it back.
 
-export const BASE = '/__wgd/vm/'
+import { base } from './base.js'
+
+export const BASE = `${base}/vm/`
 export const STATES = { off: 'Éteint', booting: 'Démarrage…', ready: 'Prêt', error: 'Erreur' }
 
 export const vm = $state({

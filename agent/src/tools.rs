@@ -79,11 +79,15 @@ impl Source {
         let file = self.0.tools.get();
         let members = self.0.members.get();
         let bearer = members.iter().find(|m| m.login == owner).map(|m| m.bearer.clone()).unwrap_or_default();
+        // The code workspace: this server's own MCP endpoint (vm/mod.rs).
+        let own = self.0.vm.as_ref().map(|w| Server { name: "code".into(), url: w.mcp_url.clone(), description: String::new(), headers: HashMap::new(), timeout: Some(660) });
         let configs = if bearer.is_empty() {
             vec![]
         } else {
             file.servers
                 .iter()
+                .filter(|s| own.is_none() || s.name != "code")
+                .chain(own.iter())
                 .map(|s| {
                     let mut c = ExtensionConfig::streamable_http(s.name.clone(), s.url.clone(), s.description.clone(), s.timeout.unwrap_or(300));
                     if let ExtensionConfig::StreamableHttp { headers, .. } = &mut c {
