@@ -2,9 +2,14 @@
 //! mirrored on GitHub with a deploy key per repository, and their rules.
 //!
 //! Configuration (GIT_CONFIG_FILE, written by wgd):
-//!   {"repos": [{"name", "url", "key", "default_branch", "protected",
-//!               "branches", "writers", "create_branches", "check",
-//!               "check_path", "seed", "description"}], "personal": bool}
+//!   {"repos": [{"name", "url", "key", "token_file", "default_branch",
+//!               "protected", "branches", "writers", "create_branches",
+//!               "check", "check_path", "seed", "description"}],
+//!    "personal": bool}
+//! - key: an SSH deploy key (the org's repositories, git@github.com:…), or
+//!   token_file: a file holding a GitHub token (a team's own GitHub,
+//!   https://github.com/…: the App's installation token, renewed in place
+//!   by wgd-cp, read again on each fetch or push).
 //! - protected: branches nobody changes here (the default branch always).
 //! - branches: if set, the only branches that may change ("wagu/*").
 //! - writers: "admin" (default) or "all".
@@ -46,6 +51,8 @@ pub struct RepoCfg {
     pub url: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
+    #[serde(default)]
+    pub token_file: Option<String>,
     #[serde(default = "default_branch")]
     pub default_branch: String,
     #[serde(default)]
@@ -214,6 +221,7 @@ impl Repos {
                 name: name.to_string(),
                 url: None,
                 key: None,
+                token_file: None,
                 default_branch: default_branch(),
                 protected: vec![],
                 branches: None,
@@ -306,22 +314,35 @@ impl Repos {
         Ok(out.stdout)
     }
 
-    /// git -C <bare repo>, with the repository's deploy key for GitHub.
+    /// git -C <bare repo>, with the repository's way to GitHub.
     pub fn command(&self, repo: &Repo) -> Command {
         let mut c = Command::new("git");
         c.arg("-C").arg(&repo.dir);
+        self.auth(&mut c, &repo.cfg);
+        c
+    }
+
+    /// The deploy key (SSH), or the token (HTTPS: an Authorization header
+    /// given through the environment, not the command line, read from its
+    /// file each time: wgd-cp renews it in place).
+    fn auth(&self, c: &mut Command, cfg: &RepoCfg) {
         c.env("GIT_TERMINAL_PROMPT", "0");
-        if let Some(k) = repo.cfg.key.as_deref().filter(|k| Path::new(k).is_file()) {
+        if let Some(k) = cfg.key.as_deref().filter(|k| Path::new(k).is_file()) {
             c.env(
                 "GIT_SSH_COMMAND",
                 format!("ssh -i {k} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}", self.known_hosts),
             );
+        } else if let Some(t) = token(cfg) {
+            use base64::Engine;
+            let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{t}"));
+            c.env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+                .env("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {basic}"));
         }
-        c
     }
 
     pub fn has_remote(&self, repo: &Repo) -> bool {
-        repo.cfg.url.is_some() && repo.cfg.key.as_deref().is_some_and(|k| Path::new(k).is_file())
+        repo.cfg.url.is_some() && (repo.cfg.key.as_deref().is_some_and(|k| Path::new(k).is_file()) || token(&repo.cfg).is_some())
     }
 
     /// Create the bare repository if needed (from the seed, GitHub or empty).
@@ -341,12 +362,7 @@ impl Repos {
                 format!("cloned from {s}")
             } else if let (Some(url), true) = (&repo.cfg.url, self.has_remote(repo)) {
                 c.args(["clone", "--bare", "--quiet", url, &dir]);
-                if let Some(k) = &repo.cfg.key {
-                    c.env(
-                        "GIT_SSH_COMMAND",
-                        format!("ssh -i {k} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={}", self.known_hosts),
-                    );
-                }
+                self.auth(&mut c, &repo.cfg);
                 format!("cloned from {url}")
             } else {
                 c.args(["init", "--bare", "--quiet", "-b", &repo.cfg.default_branch, &dir]);
@@ -748,4 +764,12 @@ pub fn post_check(url: &str, repo: &str, branch: &str, login: &str, changed: &[(
         Err(ureq::Error::Status(_, resp)) => bail!("{}", resp.into_string().unwrap_or_default().trim()),
         Err(e) => bail!("the check server cannot be reached ({e}): nothing was saved"),
     }
+}
+
+/// The token of a repository on a team's own GitHub (`token_file`), if
+/// there is one now.
+fn token(cfg: &RepoCfg) -> Option<String> {
+    let t = fs::read_to_string(cfg.token_file.as_deref()?).ok()?;
+    let t = t.trim();
+    (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')).then(|| t.to_string())
 }

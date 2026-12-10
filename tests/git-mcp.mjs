@@ -41,6 +41,37 @@ const ghTools = join(T, 'github-tools.git')
 sh(T, 'init', '--bare', '-q', '-b', 'main', ghTools)
 writeFileSync(join(T, 'dummy_key'), 'not a key: file:// remotes need none\n')
 
+
+// ---- a team's own GitHub over HTTPS (the App's installation token, in a
+// file renewed in place): git http-backend behind a token check.
+const ghTheir = join(T, 'their.git'), their = join(T, 'their-src')
+sh(T, 'init', '--bare', '-q', '-b', 'main', ghTheir)
+sh(T, 'init', '-q', '-b', 'main', their)
+writeFileSync(join(their, 'app.py'), 'print("hi")\n'); sh(their, 'add', '-A'); sh(their, 'commit', '-qm', 'app')
+sh(their, 'push', '-q', ghTheir, 'main')
+const HTTP_PORT = PORT + 2, tokenFile = join(T, 'their.token')
+const rnd = () => 'ghs_' + Math.random().toString(36).slice(2)
+const tok1 = rnd(), tok2 = rnd(), tok3 = rnd()
+let ghToken = tok1, ghAuths = []
+writeFileSync(tokenFile, `${ghToken}\n`)
+const ghHttp = createServer((req, res) => {
+  const a = req.headers.authorization ?? ''
+  ghAuths.push(a)
+  if (a !== `Basic ${Buffer.from(`x-access-token:${ghToken}`).toString('base64')}`) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitHub"' }); return res.end('no') }
+  const [path, query = ''] = req.url.split('?')
+  const cgi = spawn('git', ['http-backend'], { env: { ...process.env, GIT_PROJECT_ROOT: T, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] ?? '', REMOTE_USER: 'x', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.receivepack', GIT_CONFIG_VALUE_0: 'true' } })
+  req.pipe(cgi.stdin)
+  const out = []
+  cgi.stdout.on('data', (c) => out.push(c))
+  cgi.on('close', () => {
+    const all = Buffer.concat(out), cut = all.indexOf('\r\n\r\n')
+    const head = all.subarray(0, cut).toString().split('\r\n'), headers = {}
+    let status = 200
+    for (const l of head) { const [k, v] = l.split(/:\s*/, 2); if (/^status$/i.test(k)) status = Number(v.split(' ')[0]); else headers[k] = v }
+    res.writeHead(status, headers); res.end(all.subarray(cut + 4))
+  })
+}).listen(HTTP_PORT)
+
 // ---- the site's check: refuses a commit touching a path with "broken"
 const checks = []
 const checker = createServer((req, res) => {
@@ -59,7 +90,8 @@ const checker = createServer((req, res) => {
 const cfg = {
   repos: [
     { name: 'workspace', url: gh, key: join(T, 'dummy_key'), branches: 'wagu/*', writers: 'all', check: `http://127.0.0.1:${CHECK_PORT}/internal/check`, check_path: 'sites/main', seed, description: 'The website (Hugo) and the team settings.' },
-    { name: 'tools', url: ghTools, key: join(T, 'dummy_key'), create_branches: true, description: 'Scripts.' }
+    { name: 'tools', url: ghTools, key: join(T, 'dummy_key'), create_branches: true, description: 'Scripts.' },
+    { name: 'their', url: `http://127.0.0.1:${HTTP_PORT}/their.git`, token_file: tokenFile, create_branches: true, description: 'On their own GitHub.' }
   ],
   personal: true
 }
@@ -220,6 +252,23 @@ try {
   i = await internal('POST', 'sync', { repo: 'workspace' })
   check(i.status === 200 && /fast-forwarded: main/.test(i.text), 'sync: fast-forward from GitHub', i.text)
 
+
+  // -------------------------------------------- their own GitHub (token)
+  const basic = (t) => `Basic ${Buffer.from(`x-access-token:${t}`).toString('base64')}`
+  r = await admin.call('file_read', { repo: 'their', path: 'app.py' })
+  check(!r.error && r.text.includes('print("hi")') && ghAuths.includes(basic(tok1)), 'token: cloned over HTTPS with the token (an Authorization header)', r.text)
+  r = await admin.call('branch_create', { repo: 'their', name: 'wagu/t' })
+  r = await admin.call('file_write', { repo: 'their', branch: 'wagu/t', path: 'b.txt', content: 'b\n', message: 'b' })
+  check(!r.error && ghHead(ghTheir, 'wagu/t').length === 40, 'token: a commit pushed to their GitHub', r.text)
+  // Renewed in place (wgd-cp, every 50 min): the next fetch uses the new one.
+  ghToken = tok2; writeFileSync(tokenFile, tok2 + '\n'); ghAuths = []
+  i = await internal('POST', 'sync', { repo: 'their' })
+  check(i.status === 200 && ghAuths.includes(basic(tok2)) && !ghAuths.includes(basic(tok1)), 'token: renewed in its file, used at once', i.text + JSON.stringify(ghAuths))
+  ghToken = tok3
+  i = await internal('POST', 'sync', { repo: 'their' })
+  check(i.status !== 200 || /fail|denied|401|error/i.test(i.text), 'token: an expired token, the sync says so', i.text)
+  check(!JSON.stringify(execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' })).includes(tok2), 'token: never on a command line')
+
   // -------------------------------------------------------- git over HTTP
   i = await internal('POST', 'token', { who: { login: 'bob', email: 'bob@example.com', role: 'member' }, repos: ['workspace'] })
   const token = JSON.parse(i.text).token
@@ -283,6 +332,7 @@ try {
 } finally {
   server.kill()
   checker.close()
+  ghHttp.close()
 }
 log(`${pass} passed, ${fail} failed (${T})`)
 process.exit(fail ? 1 : 0)
