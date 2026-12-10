@@ -13,16 +13,17 @@
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)
 
-  let name = $state(''), mods = $state({}), monthly = $state(null)
+  let name = $state(''), mods = $state({}), monthly = $state(null), sitesMax = $state(null)
   // The form follows the team when its values change on the server (another
   // team picked, or saved), not on every reload of the page's data (every
   // 2 s while a task runs): what is being typed stays.
-  const server = $derived(JSON.stringify([team.id, cp.name ?? team.name, cp.modules ?? {}, cp.monthly_usd ?? null]))
+  const server = $derived(JSON.stringify([team.id, cp.name ?? team.name, cp.modules ?? {}, cp.monthly_usd ?? null, cp.sites_max_set ?? null]))
   $effect(() => {
-    const [, n, m, x] = JSON.parse(server)
+    const [, n, m, x, sm] = JSON.parse(server)
     name = n
     mods = { ...m }
     monthly = x
+    sitesMax = sm
   })
 
   async function save(e) {
@@ -35,6 +36,9 @@
     const m = monthly == null ? '' : String(monthly).trim()
     const cur = cp.monthly_usd != null ? String(cp.monthly_usd) : ''
     if (m !== cur) body.monthly_usd = m === '' ? null : Number(m)
+    const sm = sitesMax == null ? '' : String(sitesMax).trim()
+    const smCur = cp.sites_max_set != null ? String(cp.sites_max_set) : ''
+    if (sm !== smCur) body.sites_max = sm === '' ? null : Number(sm)
     if (!Object.keys(body).length) return
     if (!confirm(`Enregistrer et redéployer ${team.name} ? Le chat de l'équipe redémarre (une à trois minutes).`)) return
     await act('settings', body)
@@ -47,6 +51,7 @@
     <div class="row">
       <label class="grow">Nom<input type="text" name="name" required maxlength="80" bind:value={name} /></label>
       <label>Forfait IA mensuel ($)<input type="number" name="monthly" min="1" max="1000" step="any" placeholder="par défaut" bind:value={monthly} /></label>
+      <label>Sites au plus<input type="number" name="sites_max" min="1" max="20" step="1" placeholder="par défaut (3)" bind:value={sitesMax} /></label>
     </div>
     <fieldset class="mods">
       <legend>Modules</legend>
@@ -56,5 +61,5 @@
     </fieldset>
     <button class="btn sm primary" type="submit" disabled={off}>Enregistrer et redéployer</button>
   </form>
-  <p class="hint">Changé par un commit dans <code>customer.toml</code> (dépôt de l'équipe), puis la stack est redéployée avec les images qu'elle a déjà. Forfait vide : celui de wagudesk.toml.</p>
+  <p class="hint">Changé par un commit dans <code>customer.toml</code> (dépôt de l'équipe), puis la stack est redéployée avec les images qu'elle a déjà. Forfait vide : celui de wagudesk.toml. Sites : le site principal compris.</p>
 </section>

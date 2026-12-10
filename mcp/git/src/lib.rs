@@ -654,7 +654,7 @@ impl Git {
         .await
     }
 
-    #[tool(description = "Create a file, or replace it entirely, on a branch (one commit). For the website: repo of the workspace, branch wagu/<proposal id>, paths under sites/main/; the site checks the commit (build) and refuses it if broken.")]
+    #[tool(description = "Create a file, or replace it entirely, on a branch (one commit). For the website: repo of the workspace, branch wagu/<proposal id>, paths under sites/<the proposal's site>/ (sites/main/ by default); the site checks the commit (build) and refuses it if broken.")]
     async fn file_write(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<WriteArgs>) -> Result<String, String> {
         let w = who(&parts)?;
         let c = Change { path: a.path, op: Some("write".into()), content: Some(a.content), old: None, new: None };

@@ -466,7 +466,8 @@ pub fn push_secrets(ctx: &Ctx, id: &str, service: &str) -> Result<()> {
 }
 
 /// On the server: mcp-git's repositories up to date with GitHub (pushes
-/// publications not saved yet), then main built by mcp-site as the live site.
+/// publications not saved yet), then main built by mcp-site as the live
+/// sites (every sites/<name>/; a removed one's releases dropped).
 fn publish_main(ctx: &Ctx, id: &str) -> Result<()> {
     run(ssh(ctx, &format!("{} && {}", git_exec(id, "sync"), mcp_exec(id, "build-live"))))
 }
@@ -530,6 +531,14 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              }}\n\
              \nchat-{id}.{dom} {{\n\treverse_proxy {gw}:80\n}}\n"
         ));
+        // The team's other sites (cp/src/sites.rs): built by mcp-site into
+        // www/live-<name>/; the DNS joker points <name>-<id> at the host.
+        for site in crate::sites::list(ctx, &id).into_iter().filter(|s| s != "main") {
+            s.push_str(&format!(
+                "\n{site}-{id}.{dom} {{\n\theader Content-Security-Policy \"{SITE_CSP}\"\n\
+                 \troot * {www}/live-{site}/current\n\tencode gzip\n\tfile_server\n}}\n"
+            ));
+        }
     }
     s.push_str(&crate::auth::edge_block(ctx));
     Ok(s)
@@ -566,7 +575,7 @@ pub(crate) fn push_edge(ctx: &Ctx) -> Result<()> {
 }
 
 /// `wgd site <id>`: pull the workspace from GitHub on the server (changes
-/// pushed by hand) and rebuild the live site.
+/// pushed by hand) and rebuild the live sites.
 pub fn push_site(ctx: &Ctx, id: &str) -> Result<()> {
     if !ctx.cdir(id).join("deployed").exists() {
         bail!("{id} is not deployed; run `wgd deploy {id}` first");

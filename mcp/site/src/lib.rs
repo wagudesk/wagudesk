@@ -10,7 +10,8 @@
 //! is the check of every commit of the workspace (/internal/check).
 //!
 //! CLI (used by `wgd` through docker exec): `mcp-site build-live` (build
-//! main into a new live release).
+//! every site of main into a new live release), `mcp-site sites` (their
+//! names, one per line).
 
 mod gitapi;
 mod internal;
@@ -122,6 +123,10 @@ struct OverviewArgs {
     /// Show the site as in this open proposal instead of the live site.
     #[serde(default)]
     proposal: Option<String>,
+    /// Which of the team's sites (default "main"; listed by site_overview
+    /// when there are several). A proposal's own site otherwise.
+    #[serde(default)]
+    site: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -133,6 +138,9 @@ struct ReadArgs {
     /// Read it as in this open proposal (default: the live site).
     #[serde(default)]
     proposal: Option<String>,
+    /// Which of the team's sites (default "main"; a proposal's own otherwise).
+    #[serde(default)]
+    site: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -140,6 +148,10 @@ struct StartArgs {
     /// Short title of the change, in the customer's words
     /// (e.g. "Nouveau prix pour Louise").
     title: String,
+    /// The site it changes (default "main"; site_overview lists the team's
+    /// sites). One proposal = one site.
+    #[serde(default)]
+    site: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -209,6 +221,16 @@ struct ImageArgs {
     /// For a site photo: the proposal to read it from (default: the live site).
     #[serde(default)]
     proposal: Option<String>,
+    /// For a site photo: which site (default "main"; a proposal's own otherwise).
+    #[serde(default)]
+    site: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HistoryArgs {
+    /// Which of the team's sites (default "main").
+    #[serde(default)]
+    site: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -231,24 +253,24 @@ impl Site {
         Self { tool_router: Self::tool_router() }
     }
 
-    #[tool(description = "Map of the customer's website: every page and product with its path, title, price and status, plus the open change proposals. Start here before reading or changing anything.")]
+    #[tool(description = "Map of the customer's website: every page and product with its path, title, price and status, plus the open change proposals; when the team has several sites, their list too (one at a time: `site`). Start here before reading or changing anything.")]
     async fn site_overview(&self, Parameters(a): Parameters<OverviewArgs>) -> Result<String, String> {
-        op(|c| repo::overview(c, a.proposal.as_deref()))
+        op(|c| repo::overview(c, a.site.as_deref(), a.proposal.as_deref()))
     }
 
     #[tool(description = "Read one page of the website (front matter + text) exactly as stored, or the site settings (hugo.toml).")]
     async fn site_read(&self, Parameters(a): Parameters<ReadArgs>) -> Result<String, String> {
-        op(|c| repo::read(c, a.proposal.as_deref(), &a.path))
+        op(|c| repo::read(c, a.site.as_deref(), a.proposal.as_deref(), &a.path))
     }
 
-    #[tool(description = "Start a change proposal: a private draft of the website where page_edit / piece_upsert / page_delete apply. Nothing is visible to visitors until it is published. Returns the proposal id.")]
+    #[tool(description = "Start a change proposal: a private draft of one website of the team (`site`, default main) where page_edit / piece_upsert / page_delete apply. Nothing is visible to visitors until it is published. Returns the proposal id.")]
     async fn proposal_start(
         &self,
         Extension(parts): Extension<http::request::Parts>,
         Parameters(a): Parameters<StartArgs>,
     ) -> Result<String, String> {
         let c = caller(&parts)?;
-        op(|cfg| repo::start(cfg, &who(&c), &a.title))
+        op(|cfg| repo::start(cfg, &who(&c), &a.title, a.site.as_deref()))
     }
 
     #[tool(description = "Change a page in a proposal: set or remove front matter fields and/or replace its text. Each call is saved in the proposal's history. Read the page first (site_read) to know its fields.")]
@@ -353,9 +375,9 @@ impl Site {
         op(repo::list_detailed)
     }
 
-    #[tool(description = "The last changes published on the live website (who, when, what), to find one to undo.")]
-    async fn site_history(&self) -> Result<String, String> {
-        op(repo::history)
+    #[tool(description = "The last changes published on a live website (who, when, what), to find one to undo.")]
+    async fn site_history(&self, Parameters(a): Parameters<HistoryArgs>) -> Result<String, String> {
+        op(|c| repo::history(c, a.site.as_deref()))
     }
 
     #[tool(description = "Prepare a proposal that undoes a past publication (commit from site_history). It is previewed and published like any proposal.")]
@@ -376,7 +398,7 @@ impl Site {
                 let b = tokio::fs::read(&f).await.map_err(|e| format!("cannot read the attachment: {e}"))?;
                 (f.display().to_string(), b)
             }
-            None => op(|cfg| repo::media(cfg, a.proposal.as_deref(), &a.path))?,
+            None => op(|cfg| repo::media(cfg, a.site.as_deref(), a.proposal.as_deref(), &a.path))?,
         };
         tracing::info!(login = %c.login, image = %name, bytes = bytes.len(), "image_read");
         let q = a.question;
@@ -427,7 +449,13 @@ pub async fn main() -> anyhow::Result<()> {
             println!("live site built: {}", repo::build_live(&repo::Cfg::from_env())?);
             return Ok(());
         }
-        Some(other) => anyhow::bail!("unknown command `{other}` (build-live, or none to serve)"),
+        Some("sites") => {
+            for s in repo::sites(&repo::Cfg::from_env())? {
+                println!("{s}");
+            }
+            return Ok(());
+        }
+        Some(other) => anyhow::bail!("unknown command `{other}` (build-live, sites, or none to serve)"),
         None => {}
     }
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());

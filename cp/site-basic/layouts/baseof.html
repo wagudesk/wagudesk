@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="{{ site.Language.LanguageCode | default "fr" }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ if .IsHome }}{{ site.Title }}{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}</title>
+  {{ with .Description | default site.Params.description }}<meta name="description" content="{{ . }}">{{ end }}
+  {{ $t := site.Params.theme }}
+  <style>:root{--ink:{{ $t.ink | safeCSS }};--muted:{{ $t.muted | safeCSS }};--paper:{{ $t.paper | safeCSS }};--soft:{{ $t.soft | safeCSS }};--line:{{ $t.line | safeCSS }};--accent:{{ $t.accent | safeCSS }}}</style>
+  {{ with resources.Get "css/main.css" | minify | fingerprint }}<link rel="stylesheet" href="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}">{{ end }}
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="{{ "/" | relURL }}">{{ site.Title }}</a>
+      <nav>{{ range site.Menus.main }}<a href="{{ .URL }}">{{ .Name }}</a>{{ end }}</nav>
+    </div>
+  </header>
+  <main class="wrap">{{ block "main" . }}{{ end }}</main>
+  <footer class="bottom">
+    <div class="wrap">
+      <span>© {{ now.Year }} {{ site.Title }}</span>
+      {{ with site.Params.email }}<a href="mailto:{{ . }}">{{ . }}</a>{{ end }}
+      {{ with site.Params.phone }}<span>{{ . }}</span>{{ end }}
+    </div>
+  </footer>
+</body>
+</html>

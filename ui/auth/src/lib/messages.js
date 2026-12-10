@@ -62,6 +62,8 @@ export const ACTIONS = {
   'team.settings': "Réglages de l'équipe",
   'secret.set': "Secret de l'équipe enregistré",
   'secret.remove': "Secret de l'équipe supprimé",
+  'site.add': 'Nouveau site',
+  'site.remove': "Retrait d'un site",
 }
 export const actionLabel = (a) => ACTIONS[a] ?? a ?? ''
 

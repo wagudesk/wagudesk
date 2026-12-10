@@ -179,12 +179,12 @@ pub fn edit_members(text: &str, change: &Change) -> Result<String> {
     Ok(doc.to_string())
 }
 
-fn git(ctx: &Ctx, id: &str) -> Cmd {
+pub(crate) fn git(ctx: &Ctx, id: &str) -> Cmd {
     Cmd::new("git").arg("-C").arg(ctx.ws(id))
 }
 
 /// GitHub's token for an https remote; none needed for another one (tests).
-fn with_auth(ctx: &Ctx, id: &str, c: Cmd) -> Result<Cmd> {
+pub(crate) fn with_auth(ctx: &Ctx, id: &str, c: Cmd) -> Result<Cmd> {
     let url = run_out(git(ctx, id).args(["remote", "get-url", "origin"]))?;
     if url.trim().starts_with("https://github.com/") {
         return Ok(c.gh_auth(&ctx.gh()?));
@@ -350,6 +350,8 @@ pub struct Settings {
     pub modules: Vec<(String, bool)>,
     /// Some(None): back to wagudesk.toml's default.
     pub monthly_usd: Option<Option<f64>>,
+    /// [sites] max; Some(None): back to the default (sites::DEFAULT_MAX).
+    pub sites_max: Option<Option<u32>>,
 }
 
 impl Settings {
@@ -364,6 +366,11 @@ impl Settings {
         match self.monthly_usd {
             Some(Some(x)) => v.push(format!("monthly {x} $")),
             Some(None) => v.push("monthly: default".into()),
+            None => {}
+        }
+        match self.sites_max {
+            Some(Some(n)) => v.push(format!("sites {n}")),
+            Some(None) => v.push("sites: default".into()),
             None => {}
         }
         v.join(", ")
@@ -406,6 +413,23 @@ pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
         Some(None) => {
             if let Some(t) = doc.get_mut("llm").and_then(|l| l.as_table_like_mut()) {
                 t.remove("monthly_usd");
+            }
+        }
+        None => {}
+    }
+    match s.sites_max {
+        Some(Some(n)) => {
+            if !(1..=crate::sites::MAX_MAX).contains(&n) {
+                bail!("sites: 1 to {}", crate::sites::MAX_MAX);
+            }
+            if doc.get("sites").is_none() {
+                doc["sites"] = toml_edit::table();
+            }
+            doc["sites"]["max"] = toml_edit::value(n as i64);
+        }
+        Some(None) => {
+            if let Some(t) = doc.get_mut("sites").and_then(|l| l.as_table_like_mut()) {
+                t.remove("max");
             }
         }
         None => {}
@@ -907,19 +931,22 @@ site = true
 
     #[test]
     fn settings() {
-        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)) };
+        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)), sites_max: Some(Some(5)) };
         let out = edit_settings(CT, &s).unwrap();
         assert!(out.contains("name = \"Bob\" # Bob from sales") && out.starts_with("# The team\n"));
         let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
         assert_eq!(cf.customer.name, "Acme SA");
         assert!(cf.modules.mail && cf.modules.dns && !cf.modules.compta);
         assert_eq!(cf.llm.monthly_usd, Some(15.0));
-        let back = edit_settings(&out, &Settings { monthly_usd: Some(None), ..Default::default() }).unwrap();
-        assert!(!back.contains("monthly_usd"));
+        assert_eq!(cf.sites.max, Some(5));
+        let back = edit_settings(&out, &Settings { monthly_usd: Some(None), sites_max: Some(None), ..Default::default() }).unwrap();
+        assert!(!back.contains("monthly_usd") && !back.contains("max ="));
         let e = |s: Settings| edit_settings(CT, &s).unwrap_err().to_string();
         assert!(e(Settings { modules: vec![("site".into(), true)], ..Default::default() }).contains("module"));
         assert!(e(Settings { monthly_usd: Some(Some(0.0)), ..Default::default() }).contains("monthly"));
         assert!(e(Settings { monthly_usd: Some(Some(f64::NAN)), ..Default::default() }).contains("monthly"));
+        assert!(e(Settings { sites_max: Some(Some(0)), ..Default::default() }).contains("sites"));
+        assert!(e(Settings { sites_max: Some(Some(21)), ..Default::default() }).contains("sites"));
         assert!(e(Settings { name: Some(" ".into()), ..Default::default() }).contains("name"));
         assert!(e(Settings { name: Some("Acme".into()), ..Default::default() }).contains("nothing changes"));
     }

@@ -53,7 +53,7 @@
   - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), sur main, à installer
   - [ ] Hébergement : rien ne lit ce secret aujourd'hui (pas de déploiement vers un hébergement externe)
   - [ ] D3 avant les sauvegardes en ligne : `migrate` a mis `<id>/age` (clé des sauvegardes) dans le coffre du serveur (docs/CONTROL-PLANE.md §9)
-- [ ] Ajouter un site — décidé : 3 par équipe (changeable par le superadmin), DNS joker, template basique ; reste : retrait, domaine propre (docs/CONTROL-PLANE.md §12) ; mcp-site est mono-site aujourd'hui
+- [ ] Ajouter un site — codé (2026-12-11) : mcp-site multi-site, `wgd site <id> add|remove|list`, carte « Sites », limite par équipe (docs/CONTROL-PLANE.md §12.2) ; reste : installer, domaine propre (plus tard)
 - [x] BYOK pour le service LLM (cache la pastille de crédit IA) — wgd byok, pages, wgd-cp installé
 - [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)
 - [ ] Config GitHub perso (et donc des projets perso)

@@ -9,7 +9,9 @@
 # (Hugo), member publish refused, admin publish (merge, live release, current
 # symlink), discard; design changes through mcp-git's tools (checked: a
 # change that breaks the build is refused), the Hugo lock, rights, history,
-# revert, batches. Needs hugo, git, jq, curl.
+# revert, batches; several sites (a second one, boutique, from cp/site-basic:
+# a proposal per site, its own live folder, the check keeps a proposal on
+# its site, a site removed on main). Needs hugo, git, jq, curl.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 src=$(cd "${1:?workspace clone}" && pwd)
@@ -19,6 +21,10 @@ t=$(mktemp -d)
 trap 'kill $pid $gpid 2>/dev/null || true; rm -rf "$t"' EXIT
 
 git clone -q "$src" "$t/seed"
+# A second site, as `wgd site <id> add boutique` makes it.
+mkdir -p "$t/seed/sites/boutique" && cp -r "$here/cp/site-basic/." "$t/seed/sites/boutique/"
+grep -rl '{{SITE_TITLE}}' "$t/seed/sites/boutique" | xargs sed -i 's/{{SITE_TITLE}}/Boutique test/'
+git -C "$t/seed" add -A sites && git -C "$t/seed" -c user.name=t -c user.email=t@t commit -qm "site boutique added"
 mkdir -p "$t/work" "$t/www" "$t/etc" "$t/hooks"
 A="wmcp_test_admin_$RANDOM$RANDOM"; M="wmcp_test_member_$RANDOM$RANDOM"
 h() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
@@ -30,7 +36,7 @@ port=$((20000 + RANDOM % 20000)); gport=$((port + 1))
 KEY=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 cat >"$t/etc/git.json" <<JSON
 {"repos":[{"name":"workspace","branches":"wagu/*","writers":"all","check":"http://127.0.0.1:$port/internal/check",
-  "check_path":"sites/main","seed":"$t/seed","description":"The website"}]}
+  "check_path":"sites","seed":"$t/seed","description":"The website"}]}
 JSON
 G=$t/repos/workspace.git
 LISTEN=127.0.0.1:$gport GIT_CONFIG_FILE=$t/etc/git.json MCP_USERS_FILE=$t/etc/users.json REPOS_DIR=$t/repos INTERNAL_KEY=$KEY RUST_LOG=warn \
@@ -209,5 +215,45 @@ r=$(gcall member src_apply "$(jq -nc --arg b "$BB" '{branch:$b,changes:[{path:"s
 check "src_apply: delete a partial and its use together" "$r" '(.isError | not) and (.text | test("deleted: sites/main/layouts/_partials/promo.html"))'
 r=$(call member proposal_preview "$(jq -nc --arg p "$B" '{proposal:$p}')"); check "batch proposal previews" "$r" '.isError | not'
 call member proposal_discard "$(jq -nc --arg p "$B" '{proposal:$p}')" >/dev/null
+
+# ---- several sites
+r=$(call admin site_overview '{}'); check "overview lists the sites" "$r" '(.text | test("boutique: https://boutique-site.test/")) and (.text | test("main: https://site.test/"))'
+r=$(call admin site_overview '{"site":"boutique"}'); check "overview of another site" "$r" '(.text | test("Live site `boutique`")) and (.text | test("contact.md"))'
+r=$(call admin proposal_start '{"title":"x","site":"nope"}'); check "proposal on an unknown site refused" "$r" '.isError and (.text | test("no site"))'
+r=$(call member proposal_start '{"title":"Contact boutique","site":"boutique"}'); S2=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
+check "proposal for the site boutique" "$r" '(.text | test("for the site `boutique`")) and (.text | test("sites/boutique/"))'
+r=$(call member page_edit "$(jq -nc --arg p "$S2" '{proposal:$p,path:"contact.md",set:{description:"Écrivez à la boutique (MULTI)"}}')")
+check "page_edit on the boutique's page" "$r" '(.isError | not) and (.text | test("MULTI"))'
+r=$(call member site_read "$(jq -nc --arg p "$S2" '{proposal:$p,path:"contact.md",site:"main"}')"); check "a proposal's site cannot be overridden" "$r" '.isError and (.text | test("is for the site"))'
+r=$(gcall member file_write "$(jq -nc --arg b "wagu/$S2" '{branch:$b,path:"sites/main/assets/css/x.css",content:"a{}"}')")
+check "check: a proposal changes its own site only" "$r" '.isError and (.text | test("for the site `boutique`, not `main`"))'
+r=$(gcall member file_write "$(jq -nc --arg b "wagu/$S2" '{branch:$b,path:"sites/neuf/hugo.toml",content:"title = \"x\""}')")
+check "check: no new site from a proposal" "$r" '.isError and (.text | test("no site `neuf`"))'
+r=$(gcall member file_write "$(jq -nc --arg b "wagu/$S2" '{branch:$b,path:"sites/boutique/layouts/_partials/x.html",content:"{{ if }}"}')")
+check "check: the boutique is built (broken template refused)" "$r" '.isError and (.text | test("site `boutique` does not build"))'
+r=$(call member proposal_preview "$(jq -nc --arg p "$S2" '{proposal:$p}')"); check "boutique preview builds" "$r" '(.isError | not) and (.text | test("changed: content/contact.md"))'
+r=$(call admin proposal_list '{}'); check "proposal_list names the site" "$r" '.text | test("Contact boutique\" \\(site boutique\\)")'
+r=$(call admin proposal_publish "$(jq -nc --arg p "$S2" '{proposal:$p}')"); check "admin publishes on the boutique" "$r" '(.isError | not) and (.text | test("https://boutique-site.test/"))'
+check "live-boutique has it" "{}" "$(grep -q MULTI "$t/www/live-boutique/current/contact/index.html" && echo true || echo false)"
+check "the main site untouched" "{}" "$( ! grep -rq MULTI "$t/www/live/current" && echo true || echo false)"
+r=$(call admin site_history '{"site":"boutique"}'); check "history of the boutique" "$r" '.text | test("Publish: Contact boutique")'
+r=$(call admin site_history '{}'); check "history of main leaves it out" "$r" '.text | test("Contact boutique") | not'
+c=$(text "$(call admin site_history '{"site":"boutique"}')" | grep 'Publish: Contact boutique' | head -1 | cut -d' ' -f1)
+r=$(call member publication_revert "$(jq -nc --arg c "$c" '{commit:$c}')"); RB=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
+r=$(call admin proposal_list '{}'); check "a revert's proposal is for that site" "$r" ".text | test(\"$RB\") and test(\"site boutique\")"
+# Removed on main (as `wgd site <id> remove`): the check lets main do it,
+# build-live drops its releases and its open proposal.
+ik() { curl -s -X POST -H "x-wgd-internal-key: $KEY" -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:$gport/internal/$1"; }
+del=$(git -C "$G" ls-tree -r --name-only main -- sites/boutique | jq -Rnc '[inputs | {path: ., content: null}]')
+r=$(ik commit "$(jq -nc --argjson c "$del" '{repo:"workspace",branch:"wagu/x-none",who:{login:"aline"},message:"no",changes:$c}')"); check "a site is not removed from a branch" "{\"r\":$(jq -Rs . <<<"$r")}" '.r | test("cannot be removed|no branch")'
+r=$(ik commit "$(jq -nc --argjson c "$del" --arg e "$(git -C "$G" rev-parse main)" '{repo:"workspace",branch:"main",expect:$e,who:{login:"aline",email:"aline@example.test",role:"admin"},message:"site boutique removed",changes:$c}')")
+check "removed on main: accepted" "{\"r\":$(jq -Rs . <<<"$r")}" '.r | test("commit")'
+out=$(MCP_USERS_FILE=$t/etc/users.json WORK_DIR=$t/work WWW_DIR=$t/www GIT_URL=http://127.0.0.1:$gport INTERNAL_KEY=$KEY HUGO_LOCK=$here/mcp/site/hugo-lock.toml SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn "$bin" build-live 2>&1)
+echo "     build-live: $out"
+check "build-live: main built, boutique gone, its proposal dropped" "{}" "$(grep -q 'boutique: removed' <<<"$out" && grep -q "proposal $RB" <<<"$out" && [ ! -e "$t/www/live-boutique" ] && [ -L "$t/www/live/current" ] && echo true || echo false)"
+r=$(call admin site_overview '{}'); check "overview: one site again" "$r" '(.text | test("boutique") | not) and (.text | test("Open proposals: none"))'
+del=$(git -C "$G" ls-tree -r --name-only main -- sites/main | jq -Rnc '[inputs | {path: ., content: null}]')
+r=$(ik commit "$(jq -nc --argjson c "$del" --arg e "$(git -C "$G" rev-parse main)" '{repo:"workspace",branch:"main",expect:$e,who:{login:"aline"},message:"no",changes:$c}')")
+check "main is never removed" "{\"r\":$(jq -Rs . <<<"$r")}" '.r | test("cannot be removed")'
 
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails check(s) failed"; exit 1; }

@@ -7,6 +7,7 @@
   import { when } from './fmt.js'
   import { actionLabel } from './messages.js'
   import TeamGithub from './TeamGithub.svelte'
+  import TeamSites from './TeamSites.svelte'
 
   let { cp, act, busy = false, install = null, team = '' } = $props()
 
@@ -105,6 +106,7 @@
   {#if cp.github?.error}<p class="hint warn">GitHub : la dernière mise à jour des accès n'a pas abouti ({cp.github.error}).</p>{/if}
 </section>
 
+<TeamSites {cp} {act} {off} />
 <TeamGithub {cp} {install} {act} {off} {team} />
 
 {#if cp.byok_possible}

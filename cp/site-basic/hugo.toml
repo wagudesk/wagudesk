@@ -1,0 +1,32 @@
+baseURL = "/"
+locale = "fr-CH"
+defaultContentLanguage = "fr"
+title = "{{SITE_TITLE}}"
+enableRobotsTXT = true
+disableKinds = ["taxonomy", "term", "rss"]
+
+[params]
+tagline = "Un nouveau site, prêt à être rempli."
+description = ""
+email = ""
+phone = ""
+address = ""
+
+# Theme tokens (assets/css/main.css reads them).
+[params.theme]
+ink = "#1d2228"
+muted = "#5d6670"
+paper = "#ffffff"
+soft = "#f3f5f7"
+line = "#dde2e7"
+accent = "#2f6f9f"
+
+[[menus.main]]
+name = "Accueil"
+pageRef = "/"
+weight = 10
+
+[[menus.main]]
+name = "Contact"
+pageRef = "/contact"
+weight = 20

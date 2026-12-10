@@ -81,7 +81,8 @@ services:
       - ${MCP_DIR:?}:/etc/wgd:ro
       # The chat's images (image_read), saved by the agent; read-only here.
       - attach:/attach:ro
-      # Builds served by the edge: live/current, preview/<token>.
+      # Builds served by the edge: live/current (main), live-<site>/current
+      # (the others: cp/src/sites.rs), preview/<token>.
       - ${WWW_DIR:?}:/www
       # Proposals index, snapshots of commits (trees/), Hugo cache.
       - ${WORK_DIR:?}:/work

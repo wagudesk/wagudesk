@@ -500,6 +500,46 @@ try {
   task = await waitTask(r.v?.task, BOSS_E)
   check(task.state === 'done' && !/monthly_usd/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)), 'settings: back to the default allowance')
 
+  // The team's sites (cp/src/sites.rs): the limit set by a superadmin, a
+  // site added by an admin (the basic template committed, built, served by
+  // the edge), its host kept from a new team, the limit, removed.
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, sites_max: 0 })
+  check(r.status === 422 && /sites/.test(r.v.error), 'sites: a limit of 0 refused, 422')
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, sites_max: 2 })
+  task = await waitTask(r.v?.task, BOSS_E)
+  check(task.state === 'done' && /\[sites\]\nmax = 2/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)), 'sites: the limit by a commit', JSON.stringify(task).slice(-500))
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(r.v.sites_max === 2 && r.v.sites_max_set === 2 && Array.isArray(r.v.sites), 'sites: the limit shown', JSON.stringify({ s: r.v.sites, m: r.v.sites_max }))
+  const sitesBefore = r.v.sites.length
+  for (const [name, why] of [['main', /exists already|reserved/], ['Bad_Name', /site name/], ['preview', /reserved/]]) {
+    r = await api('POST', '/v1/teams/acme/sites', { by: 'ana@acme.test', name })
+    check(r.status === 422 && why.test(r.v.error), `sites: ${name} refused, 422`, JSON.stringify(r.v))
+  }
+  r = await api('POST', '/v1/teams/acme/sites', { by: 'max@acme.test', name: 'boutique' })
+  check(r.status === 403, `sites: a member may not add one (${r.status})`)
+  r = await api('POST', '/v1/teams/acme/sites', { by: 'ana@acme.test', name: 'boutique', title: 'La boutique' })
+  task = await waitTask(r.v?.task)
+  const siteToml = sh(`git --git-dir="${ORIGIN}" show main:sites/boutique/hugo.toml`)
+  const dlog2 = readFileSync(p('docker.log'), 'utf8')
+  const edge = () => readFileSync(join(DIR, 'edge/Caddyfile'), 'utf8')
+  check(task.state === 'done' && /title = "La boutique"/.test(siteToml) && sh(`git --git-dir="${ORIGIN}" log -1 --format='%an %s' main`).trim() === 'ana@acme.test site boutique added' && /mcp-site.*build-live/.test(dlog2),
+    'sites: added by a commit of the admin, then built', JSON.stringify(task).slice(-600))
+  check(/boutique-acme\.[^ ]+ \{[^}]*live-boutique\/current/.test(edge()), 'sites: the edge serves boutique-acme from live-boutique', edge().slice(0, 400))
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(r.v.sites.length === sitesBefore + 1 && r.v.sites.some((x) => x.name === 'boutique' && /^https:\/\/boutique-acme\./.test(x.url)) && r.v.history[0]?.action === 'site.add', 'sites: listed with its address, history', JSON.stringify(r.v.sites))
+  r = await api('POST', '/v1/teams', { by: BOSS_E, id: 'boutique-acme', name: 'X', domain: 'x.test' })
+  check(r.status === 422 && /already the site boutique of the team acme/.test(r.v.error), 'sites: a new team cannot take a site\'s host, 422', JSON.stringify(r.v))
+  if (sitesBefore + 1 >= 2) {
+    r = await api('POST', '/v1/teams/acme/sites', { by: 'ana@acme.test', name: 'shop' })
+    check(r.status === 422 && /limit is 2/.test(r.v.error), 'sites: over the limit, 422', JSON.stringify(r.v))
+  }
+  r = await api('POST', '/v1/teams/acme/sites/remove', { by: 'ana@acme.test', name: 'main' })
+  check(r.status === 422 && /cannot be removed/.test(r.v.error), 'sites: main cannot be removed, 422')
+  r = await api('POST', '/v1/teams/acme/sites/remove', { by: 'ana@acme.test', name: 'boutique' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'done' && !sh(`git --git-dir="${ORIGIN}" ls-tree -r --name-only main`).includes('sites/boutique/') && !/boutique-acme/.test(edge()) && sh(`git --git-dir="${ORIGIN}" log -1 --format=%s main`).trim() === 'site boutique removed',
+    'sites: removed by a commit, the edge without it', JSON.stringify(task).slice(-600))
+
   // The operator's commands through the server.
   r = tryRun(() => laptop(['member', 'acme', 'add', 'zoe@acme.test', '--name', 'Zoé', '--remote']))
   check(r.ok && /customer\.toml: members: add zoe@acme\.test/.test(r.out) && sh(`git --git-dir="${ORIGIN}" log -1 --format=%an`).trim() === 'operator', '[deploy] cp: `wgd member … --remote` runs on the server', r.out)

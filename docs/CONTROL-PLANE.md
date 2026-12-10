@@ -233,7 +233,12 @@ CLI et en service.
   le planificateur : docs/MEMORY.md lot 5),
   `wgd byok <id> set|remove` (clé vérifiée chez OpenRouter, `secrets.env` et
   le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si
-  l'application échoue). `wgd member <id> github <email> [login]` et
+  l'application échoue). `wgd byok <id> set-endpoint` (stdin : la clé, puis
+  `url:` et `model:`) : un point d'accès OpenAI-compatible de l'équipe
+  (coffre `<id>/llm/endpoint`, clé vérifiée sur `/models`) ; l'agent et
+  la lecture d'images l'utilisent, wgd-llm traite l'équipe comme BYOK (pas
+  de crédit wagudesk) ; `remove` revient au défaut. En prod pour wagulu
+  depuis le 2026-12-11 (mammouth.ai, `claude-fable-5.1`). `wgd member <id> github <email> [login]` et
   `add --github` : le compte GitHub du membre (`github = "<login>"` dans
   `customer.toml`). `cp/src/gh_sync.rs` invite ce compte comme
   collaborateur (écriture) du dépôt `ws-<id>` avec le PAT de l'org, et
@@ -478,6 +483,18 @@ Elles priment sur les recommandations plus bas. **(?)** = mon interprétation,
   - **pas de pages légales** (conditions d'utilisation, confidentialité)
     aujourd'hui : à écrire avant d'ouvrir l'accès invité.
 
+Suite (2026-12-10, soir) :
+
+- **Retirer un site** : un admin d'équipe, depuis la page d'équipe, avec
+  double confirmation ; l'hôte sort du Caddy, `sites/<nom>` est supprimé
+  par un commit (récupérable dans l'historique). `main` ne se retire pas.
+- **Domaine propre** : plus tard ; d'abord le multi-site sur
+  `<site>-<id>.<domaine>`.
+- **Invités** : option A, une stack par invité, plafonnée : **25 équipes
+  invitées** au plus, **5 $ de budget invité par mois** au total (refus
+  au-delà), stack **arrêtée après 14 jours** sans connexion, **supprimée
+  après 60**. Site invité : aperçus seulement, `noindex`.
+
 Encore ouvert : vérifier une valeur de secret avant de l'enregistrer
 (IMAP, API DNS) ; l'archive finale d'une équipe supprimée (recommandé :
 chiffrée pour la seule clé de l'opérateur) ; effacer aussi ses
@@ -536,6 +553,23 @@ Ordre proposé une fois tranché : allocation du réseau (6), archive finale
 `undelete`, timer de purge, page superadmin (taper l'identifiant).
 
 ### 12.2 Ajouter un site (admin d'équipe, limite par équipe)
+
+**Codé (2026-12-11), pas encore installé** : option A ci-dessous.
+`mcp-site` multi-site (une proposition = un site, `site` dans les outils,
+`www/live` pour main et `www/live-<nom>` pour les autres, la vérification
+construit les sites touchés, garde une proposition sur son site, refuse un
+nouveau site hors de main) ; `mcp-git` envoie à la vérification les
+dossiers de `check_path` (`sites`) sur main (`known`) ; `cp/src/sites.rs` :
+`wgd site <id> add <nom> [--title] | remove <nom> | list` (modèle de base
+`cp/site-basic` dans le binaire, commit sur main, `mcp-git sync` +
+`mcp-site build-live`, bloc Caddy `<nom>-<id>.<domaine>`), limite
+`[sites] max` (3 par défaut, main compris, 1 à 20, page superadmin),
+un hôte `<nom>-<id>` qui serait une équipe (ou l'inverse) refusé ; carte
+« Sites » de la page d'équipe (retrait : confirmer puis taper le nom). Le
+DNS joker `*.desk.wagu.lu` existe déjà. Tests : `tests/site-tools.sh`
+100/100, `tests/cp.mjs` 159/159.
+
+Ce qui suit est la conception d'origine.
 
 Le §5 dit : dossier Hugo dans le workspace (commit), hôte
 `<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build. **Ce qu'il

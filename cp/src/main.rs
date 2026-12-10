@@ -27,6 +27,7 @@ mod release;
 mod server;
 mod serve;
 mod shards;
+mod sites;
 mod team;
 mod util;
 
@@ -131,9 +132,21 @@ enum Command {
         #[command(subcommand)]
         cmd: ImagesCommand,
     },
-    /// On the server: update the workspace from GitHub and rebuild the live
-    /// site (https://<id>.<public domain>) from its main branch.
-    Site { id: String },
+    /// Without a subcommand, on the server: update the workspace from
+    /// GitHub and rebuild the live sites from its main branch. add, remove,
+    /// list: the team's sites (cp/src/sites.rs; main at
+    /// https://<id>.<domain>, the others at https://<name>-<id>.<domain>).
+    Site {
+        id: String,
+        #[command(subcommand)]
+        cmd: Option<SiteCommand>,
+        /// Who acts (the commit's author, the team's history).
+        #[arg(long, global = true)]
+        by: Option<String>,
+        /// Apply to the deployed stack (else the local one).
+        #[arg(long, global = true)]
+        remote: bool,
+    },
     /// The customer's LLM key (OpenRouter: made if needed, monthly limit
     /// applied) and its usage.
     Llm { id: String },
@@ -337,6 +350,20 @@ enum ByokCommand {
 }
 
 #[derive(Subcommand)]
+enum SiteCommand {
+    /// A new site from the basic template (up to the team's limit).
+    Add {
+        name: String,
+        /// Its title (default: "<team> · <name>").
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Remove a site (not main): its folder goes by a commit, its history stays.
+    Remove { name: String },
+    List,
+}
+
+#[derive(Subcommand)]
 enum TeamCommand {
     Create {
         #[arg(long)]
@@ -359,6 +386,9 @@ enum TeamCommand {
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
         #[arg(long)]
         monthly_usd: Option<String>,
+        /// How many sites the team may have (main included), or "default".
+        #[arg(long)]
+        sites_max: Option<String>,
     },
 }
 
@@ -664,6 +694,13 @@ pub struct CustomerFile {
     pub github: TeamGithub,
     #[serde(default)]
     pub llm: llm::CustomerLlm,
+    /// [sites] max: how many sites (main included); cp/src/sites.rs.
+    #[serde(default)]
+    pub sites: SitesSettings,
+}
+#[derive(Deserialize, Default)]
+pub struct SitesSettings {
+    pub max: Option<u32>,
 }
 /// customer.toml [git]: the team's code repositories besides the workspace
 /// (mcp-git), each a repository of the GitHub org with its own deploy key
@@ -965,9 +1002,9 @@ impl Ctx {
             "branches": "wagu/*",
             "writers": "all",
             "check": "http://mcp-site:8000/internal/check",
-            "check_path": "sites/main",
+            "check_path": "sites",
             "seed": "/seed/workspace",
-            "description": "Le site web (Hugo, dans sites/main/) et les réglages de l'équipe. Une proposition du site = la branche wagu/<id de la proposition> ; main = le site en ligne (publié par proposal_publish).",
+            "description": "Les sites web (Hugo, un dossier sites/<nom>/ chacun, sites/main/ le premier) et les réglages de l'équipe. Une proposition du site = la branche wagu/<id de la proposition> ; main = le site en ligne (publié par proposal_publish).",
         })];
         for r in &cf.git.repos {
             if r.name == "workspace" || r.name.is_empty() || !r.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -1094,6 +1131,16 @@ fn valid_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A new team's id: valid, and its hosts not already a site of another
+/// team (`<site>-<team>.<domain>`).
+pub(crate) fn valid_new_id(ctx: &Ctx, id: &str) -> Result<()> {
+    valid_id(id)?;
+    if let Some(who) = sites::host_taken(ctx, id).filter(|w| w.starts_with("the site")) {
+        bail!("{id}.{} is already {who}: pick another id", ctx.cfg.public.domain);
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let root = find_root(cli.root)?;
@@ -1110,6 +1157,8 @@ fn main() -> Result<()> {
             Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } => *remote,
             // new-customer too: the server numbers the teams (network, port),
             // a team made here could take the number of one made there.
+            Command::Site { cmd: Some(SiteCommand::List), .. } => false,
+            Command::Site { cmd: Some(_), remote, .. } => *remote,
             Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } | Command::NewCustomer { .. } => true,
             Command::Deploy { id, remote_build, dry_run, .. } if !dry_run => {
                 if *remote_build {
@@ -1143,7 +1192,15 @@ fn main() -> Result<()> {
             ImagesCommand::Prune { dry_run } => images::cmd_prune(&ctx, dry_run),
         },
         Command::Persona { id, remote } => persona(&ctx, &id, remote),
-        Command::Site { id } => remote::push_site(&ctx, &id),
+        Command::Site { id, cmd: None, .. } => remote::push_site(&ctx, &id),
+        Command::Site { id, cmd: Some(cmd), by, remote } => {
+            let by = by.unwrap_or_else(operator);
+            match cmd {
+                SiteCommand::Add { name, title } => sites::add_cmd(&ctx, &id, &name, title.as_deref(), &by, remote),
+                SiteCommand::Remove { name } => sites::remove_cmd(&ctx, &id, &name, &by, remote),
+                SiteCommand::List => sites::list_cmd(&ctx, &id),
+            }
+        }
         Command::Llm { id } => llm::llm(&ctx, &id),
         Command::LlmPreset => llm::llm_preset(&ctx),
         Command::MailPassword { id, account } => mail::set_password(&ctx, &id, &account),
@@ -1212,8 +1269,13 @@ fn main() -> Result<()> {
                     let admin = admin.as_deref().zip(admin_name.as_deref());
                     team::create_cmd(&ctx, &id, &name, &domain, admin, &by, remote)
                 }
-                TeamCommand::Set { name, modules, monthly_usd } => {
-                    let s = team_settings(name, &modules, monthly_usd.as_deref())?;
+                TeamCommand::Set { name, modules, monthly_usd, sites_max } => {
+                    let mut s = team_settings(name, &modules, monthly_usd.as_deref())?;
+                    s.sites_max = match sites_max.as_deref() {
+                        None => None,
+                        Some("default") => Some(None),
+                        Some(x) => Some(Some(x.trim().parse::<u32>().with_context(|| format!("--sites-max {x:?}: a number or \"default\""))?)),
+                    };
                     team::settings_cmd(&ctx, &id, &s, &by, remote)
                 }
             }
@@ -1275,7 +1337,7 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
 
 /// new-customer, and its first admin (email, name) in customer.toml.
 pub fn new_customer_with(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str) -> Result<()> {
-    valid_id(id)?;
+    valid_new_id(ctx, id)?;
     // Its number first: nothing is made when there is none (or a team's
     // customer.env cannot be read).
     let net = free_net(ctx)?;

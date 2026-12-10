@@ -207,7 +207,7 @@ fn create_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, b: &Value) -> Reply {
     }
     let (id, name, domain) = (s(b, "id").to_lowercase(), s(b, "name"), s(b, "domain").trim_start_matches('@').to_lowercase());
     let (admin, admin_name) = (s(b, "admin_email").to_lowercase(), s(b, "admin_name"));
-    if let Err(e) = crate::valid_id(&id) {
+    if let Err(e) = crate::valid_new_id(ctx, &id) {
         return err(422, format!("{e:#}"));
     }
     if ctx.cdir(&id).exists() {
@@ -267,6 +267,8 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                         "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
                         "modules": { "code": cf.modules.code, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns },
                         "monthly_usd": cf.llm.monthly_usd, "superadmin": team::is_superadmin(ctx, by),
+                        "sites": crate::sites::list(ctx, id).iter().map(|n| json!({ "name": n, "url": crate::sites::url(ctx, id, n) })).collect::<Vec<_>>(),
+                        "sites_max": crate::sites::max(ctx, id), "sites_max_set": cf.sites.max,
                         "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error },
                         "github_app": crate::gh_app::view(ctx, &cf) }),
             )
@@ -393,6 +395,25 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
             }
             start(ctx, st, id, "github.disconnect", by, vec!["github".into(), id.into(), "disconnect".into()], None)
         }
+        // The team's sites (cp/src/sites.rs): an admin adds or removes one.
+        ("POST", ["sites"]) => {
+            let (name, title) = (s(b, "name").trim().to_lowercase(), s(b, "title").trim().to_string());
+            if let Err(e) = crate::sites::check_add(ctx, id, &name) {
+                return err(422, format!("{e:#}"));
+            }
+            let mut args = vec!["site".to_string(), id.into(), "add".into(), name];
+            if !title.is_empty() {
+                args.push(format!("--title={title}"));
+            }
+            start(ctx, st, id, "site.add", by, args, None)
+        }
+        ("POST", ["sites", "remove"]) => {
+            let name = s(b, "name").trim().to_string();
+            if let Err(e) = crate::sites::check_remove(ctx, id, &name) {
+                return err(422, format!("{e:#}"));
+            }
+            start(ctx, st, id, "site.remove", by, vec!["site".into(), id.into(), "remove".into(), name], None)
+        }
         ("POST", ["byok", "remove"]) => {
             if ctx.byok_key(id).is_none() {
                 return err(422, "no key of the team's own");
@@ -428,6 +449,20 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                     args.extend(["--monthly-usd".into(), x.to_string()]);
                 }
                 Some(_) => return err(422, "monthly: a number, or null for the default"),
+            }
+            match b.get("sites_max") {
+                None => {}
+                Some(Value::Null) => {
+                    set.sites_max = Some(None);
+                    args.extend(["--sites-max".into(), "default".into()]);
+                }
+                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => {
+                        set.sites_max = Some(Some(n));
+                        args.extend(["--sites-max".into(), n.to_string()]);
+                    }
+                    None => return err(422, "sites: a whole number, or null for the default"),
+                },
             }
             if let Err(e) = team::edit_settings(&text(), &set) {
                 return err(422, format!("{e:#}"));

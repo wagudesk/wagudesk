@@ -12,7 +12,7 @@
 //!   it has passwords, the form's token; `POST /api/password`.
 //! - `GET /api/team/<id>`, `POST /api/team/<id>/<action>` (buy, model,
 //!   members, members/remove, members/role, members/github, byok,
-//!   byok/remove, secrets, secrets/remove): the team's
+//!   byok/remove, secrets, secrets/remove, sites, sites/remove): the team's
 //!   admins and the superadmins.
 //! - `GET /api/admin?team=&task=`, `POST /api/admin/{credit,model,settings,create}`:
 //!   superadmins (settings and create through wgd-cp, as tasks).
@@ -453,6 +453,14 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
             tracing::info!(email, team = id, kind = s(&b, "kind"), account = s(&b, "account"), "manage: team secret removed");
             cp_act(&app, &id, "/secrets/remove", json!({ "by": email, "kind": s(&b, "kind"), "account": s(&b, "account") })).await
         }
+        "sites" => {
+            tracing::info!(email, team = id, site = s(&b, "name"), "manage: site added");
+            cp_act(&app, &id, "/sites", json!({ "by": email, "name": s(&b, "name"), "title": s(&b, "title") })).await
+        }
+        "sites/remove" => {
+            tracing::info!(email, team = id, site = s(&b, "name"), "manage: site removed");
+            cp_act(&app, &id, "/sites/remove", json!({ "by": email, "name": s(&b, "name") })).await
+        }
         _ => err(404, "action"),
     }
 }
@@ -648,7 +656,7 @@ pub async fn admin_act(State(app): St, h: HeaderMap, Path(action): Path<String>,
         "settings" => {
             tracing::info!(email, team, "superadmin page: team settings");
             let mut body = json!({ "by": email });
-            for k in ["name", "modules", "monthly_usd"] {
+            for k in ["name", "modules", "monthly_usd", "sites_max"] {
                 if let Some(v) = b.get(k) {
                     body[k] = v.clone();
                 }

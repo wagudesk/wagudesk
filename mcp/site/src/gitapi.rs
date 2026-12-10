@@ -122,6 +122,13 @@ impl Git {
         Ok(self.get("log", &[("rev", rev), ("first_parent", fp), ("n", &n)])?.ok_or_else(|| anyhow!("no log"))?.into_json()?)
     }
 
+    /// The commits touching `path` (a folder of the repository).
+    pub fn log_path(&self, rev: &str, first_parent: bool, n: u32, path: &str) -> Result<Vec<LogEntry>> {
+        let n = n.to_string();
+        let fp = if first_parent { "true" } else { "false" };
+        Ok(self.get("log", &[("rev", rev), ("first_parent", fp), ("n", &n), ("path", path)])?.ok_or_else(|| anyhow!("no log"))?.into_json()?)
+    }
+
     /// Commits in `b` not in `a`.
     pub fn log_range(&self, a: &str, b: &str, n: u32) -> Result<Vec<LogEntry>> {
         let n = n.to_string();

@@ -641,7 +641,17 @@ impl Repos {
         let Some(url) = &repo.cfg.check else { return Ok(()) };
         let changed = self.changed(repo, parent, commit)?;
         let tgz = self.archive(repo, commit, repo.cfg.check_path.as_deref())?;
-        post_check(url, &repo.cfg.name, branch, &who.login, &changed, &tgz)
+        post_check(url, &repo.cfg.name, branch, &who.login, &changed, &tgz, &self.known(repo))
+    }
+
+    /// The folders of check_path on the default branch (for the check: the
+    /// workspace's sites on main). Empty without check_path.
+    pub fn known(&self, repo: &Repo) -> Vec<String> {
+        let Some(p) = repo.cfg.check_path.as_deref().map(|p| p.trim_end_matches('/')) else { return Vec::new() };
+        let spec = format!("{p}/");
+        self.git(repo, &["ls-tree", "-d", "--name-only", &format!("refs/heads/{}", repo.cfg.default_branch), "--", &spec])
+            .map(|out| out.lines().filter_map(|l| l.strip_prefix(&spec)).map(str::to_string).collect())
+            .unwrap_or_default()
     }
 
     /// Mirror a branch on GitHub (best effort, logged; non-default branches
@@ -798,9 +808,9 @@ impl Repos {
 
 /// POST an archive to a repository's check URL: 200 = accepted, otherwise
 /// the body says why (shown to the assistant or to `git push`).
-pub fn post_check(url: &str, repo: &str, branch: &str, login: &str, changed: &[(String, String)], tgz: &[u8]) -> Result<()> {
+pub fn post_check(url: &str, repo: &str, branch: &str, login: &str, changed: &[(String, String)], tgz: &[u8], known: &[String]) -> Result<()> {
     use base64::Engine;
-    let meta = serde_json::json!({ "repo": repo, "branch": branch, "login": login,
+    let meta = serde_json::json!({ "repo": repo, "branch": branch, "login": login, "known": known,
         "changed": changed.iter().map(|(s, p)| serde_json::json!({"status": s, "path": p})).collect::<Vec<_>>() });
     let meta = base64::engine::general_purpose::STANDARD.encode(meta.to_string());
     let key = std::env::var("INTERNAL_KEY").unwrap_or_default();

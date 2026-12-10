@@ -54,7 +54,7 @@ const THREAD_CHARS: usize = 12_000;
 const SERVERS: &[(&str, &str)] = &[
     ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks"),
     ("site", "the website's content (pages, products), proposals, preview, publication, images"),
-    ("git", "the team's code repositories (the site's design: repo `workspace`, sites/main/)"),
+    ("git", "the team's code repositories (the sites' design: repo `workspace`, sites/<site>/)"),
     ("code", "the code workspace: a Linux machine in the user's browser (commands, files, git)"),
     ("memory", "your memory (the user's and the team's) and skills"),
     ("compta", "accounting (Dolibarr): customers, quotes, invoices, payments"),

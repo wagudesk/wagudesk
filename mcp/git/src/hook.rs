@@ -56,7 +56,7 @@ pub fn run(kind: &str) -> anyhow::Result<i32> {
                     let base = if old == ZERO { repo.cfg.default_branch.clone() } else { old.clone() };
                     let changed = rs.changed(&repo, &base, new)?;
                     let tgz = rs.archive(&repo, new, repo.cfg.check_path.as_deref())?;
-                    if let Err(e) = post_check(url, &repo.cfg.name, branch, &who.login, &changed, &tgz) {
+                    if let Err(e) = post_check(url, &repo.cfg.name, branch, &who.login, &changed, &tgz, &rs.known(&repo)) {
                         eprintln!("refused by the site's checks, nothing was saved:\n{e:#}");
                         return Ok(1);
                     }
