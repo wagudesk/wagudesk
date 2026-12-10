@@ -439,8 +439,10 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// Set or not, without decrypting it (the team page asks on each view;
+    /// an empty value is never stored: valid_secret).
     pub fn is_set(&self) -> bool {
-        secrets::get(&self.path).is_ok_and(|v| !v.trim().is_empty())
+        secrets::exists(&self.path)
     }
     pub fn json(&self) -> Value {
         json!({ "kind": self.kind, "account": self.account, "label": self.label, "owner": self.owner, "set": self.is_set() })

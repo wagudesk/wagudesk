@@ -78,6 +78,15 @@ pub fn get(path: &str) -> Result<String> {
     Ok(s.trim_end_matches('\n').to_string())
 }
 
+/// Whether a secret is there, without reading it (the vault: its file;
+/// gopass: a read).
+pub fn exists(path: &str) -> bool {
+    match backend() {
+        Backend::Gopass => get_full(path).is_ok(),
+        Backend::Vault(v) => v.file(path).is_ok_and(|f| f.is_file()),
+    }
+}
+
 /// Store a secret (stdin, not argv). Overwrites.
 pub fn put(path: &str, value: &str) -> Result<()> {
     match backend() {

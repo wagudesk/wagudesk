@@ -1021,6 +1021,31 @@ pub fn read_env_var(file: &Path, key: &str) -> Result<String> {
         .with_context(|| format!("{key} missing in {}", file.display()))
 }
 
+/// The network number (172.30.<n>.0/24, port base+n) of a new team: the
+/// first one no team has (a team gone leaves a hole: never the number of a
+/// team still there), 1 to 249 (172.30.250.0/24 is wgd-auth's bridge).
+fn free_net(ctx: &Ctx) -> Result<usize> {
+    let mut used = std::collections::BTreeSet::new();
+    for e in fs::read_dir(ctx.customers())?.flatten() {
+        let env = e.path().join("customer.env");
+        if !env.exists() {
+            continue;
+        }
+        let subnet = read_env_var(&env, "SUBNET")?;
+        let n = subnet
+            .strip_prefix("172.30.")
+            .and_then(|r| r.split('.').next())
+            .and_then(|n| n.parse::<usize>().ok())
+            .with_context(|| format!("{}: SUBNET {subnet:?}", env.display()))?;
+        used.insert(n);
+    }
+    free_net_in(&used)
+}
+
+fn free_net_in(used: &std::collections::BTreeSet<usize>) -> Result<usize> {
+    (1..=249).find(|n| !used.contains(n)).context("no network left (172.30.1-249 all taken)")
+}
+
 fn valid_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()
         && id.len() <= 40
@@ -1048,7 +1073,9 @@ fn main() -> Result<()> {
         let through = match &cli.cmd {
             Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
             Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } => *remote,
-            Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } => true,
+            // new-customer too: the server numbers the teams (network, port),
+            // a team made here could take the number of one made there.
+            Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } | Command::NewCustomer { .. } => true,
             Command::Deploy { id, remote_build, dry_run, .. } if !dry_run => {
                 if *remote_build {
                     bail!("[deploy] cp: no --remote-build (the server never builds)");
@@ -1210,6 +1237,9 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
 /// new-customer, and its first admin (email, name) in customer.toml.
 pub fn new_customer_with(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str) -> Result<()> {
     valid_id(id)?;
+    // Its number first: nothing is made when there is none (or a team's
+    // customer.env cannot be read).
+    let net = free_net(ctx)?;
     if let Some((email, aname)) = admin {
         // Checked before anything is made.
         team::edit_members("[customer]\nid = \"x\"\nname = \"x\"\n", &team::Change::Add { email, name: aname, role: "admin", login: None, github: None })?;
@@ -1272,13 +1302,6 @@ pub fn new_customer_with(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: O
 
     // 5. Stack config: customer n gets port base+n and network 172.30.<n>.0/24
     //    (gateway .10, mcp-site .11). Portable part to gopass.
-    let n = fs::read_dir(ctx.customers())?
-        .filter(|e| e.as_ref().map(|e| e.path().join("customer.env").exists()).unwrap_or(false))
-        .count();
-    let net = 1 + n;
-    if net > 254 {
-        bail!("no network left for customer #{net}");
-    }
     let port = ctx.cfg.stack.base_port + net as u16;
     let portable = format!(
         "CUSTOMER={id}\nPORT={port}\nPOSTGRES_PASSWORD={}\n\
@@ -1620,4 +1643,20 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         println!("on the server (applies from the next answer)");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_networks() {
+        let set = |v: &[usize]| v.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(free_net_in(&set(&[])).unwrap(), 1);
+        assert_eq!(free_net_in(&set(&[1, 2, 3])).unwrap(), 4);
+        // A team gone (2): the hole, never the number of a team still there.
+        assert_eq!(free_net_in(&set(&[1, 3])).unwrap(), 2);
+        // 250 is wgd-auth's bridge: never given.
+        assert!(free_net_in(&(1..=249).collect()).is_err());
+    }
 }

@@ -47,10 +47,10 @@
 - [ ] ouvrir les fichier binaires aussi, principalent les images et fichiers medias via l interface a la vscode, avec une arborescence de fichier pas just kist file
 - [ ] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (peut-etre rester simple ici, vu que l'agent a deja la main mise dessus)
 
-### Libre-service (control plane : docs/CONTROL-PLANE.md ; D1–D6 décidées, phases 1–2 codées et testées en local, à installer sur le serveur)
+### Libre-service (control plane : docs/CONTROL-PLANE.md ; D1–D6 décidées, phases 1–2 installées sur quizz-vps, phases 3–4 et le GitHub de l'équipe codés, à installer)
 
 - [ ] Gérer les secrets de sa propre organisation (mail, DNS, hébergement ; écriture seule)
-  - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), branche `wip/self-service`, à installer
+  - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), sur main, à installer
   - [ ] Hébergement : rien ne lit ce secret aujourd'hui (pas de déploiement vers un hébergement externe)
   - [ ] D3 avant les sauvegardes en ligne : `migrate` a mis `<id>/age` (clé des sauvegardes) dans le coffre du serveur (docs/CONTROL-PLANE.md §9)
 - [ ] Ajouter un site — décidé : 3 par équipe (changeable par le superadmin), DNS joker, template basique ; reste : retrait, domaine propre (docs/CONTROL-PLANE.md §12) ; mcp-site est mono-site aujourd'hui
@@ -60,7 +60,7 @@
   - [x] Le compte GitHub de chaque membre, invité sur le dépôt de l'équipe (écriture) et retiré quand il part — wgd member github, pages ; installé, essayé sur wagulu (westixy)
   - [ ] Le GitHub de l'équipe — l'App wagudesk, wgd github, page d'équipe ; codé et testé en local (faux GitHub), reste à créer l'App sur GitHub (docs/CONTROL-PLANE.md §11) puis installer
 - [ ] Superadmin : créer, modifier, supprimer une organisation
-  - [x] Créer, modifier (nom, modules, forfait IA) : `wgd team`, page superadmin — testé en local, branche `wip/self-service`, à installer
+  - [x] Créer, modifier (nom, modules, forfait IA) : `wgd team`, page superadmin — testé en local, sur main, à installer
   - [ ] Supprimer — décidé : le crédit restant reste, l'admin peut fermer la sienne (double validation), 404 ensuite, purge par le scheduler (plus tard) ; reste : archive finale, S3 (docs/CONTROL-PLANE.md §12)
 - [ ] Accès invité — décidé : 0,10 $ puis 0,05 $/mois, 1 site remis à zéro chaque jour, jetables refusées, client = abonnement (mini ~17 CHF avec 11 $ d'IA) ; reste : budget total, inactivité (docs/CONTROL-PLANE.md §12)
 - [ ] Pages légales (conditions d'utilisation, confidentialité) : à écrire avant l'accès invité

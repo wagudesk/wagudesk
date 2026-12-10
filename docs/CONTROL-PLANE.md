@@ -2,8 +2,9 @@
 
 État au 2026-12-10 : **D1 à D6 décidées** (les recommandations, §8).
 **Phases 1 et 2 codées, testées et installées sur quizz-vps** (§10).
-Branche `wip/self-service` : phase 3 (secrets de l'équipe) codée et testée
-ici (`tests/cp.mjs`), pas installée ; la suite est au §9 et au §11.
+Sur main : phases 3 (secrets de l'équipe) et 4 (équipes depuis la page
+superadmin) codées et testées ici (`tests/cp.mjs`), pas installées ; le
+GitHub de l'équipe au §11, la suite au §12.
 
 ## 1. Pourquoi
 
@@ -307,7 +308,10 @@ CLI et en service.
   tâche. API `POST /v1/teams {by, id, name, domain, admin_email,
   admin_name}` (superadmins), vérifiée d'abord (identifiant, équipe déjà
   là, nom, domaine, adresse du premier admin) ; une seule création à la
-  fois (chacune prend le réseau et le port suivants). Page superadmin :
+  fois (chacune prend le premier numéro libre, 1 à 249 : réseau
+  172.30.<n>.0/24 et port base+n ; jamais celui d'une équipe encore là, ni
+  le 250 de wgd-auth ; `new-customer` du laptop passe aussi par le serveur,
+  qui numérote). Page superadmin :
   bouton « Nouvelle équipe », la tâche suivie (`GET /api/admin?task=`)
   jusqu'à la nouvelle équipe affichée.
 - **Images** : wgd-cp ne construit jamais. Il déploie avec les images que

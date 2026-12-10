@@ -271,7 +271,7 @@ sh(`cd "${p('seed')}" && git add -A && git commit -qm init && git push -q origin
 const LC = join(LAPTOP, '.data/customers/acme')
 mkdirSync(LC, { recursive: true })
 sh(`git clone -q "${ORIGIN}" "${join(LC, 'ws')}"`, { env })
-writeFileSync(join(LC, 'customer.env'), 'CUSTOMER=acme\nPORT=18101\nGATEWAY_IP=172.30.5.1\n')
+writeFileSync(join(LC, 'customer.env'), 'CUSTOMER=acme\nPORT=18101\nSUBNET=172.30.1.0/24\nGATEWAY_IP=172.30.5.1\n')
 writeFileSync(join(LC, 'deployed'), '')
 writeFileSync(join(DIR, 'customers/acme/customer.env'), 'CUSTOMER=acme\nLLM_BASE_URL=https://openrouter.ai/api/v1\nLLM_MODEL=@preset/wagudesk-team-acme\nVISION_MODEL=@preset/wagudesk-deepseek\nWGD_IMAGE_AGENT=wagudesk/agent:abc\nWGD_IMAGE_MCP=wagudesk/mcp:def\n')
 
