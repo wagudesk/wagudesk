@@ -10,6 +10,7 @@
 //! environment or stdin only.
 
 mod auth;
+mod backup;
 mod gh;
 mod ironclaw;
 mod llm;
@@ -118,10 +119,56 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Backups: every team's data, encrypted for its own key, to S3
+    /// (cp/src/backup.rs).
+    Backup {
+        #[command(subcommand)]
+        cmd: BackupCommand,
+    },
     /// The sign-in service (wgd-auth, cp/src/auth.rs).
     Auth {
         #[command(subcommand)]
         cmd: AuthCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// On the server: the daily timer, the S3 keys, each deployed team's
+    /// public key, the tools image (also run by deploy when [backup] enabled).
+    Install,
+    /// Back up now: every team, or <id>.
+    Run {
+        id: Option<String>,
+        /// On the server (else the local stacks).
+        #[arg(long)]
+        remote: bool,
+    },
+    /// A team's backups in the bucket.
+    List { id: String },
+    /// The server's backup timer and its last runs.
+    Status,
+    /// Download and decrypt a backup here (the team's key from gopass), then
+    /// extract it (--to) and/or put it in place (--apply: stops the team's
+    /// containers, database, home volume, files; the current files are kept
+    /// in customers/<id>/.pre-restore-<time>/).
+    Restore {
+        id: String,
+        /// "latest", a name from `wgd backup list`, or its start (e.g. 20261210).
+        backup: String,
+        /// Extract to this (new or empty) directory.
+        #[arg(long)]
+        to: Option<PathBuf>,
+        /// Put it in place, replacing the team's current data.
+        #[arg(long)]
+        apply: bool,
+        /// With --apply: on the server (else the local stack).
+        #[arg(long)]
+        remote: bool,
+        /// An age identity file instead of the team's key from gopass (e.g.
+        /// the operator's recovery key of [backup] recipients).
+        #[arg(long)]
+        identity: Option<PathBuf>,
     },
 }
 
@@ -151,6 +198,8 @@ pub struct Config {
     pub auth: auth::AuthCfg,
     #[serde(default)]
     pub otel: otel::OtelCfg,
+    #[serde(default)]
+    pub backup: backup::BackupCfg,
 }
 #[derive(Deserialize)]
 pub struct GithubCfg {
@@ -646,6 +695,16 @@ fn main() -> Result<()> {
         Command::Auth { cmd: AuthCommand::Provider { name } } => auth::set_provider(&ctx, &name),
         Command::Auth { cmd: AuthCommand::Up { remote } } => auth::up(&ctx, remote),
         Command::Otel { check } => otel::push(&ctx, check),
+        Command::Backup { cmd } => match cmd {
+            BackupCommand::Install => backup::install(&ctx),
+            BackupCommand::Run { id, remote } => backup::run_now(&ctx, id.as_deref(), remote),
+            BackupCommand::List { id } => backup::list(&ctx, &id),
+            BackupCommand::Status => backup::status(&ctx),
+            BackupCommand::Restore { id, backup: which, to, apply, remote, identity } => backup::restore(
+                &ctx,
+                backup::RestoreArgs { id: &id, which: &which, to: to.as_deref(), apply, remote, identity: identity.as_deref() },
+            ),
+        },
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }

@@ -1,0 +1,15 @@
+# wagudesk: encrypted backups of every team to S3 (stack/backup/backup.sh,
+# installed by `wgd backup install`). One line per team in the journal.
+[Unit]
+Description=wagudesk backups (every team, encrypted, to S3)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=WGD_BACKUP_CONF=/etc/wagudesk-backup
+ExecStart=/usr/local/lib/wagudesk-backup/backup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

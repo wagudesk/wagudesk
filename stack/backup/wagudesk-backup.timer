@@ -1,0 +1,11 @@
+# Daily; a missed run (server down) runs at the next boot.
+[Unit]
+Description=wagudesk backups, daily
+
+[Timer]
+OnCalendar=*-*-* @TIME@:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
