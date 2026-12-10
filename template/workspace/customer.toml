@@ -4,7 +4,8 @@
 [customer]
 id = "{{WGD_CUSTOMER_ID}}"
 name = "{{WGD_CUSTOMER_NAME}}"
-# Only users of this email domain may sign in (SSO restriction).
+# The team's usual email domain (information only: every [[users]] entry
+# below signs in, whatever its address).
 sso_domain = "{{WGD_SSO_DOMAIN}}"
 
 # Users of the assistant. role: admin (manages users, publishes) | member.

@@ -69,13 +69,12 @@ pub fn valid_login(l: &str) -> bool {
     !l.is_empty() && l.len() <= 39 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !l.starts_with('-') && !l.ends_with('-') && !l.contains("--")
 }
 
-/// The accounts customer.toml asks for (members allowed to sign in).
+/// The accounts customer.toml asks for.
 fn wanted(ctx: &Ctx, id: &str) -> Result<Vec<String>> {
     let cf = ctx.customer_file(id)?;
     let mut v: Vec<String> = cf
         .users
         .iter()
-        .filter(|u| cf.customer.sso_domain.allows(&u.email))
         .filter_map(|u| u.github.as_deref())
         .map(|g| g.trim().to_lowercase())
         .filter(|g| valid_login(g))

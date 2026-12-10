@@ -560,7 +560,10 @@ pub struct Modules {
 pub struct CustomerInfo {
     pub id: String,
     pub name: String,
-    /// Email domain(s) allowed to sign in: "wagu.lu" or ["wagu.lu", "sotil.io"].
+    /// The team's usual email domain(s): "wagu.lu" or ["wagu.lu", "sotil.io"].
+    /// Information only (the pages' placeholder): every member listed in
+    /// [[users]] signs in, whatever their address.
+    #[serde(default)]
     pub sso_domain: Domains,
 }
 #[derive(Deserialize)]
@@ -569,14 +572,12 @@ pub enum Domains {
     One(String),
     Many(Vec<String>),
 }
-impl Domains {
-    pub fn allows(&self, email: &str) -> bool {
-        let dom = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
-        match self {
-            Domains::One(d) => d.eq_ignore_ascii_case(dom),
-            Domains::Many(v) => v.iter().any(|d| d.eq_ignore_ascii_case(dom)),
-        }
+impl Default for Domains {
+    fn default() -> Self {
+        Domains::Many(vec![])
     }
+}
+impl Domains {
     pub fn list(&self) -> String {
         match self {
             Domains::One(d) => format!("@{d}"),
@@ -1161,11 +1162,7 @@ fn status(ctx: &Ctx) -> Result<()> {
 fn sync_users(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     let cf = ctx.customer_file(id)?;
     for u in &cf.users {
-        if cf.customer.sso_domain.allows(&u.email) {
-            println!("  ok      {} ({})", u.email, u.role);
-        } else {
-            println!("  skip    {} (not {})", u.email, cf.customer.sso_domain.list());
-        }
+        println!("  ok      {} ({})", u.email, u.role);
     }
     let n = render_gateway(ctx, id, &cf, remote_stack)?;
     if ctx.sso(remote_stack) {
@@ -1222,9 +1219,6 @@ fn render_gateway(ctx: &Ctx, id: &str, cf: &CustomerFile, public: bool) -> Resul
         let login = u.login();
         if !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
             println!("  gateway: skip {login} (login must be [A-Za-z0-9._-])");
-            continue;
-        }
-        if !cf.customer.sso_domain.allows(&u.email) {
             continue;
         }
         // Basic auth: the passwords are the sign-in (wgd-auth checks its own).
@@ -1290,10 +1284,6 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     let mut records = Vec::new();
     for u in &cf.users {
         let login = u.login();
-        if !cf.customer.sso_domain.allows(&u.email) {
-            println!("  skip {login} (not {})", cf.customer.sso_domain.list());
-            continue;
-        }
         let path = ctx.secret(id, &format!("mcp/{login}"));
         let bearer = match secret_get(&path) {
             Ok(b) if b.starts_with("wmcp_") => b,

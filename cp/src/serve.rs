@@ -185,7 +185,7 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 .iter()
                 .map(|u| {
                     let g = u.github.clone().unwrap_or_default();
-                    json!({ "email": u.email.to_lowercase(), "name": u.name, "role": u.role, "login": u.login(), "allowed": cf.customer.sso_domain.allows(&u.email),
+                    json!({ "email": u.email.to_lowercase(), "name": u.name, "role": u.role, "login": u.login(),
                             "github": g, "github_state": if g.is_empty() { "" } else { gh.of(&g) } })
                 })
                 .collect();

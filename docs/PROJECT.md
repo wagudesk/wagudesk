@@ -429,8 +429,8 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
   edge's upstream; `/verify` and `/__wgd/*` not public), joined to each
   customer's network at `<net>.250`, where the gateway reaches it
   (`WGD_AUTH_URL`, `X-Wgd-Customer` set by the gateway). `users.json`:
-  per customer its chat origin and users (customer.toml, allowed by
-  `sso_domain`): email -> login, role.
+  per customer its chat origin and users (all of customer.toml's
+  `[[users]]`, whatever their domain): email -> login, role.
 - **wgd**: `wgd auth provider infomaniak|google` (client id then secret on
   stdin -> gopass `<prefix>/auth/<p>`, fields `client_id`, `client_secret`),
   `wgd auth up --remote` (image, env 0600, users, networks, edge);
@@ -707,7 +707,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` site/mail/compta/dns |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` site/mail/compta/dns |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -1575,6 +1575,7 @@ Known issues:
 | 2026-12-09 | Code workspace: a throwaway unkernel VM (fixed Alpine image) in the user's chat page, driven through mcp-vm (MCP <-> WebSocket bridge), opt-in module `code` | user choice; isolation without server RAM (quizz-vps: 1.9 GiB); IronClaw's own shell runs in its container next to its secrets |
 | 2026-12-09 | Accounting: a separate MCP server `mcp-compta` (Dolibarr REST API), module `compta`; writes for admins only, with `confirmed: true` after the user's explicit yes | user choice (separate server); Dolibarr's own user rights bound the key |
 | 2026-12-09 | `sso_domain` may be a list of domains | wagulu's admin signs in with an address outside wagu.lu |
+| 2026-12-10 | `sso_domain` no longer restricts anything: every member listed in `[[users]]` signs in, whatever their address (added by hand by an admin) | user choice |
 | 2026-12-09 | The site goes into the code workspace and back by archives (`vm_import_site`, `vm_export_tar` -> `load_from_vm`), mcp-site and mcp-vm talking directly with an internal key | user choice; the VM cannot clone the private workspace repo; changes still land in a proposal with the site editor's checks. **Replaced the same day by mcp-git (below)** |
 | 2026-12-09 | Split: `mcp-git` (generic: the workspace and any repository of the org) holds the code, its tools, branches and rules, git over HTTP for the VM; `mcp-site` keeps proposals, previews, publication and is the workspace's check | user choice ("tout ce qui est relatif à la gestion de code va dans mcp-git", any repository); one place for git and GitHub; the VM works with plain git instead of archives |
 | 2026-12-09 | A commit that breaks the site's build is refused, not saved and reported | the check runs before the branch moves (tools and pushes alike) |

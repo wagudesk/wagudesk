@@ -85,7 +85,7 @@
     <label>Rôle<select name="role" bind:value={role}><option value="member">membre</option><option value="admin">admin</option></select></label>
     <button class="btn sm primary" type="submit" disabled={off}>Ajouter</button>
   </form>
-  <p class="hint">Adresses {domains} seulement. La personne se connecte ensuite avec ce compte ; le chat la reconnaît dans la minute.{#if repo} Avec un compte GitHub, elle est invitée sur <a href="https://github.com/{repo}">{repo}</a> (écriture) ; retirée de l'équipe, elle perd cet accès.{/if}</p>
+  <p class="hint">N'importe quelle adresse. La personne se connecte ensuite avec ce compte ; le chat la reconnaît dans la minute.{#if repo} Avec un compte GitHub, elle est invitée sur <a href="https://github.com/{repo}">{repo}</a> (écriture) ; retirée de l'équipe, elle perd cet accès.{/if}</p>
   {#if cp.github?.error}<p class="hint warn">GitHub : la dernière mise à jour des accès n'a pas abouti ({cp.github.error}).</p>{/if}
 </section>
 

@@ -36,7 +36,7 @@ pub fn may_manage(ctx: &Ctx, id: &str, email: &str) -> bool {
         return true;
     }
     ctx.customer_file(id)
-        .map(|cf| cf.users.iter().any(|u| u.email.eq_ignore_ascii_case(&email) && u.role == "admin" && cf.customer.sso_domain.allows(&u.email)))
+        .map(|cf| cf.users.iter().any(|u| u.email.eq_ignore_ascii_case(&email) && u.role == "admin"))
         .unwrap_or(false)
 }
 
@@ -82,10 +82,6 @@ impl Change<'_> {
 /// not. Checks what wgd-cp also checks before it queues the task.
 pub fn edit_members(text: &str, change: &Change) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = text.parse().context("customer.toml")?;
-    let domains: crate::Domains = {
-        let cf: crate::CustomerFile = toml::from_str(text).context("customer.toml")?;
-        cf.customer.sso_domain
-    };
     if doc.get("users").is_none() {
         doc["users"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
     }
@@ -96,15 +92,12 @@ pub fn edit_members(text: &str, change: &Change) -> Result<String> {
         let r = s(t, "role");
         if r.is_empty() { "member".to_string() } else { r }
     };
-    let admins = |users: &toml_edit::ArrayOfTables| users.iter().filter(|t| role_of(t) == "admin" && domains.allows(&s(t, "email"))).count();
+    let admins = |users: &toml_edit::ArrayOfTables| users.iter().filter(|t| role_of(t) == "admin").count();
     match change {
         Change::Add { email, name, role, login, github } => {
             let email = email.trim().to_lowercase();
             if !valid_email(&email) {
                 bail!("invalid email {email:?}");
-            }
-            if !domains.allows(&email) {
-                bail!("{email}: the team signs in with {} only", domains.list());
             }
             if !ROLES.contains(role) {
                 bail!("role: admin or member");
@@ -513,10 +506,10 @@ site = true
     #[test]
     fn add_refuses() {
         let e = |c| edit_members(CT, &c).unwrap_err().to_string();
-        assert!(e(Change::Add { email: "x@other.test", name: "X", role: "member", login: None, github: None }).contains("@acme.test only"));
+        // Any address: the domain list does not restrict the members added by hand.
+        assert!(edit_members(CT, &Change::Add { email: "x@other.test", name: "X", role: "member", login: None, github: None }).unwrap().contains("x@other.test"));
         assert!(e(Change::Add { email: "bob@acme.test", name: "B", role: "member", login: None, github: None }).contains("already a member"));
         assert!(e(Change::Add { email: "zed@acme.test", name: "Z", role: "owner", login: None, github: None }).contains("role"));
-        assert!(e(Change::Add { email: "ana@sub.acme.test", name: "A", role: "member", login: None, github: None }).contains("only"));
         assert!(e(Change::Add { email: "zed@acme.test", name: "", role: "member", login: None, github: None }).contains("name"));
         assert!(e(Change::Add { email: "bob2@acme.test", name: "B", role: "member", login: Some("bob"), github: None }).contains("taken"));
         assert!(e(Change::Add { email: "a b@acme.test", name: "B", role: "member", login: None, github: None }).contains("invalid"));

@@ -253,8 +253,6 @@ try {
   check(r.status === 200 && r.v.members.find((m) => m.email === 'ana@acme.test')?.role === 'admin', "the team's admin: allowed")
 
   // Checks before any task.
-  r = await api('POST', '/v1/teams/acme/members', { by: 'ana@acme.test', email: 'x@other.test', name: 'X', role: 'member' })
-  check(r.status === 422 && /acme\.test only/.test(r.v.error), `add outside the domain: 422 (${r.status} ${r.v?.error})`)
   r = await api('POST', '/v1/teams/acme/members', { by: 'ana@acme.test', email: 'max@acme.test', name: 'Max', role: 'member' })
   check(r.status === 422 && /already a member/.test(r.v.error), 'add an existing member: 422')
   r = await api('POST', '/v1/teams/acme/members/remove', { by: 'ana@acme.test', email: 'ana@acme.test' })
@@ -360,8 +358,6 @@ try {
   const t = d.token
   let res = await act('/api/team/acme/members', ZOE, t, { email: 'dan@acme.test', name: 'Dan', role: 'member' })
   check(res.status === 403, `a member: 403 (${res.status})`)
-  res = await act('/api/team/acme/members', ANA, t, { email: 'dan@other.test', name: 'Dan', role: 'member' })
-  check(res.status === 422 && res.v?.error === 'domain', 'outside the domain: a fixed code', JSON.stringify(res))
   writeFileSync(p('slow'), '')
   res = await act('/api/team/acme/members', ANA, t, { email: 'dan@acme.test', name: 'Dan', role: 'member' })
   const added = res.v?.task
@@ -398,12 +394,12 @@ try {
   check(res.status === 202 && gt?.state === 'done' && gt.action === 'member.github' && [...gh.invites.values()].includes('zoe-gh') && zoe?.github === 'Zoe-GH' && zoe.github_state === 'invited', 'GitHub: zoe invited (write), shown as invited', JSON.stringify({ gt, zoe, inv: [...gh.invites.values()] }))
   check(d.cp.github?.repo === 'wagudesk/ws-acme' && !d.cp.github.error, 'GitHub: the repo named on the page')
   accept('zoe-gh')
-  res = await act('/api/team/acme/members', ANA, t, { email: 'eve@acme.test', name: 'Eve', role: 'member', github: 'eve-gh' })
+  res = await act('/api/team/acme/members', ANA, t, { email: 'eve@other.test', name: 'Eve', role: 'member', github: 'eve-gh' })
   gt = await done()
   zoe = d.cp.members.find((m) => m.email === 'zoe@acme.test')
-  const eve = d.cp.members.find((m) => m.email === 'eve@acme.test')
-  check(gt?.state === 'done' && eve?.github === 'eve-gh' && eve.github_state === 'invited' && zoe.github_state === 'member', 'GitHub: a new member with an account invited; zoe accepted: member', JSON.stringify({ gt, eve, zoe }))
-  res = await act('/api/team/acme/members/remove', ANA, t, { email: 'eve@acme.test' })
+  const eve = d.cp.members.find((m) => m.email === 'eve@other.test')
+  check(gt?.state === 'done' && eve?.github === 'eve-gh' && eve.github_state === 'invited' && zoe.github_state === 'member', 'GitHub: a new member (address outside the domain) with an account invited; zoe accepted: member', JSON.stringify({ gt, eve, zoe }))
+  res = await act('/api/team/acme/members/remove', ANA, t, { email: 'eve@other.test' })
   gt = await done()
   check(gt?.state === 'done' && ![...gh.invites.values()].includes('eve-gh'), "GitHub: eve removed from the team: her invitation cancelled")
   res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: '' })
