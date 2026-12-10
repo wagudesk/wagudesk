@@ -168,7 +168,9 @@ import /etc/caddy/customer/users.caddy
 		@page not path /assets/* /sw.js
 		replace @page {
 			"<head>" `<head><script src="/__wgd/boot.js"></script><script src="/__wgd/vm.js" defer></script><script src="/__wgd/brand/ui.js" defer></script>`
-			"<title>IronClaw</title>" "<title>{$WGD_BRAND_NAME:Wagu}</title>"
+			# Window title: the team, then the product (IronClaw's scripts never
+			# change document.title).
+			"<title>IronClaw</title>" "<title>{$WGD_CUSTOMER:Wagu} - WaguDesk</title>"
 			`content="IronClaw"` `content="{$WGD_BRAND_NAME:Wagu}"`
 			`href="/assets/favicon-96x96.png"` `href="/__wgd/brand/favicon-96x96.png"`
 			`href="/assets/favicon.ico"` `href="/__wgd/brand/favicon.svg"`
