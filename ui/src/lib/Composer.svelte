@@ -2,6 +2,7 @@
   // What the user writes: text (Enter sends, Shift+Enter a new line), images
   // (button, paste, drop), and Stop while the assistant answers.
   import Icon from './Icon.svelte'
+  import Claw from './Claw.svelte'
   import { readImage, IMAGE_TYPES, IMAGES_MAX, IMAGE_MAX } from './api.js'
 
   let { running = false, waiting = false, images: allowImages = false, onsend, onstop, autofocus = false } = $props()
@@ -11,6 +12,16 @@
   let area = $state()
   let file = $state()
   let dragging = $state(false)
+  let claw = $state(null)
+  const OLD = /iron\s?claw/i
+
+  $effect(() => {
+    const m = !claw && text.match(OLD)
+    if (m) claw = { word: m[0] }
+  })
+  function grab() {
+    text = text.replace(OLD, '').replace(/[ \t]{2,}/g, ' ')
+  }
 
   const can = $derived(!running && (text.trim().length > 0 || images.length > 0))
 
@@ -58,6 +69,7 @@
   }
 </script>
 
+{#if claw}<Claw target={area} word={claw.word} ongrab={grab} ondone={() => (claw = null)} />{/if}
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="composer" class:dragging ondragover={(e) => { e.preventDefault(); dragging = true }} ondragleave={() => (dragging = false)} {ondrop}>
   {#if waiting}<div class="hint">Répondez à la demande ci-dessus, ou écrivez un message pour la refuser.</div>{/if}
