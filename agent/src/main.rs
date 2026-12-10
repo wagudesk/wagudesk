@@ -117,6 +117,8 @@ pub struct App {
     pub live: Mutex<HashMap<uuid::Uuid, Arc<run::Live>>>,
     /// Runs as tasks: rows, limits, the members' event stream (tasks.rs).
     pub tasks: tasks::Tasks,
+    /// This server's own tool calls in flight, with their thread (tools.rs).
+    pub calls: Arc<tools::Calls>,
 }
 
 impl App {
@@ -179,6 +181,7 @@ async fn main() -> Result<()> {
         model,
         live: Mutex::new(HashMap::new()),
         tasks: tasks::Tasks::from_env(),
+        calls: Arc::default(),
     });
     // Runs a restart cut: interrupted, resumed once (tasks.rs).
     if let Err(e) = tasks::recover(&app).await {

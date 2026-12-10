@@ -793,6 +793,9 @@ try {
   }
   const gitOps = []
   const pending = {}
+  // Every commit's files, to read a file at a commit (memory_write's expect).
+  const commits = {}
+  const keep = (x) => { commits[x.commit] = { commit: x.commit, files: { ...x.files } } }
   const diff = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((p) => a[p] !== b[p]).map((p) => ({ status: !(p in b) ? 'D' : !(p in a) ? 'A' : 'M', path: p }))
   const git = http.createServer((req, res) => {
     let body = ''
@@ -804,9 +807,10 @@ try {
       const what = u.pathname.replace('/internal/', '')
       const b = body ? JSON.parse(body) : {}
       const r = repoOf(q.repo ?? b.repo)
-      const br = r[q.rev ?? 'main']
+      const br = r[q.rev ?? 'main'] ?? commits[q.rev]
+      if (br && br.commit && !commits[br.commit]) keep(br)
       if (what === 'files') return send(200, { commit: br.commit, files: Object.keys(br.files).filter((p) => p.startsWith(q.path ? `${q.path}/` : '')).map((p) => ({ path: p, size: br.files[p].length })) })
-      if (what === 'file') return br && q.path in br.files ? send(200, br.files[q.path], { 'x-commit': br.commit }) : send(404, 'no such file')
+      if (what === 'file') return !br ? send(422, `no branch or commit ${q.rev}`) : q.path in br.files ? send(200, br.files[q.path], { 'x-commit': br.commit }) : send(404, 'no such file', { 'x-commit': br.commit })
       if (what === 'branches') return send(200, Object.entries(r).map(([name, x]) => ({ name, commit: x.commit })))
       if (what === 'changes') return send(200, diff(r[q.to].base, r[q.to].files))
       if (what === 'log') return send(200, r[q.range.split('..')[1]].log)
@@ -815,12 +819,14 @@ try {
       if (what === 'commit') {
         const x = r[b.branch]
         if (!x) return send(422, `no branch ${b.branch}`)
+        if (b.expect && b.expect !== x.commit) return send(422, `\`${b.branch}\` changed meanwhile: read it again and redo the change`)
+        if (!commits[x.commit]) keep(x)
         let changed = false
         for (const c of b.changes) {
           if (c.content === null) { if (c.path in x.files) { delete x.files[c.path]; changed = true } } else if (x.files[c.path] !== c.content) { x.files[c.path] = c.content; changed = true }
         }
         if (!changed) return send(200, { commit: null })
-        x.commit = newId('c'); x.log.unshift({ commit: x.commit, subject: b.message, author: b.who.login })
+        x.commit = newId('c'); x.log.unshift({ commit: x.commit, subject: b.message.split('\n')[0], author: b.who.login }); keep(x)
         return send(200, { commit: x.commit })
       }
       if (what === 'merge') { const id = newId('m'); pending[id] = { ...r[b.into].files, ...Object.fromEntries(diff(r[b.branch].base, r[b.branch].files).map((c) => [c.path, r[b.branch].files[c.path]])) }; for (const c of diff(r[b.branch].base, r[b.branch].files)) if (c.status === 'D') delete pending[id][c.path]; return send(200, { commit: id }) }
@@ -856,10 +862,74 @@ try {
   check(/Ana Lopes est admin/.test(s), 'an admin is told her changes apply', s.slice(-900))
 
   // Ana's own memory: written at once, no gate.
-  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'Ana préfère le tutoiement. Elle aime le vert (ANA-2).\n' } }, { text: 'Noté.' })
+  const anaAt = repos['user-ana'].main.commit
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'Ana préfère le tutoiement. Elle aime le vert (ANA-2).\n', expect: anaAt } }, { text: 'Noté.' })
   t = await turn(T5, { text: 'Retiens que j\'aime le vert' })
   check(result(t)?.ok === true && repos['user-ana'].main.files['context.md'].includes('ANA-2') && t.end?.status === 'done', 'my memory: written on my repository\'s main, no gate', result(t))
   check(gitOps.at(-1)?.who?.login === 'ana' && gitOps.at(-1)?.branch === 'main', 'written as Ana', gitOps.at(-1))
+  check(gitOps.at(-1)?.message === `Mémoire : context.md\n\nWagu-Thread: ${T5}` && gitOps.at(-1)?.expect === anaAt, 'the commit names its thread (Wagu-Thread trailer), made with expect', gitOps.at(-1))
+
+  // Safe writes (docs/MEMORY.md §5, lot 1): memory_read gives the commit;
+  // a whole rewrite from a stale read is refused, a passage edit is not.
+  script.push({ tool: 'memory__memory_read', args: { scope: 'me', path: 'context.md' } }, { text: 'Lu.' })
+  t = await turn(T5, { text: 'Que sais-tu de moi ?' })
+  const readAt = repos['user-ana'].main.commit
+  check(result(t)?.text?.startsWith(`[commit ${readAt}: `) && /ANA-2/.test(result(t)?.text), 'memory_read: the content and the commit it was read at', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'tout neuf\n' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Réécris sans lire' })
+  check(result(t)?.ok === false && /exists: read it first/.test(result(t)?.text || '') && repos['user-ana'].main.files['context.md'].includes('ANA-2'), 'memory_write over an existing file without expect: refused', result(t))
+  // Another run adds a line meanwhile (memory_append: the file as it is now).
+  const T5b = randomUUID()
+  await call('PUT', `/api/v1/threads/${T5b}`)
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- Livre le vendredi (ANA-OTHER).', message: 'Jour de livraison' } }, { text: 'Noté.' })
+  t = await turn(T5b, { text: 'Je livre le vendredi' })
+  check(result(t)?.ok === true && repos['user-ana'].main.files['context.md'] === 'Ana préfère le tutoiement. Elle aime le vert (ANA-2).\n- Livre le vendredi (ANA-OTHER).\n' && gitOps.at(-1)?.message === `Jour de livraison\n\nWagu-Thread: ${T5b}`, 'memory_append: a line added at the end, its own thread in the trailer', [result(t), repos['user-ana'].main.files['context.md'], gitOps.at(-1)?.message])
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'Ana préfère le vouvoiement. Elle aime le vert (ANA-2).\n', expect: readAt } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Je préfère le vouvoiement' })
+  check(result(t)?.ok === false && /changed since you read it: read it again/.test(result(t)?.text || '') && repos['user-ana'].main.files['context.md'].includes('ANA-OTHER'), 'concurrent writes: the second memory_write (stale expect) refused, the other run\'s line kept', result(t))
+  script.push({ tool: 'memory__memory_edit', args: { scope: 'me', path: 'context.md', old: 'le tutoiement', new: 'le vouvoiement' } }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Je préfère le vouvoiement' })
+  check(result(t)?.ok === true && repos['user-ana'].main.files['context.md'] === 'Ana préfère le vouvoiement. Elle aime le vert (ANA-2).\n- Livre le vendredi (ANA-OTHER).\n', 'memory_edit: the passage changed, the other run\'s line kept', [result(t), repos['user-ana'].main.files['context.md']])
+  script.push({ tool: 'memory__memory_edit', args: { scope: 'me', path: 'context.md', old: 'le rouge', new: 'x' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Change' })
+  check(result(t)?.ok === false && /not in the file/.test(result(t)?.text || ''), 'memory_edit: a passage not there, refused', result(t))
+  // memory_write still works with a fresh expect (unchanged file since).
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: repos['user-ana'].main.files['context.md'] + '- Aime le PDF.\n', expect: readAt } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Réécris' })
+  check(result(t)?.ok === false, 'stale expect refused again after the edit', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: repos['user-ana'].main.files['context.md'] + '- Aime le PDF.\n', expect: repos['user-ana'].main.commit } }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Réécris' })
+  check(result(t)?.ok === true && /- Aime le PDF\.\n$/.test(repos['user-ana'].main.files['context.md']), 'memory_write with the current commit as expect: written', result(t))
+  // Secrets: refused with a clear message, nothing written.
+  const anaBefore = repos['user-ana'].main.commit
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- Mot de passe du site : Bijoux2024!' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Retiens mon mot de passe' })
+  check(result(t)?.ok === false && /refused: this looks like a password/.test(result(t)?.text || '') && repos['user-ana'].main.commit === anaBefore, 'a password in memory_append: refused, nothing written', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'notes/cles.md', content: '# Clés\nOpenRouter : sk-or-v1-0123456789abcdef0123456789abcdef\n' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Garde ma clé' })
+  check(result(t)?.ok === false && /looks like an API key/.test(result(t)?.text || '') && !('notes/cles.md' in repos['user-ana'].main.files), 'an API key in memory_write: refused', result(t))
+  script.push({ tool: 'memory__memory_edit', args: { scope: 'me', path: 'context.md', old: '- Aime le PDF.', new: '- IBAN : CH93 0076 2011 6238 5295 7' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Mon IBAN' })
+  check(result(t)?.ok === false && /looks like an IBAN/.test(result(t)?.text || '') && repos['user-ana'].main.commit === anaBefore, 'an IBAN in memory_edit: refused', result(t))
+  // Over the prompt budget (4 KiB for a member's context.md): said in the result.
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'notes/long.md', text: 'x'.repeat(5000) } }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Note longue' })
+  check(result(t)?.ok === true && !/warning/.test(result(t)?.text || ''), 'a long note: no budget warning (not in the prompt)', result(t))
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- ' + 'détail '.repeat(600) } }, { text: 'Je range.' })
+  t = await turn(T5, { text: 'Retiens tout ça' })
+  check(result(t)?.ok === true && /warning: context\.md is 5 KiB, over its 4 KiB budget/.test(result(t)?.text || '') && /notes\/<topic>\.md/.test(result(t)?.text || ''), 'over the budget: written, with the warning', result(t))
+  script.push({ tool: 'memory__memory_edit', args: { scope: 'me', path: 'context.md', old: '- ' + 'détail '.repeat(600), new: '- Détails : notes/long.md' } }, { text: 'Rangé.' })
+  t = await turn(T5, { text: 'Range' })
+  check(result(t)?.ok === true && !/warning/.test(result(t)?.text || ''), 'tidied up: no warning', result(t))
+  // A background task's run: Wagu-Task too.
+  const TBG = randomUUID()
+  await call('PUT', `/api/v1/threads/${TBG}`)
+  const pq = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-c', `update wgd_agent.threads set kind = 'veille' where id = '${TBG}'`], { encoding: 'utf8' })
+  check(pq.status === 0, 'psql: the thread made a background task', pq.stderr)
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'notes/veille.md', text: '- Rien de neuf.' } }, { text: 'Fait.' })
+  t = await turn(TBG, { text: 'Veille' })
+  const bgRun = (await call('GET', '/api/v1/tasks')).json.tasks.find((k) => k.id === TBG)?.run?.id
+  check(result(t)?.ok === true && bgRun && gitOps.at(-1)?.message === `Mémoire : notes/veille.md\n\nWagu-Thread: ${TBG}\nWagu-Task: ${bgRun}`, 'a background task\'s commit: Wagu-Thread and Wagu-Task (its run)', [gitOps.at(-1)?.message, bgRun])
   script.push({ tool: 'memory__skill_read', args: { name: 'devis' } }, { text: 'Voilà.' })
   t = await turn(T5, { text: 'Fais un devis' })
   check(/DEVIS-STEPS/.test(result(t)?.text || ''), 'skill_read: the team\'s skill', result(t))
@@ -870,7 +940,7 @@ try {
   check(result(t)?.ok === false && /only assistant\/ and skills\//.test(result(t)?.text || ''), 'team memory: nothing outside assistant/ and skills/', result(t))
 
   // The team's memory by an admin: the gate, then main.
-  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'assistant/context.md', content: 'L\'Atelier fait des bijoux en argent (ORG-2).\n' }, id: 'call_mem1' }, { text: 'C\'est noté pour l\'équipe.' })
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'assistant/context.md', content: 'L\'Atelier fait des bijoux en argent (ORG-2).\n', expect: repos.workspace.main.commit }, id: 'call_mem1' }, { text: 'C\'est noté pour l\'équipe.' })
   t = await turn(T5, { text: 'Retiens pour l\'équipe : argent' })
   check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_mem1' && !repos.workspace.main.files['assistant/context.md'].includes('ORG-2'), 'team memory: the gate first, nothing written yet', t.end)
   t = await turn(T5, { gate: 'call_mem1', allow: true })
@@ -879,6 +949,18 @@ try {
   reqs0 = requests.length
   await turn(T5, { text: 'Et alors ?' })
   check(sysOf(reqs0).includes('ORG-2') && !sysOf(reqs0).includes('ORG-CONTEXT'), 'the next answer reads the new team memory', sysOf(reqs0).slice(0, 400))
+  check(/memory_append, memory_edit, memory_write/.test(sysOf(reqs0)) && /expect/.test(sysOf(reqs0)), 'how to use the memory: append, edit, write with expect', sysOf(reqs0).slice(-900))
+  // memory_append and memory_edit on the team's: the gate too (ALWAYS_ASK).
+  script.push({ tool: 'memory__memory_append', args: { scope: 'team', path: 'assistant/context.md', text: '- Ouvert le samedi (ORG-3).' }, id: 'call_mem_app' }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Pour l\'équipe : ouvert le samedi' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_mem_app' && !repos.workspace.main.files['assistant/context.md'].includes('ORG-3'), 'team memory_append: the gate first', t.end)
+  t = await turn(T5, { gate: 'call_mem_app', allow: true })
+  check(repos.workspace.main.files['assistant/context.md'].endsWith('(ORG-2).\n- Ouvert le samedi (ORG-3).\n') && gitOps.at(-1)?.message?.endsWith(`Wagu-Thread: ${T5}`), 'allowed: appended on the team\'s main, with the trailer', [repos.workspace.main.files['assistant/context.md'], gitOps.at(-1)])
+  script.push({ tool: 'memory__memory_edit', args: { scope: 'team', path: 'assistant/context.md', old: 'le samedi', new: 'le samedi matin' }, id: 'call_mem_edit' }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Le samedi matin seulement' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_mem_edit', 'team memory_edit: the gate first', t.end)
+  t = await turn(T5, { gate: 'call_mem_edit', allow: true })
+  check(repos.workspace.main.files['assistant/context.md'].includes('le samedi matin (ORG-3)'), 'allowed: edited on the team\'s main', result(t))
 
   // A member: her own memory apart; the team's becomes her proposal.
   const T6 = randomUUID()
@@ -904,6 +986,7 @@ try {
   check(t.end?.gates?.[0]?.id === 'call_acc', 'accepting asks first', t.end)
   t = await turn(T5, { gate: 'call_acc', allow: true })
   check(repos.workspace.main.files['skills/emballage/SKILL.md']?.includes('LEA-SKILL') && repos.workspace.main.files['assistant/context.md'].includes('ORG-2') && !repos.workspace['wagu/memoire-lea'], 'accepted: on main, with what was there, proposal gone', result(t))
+  check(gitOps.find((o) => o.what === 'merge')?.message === `Mémoire : proposition de lea acceptée\n\nWagu-Thread: ${T5}`, 'the accepting merge names its thread', gitOps.find((o) => o.what === 'merge'))
   script.push({ text: 'ok' })
   reqs0 = requests.length
   await turn(T6, { text: 'Merci' }, 'lea')

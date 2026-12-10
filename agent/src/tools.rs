@@ -32,7 +32,8 @@ use oi_kit_provider_types::conversation::{Conversation, message::ToolRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 /// What asks the user by default: publishing, accounting writes (the call
 /// with confirmed: true), and the confirming call of mail, DNS and LLM
@@ -57,7 +58,15 @@ pub const DEFAULT_ASK: &[&str] = &[
 /// Always asked, whatever the team or AGENT_TOOLS say: a change to the
 /// team's memory (the whole team reads it), an HTTP request that is not a
 /// plain read (it may change something somewhere, or send data away).
-pub const ALWAYS_ASK: &[&str] = &["memory_write+scope=team", "memory_delete+scope=team", "memory_accept", "memory_reject", "http_fetch+method!=GET"];
+pub const ALWAYS_ASK: &[&str] = &[
+    "memory_write+scope=team",
+    "memory_edit+scope=team",
+    "memory_append+scope=team",
+    "memory_delete+scope=team",
+    "memory_accept",
+    "memory_reject",
+    "http_fetch+method!=GET",
+];
 
 #[derive(Deserialize, Default, Debug)]
 pub struct ToolsFile {
@@ -136,6 +145,40 @@ pub fn valid_rule(rule: &str) -> bool {
         }
 }
 
+/// The tag oi-kit's MCP client puts on each call (`_meta`): the model's tool call id.
+const CALL_ID: &str = "agent-tool-call-request-id";
+
+/// Which thread a call to this server's own tools comes from (vm_get files
+/// its result there, the memory's commits name it). Just before a call
+/// runs, `Source::decorate` records its tool call id with the run's
+/// thread, until the call ends; the call arrives tagged with that id.
+/// Keyed by owner too: a call is only ever found for the member whose
+/// bearer made it.
+#[derive(Default)]
+pub struct Calls(Mutex<HashMap<(String, String), Uuid>>);
+
+pub struct CallGuard(Arc<Calls>, (String, String));
+
+impl Calls {
+    pub fn enter(self: &Arc<Self>, owner: &str, call: &str, thread: Uuid) -> CallGuard {
+        let key = (owner.to_string(), call.to_string());
+        self.0.lock().unwrap().insert(key.clone(), thread);
+        CallGuard(self.clone(), key)
+    }
+
+    /// The thread of this member's call (None: not from a run).
+    pub fn thread(&self, owner: &str, meta: &rmcp::model::RequestMetaObject) -> Option<Uuid> {
+        let call = meta.0 .0.get(CALL_ID).and_then(Value::as_str)?;
+        self.0.lock().unwrap().get(&(owner.to_string(), call.to_string())).copied()
+    }
+}
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().remove(&self.1);
+    }
+}
+
 struct Host;
 impl ExtensionHost<ExtensionConfig> for Host {}
 
@@ -191,12 +234,13 @@ impl ExtensionSource<Session, ExtensionConfig> for Source {
         Ok(self.0.extensions.resolve(&self.set(&session.owner)?).await)
     }
 
-    /// The call has not started yet (its future is lazy): the code
-    /// workspace learns its thread for as long as it runs (vm::Calls).
+    /// The call has not started yet (its future is lazy): this server's
+    /// own tools (code workspace, memory) learn its thread for as long as
+    /// it runs (Calls).
     fn decorate(&self, session: &Session, request: &ToolRequest, mut result: ToolCallResult) -> ToolCallResult {
         use oi_kit_agent::machine::MachineSession;
-        let (Some(vm), Ok(thread)) = (&self.0.vm, uuid::Uuid::parse_str(session.id())) else { return result };
-        let guard = vm.calls.enter(&session.owner, &request.id, thread);
+        let Ok(thread) = Uuid::parse_str(session.id()) else { return result };
+        let guard = self.0.calls.enter(&session.owner, &request.id, thread);
         let call = result.result;
         result.result = Box::new(Box::pin(async move {
             let r = call.await;

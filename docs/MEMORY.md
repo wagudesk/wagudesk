@@ -1,8 +1,10 @@
 # Mémoire de l'agent (conception)
 
 État : **décidé le 2026-12-10** (M1 à M11, §10 : les propositions acceptées, M7 = oui), en cours
-de réalisation sur la branche `wip/agent-memory-impl` (lots 1 à 5 du §9 ; le lot 6 suit BACKGROUND.md). Avant ça, rien de
-ce qui est proposé ici n'était codé ; ce qui existe déjà est décrit au §1. Regroupe
+de réalisation sur la branche `wip/agent-memory-impl` (lots 1 à 5 du §9 ; le lot 6 suit BACKGROUND.md).
+**Lot 1 (écritures sûres) codé** (§9). Avant ça, rien de
+ce qui est proposé ici n'était codé ; ce qui existait est décrit au §1
+(les numéros de ligne y datent d'avant le lot 1). Regroupe
 trois entrées de TODO.md : « Workspace : la mémoire de l'agent complet,
 ses skills, ses tâches passées, ses tâches récurrentes, ses scripts, un
 scheduler… », « Mémoire de l'agent (workspace) : à concevoir » et « Lot 3 :
@@ -347,6 +349,52 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
    avec `expect`, réussie avec `memory_edit`), un secret refusé, le
    trailer présent dans le log du faux mcp-git, l'avertissement au-delà
    du budget.
+
+   **Fait (2026-12-10).** Ce qui est codé (`agent/src/memory.rs`) :
+   - `memory_append(scope, path, text)` (ajout en fin de fichier, créé
+     si besoin) et `memory_edit(scope, path, old, new)` (un passage exact,
+     trouvé une seule fois, sinon refus clair) : lus sur la branche cible
+     (`main`, ou la proposition `wagu/memoire-<login>` d'un membre pour
+     l'équipe), commités avec `expect` = le commit lu, refaits jusqu'à 3
+     fois si la branche a bougé entre-temps ;
+   - `memory_read` rend en première ligne `[commit <id>: …]` ;
+     `memory_write` sur un fichier qui existe exige ce commit en `expect`
+     (sans : refus « lis-le d'abord ») ; si le fichier a changé depuis ce
+     commit, refus « relis-le » (le contenu est comparé : un commit
+     ailleurs dans le dépôt ne gêne pas) ; le commit part lui-même avec
+     `expect` (mcp-git refuse si la branche bouge entre la vérification et
+     l'écriture) ;
+   - trailer `Wagu-Thread: <id du fil>` sur chaque commit fait par un
+     outil (écriture, ajout, correction, suppression, acceptation d'une
+     proposition), plus `Wagu-Task: <id du run>` quand le fil est une
+     tâche de fond (genre ≠ `chat`). Le message du modèle est réduit à sa
+     première ligne (pas de faux trailer). Pour savoir de quel fil vient
+     un appel, le registre des appels en cours du code workspace
+     (`Calls`) est passé dans `tools.rs`, pour tous les serveurs propres
+     de l'agent ;
+   - refus des secrets (M8, `secret()`) dans `memory_write`, le `new` de
+     `memory_edit` et le `text` de `memory_append` : préfixes de clés
+     connus (`sk-…`, `sk_live_`, `ghp_`, `github_pat_`, `glpat-`, `xox?-`,
+     `AIza`, `AKIA…`, `wmcp_`…), clé privée PEM, IBAN (somme de contrôle
+     mod 97 vérifiée), `mot de passe / password / token / mdp… = valeur`
+     (un seul mot, avec chiffre ou ponctuation, pas un `<…>`) ; message :
+     « refused: this looks like … », garder au plus *où* le secret est
+     rangé ;
+   - avertissement de taille (M2) dans le résultat : `assistant/context.md`
+     au-delà de 8 Kio, `context.md` perso au-delà de 4 Kio (« move the
+     detail into a note … in this same answer ») ; l'écriture passe. La
+     coupe du prompt reste à 16 Kio jusqu'au lot 2 ;
+   - gate : `memory_edit+scope=team` et `memory_append+scope=team` dans
+     `ALWAYS_ASK` ; mode d'emploi de `render` : append, edit, write avec
+     expect ; libellés « Ajout en mémoire » et « Correction de la
+     mémoire » (`ui/src/lib/tools.js`).
+
+   Tests : `cargo test` (23, dont secrets, edit/append, trailers et
+   budget dans `memory.rs`) ; `tests/agent.mjs` 211/211 (le faux mcp-git
+   garde chaque commit, lit un fichier à un commit, applique `expect`).
+   Les « deux écritures concurrentes » y sont simulées par deux fils
+   d'Ana l'un après l'autre (un `memory_write` avec un `expect` périmé),
+   pas par deux runs en même temps.
 2. **Structure et budget du prompt** : index des notes (perso et équipe)
    dans `{{MEMOIRE}}`, budgets M2, `assistant/notes/` dans `TEAM_PATHS`,
    mode d'emploi et règle d'empoisonnement dans le persona
