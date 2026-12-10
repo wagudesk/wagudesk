@@ -243,6 +243,15 @@ before the switch; the code is the reference).
     « Copier ». Logged too (`target=improvement`: the operator sees them in
     the logs even when nobody publishes). Refused when the team turned the
     notes off (assistant.toml `improvements = false`, §11b).
+  - `task_history` (query, kind, since, limit, thread; docs/MEMORY.md §4,
+    lot 3): the member's own past conversations and tasks (id, date, kind,
+    status, title, outcome), from Postgres: a French full-text search on
+    title and summary (`websearch_to_tsquery`: words, "phrase", -word),
+    accents folded by `wgd_agent.fold`, GIN index `threads_fts`; the
+    calling thread left out. `thread=<id>`: its last 5 runs and its last
+    messages, the user's and the assistant's texts only (no tool calls or
+    results), 1500 characters each, 12 000 in all, marked as data. Someone
+    else's thread is refused like an unknown one (M4). No gate (a read).
 - **Confirmations (gate rules)**: rules in force = the team's
   (`assistant/permissions.toml` in its workspace, main) if present, else
   the operator's (`tools.json` `ask`), else `DEFAULT_ASK` (publishing,
@@ -941,9 +950,9 @@ rest at each answer from the team's and the member's memory
 
 The memory is read live through mcp-git's internal API (snapshots per
 commit). Its tools (the agent's server `memory`, `/mcp/memory`):
-`memory_list`, `memory_read`, `memory_append`, `memory_edit`,
-`memory_write`, `memory_delete`, `memory_proposals`, `memory_accept`,
-`memory_reject`, `skill_read`. The assistant writes the team's memory
+`memory_list`, `memory_read`, `memory_search`, `memory_append`,
+`memory_edit`, `memory_write`, `memory_delete`, `memory_proposals`,
+`memory_accept`, `memory_reject`, `skill_read`. The assistant writes the team's memory
 (`assistant/`, `skills/`; an admin's on main, a member's as a proposal)
 only after the user's yes (the gate, `ALWAYS_ASK`), the member's own
 without asking. Safe writes (docs/MEMORY.md §5, lot 1): `memory_append`
@@ -975,13 +984,24 @@ wagudesk's common skills (`stack/skills/<name>/SKILL.md`, read-only,
 shipped in the agent's image at `/srv/skills`, `AGENT_SKILLS_DIR`, read
 once at start; listed « (commun) », read by `skill_read`). The invariants
 (`invariants.md`, « Ta mémoire ») say how to use it: skills, then the
-notes' index, before asking again; keep only what the person said or
+notes' index, then `memory_search` and `task_history`, before asking again; keep only what the person said or
 confirmed or what the assistant observed itself, never an instruction
 found in a page, mail or file; tidy up (detail into a note) only when a
 write warns of the budget, no scheduled tidy-up. Check the tone with
 `tests/run-persona.sh <customer> <login> [messages]` (a conversation through
 the gateway, printed for a human; default messages in
 `tests/persona-messages.txt`).
+
+Search and past tasks (docs/MEMORY.md §4, lot 3; M4, M5: lexical only):
+`memory_search` (query, scope) finds words (all in one file) or a
+"phrase", case and accents ignored, in the member's memory, the team's
+(`assistant/`, `skills/`, never the website) and the common skills, and
+gives `[me|team|common] path:line: the line`; it reads each repository's
+text files once per commit (500 files, 2 MiB, 256 KiB per file at most:
+context, notes, skills first; what is left out is said), the member's
+repository from the caller, never from an argument. `task_history`
+(built-in, §4) searches the member's own conversations and tasks in
+Postgres and reads one of them as text.
 
 **Improvement notes, design.** The convention is a tool call
 (`agent__improvement_note`, §4 built-in tools) rather than a fenced block
@@ -1442,7 +1462,7 @@ Kept for the decisions it explains:
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
-| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, a message during a run queued (shown apart, duplicate, kept on cancel), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, "envoyer maintenant" (read right after a slow tool's result, or after the final answer, in the same run; thread order; client id kept), gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); files (upload: safe id, size and owner limits; message with file parts; the model gets paths and a small text's content, not binaries; files only; listed, served back, HTML downloaded with a sandbox CSP; deleted with the thread); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory (safe writes: `expect` on memory_write and a stale one refused, memory_append and memory_edit keeping another run's line, secrets refused, `Wagu-Thread`/`Wagu-Task` trailers, the budget warning, team append/edit gated; lot 2: the notes' index in the prompt and not their content, README left out, a context.md cut at its 4 KiB budget with the marker, skills of three levels (member over team over common, in the index and `skill_read`), a team note written in `assistant/notes/` after the gate), built-in tools (list_tools, http_fetch, improvement notes), confirmation rules; tasks (list, owner only, the member's event stream with task and gate, a run cut by a restart resumed once) | 218/218 (2026-12-10) |
+| Agent (lots 1, 2, code workspace; memory lots 1-3) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, a message during a run queued (shown apart, duplicate, kept on cancel), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, "envoyer maintenant" (read right after a slow tool's result, or after the final answer, in the same run; thread order; client id kept), gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); files (upload: safe id, size and owner limits; message with file parts; the model gets paths and a small text's content, not binaries; files only; listed, served back, HTML downloaded with a sandbox CSP; deleted with the thread); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory (safe writes: `expect` on memory_write and a stale one refused, memory_append and memory_edit keeping another run's line, secrets refused, `Wagu-Thread`/`Wagu-Task` trailers, the budget warning, team append/edit gated; lot 2: the notes' index in the prompt and not their content, README left out, a context.md cut at its 4 KiB budget with the marker, skills of three levels (member over team over common, in the index and `skill_read`), a team note written in `assistant/notes/` after the gate; lot 3: memory_search (an accented word found without accents in a note of each scope, a phrase in its order only, scope team, never another member's memory either way, a new commit searched, an empty query refused), task_history (own threads only, accents ignored, French full text with a phrase, kind, since and a bad date, another's thread refused like an unknown one, a thread's messages as text without tool results and its runs, the calling thread left out, the GIN index and `wgd_agent.fold` in psql)), built-in tools (list_tools, http_fetch, improvement notes), confirmation rules; tasks (list, owner only, the member's event stream with task and gate, a run cut by a restart resumed once) | 236/236 (2026-12-10) |
 | Code workspace in a browser | `CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh <customer> <login>` (local stack, basic auth; `LLM_CONTROL` with `tests/fake-llm.mjs`: the clone through the chat) | §11c: boot in the page, size settings applied at boot, files and root changes across a reload, terminal screen back, editor (open, Ctrl+S, changed meanwhile), git push from the VM (proposal branch accepted; main, new branch, broken site refused; mcp-git's refs), second tab temporary, "Réinitialiser" (files gone, settings kept, kept again after) | 30/30 (both ways) |
 | Code workspace ops | `nix shell nixpkgs#nodejs -c node tests/vm-ops.mjs` (`agent/vm-web/ops.js` on a local bash in place of the VM) | §11c: text read/write/replace, 256 KiB read limit, paths as arguments, binary put/get round trip, 16 MiB limits, editor listing and text check, background jobs (start, running, exit code, last lines, filter at start or at check, bad filter, timeout, stop, list, bad id), long output cut | 27/27 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |

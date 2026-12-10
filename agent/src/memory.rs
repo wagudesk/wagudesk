@@ -27,7 +27,17 @@
 //!
 //! Tools (`/mcp/memory`, the server `memory`, called on loopback with the
 //! member's bearer like `code`): memory_list, memory_read, memory_edit,
-//! memory_append, memory_write, memory_delete, the proposals', skill_read.
+//! memory_append, memory_write, memory_delete, the proposals', skill_read,
+//! memory_search.
+//!
+//! Search (docs/MEMORY.md §4, M5: lexical only): memory_search looks for
+//! words (all in one file) or a "phrase", case and accents ignored, in the
+//! member's memory, the team's (assistant/ and skills/ only) and the common
+//! skills. Each repository's text files are read once per commit (`corpus`,
+//! kept apart from the prompt's snapshot), at most SEARCH_FILES files and
+//! SEARCH_BYTES per repository: context, then notes, then skills first;
+//! what is left out is said. The member's repository comes from the caller,
+//! never from an argument: another member's memory is out of reach (M4).
 //!
 //! Safe writes (docs/MEMORY.md §5): memory_edit and memory_append change a
 //! file as it is on the branch now; memory_write (the whole file) wants the
@@ -51,13 +61,27 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use futures::StreamExt;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Skills and notes read per repository (their titles, for the indexes).
 const SKILLS_MAX: usize = 60;
 const NOTES_MAX: usize = 60;
 const FILE_MAX: usize = 256 * 1024;
+
+/// memory_search reads at most this much of each repository (MEMORY.md §4).
+const SEARCH_FILES: usize = 500;
+const SEARCH_BYTES: u64 = 2 * 1024 * 1024;
+/// Hits returned, lines per file, characters per excerpt, terms per query.
+const SEARCH_HITS: usize = 30;
+const SEARCH_LINES_PER_FILE: usize = 5;
+const EXCERPT: usize = 200;
+const SEARCH_TERMS: usize = 8;
+/// Repositories whose search corpus stays cached.
+const CORPUS_KEEP: usize = 32;
+/// Not text: never searched (nor counted as left out).
+const BINARY: [&str; 20] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "pdf", "zip", "gz", "tar", "mp3", "mp4", "mov", "woff", "woff2", "ttf", "otf", "docx", "xlsx"];
 /// The prompt budget of each context.md (docs/MEMORY.md M2): cut there in
 /// the prompt (said so), and over it the write's result says so (the agent
 /// tidies up in the same answer, M10).
@@ -110,6 +134,17 @@ struct Snapshot {
     ask: Option<Vec<String>>,
 }
 
+/// One repository's searchable files at one commit (memory_search).
+#[derive(Clone)]
+struct Corpus {
+    commit: String,
+    /// Path and text, by path.
+    files: Arc<Vec<(String, String)>>,
+    /// Files left out (over the bounds).
+    skipped: usize,
+    used: Instant,
+}
+
 /// The gate's rules of the team (tools.rs), in its workspace: only the
 /// page « Confirmations » writes it (an admin), never the assistant.
 pub const PERMISSIONS: &str = "assistant/permissions.toml";
@@ -142,6 +177,8 @@ pub struct Memory {
     key: String,
     org: String,
     cache: Mutex<HashMap<String, Snapshot>>,
+    /// memory_search's texts, per repository (per commit).
+    corpus: Mutex<HashMap<String, Corpus>>,
     /// wagudesk's common skills (AGENT_SKILLS_DIR) and their content.
     common: Vec<(Skill, String)>,
     /// This server's own MCP endpoint, for its client (tools.rs).
@@ -156,6 +193,8 @@ struct Files {
 #[derive(Deserialize)]
 struct FileEntry {
     path: String,
+    #[serde(default)]
+    size: u64,
 }
 
 #[derive(Deserialize, Default)]
@@ -264,6 +303,188 @@ fn cut(s: &str, max: usize) -> String {
     format!("{}\n… (coupé : la suite avec memory_read)", s[..end].trim_end())
 }
 
+// ----------------------------------------------------------------- search
+
+/// The files memory_search reads in a repository, most useful first
+/// (context, notes, skills, the rest), within SEARCH_FILES and
+/// SEARCH_BYTES; and how many were left out. `prefixes`: where to look
+/// (the team's: TEAM_PATHS, never the website).
+fn pick<'a>(files: &'a [FileEntry], prefixes: &[&str]) -> (Vec<&'a FileEntry>, usize) {
+    let rank = |p: &str| match p {
+        "context.md" | "assistant/context.md" => 0,
+        _ if p.starts_with("notes/") || p.starts_with("assistant/notes/") => 1,
+        _ if p.starts_with("skills/") => 2,
+        _ => 3,
+    };
+    let text = |p: &str| !p.rsplit_once('.').is_some_and(|(_, e)| BINARY.contains(&e.to_ascii_lowercase().as_str()));
+    let mut v: Vec<&FileEntry> = files.iter().filter(|f| prefixes.iter().any(|p| f.path.starts_with(p)) && text(&f.path)).collect();
+    v.sort_by(|a, b| (rank(&a.path), &a.path).cmp(&(rank(&b.path), &b.path)));
+    let (mut kept, mut bytes, mut skipped) = (Vec::new(), 0u64, 0);
+    for f in v {
+        if f.size > FILE_MAX as u64 || kept.len() >= SEARCH_FILES || bytes + f.size > SEARCH_BYTES {
+            skipped += 1;
+        } else {
+            bytes += f.size;
+            kept.push(f);
+        }
+    }
+    (kept, skipped)
+}
+
+/// Lowercase, without accents (œ → oe, ’ → '), and for each folded
+/// character the index of the original one (to cut the excerpt there).
+fn fold_map(s: &str) -> (String, Vec<usize>) {
+    let (mut out, mut map) = (String::with_capacity(s.len()), Vec::with_capacity(s.len()));
+    for (i, c) in s.chars().enumerate() {
+        for l in c.to_lowercase() {
+            let r = match l {
+                'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => "a",
+                'ç' | 'ć' | 'č' => "c",
+                'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => "e",
+                'ì' | 'í' | 'î' | 'ï' | 'ī' => "i",
+                'ñ' | 'ń' => "n",
+                'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => "o",
+                'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' => "u",
+                'ý' | 'ÿ' => "y",
+                'ž' | 'ź' | 'ż' => "z",
+                'š' | 'ś' => "s",
+                'œ' => "oe",
+                'æ' => "ae",
+                'ß' => "ss",
+                '\u{2019}' | '\u{2018}' => "'",
+                // Combining accents (decomposed text).
+                '\u{300}'..='\u{36f}' => "",
+                _ => {
+                    out.push(l);
+                    map.push(i);
+                    continue;
+                }
+            };
+            for f in r.chars() {
+                out.push(f);
+                map.push(i);
+            }
+        }
+    }
+    (out, map)
+}
+
+fn fold(s: &str) -> String {
+    fold_map(s).0
+}
+
+fn collapse(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A search term, folded.
+#[derive(Debug, PartialEq)]
+enum Term {
+    Word(String),
+    Phrase(String),
+}
+
+impl Term {
+    fn on(&self, folded: &str) -> bool {
+        match self {
+            Term::Word(w) => folded.contains(w.as_str()),
+            Term::Phrase(p) => collapse(folded).contains(p.as_str()),
+        }
+    }
+}
+
+/// A query's terms: each "…" a phrase, the rest words (2 characters or
+/// more; ' and - kept inside a word), at most SEARCH_TERMS.
+fn terms(q: &str) -> Result<Vec<Term>, String> {
+    let mut out: Vec<Term> = Vec::new();
+    for (i, part) in q.split('"').enumerate() {
+        let part = fold(part);
+        let new: Vec<Term> = if i % 2 == 1 {
+            vec![Term::Phrase(collapse(&part))]
+        } else {
+            part.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-'))
+                .map(|w| w.trim_matches(['\'', '-']))
+                .filter(|w| w.chars().count() >= 2)
+                .map(|w| Term::Word(w.to_string()))
+                .collect()
+        };
+        for t in new {
+            if !matches!(&t, Term::Phrase(p) if p.is_empty()) && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    }
+    out.truncate(SEARCH_TERMS);
+    if out.is_empty() {
+        return Err("give one or more words, or a \"phrase\"".into());
+    }
+    Ok(out)
+}
+
+#[derive(Debug)]
+struct Hit {
+    scope: &'static str,
+    path: String,
+    line: usize,
+    excerpt: String,
+    score: usize,
+}
+
+/// The lines that hold the terms, in the files that hold them all (a
+/// file qualifies when each term is on one of its lines); best first:
+/// the most terms on the line, a context or note before the rest, "me"
+/// before "team" before "common". Not cut (the caller cuts).
+fn search(corpus: &[(&'static str, &str, &str)], terms: &[Term]) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    for &(scope, path, text) in corpus {
+        let lines: Vec<(usize, &str, String)> = text.lines().enumerate().map(|(i, l)| (i + 1, l, fold(l))).collect();
+        if !terms.iter().all(|t| lines.iter().any(|(_, _, f)| t.on(f))) {
+            continue;
+        }
+        let bonus = usize::from(path.ends_with("context.md") || path.starts_with("notes/") || path.starts_with("assistant/notes/"));
+        let mut mine: Vec<Hit> = lines
+            .iter()
+            .filter_map(|(n, l, f)| {
+                let k = terms.iter().filter(|t| t.on(f)).count();
+                (k > 0).then(|| Hit { scope, path: path.to_string(), line: *n, excerpt: excerpt(l, terms), score: k + bonus })
+            })
+            .collect();
+        mine.sort_by(|a, b| b.score.cmp(&a.score).then(a.line.cmp(&b.line)));
+        mine.truncate(SEARCH_LINES_PER_FILE);
+        hits.extend(mine);
+    }
+    let order = |s: &str| match s {
+        "me" => 0,
+        "team" => 1,
+        _ => 2,
+    };
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then(order(a.scope).cmp(&order(b.scope))).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
+    hits
+}
+
+/// The line as it is (accents kept), trimmed; a long one cut to EXCERPT
+/// characters around the first match, with "…" where cut.
+fn excerpt(line: &str, terms: &[Term]) -> String {
+    let l = line.trim();
+    let chars: Vec<char> = l.chars().collect();
+    if chars.len() <= EXCERPT {
+        return l.to_string();
+    }
+    let (f, map) = fold_map(l);
+    let at = terms
+        .iter()
+        .filter_map(|t| f.find(match t {
+            Term::Word(w) => w.as_str(),
+            Term::Phrase(p) => p.split(' ').next().unwrap_or_default(),
+        }))
+        .min()
+        .and_then(|b| map.get(f[..b].chars().count()).copied())
+        .unwrap_or(0);
+    let start = at.saturating_sub(EXCERPT / 2).min(chars.len() - EXCERPT);
+    let end = start + EXCERPT;
+    format!("{}{}{}", if start > 0 { "…" } else { "" }, chars[start..end].iter().collect::<String>(), if end < chars.len() { "…" } else { "" })
+}
+
 impl Memory {
     /// From the environment (GIT_URL, INTERNAL_KEY; AGENT_ORG_REPO, default
     /// `workspace`). None without mcp-git: no memory, the persona as it is.
@@ -277,6 +498,7 @@ impl Memory {
             key,
             org: std::env::var("AGENT_ORG_REPO").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "workspace".into()),
             cache: Mutex::new(HashMap::new()),
+            corpus: Mutex::new(HashMap::new()),
             common: std::env::var("AGENT_SKILLS_DIR").ok().filter(|d| !d.is_empty()).map_or_else(Vec::new, |d| {
                 let v = common_skills(std::path::Path::new(&d));
                 tracing::info!(dir = d, count = v.len(), "common skills");
@@ -444,6 +666,47 @@ impl Memory {
         Ok(s)
     }
 
+    /// A repository's searchable files, from the cache while main has not
+    /// moved; read at the listed commit (a move meanwhile cannot mix two).
+    async fn corpus(&self, repo: &str, team: bool) -> Result<Corpus, String> {
+        let all = self.files(repo, "").await?;
+        let commit = all.commit.unwrap_or_default();
+        if let Some(c) = self.corpus.lock().unwrap().get_mut(repo).filter(|c| c.commit == commit) {
+            c.used = Instant::now();
+            return Ok(c.clone());
+        }
+        let (picked, skipped) = if commit.is_empty() { (Vec::new(), 0) } else { pick(&all.files, if team { &TEAM_PATHS } else { &[""] }) };
+        let paths: Vec<String> = picked.into_iter().map(|f| f.path.clone()).collect();
+        let at = commit.as_str();
+        let read: Vec<_> = futures::stream::iter(paths)
+            .map(|p| async move {
+                let r = self.read(repo, at, &p).await;
+                (p, r)
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+        let mut files = Vec::new();
+        for (path, r) in read {
+            match r {
+                Ok((Some(t), _)) => files.push((path, t)),
+                Ok((None, _)) => {}
+                Err(e) if e.ends_with("is not a text file") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        files.sort();
+        let c = Corpus { commit, files: Arc::new(files), skipped, used: Instant::now() };
+        let mut cache = self.corpus.lock().unwrap();
+        cache.insert(repo.to_string(), c.clone());
+        if cache.len() > CORPUS_KEEP {
+            if let Some(old) = cache.iter().min_by_key(|(_, c)| c.used).map(|(k, _)| k.clone()) {
+                cache.remove(&old);
+            }
+        }
+        Ok(c)
+    }
+
     /// The persona template with the memory in it, for this member.
     pub async fn render(&self, template: &str, default_name: &str, m: &Member) -> String {
         let org = self.snapshot(&self.org, "assistant/context.md", true).await.unwrap_or_else(|e| {
@@ -497,7 +760,7 @@ impl Memory {
              Tu as deux mémoires, des fichiers que tu lis et écris avec memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete :\n\
              - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
              - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise ; assistant/notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
-             Dans l'ordre : un skill qui correspond, puis tes notes, avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.",
+             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.",
             team_rule = if is_admin(m) {
                 "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
                     .replace("{who}", &who)
@@ -863,6 +1126,15 @@ struct DeleteArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct SearchArgs {
+    /// Words (all in the same file; accents and case do not matter) or a "phrase in quotes", e.g. `fonderie genève` or `"métal recyclé"`.
+    query: String,
+    /// "me" or "team" only. Default: both, and wagudesk's common skills.
+    #[serde(default)]
+    scope: Option<Scope>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct SkillArgs {
     /// The skill's name, as in the list of your skills.
     name: String,
@@ -979,6 +1251,36 @@ impl Tools {
             (Some(t), at) => Ok(format!("[commit {at}: to rewrite this file whole, give it to memory_write as expect]\n{t}")),
             (None, _) => Err(format!("no file `{p}` (memory_list)")),
         }
+    }
+
+    #[tool(description = "Search your memories (the user's and the team's: context, notes, skills; and the common skills) for words or a \"phrase\", accents and case ignored: gives `[scope] path:line: the line`. Use it before asking the user something they may have told you, then memory_read the file (skill_read for a common skill). Past conversations and tasks: task_history.")]
+    async fn memory_search(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<SearchArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let terms = terms(&a.query)?;
+        // The member's repository from the caller only (M4).
+        let mut repos: Vec<(&'static str, String, Corpus)> = Vec::new();
+        if a.scope != Some(Scope::Team) {
+            let r = personal(&m.login);
+            repos.push(("me", r.clone(), self.mem.corpus(&r, false).await?));
+        }
+        if a.scope != Some(Scope::Me) {
+            repos.push(("team", self.mem.org.clone(), self.mem.corpus(&self.mem.org, true).await?));
+        }
+        let mut docs: Vec<(&'static str, &str, &str)> = repos.iter().flat_map(|(s, _, c)| c.files.iter().map(move |(p, t)| (*s, p.as_str(), t.as_str()))).collect();
+        if a.scope.is_none() {
+            docs.extend(self.mem.common.iter().map(|(k, t)| ("common", k.path.as_str(), t.as_str())));
+        }
+        let hits = search(&docs, &terms);
+        let mut out: Vec<String> = hits.iter().take(SEARCH_HITS).map(|h| format!("[{}] {}:{}: {}", h.scope, h.path, h.line, h.excerpt)).collect();
+        if out.is_empty() {
+            out.push(format!("nothing found for {} (in your memory and the team's; words of one letter are ignored). Past conversations: task_history.", a.query.trim()));
+        } else if hits.len() > SEARCH_HITS {
+            out.push(format!("(the first {SEARCH_HITS} of {} lines: add a word to narrow)", hits.len()));
+        }
+        for (_, repo, c) in repos.iter().filter(|(_, _, c)| c.skipped > 0) {
+            out.push(format!("(searched {} files of {repo}; {} not searched: over {SEARCH_FILES} files or {} MiB, or a file over {} KiB)", c.files.len(), c.skipped, SEARCH_BYTES / 1024 / 1024, FILE_MAX / 1024));
+        }
+        Ok(out.join("\n"))
     }
 
     #[tool(description = "Change one passage of a memory file (\"me\" or \"team\"): `old`, copied exactly from the file and found once in it, becomes `new`. The rest of the file stays as it is, even if it changed meanwhile: prefer it to memory_write. \"team\": after the user confirms; a member's becomes their proposal.")]
@@ -1223,6 +1525,64 @@ mod tests {
         let ctx = "x".repeat(MY_CONTEXT_BUDGET + 10);
         assert!(cut(&ctx, MY_CONTEXT_BUDGET).ends_with("(coupé : la suite avec memory_read)"));
         assert_eq!(cut("court", MY_CONTEXT_BUDGET), "court");
+    }
+
+    #[test]
+    fn fold_and_terms() {
+        assert_eq!(fold("Hélène GENÈVE Œuvre l’or"), "helene geneve oeuvre l'or");
+        assert_eq!(fold("He\u{301}le\u{300}ne"), "helene");
+        let (f, map) = fold_map("aŒb");
+        assert_eq!((f.as_str(), map), ("aoeb", vec![0, 1, 1, 2]));
+        assert_eq!(terms("fonderie \"Métal  recyclé\" a fonderie").unwrap(), [Term::Word("fonderie".into()), Term::Phrase("metal recycle".into())]);
+        assert_eq!(terms("l'or-blanc, ÉTÉ!").unwrap(), [Term::Word("l'or-blanc".into()), Term::Word("ete".into())]);
+        assert!(terms("").is_err());
+        assert!(terms("  \"  \" a ").is_err());
+        assert!(terms("a b c").is_err());
+        let many: Vec<String> = (0..12).map(|i| format!("mot{i}")).collect();
+        assert_eq!(terms(&many.join(" ")).unwrap().len(), SEARCH_TERMS);
+    }
+
+    #[test]
+    fn search_both_scopes_and_and() {
+        let corpus = [("me", "notes/clients.md", "# Clients\nHélène commande en été\n"), ("team", "assistant/notes/fonderie.md", "# Fonderie\nLa fonderie de Genève\nlivre le métal recyclé\n")];
+        let find = |q: &str| search(&corpus, &terms(q).unwrap()).into_iter().map(|h| format!("{}:{}:{}", h.scope, h.path, h.line)).collect::<Vec<_>>();
+        assert_eq!(find("helene"), ["me:notes/clients.md:2"]);
+        assert_eq!(search(&corpus, &terms("HELENE").unwrap())[0].excerpt, "Hélène commande en été");
+        assert_eq!(find("GENEVE metal"), ["team:assistant/notes/fonderie.md:2", "team:assistant/notes/fonderie.md:3"]);
+        assert!(find("\"recycle metal\"").is_empty());
+        assert_eq!(find("\"metal  recycle\""), ["team:assistant/notes/fonderie.md:3"]);
+        assert!(find("helene geneve").is_empty());
+        assert_eq!(find("fonderie"), ["team:assistant/notes/fonderie.md:1", "team:assistant/notes/fonderie.md:2"]);
+        let skill = [("team", "skills/x/SKILL.md", "été"), ("me", "notes/a.md", "été"), ("common", "x/SKILL.md", "été été")];
+        let order: Vec<&str> = search(&skill, &terms("ete").unwrap()).iter().map(|h| h.scope).collect();
+        assert_eq!(order, ["me", "team", "common"]);
+    }
+
+    #[test]
+    fn excerpt_window() {
+        let line = format!("{}Genève{}", "a".repeat(600), "b".repeat(394));
+        let e = excerpt(&line, &terms("geneve").unwrap());
+        assert!(e.chars().count() <= EXCERPT + 2 && e.starts_with('…') && e.ends_with('…') && e.contains("Genève"), "{e}");
+        assert_eq!(excerpt("  court  ", &terms("court").unwrap()), "court");
+        let start = format!("Genève{}", "x".repeat(400));
+        assert!(excerpt(&start, &terms("geneve").unwrap()).starts_with("Genève"));
+    }
+
+    #[test]
+    fn pick_bounds() {
+        let f = |p: &str, size: u64| FileEntry { path: p.to_string(), size };
+        let many: Vec<FileEntry> = (0..600).map(|i| f(&format!("notes/n{i:03}.md"), 1024)).collect();
+        let (kept, skipped) = pick(&many, &[""]);
+        assert_eq!((kept.len(), skipped), (SEARCH_FILES, 100));
+        let big: Vec<FileEntry> = (0..3).map(|i| f(&format!("n{i}.md"), 1024 * 1024)).collect();
+        assert_eq!(pick(&big, &[""]).1, 3, "each over FILE_MAX");
+        let fit: Vec<FileEntry> = (0..10).map(|i| f(&format!("n{i}.md"), 250 * 1024)).collect();
+        let (kept, skipped) = pick(&fit, &[""]);
+        assert_eq!((kept.len(), skipped), (8, 2));
+        let team = [f("sites/main/hugo.toml", 1), f("skills/a/SKILL.md", 1), f("assistant/notes/b.md", 1), f("assistant/context.md", 1), f("assistant/logo.PNG", 1), f("assistant/x.md", 300 * 1024)];
+        let (kept, skipped) = pick(&team, &TEAM_PATHS);
+        assert_eq!(kept.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["assistant/context.md", "assistant/notes/b.md", "skills/a/SKILL.md"]);
+        assert_eq!(skipped, 1);
     }
 
     #[test]

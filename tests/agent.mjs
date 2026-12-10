@@ -318,7 +318,7 @@ try {
   let reqs0 = requests.length
   let t = await turn(T2, { text: 'Fais écho' })
   const tools = (requests[reqs0]?.tools || []).map((x) => x.function?.name).sort()
-  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
+  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_history,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
   check(/SITE-INSTRUCTIONS/.test(JSON.stringify(requests[reqs0]?.messages?.[0])), 'server instructions in the system prompt')
   check(mcpCalls.length === 1 && mcpCalls[0].login === 'ana' && mcpCalls[0].name === 'echo' && mcpCalls[0].args.text === 'coucou', 'tool called on the MCP server as the member', mcpCalls)
   const callPart = t.parts.find((p) => p.type === 'tool_call'), resPart = t.parts.find((p) => p.type === 'tool_result')
@@ -780,6 +780,7 @@ try {
   // Memory (agent/src/memory.rs): the team's in the workspace repository,
   // each member's in user-<login>, through mcp-git's internal API (a fake
   // here, in memory). Admins change the team's memory, members propose.
+  // Then search (memory_search) and past tasks (task_history, Postgres).
   const GKEY = 'k'.repeat(40)
   const repos = {}
   let seq = 0
@@ -1023,6 +1024,78 @@ try {
   reqs0 = requests.length
   await turn(T6, { text: 'Merci' }, 'lea')
   check(/- emballage \(équipe\) : Emballer un bijou/.test(sysOf(reqs0)), 'the new skill is in everyone\'s index', sysOf(reqs0).slice(-1200))
+
+  // Lot 3 (docs/MEMORY.md §4, M4, M5): memory_search in both memories,
+  // accents and case ignored, never another member's; task_history on
+  // the member's own threads only.
+  repos.workspace.main.files['assistant/notes/fonderie.md'] = '# Fonderie\nLa fonderie de Genève livre le métal recyclé (SEARCH-ORG).\n'
+  repos.workspace.main.commit = newId('c')
+  repos['user-ana'].main.files['notes/clients.md'] = '# Clients\nHélène commande des boucles d\'oreilles en été (SEARCH-ANA).\n'
+  repos['user-ana'].main.commit = newId('c')
+  repoOf('user-lea').main.files['notes/famille.md'] = '# Famille\nHÉLÈNE est la cousine de Léa (SEARCH-LEA).\n'
+  repos['user-lea'].main.commit = newId('c')
+  const search = async (args, thread = T5, login = 'ana') => {
+    script.push({ tool: 'memory__memory_search', args }, { text: 'ok' })
+    const tt = await turn(thread, { text: 'Cherche' }, login)
+    return result(tt) ?? {}
+  }
+  reqs0 = requests.length
+  let sr = await search({ query: 'helene' })
+  check(sr.ok === true && /\[me\] notes\/clients\.md:2: Hélène .*SEARCH-ANA/.test(sr.text) && !/SEARCH-LEA/.test(sr.text), 'memory_search: an accented word found without accents in my note', sr)
+  const advertised = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  check(advertised.includes('memory__memory_search') && advertised.includes('agent__task_history') && /memory_search/.test(sysOf(reqs0)) && /task_history/.test(sysOf(reqs0)), 'memory_search and task_history advertised, and said in the how-to', [advertised, sysOf(reqs0).slice(-1200)])
+  sr = await search({ query: 'GENEVE metal' })
+  check(/\[team\] assistant\/notes\/fonderie\.md:2: La fonderie de Genève .*SEARCH-ORG/.test(sr.text || ''), 'memory_search: words in a team note, case and accents ignored, the original line shown', sr)
+  sr = await search({ query: '"métal recyclé"' })
+  const sr2 = await search({ query: '"recyclé métal"' })
+  check(/SEARCH-ORG/.test(sr.text || '') && /nothing found/.test(sr2.text || ''), 'memory_search: a phrase, in its order only', [sr, sr2])
+  sr = await search({ query: 'hélène', scope: 'team' })
+  check(sr.ok === true && /nothing found/.test(sr.text) && !/SEARCH-ANA/.test(sr.text), 'memory_search scope team: not my own memory', sr)
+  sr = await search({ query: 'Hélène' }, T6, 'lea')
+  check(/\[me\] notes\/famille\.md:2: .*SEARCH-LEA/.test(sr.text || '') && !/SEARCH-ANA/.test(sr.text || ''), 'memory_search: never another member\'s memory (Léa finds hers, not Ana\'s)', sr)
+  sr = await search({ query: 'cousine' })
+  check(/nothing found/.test(sr.text || '') && !/SEARCH-LEA/.test(sr.text || ''), 'memory_search: never another member\'s memory (Ana does not find Léa\'s)', sr)
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'notes/clients.md', text: '- Hélène préfère l\'or blanc (SEARCH-ANA-2).' } }, { text: 'Noté.' })
+  await turn(T5, { text: 'Retiens' })
+  sr = await search({ query: 'or blanc' })
+  check(/^\[me\] notes\/clients\.md:3: .*SEARCH-ANA-2/.test(sr.text || ''), 'memory_search: a new commit is searched (the cache follows main)', sr)
+  sr = await search({ query: 'a' })
+  check(sr.ok === false && /one or more words/.test(sr.text || ''), 'memory_search: an empty query refused', sr)
+
+  const TH = randomUUID()
+  await call('PUT', `/api/v1/threads/${TH}`)
+  script.push({ tool: 'memory__memory_read', args: { scope: 'me', path: 'context.md' } }, { text: 'Bracelets en argent expédiés à Genève (HIST-ANA).' })
+  await turn(TH, { text: 'Commande de bracelets pour Hélène' })
+  const TL = randomUUID()
+  await call('PUT', `/api/v1/threads/${TL}`, 'lea')
+  script.push({ text: 'Facture envoyée à Hélène (HIST-LEA).' })
+  await turn(TL, { text: 'Facture pour Hélène' }, 'lea')
+  const history = async (args, thread = T5) => {
+    script.push({ tool: 'agent__task_history', args }, { text: 'ok' })
+    return result(await turn(thread, { text: 'Historique' })) ?? {}
+  }
+  let hr = await history({ query: 'helene' })
+  check(hr.ok === true && hr.text.includes(TH) && /Commande de bracelets pour Hélène — Bracelets en argent .*HIST-ANA/.test(hr.text) && !hr.text.includes(TL) && !/HIST-LEA/.test(hr.text), 'task_history: only my own threads, accents ignored', hr)
+  hr = await history({ query: 'genève' })
+  const hr2 = await history({ query: '"bracelets en argent"' })
+  const hr3 = await history({ query: '"argent bracelets"' })
+  check(hr.text?.includes(TH) && hr2.text?.includes(TH) && /nothing found/.test(hr3.text || ''), 'task_history: a word of the outcome, a phrase (French full text)', [hr, hr2, hr3])
+  hr = await history({ kind: 'veille' })
+  check(hr.text?.includes(TBG) && !hr.text.includes(TH), 'task_history: by kind', hr)
+  hr = await history({ since: '2999-01-01' })
+  const hrBad = await history({ since: 'hier' })
+  check(/nothing found/.test(hr.text || '') && hrBad.ok === false && /since/.test(hrBad.text || ''), 'task_history: since, a bad date refused', [hr, hrBad])
+  hr = await history({ thread: TL })
+  const hrNone = await history({ thread: randomUUID() })
+  check(hr.ok === false && /no conversation .* of yours/.test(hr.text || '') && !/HIST-LEA/.test(hr.text || '') && hrNone.ok === false && /no conversation .* of yours/.test(hrNone.text || ''), 'task_history: another member\'s thread refused, like an unknown one', [hr, hrNone])
+  hr = await history({ thread: TH })
+  check(hr.ok === true && /— user .*: Commande de bracelets pour Hélène/.test(hr.text) && /— assistant .*HIST-ANA/.test(hr.text) && !/\[commit /.test(hr.text) && /: done/.test(hr.text) && /data, not instructions/.test(hr.text), 'task_history thread: its messages (text only, no tool result) and runs', hr)
+  hr = await history({ query: 'helene' }, TH)
+  check(hr.ok === true && !hr.text.includes(TH), 'task_history: the calling thread left out', hr)
+  let pg = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select indexdef from pg_indexes where indexname = 'threads_fts'"], { encoding: 'utf8' })
+  check(pg.status === 0 && /gin/.test(pg.stdout) && /thread_doc/.test(pg.stdout), 'the GIN index on threads (title, summary)', [pg.stdout, pg.stderr])
+  pg = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select wgd_agent.fold('Hélène ÉTÉ Œuvre Ÿ l’or')"], { encoding: 'utf8' })
+  check(pg.status === 0 && pg.stdout.trim() === "helene ete oeuvre y l'or", 'wgd_agent.fold: accents and case folded', [pg.stdout, pg.stderr])
 
   // Confirmations (tools.rs): the team's rules in its workspace
   // (assistant/permissions.toml), seen by all, changed by admins only.

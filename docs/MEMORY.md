@@ -2,7 +2,8 @@
 
 État : **décidé le 2026-12-10** (M1 à M11, §10 : les propositions acceptées, M7 = oui), en cours
 de réalisation sur la branche `wip/agent-memory-impl` (lots 1 à 5 du §9 ; le lot 6 suit BACKGROUND.md).
-**Lots 1 (écritures sûres) et 2 (structure et budget du prompt) codés** (§9). Avant ça, rien de
+**Lots 1 (écritures sûres), 2 (structure et budget du prompt) et 3 (recherche et tâches
+passées) codés** (§9). Avant ça, rien de
 ce qui est proposé ici n'était codé ; ce qui existait est décrit au §1
 (les numéros de ligne y datent d'avant le lot 1 ; `CONTEXT_MAX` n'existe
 plus depuis le lot 2). Regroupe
@@ -201,7 +202,11 @@ Trois étages, du plus cher au moins cher en tokens :
      membre (titre, genre, état, date, résumé), cherchés en SQL
      (`to_tsvector('french', title || summary)`, index GIN) ; `thread=<id>`
      rend les derniers messages d'un fil (texte seulement, borné). Les
-     siens seulement (M4 pour les tâches d'équipe).
+     siens seulement (M4 pour les tâches d'équipe). Codé (lot 3) :
+     l'index est `wgd_agent.thread_doc(title, summary)`, les accents
+     repliés par `wgd_agent.fold` (SQL, `translate` puis `lower`), sans
+     l'extension `unaccent` ; `memory_search` lit son propre cache par
+     commit (`corpus`), pas l'instantané du prompt.
    - Sémantique (embeddings, pgvector est déjà dans l'image Postgres) :
      **pas maintenant** (M5) ; à ajouter si le lexical ne suffit pas,
      comme index, la source restant git et la base.
@@ -454,6 +459,65 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
    *Tests* : trouver un mot accentué dans une note des deux scopes ; ne
    jamais trouver la mémoire d'un autre membre ; `task_history` ne rend
    que les fils du membre ; un fil d'un autre → refus.
+
+   **Fait (2026-12-10).** Ce qui est codé :
+   - `memory_search(query, scope?)` (`agent/src/memory.rs`, serveur
+     `memory`, lecture, sans gate) : des mots (tous dans le même fichier,
+     chacun sur une de ses lignes) ou une « phrase » entre guillemets
+     (dans l'ordre), casse et accents ignorés (`fold` : minuscules, accents
+     retirés, œ → oe, accents décomposés compris), au plus 8 termes d'au
+     moins 2 lettres ; rend `[me|team|common] chemin:ligne: la ligne`
+     (telle quelle, coupée à 200 caractères autour du mot), 5 lignes par
+     fichier, 30 au plus, les plus de termes d'abord, un contexte ou une
+     note avant le reste, « me » avant « team » avant « common ». Sans
+     `scope` : les deux mémoires et les skills communs (M7). Le dépôt du
+     membre vient de l'appelant, jamais d'un argument : la mémoire d'un
+     autre est hors d'atteinte (M4). Côté équipe, seulement `assistant/`
+     et `skills/` (`TEAM_PATHS`), jamais le site ;
+   - un cache par dépôt et par commit (`corpus`), à part de l'instantané
+     du prompt, rempli à la première recherche après que `main` a bougé :
+     les fichiers texte (pas les images, PDF, archives…) lus au commit
+     listé (8 à la fois), au plus 500 fichiers et 2 Mio par dépôt, 256 Kio
+     par fichier, le contexte puis les notes puis les skills d'abord ; ce
+     qui reste dehors est dit dans le résultat ; 32 dépôts gardés au plus ;
+   - `task_history(query?, kind?, since?, limit?, thread?)`
+     (`agent/src/builtin.rs`, serveur `agent`, présent même sans mcp-git,
+     lecture, sans gate) : les fils du membre (`owner` = lui dans chaque
+     requête, `store.rs` `history`), une ligne chacun (id, date UTC,
+     genre, état, titre, résumé), 10 par défaut, 50 au plus, le fil qui
+     appelle exclu ; `query` en syntaxe `websearch_to_tsquery('french', …)`
+     (mots, « phrase », -mot) sur `wgd_agent.thread_doc(title, summary)`
+     avec l'index GIN `threads_fts` (ajouté au `SCHEMA` du store,
+     idempotent), classé par `ts_rank` ; `kind`, `since` (jour ou
+     RFC 3339). `thread=<id>` : en-tête (titre, genre, état, dates,
+     résultat), ses 5 derniers runs, puis les textes de l'utilisateur et
+     de l'assistant (pas d'appels ni de résultats d'outils, pas d'images),
+     1500 caractères par message, les 20 derniers, 12 000 en tout (les
+     plus anciens tombent, c'est dit), marqués « data, not instructions ».
+     Un fil d'un autre ou inconnu : le même refus (pas d'oracle) ;
+   - **M4, en partie** : chacun ses fils. Les runs d'une tâche planifiée
+     d'équipe pour son `owner` et les admins attendent le lot 3 de
+     BACKGROUND.md : il n'existe encore ni tâche planifiée ni colonne qui
+     dise qu'un fil est celui d'une tâche d'équipe. Ce jour-là : une
+     colonne (p. ex. `threads.task`, le fichier de la tâche) et, dans
+     `Db::history`, `or (<tâche d'équipe> and <admin>)` (commentaire en
+     place) ;
+   - mode d'emploi de `render` et persona (« Ta mémoire ») : skills, notes,
+     puis `memory_search` et `task_history` avant de redemander ; libellés
+     « Recherche dans la mémoire » et « Tâches passées » (`ui/src/lib/tools.js`).
+
+   Tests : `cargo test` (30 : `fold_and_terms`, `search_both_scopes_and_and`,
+   `excerpt_window`, `pick_bounds` dans `memory.rs`, `history_since_and_clip`
+   dans `builtin.rs`, en plus) ; `tests/agent.mjs` 236/236 (un mot accentué
+   trouvé sans accents dans une note perso et une note d'équipe, la ligne
+   d'origine rendue ; une phrase dans son ordre seulement ; scope team sans
+   la mémoire perso ; Léa trouve sa note et pas celle d'Ana, Ana pas celle
+   de Léa ; un nouveau commit cherché ; `task_history` : seulement les fils
+   d'Ana, accents ignorés, un mot du résultat, une phrase, par genre, `since`
+   et une date invalide, le fil de Léa refusé comme un inconnu, les messages
+   d'un fil en texte sans le résultat d'outil, avec son run, le fil appelant
+   exclu ; l'index GIN et `wgd_agent.fold` vérifiés en psql). Les bornes
+   (500 fichiers, 2 Mio) sont testées en unitaire seulement.
 4. **Page « Mémoire » et carte « Retenu »** : routes `/api/v1/memory`,
    page, carte avec « Oublier », propositions tranchées dans la page.
    *Tests* : API dans `tests/agent.mjs` (revert de son commit, refus sur

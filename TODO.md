@@ -37,7 +37,7 @@
 - [ ] outil de gestion de calendrier / events (infomaniak calendar?)
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
 - [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lot 1 fait ; lots 2 à 4)
-- [ ] Mémoire de l'agent (workspace : faits, préférences, notes, skills, tâches passées et récurrentes, scripts) : proposition dans docs/MEMORY.md, M1–M11 décidées, lots 1 (écritures sûres) et 2 (index des notes, budget du prompt, skills communs) faits ; restent les lots 3 à 6 (le scheduler : docs/BACKGROUND.md)
+- [ ] Mémoire de l'agent (workspace : faits, préférences, notes, skills, tâches passées et récurrentes, scripts) : proposition dans docs/MEMORY.md, M1–M11 décidées, lots 1 (écritures sûres), 2 (index des notes, budget du prompt, skills communs) et 3 (recherche `memory_search`, tâches passées `task_history`) faits ; restent les lots 4 à 6 (le scheduler : docs/BACKGROUND.md)
 - [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`
 - [ ] Premier vrai achat d'un pack (12 CHF) de bout en bout
