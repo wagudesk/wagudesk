@@ -102,6 +102,7 @@ const or = http.createServer((req, res) => {
     if (req.url.startsWith('/user/installations')) {
       const u = (req.headers.authorization ?? '').replace(/^Bearer /, '')
       return u === 'ghu_ana' ? send(200, { installations: [{ id: 77 }] }) : u === 'ghu_eve' ? send(200, { installations: [{ id: 12 }] }) : send(401, {})
+    }
     // New teams: the template generated into a bare repo under GITBASE
     // (WGD_GITHUB_GIT), its commits, deploy keys.
     m = req.url.match(/^\/repos\/wagudesk\/([^/?]+)(\/[^?]*)?/)
