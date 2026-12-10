@@ -3,8 +3,8 @@
 État : **décidé le 2026-12-10** (M1 à M11, §10 : les propositions acceptées, M7 = oui), en cours
 de réalisation sur la branche `wip/agent-memory-impl` (lots 1 à 5 du §9 ; le lot 6 suit BACKGROUND.md).
 **Lots 1 (écritures sûres), 2 (structure et budget du prompt), 3 (recherche et tâches
-passées) et 4 (page « Mémoire », carte « Retenu », lecture seule des sous-agents)
-codés** (§9). Avant ça, rien de
+passées), 4 (page « Mémoire », carte « Retenu », lecture seule des sous-agents) et 5
+(départ d'un membre) codés** (§9). Avant ça, rien de
 ce qui est proposé ici n'était codé ; ce qui existait est décrit au §1
 (les numéros de ligne y datent d'avant le lot 1 ; `CONTEXT_MAX` n'existe
 plus depuis le lot 2). Regroupe
@@ -110,7 +110,8 @@ wgd-agent. Elle est simple et marche (`tests/agent.mjs:780-920`).
 6. **Tâches planifiées et scripts** (BACKGROUND.md §5, D5) : `tasks/` et
    `scripts/` ne sont pas encore écrivables (`TEAM_PATHS`) ni montrés.
 7. **Départ d'un membre** : `wgd member remove` retire ses accès, pas son
-   dépôt `user-<login>` (il reste, sans propriétaire).
+   dépôt `user-<login>` (il reste, sans propriétaire). *Lot 5 : archivé
+   (§9) ; la purge à 30 jours et ses fils en base restent à faire.*
 8. **Pas de page pour inspecter** (TODO « interface qui permet
    d'inspecter la config workspace et user »).
 
@@ -260,7 +261,9 @@ propositions, D6), et corriger les trois trous du §1 :
     et activée par la personne (M10) ;
   - **départ d'un membre** (M6) : `wgd member remove` archive son dépôt
     (`repos/users/.departed/<login>-<date>.git`), effacé après 30 jours ;
-    ses fils en base suivent la même règle.
+    ses fils en base suivent la même règle. Avant de partir, la personne
+    peut demander l'export de sa mémoire (un clone de `user-<login>`,
+    voir le lot 5 au §9).
 - **Qui écrit quoi dans les runs sans personne** (BACKGROUND lots 2-3) :
   - un **sous-agent** lit la mémoire mais ne l'écrit pas (outils
     d'écriture retirés de son jeu) : il rend son résumé, le parent décide
@@ -637,6 +640,54 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
    seulement.
 5. **Départ d'un membre** (`cp/`, `wgd member remove`) : archive du dépôt
    perso, purge à 30 jours. *Tests* : `tests/cp.mjs`.
+
+   **Fait (2026-12-10), sauf la purge.** Ce qui est codé :
+   - `wgd member <id> remove` (CLI, `--remote`, et la page d'équipe par
+     wgd-cp : la même fonction, `cp/src/team.rs`) : une fois le membre
+     retiré de `customer.toml` et ses accès coupés (bearer MCP, mot de
+     passe, `sync-users`, `connect-mcp`), son dépôt perso
+     `repos/users/<login>.git` (le volume de mcp-git,
+     `customers/<id>/repos/` sur le serveur, `.data/customers/<id>/repos/`
+     en local) est **déplacé** dans `repos/users/.departed/<login>-<date>.git`
+     (date UTC du départ, `-2`, `-3`… s'il part deux fois le même jour).
+     La date du nom **est** la date d'archive enregistrée ; le journal de
+     la tâche (et de la commande) le dit : « personal memory archived to
+     repos/users/.departed/… (purge after 30 days: pending, the
+     scheduler) ». Pas de dépôt (la mémoire jamais servie) : rien. Une
+     archive ratée fait échouer la tâche (le membre reste retiré : relancer
+     n'est pas possible, déplacer à la main) ;
+   - mcp-git (`mcp/git/src/repos.rs`, `get`) oublie un dépôt perso en cache
+     dont le dossier a disparu : si le même login revient, il repart d'un
+     dépôt vide, jamais de l'archive ;
+   - l'archive reste dans `files.tar` des sauvegardes quotidiennes (elle
+     est sous `repos/`) : effacée des sauvegardes selon leur rétention (M6).
+
+   **À faire (décision de l'owner : pas de cron à part)** :
+   - la **purge à 30 jours** sera une tâche du planificateur
+     (BACKGROUND.md lot 3) : effacer `repos/users/.departed/*-<date>*.git`
+     dont la date a plus de 30 jours. Rien ne l'efface aujourd'hui ;
+   - les **fils en base** (`wgd_agent.threads`, `runs`, colonne `owner` =
+     le login) : même règle, **pas codé** (le cp n'a pas d'accès à la base
+     de l'agent ; il faudra une route interne de l'agent ou la même tâche
+     du planificateur). Attention : tant que ce n'est pas fait, un nouveau
+     membre qui reçoit le **même login** retrouve les fils de l'ancien ;
+     d'ici là, donner un autre login (`wgd member add --login`).
+
+   **Export avant le départ** (M6, à la demande de la personne, avant le
+   `remove`) : elle clone son dépôt dans l'espace de code (`vm_git_clone`
+   de `user-<login>`, mcp-git ne le donne qu'à elle) et le télécharge, ou
+   l'opérateur fait sur le serveur `git clone
+   customers/<id>/repos/users/<login>.git` (ou, après le départ, celui de
+   `.departed/`, pendant les 30 jours) et lui envoie l'archive. Pas de
+   bouton « Exporter » pour l'instant.
+
+   Tests : `cargo test` du cp (16, dont `archive_personal_repo` : le
+   script sur un dossier temporaire, la date, un deuxième départ le même
+   jour, pas de dépôt) ; `tests/cp.mjs` 139/139 (Max a un dépôt perso dans
+   le volume du faux serveur ; après son retrait par la page d'équipe, il
+   est dans `.departed/max-<date>.git`, celui d'Ana reste, le journal dit
+   la purge en attente) ; `tests/git-mcp.mjs` 70/70 (mcp-git inchangé
+   ailleurs).
 6. **Avec le lot 3 de BACKGROUND.md** : `tasks/` et `scripts/` dans
    `TEAM_PATHS` (et perso), validation des en-têtes, index des tâches dans
    le prompt. *Tests* : avec ceux du planificateur.

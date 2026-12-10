@@ -214,7 +214,9 @@ impl Repos {
         }
         if let Some(login) = name.strip_prefix(PERSONAL).filter(|l| self.personal && valid_login(l)) {
             let mut mine = self.mine.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(r) = mine.get(login) {
+            // Gone (archived by `wgd member remove`, docs/MEMORY.md M6): made
+            // anew, empty, if the login comes back.
+            if let Some(r) = mine.get(login).filter(|r| r.dir.exists()) {
                 return Ok(r.clone());
             }
             let cfg = RepoCfg {
