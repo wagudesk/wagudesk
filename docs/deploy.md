@@ -172,10 +172,18 @@ Notes:
 - Check the tools with the chat: "appelle l'outil whoami du serveur Site".
 - The first `deploy` with wgd-agent removes the old `ironclaw` and `mcp-vm`
   containers (`--remove-orphans`) and the `mcp-<id>` route from the edge.
-  TODO(verify): not run on quizz-vps yet.
+  Done on quizz-vps on 2026-12-10 (wagulu, lagouttedor); checked the same
+  day: no `ironclaw` or `mcp-vm` container or image left, no `mcp-` route
+  in `/opt/wagudesk/edge/Caddyfile`.
 - Tested on quizz-vps (2026-12-08, with IronClaw): `deploy`, `sync-users
   --remote`, `connect-mcp --remote`, the host Caddy edge, the site.
   Memory then: the stack used ~260 MiB; the first build peaked with ~760 MiB
-  still available (wgd-agent's image also builds the chat page and the VM
-  image: TODO(verify) its peak).
+  still available. Since [deploy] cp the server never builds (images are
+  built on the operator's machine and shipped; `--remote-build` is
+  refused), so a build's peak no longer matters there. On the operator's
+  machine, a cold `wgd up` building the MCP and wgd-agent images in
+  parallel took ~1.8 GiB more than idle (2026-12-10). On quizz-vps
+  (2026-12-10, two teams with wgd-agent, wgd-auth, wgd-llm): ~1.2 GiB used
+  of 3.9 GiB, 2.7 GiB available; each agent ~25 MiB, each Postgres
+  35-60 MiB, each gateway ~30 MiB.
 - The site is public as soon as it is deployed (no login).
