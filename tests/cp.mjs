@@ -61,7 +61,7 @@ const or = http.createServer((req, res) => {
       if (kind === 'invitations' && req.method === 'GET') return send(200, [...gh.invites].map(([id, login]) => ({ id, invitee: { login } })))
       if (kind === 'collaborators' && req.method === 'PUT') {
         if (JSON.parse(body || '{}').permission !== 'push') return send(422, { message: 'permission' })
-        if (gh.collabs.has(who.toLowerCase())) return send(204, {})
+        if (gh.collabs.has(who.toLowerCase()) || who.toLowerCase() === 'org-owner') return send(204, {})   // org-owner: an owner, not a direct collaborator
         gh.invites.set(++gh.next, who.toLowerCase()); return send(201, {})
       }
       if (kind === 'collaborators' && req.method === 'DELETE') { gh.collabs.delete(who); return send(204, {}) }
@@ -450,6 +450,21 @@ try {
   res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: '' })
   gt = await done()
   check(gt?.state === 'done' && !gh.collabs.has('zoe-gh') && gh.collabs.has('org-bot') && !d.cp.members.find((m) => m.email === 'zoe@acme.test').github, 'GitHub: zoe without an account: access taken away; org-bot (added by hand) kept', JSON.stringify([...gh.collabs]))
+  // An account that already had access (an owner, added by hand) named as a
+  // member's: never invited, so never taken away when the member lets it go.
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: 'org-bot' })
+  gt = await done()
+  zoe = d.cp.members.find((m) => m.email === 'zoe@acme.test')
+  check(gt?.state === 'done' && zoe?.github_state === 'member' && ![...gh.invites.values()].includes('org-bot'), 'GitHub: zoe names an account already on the repo: no invitation, shown as member', JSON.stringify({ gt, zoe }))
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: '' })
+  gt = await done()
+  check(gt?.state === 'done' && gh.collabs.has('org-bot'), 'GitHub: zoe lets it go: org-bot keeps its access (wgd did not invite it)', JSON.stringify([...gh.collabs]))
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: 'org-owner' })
+  gt = await done()
+  const ghState = JSON.parse(readFileSync(join(SERVER, '.data/customers/acme/github.json'), 'utf8'))
+  check(gt?.state === 'done' && ![...gh.invites.values()].includes('org-owner') && !ghState.managed.includes('org-owner'), "GitHub: an org owner named: GitHub answers 204, not managed by wgd", JSON.stringify(ghState))
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: '' })
+  gt = await done()
   const ws = readFileSync(join(SERVER, '.data/customers/acme/ws/customer.toml'), 'utf8')
   check(!/github/.test(ws) && /members: zoe@acme\.test: no GitHub account/.test(sh(`git -C ${join(SERVER, '.data/customers/acme/ws')} log -1 --format=%s`)), 'GitHub: customer.toml and its commit follow')
 

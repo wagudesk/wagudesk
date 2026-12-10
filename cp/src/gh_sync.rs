@@ -17,7 +17,9 @@ const FRESH: u64 = 300;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct State {
-    /// The logins wgd gave access to (lowercase).
+    /// The logins wgd itself invited (lowercase): the only ones it takes away.
+    /// An account that already had access (an owner, added by hand) is never
+    /// in it, even when a member's `github` names it.
     #[serde(default)]
     pub managed: Vec<String>,
     /// Collaborators now, and pending invitations (lowercase).
@@ -102,9 +104,15 @@ fn sync_inner(ctx: &Ctx, id: &str, st: &mut State) -> Result<()> {
     let repo = ctx.repo_name(id);
     let collabs = gh.collaborators(&repo)?;
     let invs = gh.invitations(&repo)?;
+    // st is saved even when a step fails (sync), so `managed` follows each step
     for w in &want {
         if !collabs.contains(w) && !invs.iter().any(|(_, l)| l == w) {
-            gh.invite(&repo, w)?;
+            if !gh.invite(&repo, w)? {
+                continue; // already had access (an org owner): not ours to take away
+            }
+            if !st.managed.contains(w) {
+                st.managed.push(w.clone());
+            }
             println!("  GitHub: {w} invited to {}/{repo} (write)", gh.org);
         }
     }
@@ -115,9 +123,10 @@ fn sync_inner(ctx: &Ctx, id: &str, st: &mut State) -> Result<()> {
         for (n, _) in invs.iter().filter(|(_, l)| l == m) {
             gh.cancel_invitation(&repo, *n)?;
         }
+        st.managed.retain(|x| x != m);
         println!("  GitHub: {m} no longer has access to {}/{repo}", gh.org);
     }
-    st.managed = want;
+    st.managed.sort();
     refresh_inner(ctx, id, st)
 }
 

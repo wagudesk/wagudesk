@@ -231,8 +231,14 @@ CLI et en service.
   `customer.toml`). `cp/src/gh_sync.rs` invite ce compte comme
   collaborateur (écriture) du dépôt `ws-<id>` avec le PAT de l'org, et
   retire l'accès quand le membre part ou que le compte change. Seuls les
-  comptes que wgd a invités sont retirés (`github.json` de l'équipe : ce
-  qui a été ajouté à la main reste). L'état (invité, accès) est relu chez
+  comptes que wgd a invités lui-même sont retirés (`managed` dans le
+  `github.json` de l'équipe). Un compte qui avait déjà accès (propriétaire
+  de l'org, ajout à la main) n'y entre jamais, même si un membre le nomme :
+  GitHub répond 204 au lieu de 201, et wgd ne l'invite pas (corrigé le
+  2026-12-10 : avant, tout compte nommé était marqué comme géré, donc
+  retirable). Les `github.json` écrits avant gardent la liste d'alors :
+  `managed: ["westixy"]` sur wagulu, sans effet car un propriétaire n'est
+  pas un collaborateur direct. L'état (invité, accès) est relu chez
   GitHub toutes les 5 min au plus. Un compte inconnu de GitHub est refusé
   tout de suite (422). Historique : `.data/customers/<id>/history.jsonl`
   et une ligne `audit {…}` sur stderr.

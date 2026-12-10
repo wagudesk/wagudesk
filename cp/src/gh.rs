@@ -132,10 +132,17 @@ impl Github {
             .filter_map(|i| Some((i.get("id")?.as_u64()?, i.pointer("/invitee/login")?.as_str()?.to_lowercase())))
             .collect())
     }
-    /// Invite `login` with write access (push); nothing if already there.
-    pub fn invite(&self, repo: &str, login: &str) -> Result<()> {
-        self.expect("PUT", &format!("/repos/{}/{repo}/collaborators/{login}", self.org), Some(json!({ "permission": "push" })), &[201, 204])?;
-        Ok(())
+    /// Invite `login` with write access (push). True when GitHub sent an
+    /// invitation (201); false when the account already had access (204: an
+    /// org owner, a collaborator).
+    pub fn invite(&self, repo: &str, login: &str) -> Result<bool> {
+        let path = format!("/repos/{}/{repo}/collaborators/{login}", self.org);
+        let (code, v) = self.send("PUT", &path, Some(json!({ "permission": "push" })))?;
+        match code {
+            201 => Ok(true),
+            204 => Ok(false),
+            _ => bail!("GitHub PUT {path}: {code} {}", v.get("message").and_then(Value::as_str).unwrap_or("")),
+        }
     }
     pub fn remove_collaborator(&self, repo: &str, login: &str) -> Result<()> {
         self.expect("DELETE", &format!("/repos/{}/{repo}/collaborators/{login}", self.org), None, &[204, 404])?;
