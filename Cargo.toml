@@ -16,4 +16,5 @@ members = [
     "mcp/mail",
     "mcp/dns",
     "mcp/llm",
+    "lib/secrets",
 ]

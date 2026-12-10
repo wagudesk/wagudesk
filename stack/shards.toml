@@ -31,7 +31,7 @@ parts = ["git", "hugo"]
 
 [bin.mcp-git]
 service = "mcp-git"
-srcs = ["mcp/git"]
+srcs = ["mcp/git", "lib/secrets"]
 parts = ["git"]
 
 [bin.mcp-compta]
@@ -52,7 +52,7 @@ srcs = ["mcp/llm"]
 
 [bin.wgd-agent]
 service = "agent"
-srcs = ["agent", "ui", "stack/skills"]
+srcs = ["agent", "ui", "stack/skills", "lib/secrets"]
 parts = ["agent", "chat-ui", "skills", "vm"]
 
 [bin.wgd-auth]

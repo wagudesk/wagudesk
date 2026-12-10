@@ -250,9 +250,12 @@ propositions, D6), et corriger les trois trous du §1 :
   ressemble à un secret (clés d'API connues, `-----BEGIN … KEY-----`,
   IBAN, mots de passe en `clé=valeur`) avec un message clair ; le
   fichier tel qu'il sera et le message du commit sont vérifiés aussi
-  (revue, §9). Filet, pas garantie : les outils de mcp-git
-  (`file_write`… sur `user-<login>`) écrivent la mémoire perso sans ce
-  filtre (voir la revue au §9).
+  (revue, §9). Filet, pas garantie. Le même filtre (`lib/secrets`,
+  crate partagé) vaut dans mcp-git pour `user-<login>` : ses outils
+  d'écriture (`file_write`, `file_replace`, `src_apply` : passage,
+  message, fichier qui contiendrait un secret qu'il n'avait pas) et les
+  push de l'espace de code (`pre-receive` : fichiers changés, messages
+  des nouveaux commits). Les dépôts de l'équipe (code) ne sont pas filtrés.
 - **Taille et rangement** :
   - limites dures inchangées (256 Kio par fichier) ; limites douces =
     le budget du prompt (§4) : le résultat d'une écriture qui dépasse dit
@@ -727,13 +730,11 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
   contenait déjà un, pour ne pas bloquer toute écriture) et le `message`
   du commit (gardé dans l'historique, et sur GitHub pour l'équipe).
 
-**Laissé** : les outils d'écriture de mcp-git (`file_write`,
-`file_replace`, `file_delete`, `src_apply`) restent ouverts au membre sur
-son dépôt `user-<login>` dans le jeu normal : la mémoire perso peut y être
-écrite sans le filtre M8, sans trailers ni carte « Retenu ». Les fermer
-(ou y appliquer le même filtre dans mcp-git) change ce que le membre peut
-faire de son dépôt : décision à prendre, pas faite ici. Le persona dit
-déjà de ne jamais garder de secret.
+**Décidé ensuite (2026-12-10)** : les outils d'écriture de mcp-git restent
+ouverts au membre sur son dépôt `user-<login>`, avec le même filtre M8
+(`lib/secrets`, partagé avec l'agent) ; les push de l'espace de code
+aussi (`pre-receive`). Restent sans trailers ni carte « Retenu » : ce sont
+les écritures du membre lui-même, pas de l'agent.
 
 Tests : `cargo test` de l'agent 34/34 (`sub_agent_set_never_writes_memory` en plus, la virgule dans `undo_rules`) ; `tests/agent.mjs` 279/279
 (`expect` « main », « HEAD » ou trop court refusé ; un mot de passe dans
@@ -791,9 +792,9 @@ construites en local (`/srv/skills`, `AGENT_SKILLS_DIR`),
 **Pas vérifié** : la page « Mémoire » et la carte « Retenu » dans un vrai
 navigateur ; le ton des nouveaux invariants (`tests/run-persona.sh`).
 
-**À décider** : les outils d'écriture de mcp-git sur `user-<login>`
-(espace de code) contournent le filtre à secrets : les fermer au membre, ou
-y passer le même filtre (relecture, point 5).
+**Décidé** : le filtre à secrets vaut aussi dans mcp-git sur
+`user-<login>` (outils et push), `lib/secrets` partagé ; `tests/git-mcp.mjs`
+89/89.
 
 **Ensuite, dans l'ordre** :
 1. `tests/run-persona.sh`, la page dans un navigateur
@@ -801,6 +802,5 @@ y passer le même filtre (relecture, point 5).
 2. déployer : `wgd --debug release` (mcp et l'agent dans le même
    déploiement de chaque équipe : l'ancien mcp-git dégradait sans bruit) ;
 3. protéger `main` de `ws-<id>` sur GitHub (`gh_sync.rs`, §7) ;
-4. la décision ci-dessus (filtre à secrets côté mcp-git) ;
-5. lot 6 avec le lot 3 de BACKGROUND.md (planificateur, purge à 30 jours
+4. lot 6 avec le lot 3 de BACKGROUND.md (planificateur, purge à 30 jours
    des mémoires archivées).

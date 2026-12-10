@@ -5,6 +5,7 @@ edition = "2024"
 description = "wagudesk MCP server: the customer's code repositories (workspace and others), their branches and rules"
 
 [dependencies]
+wgd-secrets = { path = "../../lib/secrets" }
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"

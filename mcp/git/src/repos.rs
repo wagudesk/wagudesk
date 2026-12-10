@@ -40,6 +40,43 @@ pub const MAX_FILE: usize = 256 * 1024;
 pub const PERSONAL: &str = "user-";
 
 /// A login fit for a repository name and a directory.
+/// Why a write to a personal repository was refused (lib/secrets).
+pub fn secret_refusal(what: &str) -> String {
+    format!(
+        "refused, nothing was saved: this looks like {what}, and a personal repository (user-<login>) is the assistant's memory of its member. Never keep a password, a key or bank details there: keep them in a password manager, and at most where they are (\"in my password manager\")"
+    )
+}
+
+/// The empty tree: what a first push is compared with.
+pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// What a push brings to a personal repository that looks like a secret
+/// (the files it changes, the messages of its new commits): the refusal.
+pub fn push_secret(rs: &Repos, repo: &Repo, old: &str, new: &str) -> Result<Option<String>> {
+    let base = if old != ZERO {
+        old.to_string()
+    } else {
+        rs.rev(repo, &repo.cfg.default_branch).unwrap_or_else(|| EMPTY_TREE.to_string())
+    };
+    for (status, path) in rs.changed(repo, &base, new)? {
+        if status.starts_with('D') {
+            continue;
+        }
+        let Some(after) = rs.blob(repo, new, &path)? else { continue };
+        let Ok(after) = String::from_utf8(after) else { continue }; // binary
+        let before = if base == EMPTY_TREE { None } else { rs.blob(repo, &base, &path)?.map(|b| String::from_utf8_lossy(&b).into_owned()) };
+        if let Some(what) = wgd_secrets::added(before.as_deref(), &after) {
+            return Ok(Some(format!("{path}: {}", secret_refusal(what))));
+        }
+    }
+    // The new commits' messages (not already on a branch).
+    let log = rs.git(repo, &["log", "--format=%B", new, "--not", "--all"])?;
+    if let Some(what) = wgd_secrets::secret(&log) {
+        return Ok(Some(format!("a commit message: {}", secret_refusal(what))));
+    }
+    Ok(None)
+}
+
 pub fn valid_login(l: &str) -> bool {
     !l.is_empty() && l.len() <= 64 && !l.starts_with(['.', '-']) && l.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }

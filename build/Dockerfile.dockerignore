@@ -12,6 +12,7 @@
 !mcp/mail
 !mcp/dns
 !mcp/llm
+!lib/secrets
 !stack/skills
 !build/bins
 !ui

@@ -3,7 +3,7 @@
 //! environment). pre-receive applies the same rules as the tools; its
 //! messages reach the pusher (`remote: …`). post-receive mirrors on GitHub.
 
-use crate::repos::{Repos, Who, ZERO, post_check};
+use crate::repos::{Repos, Who, ZERO, post_check, push_secret};
 use std::io::BufRead;
 
 pub fn run(kind: &str) -> anyhow::Result<i32> {
@@ -38,6 +38,13 @@ pub fn run(kind: &str) -> anyhow::Result<i32> {
                 if let Err(e) = rule {
                     eprintln!("refused: {e:#}");
                     return Ok(1);
+                }
+                // A personal repository: no secret (as its tools, lib/secrets).
+                if repo.cfg.owner.is_some() {
+                    if let Some(why) = push_secret(&rs, &repo, old, new)? {
+                        eprintln!("{why}");
+                        return Ok(1);
+                    }
                 }
                 if old != ZERO && repo.cfg.check.is_some() && !rs.is_ancestor(&repo, old, new) {
                     eprintln!("refused: {branch} was rewritten (force push): pull, then push your commits on top");

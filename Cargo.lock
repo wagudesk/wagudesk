@@ -2552,6 +2552,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "wgd-secrets",
 ]
 
 [[package]]
@@ -5487,6 +5488,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "wgd-secrets",
 ]
 
 [[package]]
@@ -5526,6 +5528,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "wgd-secrets"
+version = "0.1.0"
 
 [[package]]
 name = "whoami"

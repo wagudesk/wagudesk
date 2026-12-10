@@ -17,6 +17,7 @@ COPY mcp/compta/ mcp/compta/
 COPY mcp/mail/ mcp/mail/
 COPY mcp/dns/ mcp/dns/
 COPY mcp/llm/ mcp/llm/
+COPY lib/secrets/ lib/secrets/
 
 # The pages: ui/ (SvelteKit), built once for the shards that take them.
 FROM oven/bun:1-alpine AS ui

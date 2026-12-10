@@ -382,12 +382,36 @@ fn plan(rs: &Repos, repo: &Repo, head: &str, changes: &[Change]) -> anyhow::Resu
 }
 
 /// Apply a batch on a branch: rules, plan, one commit (checked), pushed.
+/// A member's personal repository (user-<login>) holds the assistant's
+/// memory of them: what looks like a secret is refused there, as the
+/// agent's memory tools do (lib/secrets, docs/MEMORY.md M8): a written
+/// passage, the message, a file that would hold one it did not hold.
+fn personal_no_secret(rs: &Repos, repo: &Repo, head: &str, changes: &[Change], state: &BTreeMap<String, Option<String>>, message: Option<&str>) -> anyhow::Result<()> {
+    let passages = changes.iter().flat_map(|c| [c.content.as_deref(), c.new.as_deref()]).flatten();
+    for t in passages.chain(message) {
+        if let Some(what) = wgd_secrets::secret(t) {
+            anyhow::bail!("{}", repos::secret_refusal(what));
+        }
+    }
+    for (p, after) in state {
+        let Some(after) = after else { continue };
+        let before = rs.blob(repo, head, p)?.map(|b| String::from_utf8_lossy(&b).into_owned());
+        if let Some(what) = wgd_secrets::added(before.as_deref(), after) {
+            anyhow::bail!("{p}: {}", repos::secret_refusal(what));
+        }
+    }
+    Ok(())
+}
+
 fn apply(rs: &Repos, who: &Who, repo: &str, branch: &str, changes: &[Change], message: Option<String>) -> anyhow::Result<String> {
     let repo = rs.get(repo)?;
     let branch = branch.trim();
     rs.may_write(&repo, who, branch)?;
     let head = rs.branch_head(&repo, branch)?;
     let state = plan(rs, &repo, &head, changes)?;
+    if repo.cfg.owner.is_some() {
+        personal_no_secret(rs, &repo, &head, changes, &state, message.as_deref())?;
+    }
     let list = state.iter().map(|(p, s)| format!("- {}: {p}", if s.is_some() { "written" } else { "deleted" })).collect::<Vec<_>>().join("\n");
     let n = state.len();
     let msg = message.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| format!("Update {n} file(s)"));

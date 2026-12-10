@@ -6,6 +6,7 @@ description = "wagudesk's agent server, built on oi-kit"
 publish = false
 
 [dependencies]
+wgd-secrets = { path = "../lib/secrets" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
