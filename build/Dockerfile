@@ -104,6 +104,8 @@ COPY --from=rust-agent /out/ /usr/local/bin/
 COPY --from=ui-chat /ui/build /srv/ui
 ENV AGENT_UI_DIR=/srv/ui
 ENV AGENT_LISTEN=0.0.0.0:3000
+COPY stack/skills/ /srv/skills/
+ENV AGENT_SKILLS_DIR=/srv/skills
 COPY --from=vm-assets /srv/vm /srv/vm
 COPY --from=vm-disk /alpine-dev.erofs /srv/vm/alpine-dev.erofs
 COPY agent/vm-web/ /srv/vm/

@@ -12,7 +12,8 @@ const TOOLS = {
   git_diff: 'Différences', file_list: 'Fichiers', file_read: 'Lecture d\'un fichier', src_get: 'Lecture de fichiers',
   file_write: 'Écriture d\'un fichier', file_replace: 'Modification d\'un fichier', file_delete: 'Suppression d\'un fichier',
   src_apply: 'Modifications de fichiers',
-  memory_list: 'Contenu de la mémoire', memory_read: 'Lecture de la mémoire', memory_write: 'Mémorisation', memory_delete: 'Oubli',
+  memory_list: 'Contenu de la mémoire', memory_read: 'Lecture de la mémoire', memory_search: 'Recherche dans la mémoire', memory_write: 'Mémorisation', memory_append: 'Ajout en mémoire',
+  memory_edit: 'Correction de la mémoire', memory_delete: 'Oubli',
   memory_proposals: 'Propositions pour la mémoire', memory_accept: 'Acceptation d\'une proposition', memory_reject: 'Refus d\'une proposition',
   skill_read: 'Lecture d\'un skill',
   vm_use: 'Démarrage de l\'espace de code', vm_exec: 'Commande', vm_read: 'Lecture d\'un fichier', vm_write: 'Écriture d\'un fichier',
@@ -27,7 +28,7 @@ const TOOLS = {
   mail_draft: 'Brouillon', mail_send: 'Envoi d\'un mail',
   dns_zones: 'Domaines', dns_records: 'Enregistrements DNS', dns_add: 'Ajout DNS', dns_update: 'Modification DNS', dns_delete: 'Suppression DNS',
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
-  list_tools: 'Liste des outils', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
+  list_tools: 'Liste des outils', task_history: 'Tâches passées', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
 }
 
 export function toolLabel(name) {
@@ -51,6 +52,21 @@ export function argLines(args) {
 
 /** The assistant's improvement note (agent/src/builtin.rs): shown as a card. */
 export const isNote = (name) => name === 'improvement_note' || !!name?.endsWith('__improvement_note')
+
+/** A write to the member's own memory that went through (docs/MEMORY.md
+ *  M3): the « Retenu » card's {path, commit, passage, old, whole}; else
+ *  null. Relies on the result's text, `<path>: saved (<commit>)`
+ *  (agent/src/memory.rs `change_on`), checked by tests/agent.mjs. */
+export function remembered(call, result) {
+  const m = /^(?:memory__)?memory_(append|edit|write)$/.exec(call?.name ?? '')
+  const a = call?.args
+  if (!m || a?.scope !== 'me' || !result?.ok || typeof a.path !== 'string') return null
+  const saved = /: saved \(([0-9a-f]{7,40})\)/.exec(result.text || '')
+  if (!saved) return null
+  let passage = String((m[1] === 'append' ? a.text : m[1] === 'edit' ? a.new : a.content) ?? '').trim()
+  if (passage.length > 600) passage = passage.slice(0, 600) + '…'
+  return { path: a.path, commit: saved[1], passage, old: m[1] === 'edit' ? String(a.old ?? '') : null, whole: m[1] === 'write' }
+}
 
 /** A gate rule (agent/src/tools.rs) in words: {tool, when, rule}. */
 export function ruleText(rule) {

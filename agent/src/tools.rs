@@ -32,7 +32,8 @@ use oi_kit_provider_types::conversation::{Conversation, message::ToolRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 /// What asks the user by default: publishing, accounting writes (the call
 /// with confirmed: true), and the confirming call of mail, DNS and LLM
@@ -57,7 +58,15 @@ pub const DEFAULT_ASK: &[&str] = &[
 /// Always asked, whatever the team or AGENT_TOOLS say: a change to the
 /// team's memory (the whole team reads it), an HTTP request that is not a
 /// plain read (it may change something somewhere, or send data away).
-pub const ALWAYS_ASK: &[&str] = &["memory_write+scope=team", "memory_delete+scope=team", "memory_accept", "memory_reject", "http_fetch+method!=GET"];
+pub const ALWAYS_ASK: &[&str] = &[
+    "memory_write+scope=team",
+    "memory_edit+scope=team",
+    "memory_append+scope=team",
+    "memory_delete+scope=team",
+    "memory_accept",
+    "memory_reject",
+    "http_fetch+method!=GET",
+];
 
 #[derive(Deserialize, Default, Debug)]
 pub struct ToolsFile {
@@ -136,6 +145,40 @@ pub fn valid_rule(rule: &str) -> bool {
         }
 }
 
+/// The tag oi-kit's MCP client puts on each call (`_meta`): the model's tool call id.
+const CALL_ID: &str = "agent-tool-call-request-id";
+
+/// Which thread a call to this server's own tools comes from (vm_get files
+/// its result there, the memory's commits name it). Just before a call
+/// runs, `Source::decorate` records its tool call id with the run's
+/// thread, until the call ends; the call arrives tagged with that id.
+/// Keyed by owner too: a call is only ever found for the member whose
+/// bearer made it.
+#[derive(Default)]
+pub struct Calls(Mutex<HashMap<(String, String), Uuid>>);
+
+pub struct CallGuard(Arc<Calls>, (String, String));
+
+impl Calls {
+    pub fn enter(self: &Arc<Self>, owner: &str, call: &str, thread: Uuid) -> CallGuard {
+        let key = (owner.to_string(), call.to_string());
+        self.0.lock().unwrap().insert(key.clone(), thread);
+        CallGuard(self.clone(), key)
+    }
+
+    /// The thread of this member's call (None: not from a run).
+    pub fn thread(&self, owner: &str, meta: &rmcp::model::RequestMetaObject) -> Option<Uuid> {
+        let call = meta.0 .0.get(CALL_ID).and_then(Value::as_str)?;
+        self.0.lock().unwrap().get(&(owner.to_string(), call.to_string())).copied()
+    }
+}
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().remove(&self.1);
+    }
+}
+
 struct Host;
 impl ExtensionHost<ExtensionConfig> for Host {}
 
@@ -148,8 +191,44 @@ pub fn manager() -> Arc<Manager> {
 /// The speaking member's servers: each with their bearer (none: no tools).
 pub struct Source(pub Arc<App>);
 
+/// Only these tools of a server, in its listing (oi-kit filters the
+/// tools it advertises; the server enforces, e.g. `/mcp/memory-ro`).
+fn only(mut c: ExtensionConfig, tools: &[&str]) -> ExtensionConfig {
+    if let ExtensionConfig::StreamableHttp { available_tools, .. } = &mut c {
+        *available_tools = tools.iter().map(|t| t.to_string()).collect();
+    }
+    c
+}
+
+/// mcp-git's tools that only read: a sub-agent's (M9). Its writes reach
+/// the member's personal repository `user-<login>`, i.e. her memory.
+pub const GIT_READS: &[&str] = &["repo_list", "branch_list", "git_log", "git_diff", "file_list", "file_read", "src_get"];
+
+/// What a sub-agent keeps of a server (docs/MEMORY.md M9: it reads the
+/// memory, never writes it): None, not the server at all (the code
+/// workspace: vm_git_clone and a clone's push reach `user-<login>`);
+/// Some(&[]), all of it (nothing there writes the memory).
+pub(crate) fn sub_agent_keeps(server: &str) -> Option<&'static [&'static str]> {
+    match server {
+        "memory" => Some(crate::memory::READ_ONLY),
+        "git" => Some(GIT_READS),
+        "code" => None,
+        _ => Some(&[]),
+    }
+}
+
 impl Source {
     pub(crate) fn set(&self, owner: &str) -> Result<ExtensionSet<ExtensionConfig>> {
+        self.set_for(owner, true)
+    }
+
+    /// The member's servers; without `memory_writes` (a sub-agent's,
+    /// docs/MEMORY.md M9) nothing that writes the memory
+    /// (`sub_agent_keeps`): the memory server is its read-only endpoint
+    /// and lists memory::READ_ONLY only (same name: `memory__memory_read`),
+    /// mcp-git lists GIT_READS only, no code workspace (oi-kit refuses a
+    /// tool it did not list). No sub-agent yet (BACKGROUND.md lot 2).
+    pub(crate) fn set_for(&self, owner: &str, memory_writes: bool) -> Result<ExtensionSet<ExtensionConfig>> {
         let file = self.0.tools.get();
         let members = self.0.members.get();
         let bearer = members.iter().find(|m| m.login == owner).map(|m| m.bearer.clone()).unwrap_or_default();
@@ -158,31 +237,37 @@ impl Source {
         let own: Vec<Server> = [
             Some(("agent", self.0.builtin_url.clone(), 120)),
             self.0.vm.as_ref().map(|w| ("code", w.mcp_url.clone(), 660)),
-            self.0.memory.as_ref().map(|m| ("memory", m.mcp_url.clone(), 180)),
+            self.0.memory.as_ref().map(|m| ("memory", if memory_writes { m.mcp_url.clone() } else { m.mcp_ro_url.clone() }, 180)),
         ]
         .into_iter()
         .flatten()
         .map(|(name, url, t)| Server { name: name.into(), url, description: String::new(), headers: HashMap::new(), timeout: Some(t) })
         .collect();
-        let configs = if bearer.is_empty() {
-            vec![]
-        } else {
-            file.servers
-                .iter()
-                .filter(|s| !own.iter().any(|o| o.name == s.name))
-                .chain(own.iter())
-                .map(|s| {
-                    let mut c = ExtensionConfig::streamable_http(s.name.clone(), s.url.clone(), s.description.clone(), s.timeout.unwrap_or(300));
-                    if let ExtensionConfig::StreamableHttp { headers, .. } = &mut c {
-                        headers.extend(s.headers.clone());
-                        headers.insert("Authorization".into(), format!("Bearer {bearer}"));
-                    }
-                    c
-                })
-                .collect()
-        };
-        Ok(ExtensionSet::new(owner, None, configs)?)
+        let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter());
+        Ok(ExtensionSet::new(owner, None, configs(servers, &bearer, memory_writes))?)
     }
+}
+
+/// The servers' configs with the member's bearer (none without one);
+/// without `memory_writes`, a sub-agent's (`sub_agent_keeps`).
+fn configs<'a>(servers: impl Iterator<Item = &'a Server>, bearer: &str, memory_writes: bool) -> Vec<ExtensionConfig> {
+    if bearer.is_empty() {
+        return vec![];
+    }
+    servers
+        .filter(|s| memory_writes || sub_agent_keeps(&s.name).is_some())
+        .map(|s| {
+            let mut c = ExtensionConfig::streamable_http(s.name.clone(), s.url.clone(), s.description.clone(), s.timeout.unwrap_or(300));
+            if let ExtensionConfig::StreamableHttp { headers, .. } = &mut c {
+                headers.extend(s.headers.clone());
+                headers.insert("Authorization".into(), format!("Bearer {bearer}"));
+            }
+            if let Some(keep) = sub_agent_keeps(&s.name).filter(|k| !memory_writes && !k.is_empty()) {
+                c = only(c, keep);
+            }
+            c
+        })
+        .collect()
 }
 
 #[async_trait]
@@ -191,12 +276,13 @@ impl ExtensionSource<Session, ExtensionConfig> for Source {
         Ok(self.0.extensions.resolve(&self.set(&session.owner)?).await)
     }
 
-    /// The call has not started yet (its future is lazy): the code
-    /// workspace learns its thread for as long as it runs (vm::Calls).
+    /// The call has not started yet (its future is lazy): this server's
+    /// own tools (code workspace, memory) learn its thread for as long as
+    /// it runs (Calls).
     fn decorate(&self, session: &Session, request: &ToolRequest, mut result: ToolCallResult) -> ToolCallResult {
         use oi_kit_agent::machine::MachineSession;
-        let (Some(vm), Ok(thread)) = (&self.0.vm, uuid::Uuid::parse_str(session.id())) else { return result };
-        let guard = vm.calls.enter(&session.owner, &request.id, thread);
+        let Ok(thread) = Uuid::parse_str(session.id()) else { return result };
+        let guard = self.0.calls.enter(&session.owner, &request.id, thread);
         let call = result.result;
         result.result = Box::new(Box::pin(async move {
             let r = call.await;
@@ -255,7 +341,8 @@ impl ToolApproval<Session> for Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks, valid_rule, ALWAYS_ASK, DEFAULT_ASK};
+    use super::{asks, configs, names, only, valid_rule, Server, ALWAYS_ASK, DEFAULT_ASK};
+    use oi_kit_agent::extension::ExtensionConfig;
     use serde_json::{json, Map, Value};
 
     fn args(v: Value) -> Map<String, Value> {
@@ -284,6 +371,44 @@ mod tests {
         assert!(asks("http_fetch+method!=GET", "agent__http_fetch", Some(&post)));
         // Another spelling of GET asks too (the safe side).
         assert!(asks("http_fetch+method!=GET", "http_fetch", Some(&args(json!({"method": "get"})))));
+    }
+
+    #[test]
+    fn memory_rules_are_writes() {
+        // What the gate always asks about the memory: writes, never in a
+        // sub-agent's set (M9).
+        for r in ALWAYS_ASK.iter().filter(|r| r.starts_with("memory_")) {
+            assert!(crate::memory::WRITES.iter().any(|w| names(r, w)), "{r}");
+        }
+        let c = only(ExtensionConfig::streamable_http("memory", "http://127.0.0.1:1/mcp/memory-ro", "", 180u64), crate::memory::READ_ONLY);
+        assert!(c.is_tool_available("memory_read") && c.is_tool_available("memory_search"));
+        assert!(!c.is_tool_available("memory_write") && !c.is_tool_available("memory_accept"));
+    }
+
+    #[test]
+    fn sub_agent_set_never_writes_memory() {
+        // M9: the whole set, not only the memory server. mcp-git's writes
+        // reach `user-<login>` (the personal memory), the code workspace
+        // pushes there (vm_git_clone).
+        let s = |n: &str| Server { name: n.into(), url: format!("http://127.0.0.1:1/{n}"), description: String::new(), headers: Default::default(), timeout: None };
+        let all = [s("site"), s("git"), s("agent"), s("code"), s("memory")];
+        let full = configs(all.iter(), "wmcp_x", true);
+        assert_eq!(full.len(), 5);
+        assert!(full.iter().all(|c| c.is_tool_available("file_write") && c.is_tool_available("memory_write")));
+        let sub = configs(all.iter(), "wmcp_x", false);
+        let names: Vec<String> = sub.iter().map(|c| c.name()).collect();
+        assert_eq!(names, ["site", "git", "agent", "memory"], "no code workspace");
+        let of = |n: &str| sub.iter().find(|c| c.name() == n).unwrap();
+        for w in ["file_write", "file_replace", "file_delete", "src_apply", "branch_create"] {
+            assert!(!of("git").is_tool_available(w), "git {w}");
+        }
+        assert!(of("git").is_tool_available("file_read") && of("git").is_tool_available("git_log"));
+        for w in crate::memory::WRITES {
+            assert!(!of("memory").is_tool_available(w), "memory {w}");
+        }
+        assert!(of("memory").is_tool_available("memory_read"));
+        assert!(of("site").is_tool_available("page_edit") && of("agent").is_tool_available("task_history"));
+        assert!(configs(all.iter(), "", false).is_empty());
     }
 
     #[test]

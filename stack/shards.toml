@@ -52,8 +52,8 @@ srcs = ["mcp/llm"]
 
 [bin.wgd-agent]
 service = "agent"
-srcs = ["agent", "ui"]
-parts = ["agent", "chat-ui", "vm"]
+srcs = ["agent", "ui", "stack/skills"]
+parts = ["agent", "chat-ui", "skills", "vm"]
 
 [bin.wgd-auth]
 service = "auth"

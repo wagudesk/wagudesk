@@ -1,0 +1,222 @@
+//! The page « Mémoire » (docs/MEMORY.md §7, lot 4): /api/v1/memory, behind
+//! the gateway like the rest (api.rs `who`). Same rules as the tools, with
+//! the same functions (memory.rs): a member reads and undoes her own
+//! memory (`me`: always the caller's, never a login from the request),
+//! everyone reads the team's (`team`: assistant/ and skills/ only), an
+//! admin undoes it and accepts or rejects the members' proposals. No
+//! editor (M11): changing the memory goes through the assistant, the code
+//! workspace or GitHub.
+//!
+//! GET  /api/v1/memory/{scope}/files          -> {scope, commit, files:[{path, size}], can_undo, settings?}
+//! GET  /api/v1/memory/{scope}/file?path=     -> {path, commit, content}
+//! GET  /api/v1/memory/{scope}/log[?path=&n=] -> {entries:[{commit, short, date, author, subject, thread, other_thread, task, reverts, undone}]}
+//! POST /api/v1/memory/{scope}/revert {commit} -> {commit, reverted, files}
+//! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, head, mine, files, log, diff}], can_decide}
+//! POST /api/v1/memory/proposals/{login}/{accept|reject} {expect} -> {ok, message}
+//!      (expect: the head shown; 409 when the proposal changed since)
+//!
+//! The POSTs take a JSON body (application/json): a form from another
+//! site cannot send one through the gateway's cookie.
+
+use crate::memory::{Memory, PageError, Scope, Trace};
+use crate::{App, Member};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+type St = State<Arc<App>>;
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/api/v1/memory/proposals", get(proposals))
+        .route("/api/v1/memory/proposals/{login}/{action}", post(decide))
+        .route("/api/v1/memory/{scope}/files", get(files))
+        .route("/api/v1/memory/{scope}/file", get(file))
+        .route("/api/v1/memory/{scope}/log", get(log))
+        .route("/api/v1/memory/{scope}/revert", post(revert))
+        .with_state(app)
+}
+
+fn err(code: StatusCode, msg: &str) -> Response {
+    (code, Json(json!({ "error": msg }))).into_response()
+}
+
+fn page(e: PageError) -> Response {
+    err(e.0, &e.1)
+}
+
+fn is_admin(m: &Member) -> bool {
+    m.role == "admin" || m.role == "owner"
+}
+
+/// The member, the memory and the scope; or the answer to give.
+fn open(app: &App, h: &HeaderMap, scope: Option<&str>) -> Result<(Member, Arc<Memory>, Scope), Response> {
+    let m = crate::api::who(app, h)?;
+    let mem = app.memory.clone().ok_or_else(|| err(StatusCode::CONFLICT, "la mémoire n'est pas joignable"))?;
+    let scope = match scope {
+        Some(s) => Scope::parse(s).ok_or_else(|| err(StatusCode::NOT_FOUND, "mémoire inconnue (me ou team)"))?,
+        None => Scope::Me,
+    };
+    Ok((m, mem, scope))
+}
+
+macro_rules! open {
+    ($app:expr, $h:expr, $scope:expr) => {
+        match open(&$app, &$h, $scope) {
+            Ok(x) => x,
+            Err(r) => return r,
+        }
+    };
+}
+
+async fn files(State(app): St, Path(scope): Path<String>, h: HeaderMap) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    let (commit, list) = match mem.page_files(scope, &m).await {
+        Ok(x) => x,
+        Err(e) => return page(e),
+    };
+    let mut out = json!({
+        "scope": if scope == Scope::Me { "me" } else { "team" },
+        "commit": commit,
+        "files": list.into_iter().map(|(path, size)| json!({ "path": path, "size": size })).collect::<Vec<_>>(),
+        "can_undo": scope == Scope::Me || is_admin(&m),
+    });
+    if scope == Scope::Team {
+        out["settings"] = mem.settings().await;
+    }
+    Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+struct PathQ {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    n: Option<u32>,
+}
+
+async fn file(State(app): St, Path(scope): Path<String>, h: HeaderMap, Query(q): Query<PathQ>) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    let path = q.path.unwrap_or_default();
+    match mem.page_file(scope, &m, &path).await {
+        Ok((content, commit)) => Json(json!({ "path": path.trim(), "commit": commit, "content": content })).into_response(),
+        Err(e) => page(e),
+    }
+}
+
+async fn log(State(app): St, Path(scope): Path<String>, h: HeaderMap, Query(q): Query<PathQ>) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    let entries = match mem.history(scope, &m, q.path.as_deref(), q.n.unwrap_or(30)).await {
+        Ok(x) => x,
+        Err(e) => return page(e),
+    };
+    // A conversation is linked for its owner only (the team's history
+    // names members' threads: the others see that there was one).
+    let ids: Vec<uuid::Uuid> = entries.iter().filter_map(|e| e.thread).collect();
+    let owned = match app.db.owned_threads(&m.login, &ids).await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::error!("memory log: {e:#}");
+            Default::default()
+        }
+    };
+    let entries: Vec<Value> = entries
+        .into_iter()
+        .map(|e| {
+            let mine = e.thread.is_some_and(|t| owned.contains(&t));
+            let other = e.thread.is_some() && !mine;
+            let mut v = serde_json::to_value(&e).unwrap_or_default();
+            if other {
+                v["thread"] = Value::Null;
+            }
+            v["other_thread"] = json!(other);
+            v
+        })
+        .collect();
+    Json(json!({ "entries": entries })).into_response()
+}
+
+#[derive(Deserialize)]
+struct RevertReq {
+    commit: String,
+}
+
+async fn revert(State(app): St, Path(scope): Path<String>, h: HeaderMap, Json(req): Json<RevertReq>) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    match mem.undo(scope, &m, &req.commit).await {
+        Ok((new, full, files)) => {
+            tracing::info!(login = m.login, scope = ?scope, commit = full, "memory change undone");
+            Json(json!({ "commit": new, "reverted": full, "files": files })).into_response()
+        }
+        Err(e) => page(e),
+    }
+}
+
+async fn proposals(State(app): St, h: HeaderMap) -> Response {
+    let (m, mem, _) = open!(app, h, None);
+    let admin = is_admin(&m);
+    // An admin sees them all; a member, her own (read only).
+    let list = match mem.proposals(&m, admin).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("memory proposals: {e}");
+            return err(StatusCode::BAD_GATEWAY, "la mémoire ne répond pas (mcp-git) : réessayez dans un instant");
+        }
+    };
+    let mut out = Vec::new();
+    for p in list {
+        let diff = mem.proposal_diff(&p.head).await;
+        out.push(json!({
+            "login": p.login,
+            "branch": p.branch,
+            "head": p.head,
+            "mine": p.login == m.login,
+            "files": p.changes.iter().map(|(s, path)| json!({ "status": s, "path": path })).collect::<Vec<_>>(),
+            "log": p.log.iter().map(|l| json!({ "commit": l.get("commit"), "date": l.get("date"), "author": l.get("author"), "subject": l.get("subject") })).collect::<Vec<_>>(),
+            "diff": diff,
+        }));
+    }
+    Json(json!({ "proposals": out, "can_decide": admin })).into_response()
+}
+
+async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (m, mem, _) = open!(app, h, None);
+    if action != "accept" && action != "reject" {
+        return err(StatusCode::NOT_FOUND, "accept ou reject");
+    }
+    if !is_admin(&m) {
+        return err(StatusCode::FORBIDDEN, "réservé aux admins de l'équipe");
+    }
+    // The head the page showed: the decision is about what the admin saw.
+    let Some(expect) = body.get("expect").and_then(Value::as_str) else {
+        return err(StatusCode::BAD_REQUEST, "expect : la version montrée de la proposition");
+    };
+    let r = if action == "accept" { mem.accept(&m, &login, expect, &Trace::default()).await } else { mem.reject(&m, &login, expect).await };
+    match r {
+        Ok(r) => {
+            tracing::info!(login = m.login, proposal = login, action, "memory proposal decided");
+            let message = if action == "reject" {
+                format!("Proposition de {login} refusée.")
+            } else if r.contains("stay proposed") {
+                format!("Proposition de {login} acceptée telle que montrée : elle est dans la mémoire de l'équipe. Elle a reçu d'autres changements depuis : ils restent proposés.")
+            } else {
+                format!("Proposition de {login} acceptée : elle est dans la mémoire de l'équipe.")
+            };
+            Json(json!({ "ok": true, "message": message })).into_response()
+        }
+        Err(e) if e.starts_with("not a proposal") => err(StatusCode::BAD_REQUEST, "proposition inconnue"),
+        Err(e) if e.starts_with("changed:") => err(StatusCode::CONFLICT, "la proposition a changé depuis : rechargez pour voir la nouvelle version"),
+        Err(e) if e.starts_with("no proposal") => err(StatusCode::NOT_FOUND, "proposition inconnue (déjà tranchée ?)"),
+        Err(e) => {
+            tracing::warn!(proposal = login, "memory proposal: {e}");
+            err(StatusCode::CONFLICT, "la mémoire de l'équipe n'a pas pu changer (elle a peut-être bougé entre-temps) : rechargez et réessayez")
+        }
+    }
+}

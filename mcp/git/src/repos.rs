@@ -214,7 +214,9 @@ impl Repos {
         }
         if let Some(login) = name.strip_prefix(PERSONAL).filter(|l| self.personal && valid_login(l)) {
             let mut mine = self.mine.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(r) = mine.get(login) {
+            // Gone (archived by `wgd member remove`, docs/MEMORY.md M6): made
+            // anew, empty, if the login comes back.
+            if let Some(r) = mine.get(login).filter(|r| r.dir.exists()) {
                 return Ok(r.clone());
             }
             let cfg = RepoCfg {
@@ -636,12 +638,20 @@ impl Repos {
         Ok(at)
     }
 
-    pub fn delete_branch(&self, repo: &Repo, name: &str) -> Result<()> {
+    /// Deletes a branch; with `expect`, only if it still points there
+    /// (else "changed meanwhile": a commit made since is not lost).
+    pub fn delete_branch(&self, repo: &Repo, name: &str, expect: Option<&str>) -> Result<()> {
         let _g = repo.lock.lock().unwrap_or_else(|e| e.into_inner());
         if !valid_branch(name) || name == repo.cfg.default_branch {
             bail!("cannot delete `{name}`");
         }
-        if let Some(at) = self.rev(repo, &format!("refs/heads/{name}")) {
+        let at = self.rev(repo, &format!("refs/heads/{name}"));
+        if let Some(e) = expect {
+            if at.is_none() || self.rev(repo, e) != at {
+                bail!("`{name}` changed meanwhile");
+            }
+        }
+        if let Some(at) = at {
             self.git(repo, &["update-ref", "-d", &format!("refs/heads/{name}"), &at])?;
         }
         if self.has_remote(repo) {
@@ -651,10 +661,14 @@ impl Repos {
         Ok(())
     }
 
-    /// A merge commit of `branch` into `into` (not applied: `update` does).
-    pub fn merge(&self, repo: &Repo, who: &Who, branch: &str, into: &str, message: &str) -> Result<String> {
+    /// A merge commit of `branch` into `into` (not applied: `update` does);
+    /// with `commit`, of that commit of the branch (the one reviewed).
+    pub fn merge(&self, repo: &Repo, who: &Who, branch: &str, commit: Option<&str>, into: &str, message: &str) -> Result<String> {
         let ours = self.branch_head(repo, into)?;
-        let theirs = self.branch_head(repo, branch)?;
+        let theirs = match commit {
+            Some(c) => self.rev(repo, c).ok_or_else(|| anyhow!("no commit `{c}`"))?,
+            None => self.branch_head(repo, branch)?,
+        };
         let tree = self
             .git(repo, &["merge-tree", "--write-tree", "--no-messages", &ours, &theirs])
             .map_err(|_| anyhow!("`{branch}` conflicts with `{into}` (changed since on the same lines)"))?;

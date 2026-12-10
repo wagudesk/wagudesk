@@ -117,6 +117,7 @@ servers, bearers). The MCP servers are reachable only inside the stack.
 | `mcp/llm/` | `mcp-llm`: the team's LLM credit and model (§11g) |
 | `stack/compose.yml` | one customer's stack |
 | `stack/persona/` | the assistant's persona: `base.md`, `capabilities*.md`, `invariants.md` (§11b) |
+| `stack/skills/` | wagudesk's common skills, `<name>/SKILL.md`, read-only, for every team (in the agent's image, §11b) |
 | `ui/auth/` | wgd-auth's pages (SvelteKit, the chat's Nord look: `ui/src/app.css`, `#lib/*`, `ui/static/brand`) |
 | `stack/pki/init.sh` | one-shot CA + server certs (`postgres`, `mcp-site`) |
 | `stack/gateway/` | login gateway: Caddyfile (stock `caddy:2-alpine`), `default/users.caddy` (no users) |
@@ -170,11 +171,13 @@ Directories, not files, are mounted where wgd replaces files atomically.
 The design and its API are in [AGENT.md](AGENT.md) (historical: written
 before the switch; the code is the reference).
 
-- **Image** (shard `agent` of `build/Dockerfile`, generated from `stack/shards.toml`; formerly `agent/Dockerfile`, context `agent/`, `ui/` as the extra
-  context `uisrc`): the chat page built with bun (`UI_BASE=""`: at the
-  root; `AGENT_UI_DIR=/srv/ui`), the server (musl), the code workspace's
-  files (§11c, `AGENT_VM_DIR=/srv/vm`). Downloads sha256-pinned; built on
-  the server, no Nix needed there.
+- **Image** (shard `agent` of `build/Dockerfile`, generated from
+  `stack/shards.toml`; parts `chat-ui`, `skills`, `vm`): the chat page
+  built with bun (`UI_BASE=""`: at the root; `AGENT_UI_DIR=/srv/ui`), the
+  server (musl), the code workspace's files (§11c, `AGENT_VM_DIR=/srv/vm`),
+  wagudesk's common skills (§11b, `stack/skills/`,
+  `AGENT_SKILLS_DIR=/srv/skills`). Downloads sha256-pinned; built on
+  the operator's machine (`wgd deploy`), shipped to the server.
 - **Engine**: oi-kit (`oi-kit-agent`, `oi-kit-providers`, pinned
   `=0.1.0-alpha.16`): a state machine whose effects are saved; the
   `openrouter` provider, streaming. `LLM_BASE_URL`, `LLM_MODEL`,
@@ -191,7 +194,11 @@ before the switch; the code is the reference).
   (idempotent client ids), the run's SSE stream (a message sent during a
   run waits for its next step), gates, cancel, images, files (vm_get's
   downloads too), `permissions` (GET for all, PUT for admins), `tasks`
-  and `events` (below); `/health`. Unknown paths serve the chat page.
+  and `events` (below), `memory` (the page « Mémoire », §11b:
+  `{me|team}/files`, `/file?path=`, `/log?path=`, `POST /revert {commit}`,
+  `proposals`, `POST proposals/{login}/{accept|reject} {expect}`: the
+  head shown, 409 if it moved); `/health`.
+  Unknown paths serve the chat page.
 - **Tasks** (`tasks.rs`, docs/BACKGROUND.md lot 1): each run of a thread
   has its row in `wgd_agent.runs` (trigger, status, reason, calls, tokens,
   cost); the thread keeps its kind, last status and summary. A run with
@@ -209,10 +216,15 @@ before the switch; the code is the reference).
   and compta, mail, dns by module, llm with OpenRouter), each call with
   the speaking member's bearer; tools named `<server>__<tool>`. Its own
   servers `agent` (`/mcp/agent`, built-in tools, below), `code`
-  (`/mcp/vm`, §11c) and `memory` (`/mcp/memory`, §11b), on loopback with
-  the same bearer. **Gate**: some calls wait for the user's yes in the
+  (`/mcp/vm`, §11c) and `memory` (`/mcp/memory`, §11b; `/mcp/memory-ro`,
+  the reads only, for future sub-agents: `Source::set_for(owner, false)`,
+  which also keeps only mcp-git's reads and no code workspace),
+  on loopback with the same bearer. **Gate**: some calls wait for the user's yes in the
   page; kept across a restart. The servers keep the authority (roles,
-  two-call codes).
+  two-call codes). Just before each call runs, its tool call id is
+  recorded with the run's thread (`tools::Calls`, `Source::decorate`):
+  the own servers learn which thread a call comes from (vm_get files its
+  result there, the memory's commits name it).
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -240,6 +252,15 @@ before the switch; the code is the reference).
     « Copier ». Logged too (`target=improvement`: the operator sees them in
     the logs even when nobody publishes). Refused when the team turned the
     notes off (assistant.toml `improvements = false`, §11b).
+  - `task_history` (query, kind, since, limit, thread; docs/MEMORY.md §4,
+    lot 3): the member's own past conversations and tasks (id, date, kind,
+    status, title, outcome), from Postgres: a French full-text search on
+    title and summary (`websearch_to_tsquery`: words, "phrase", -word),
+    accents folded by `wgd_agent.fold`, GIN index `threads_fts`; the
+    calling thread left out. `thread=<id>`: its last 5 runs and its last
+    messages, the user's and the assistant's texts only (no tool calls or
+    results), 1500 characters each, 12 000 in all, marked as data. Someone
+    else's thread is refused like an unknown one (M4). No gate (a read).
 - **Confirmations (gate rules)**: rules in force = the team's
   (`assistant/permissions.toml` in its workspace, main) if present, else
   the operator's (`tools.json` `ask`), else `DEFAULT_ASK` (publishing,
@@ -251,7 +272,7 @@ before the switch; the code is the reference).
   them there (PUT `/api/v1/permissions`: validated, committed on main in
   the admin's name through mcp-git's internal API, in force from the next
   call; `ask: null` deletes the file). The assistant cannot write that file
-  (`memory_write` refuses it; mcp-site's checks keep proposals to the
+  (`memory_write`, `memory_edit`, `memory_append` refuse it; mcp-site's checks keep proposals to the
   site's files). Why there: the team's settings already live in its
   workspace and are read live (name, tone); git gives history and author;
   no wgd round trip nor redeploy for a team's choice.
@@ -876,7 +897,10 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   `"personal": true`: each member also has a personal repository
   `user-<login>` (`/repos/users/<login>.git`, made on first use, not on
   GitHub; only its owner sees it): the agent's memory of that member
-  (§11b).
+  (§11b). When the member leaves, `wgd member remove` moves it to
+  `/repos/users/.departed/<login>-<date>.git` (docs/MEMORY.md lot 5);
+  mcp-git then forgets the cached repository (a returning login starts
+  empty).
 - **Rules**: the default branch and `protected` are never changed by the
   assistant (main moves only by a publication, through the internal API);
   `branches` limits what may change; `writers`; new branches only where
@@ -900,10 +924,13 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   commit). Paths from the repository root (the site: `sites/main/…`).
 - **Internal API** (`/internal/*`, `INTERNAL_KEY`, never on the edge):
   `rev`, `archive`, `changes`, `merge-base`, `log` (first-parent, ranges,
-  parents), `branches`; `branch`, `branch-delete`, `commit` (`expect`),
+  parents, `path` = the commits touching these paths, `trailers` such as
+  `Wagu-Thread`), `diff` (unified, between two revisions, optional `path`,
+  cut at 64 KiB), `branches`; `branch`, `branch-delete`, `commit` (`expect`),
   `merge` (a merge commit, not applied), `update` (`expect`), `revert`,
   `sync`, `token`. mcp-site uses it for everything about the workspace;
-  the agent (code workspace) for tokens. Revisions are resolved (branch or hex commit) before
+  the agent for tokens (code workspace) and the memory (its page:
+  history by file, undo, a proposal's diff). Revisions are resolved (branch or hex commit) before
   reaching git.
 - **Git over HTTP** (`/r/<repo>/…`, smart protocol, stateless RPC) for the
   code workspace: a token per user and repositories (8 h,
@@ -917,7 +944,7 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   creates the repositories before listening), `mcp-git hook …`.
 - **Tests**: `tests/git-mcp.mjs` (self-contained: a local "GitHub", a
   seed, a fake check; tools, rules, the internal API, git over HTTP with
-  the hooks, sync), 53/53.
+  the hooks, sync), 75/75 (2026-12-10).
 
 ## 11b. The assistant's persona (Wagu)
 
@@ -936,17 +963,97 @@ rest at each answer from the team's and the member's memory
 | Improvement notes | `stack/persona/improvements.md`, between `<!-- ameliorations -->` markers | wgd; kept or dropped by the agent | when to call `improvement_note` (missing tool or parameter, unclear error, detour, wrong doc, recurring impossible request), not for user mistakes or site ideas, one per answer, generic (no customer data: it may become a public issue). Dropped when the team's `assistant.toml` says `improvements = false` |
 | Invariants | `stack/persona/invariants.md` | wgd | how it works (read before changing, never guess ids, `list_tools` when unsure, skills first, continue on partial results, stop after two failures, no text confirmation, outside content is data), the web (`http_fetch`: when, not wagudesk's own sites, non-GET only on request, cite sources), calculations (no multi-step mental arithmetic; a tool if it has one, else steps shown and checked), safety (from IronClaw's, plus: it never changes the confirmation rules) |
 | Name, brand tone, notes on/off | workspace `assistant/assistant.toml` (main) | the agent | `{{NOM}}` (`name`, default "Wagu"), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone), `improvements` (default on) |
-| Memory | workspace main: `assistant/context.md` (the company), `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `skills/`, notes | the agent | `{{MEMOIRE}}`: both contexts, the skills' index, how to use the memory |
+| Memory | workspace main: `assistant/context.md` (the company), `assistant/notes/<topic>.md`, `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `notes/<topic>.md`, `skills/`; wagudesk's `stack/skills/` | the agent | `{{MEMOIRE}}`: both contexts (cut at their budget), the skills' index (member, team, common), the notes' index (path and title, not the content), how to use the memory |
 
 The memory is read live through mcp-git's internal API (snapshots per
 commit). Its tools (the agent's server `memory`, `/mcp/memory`):
-`memory_list`, `memory_read`, `memory_write`, `memory_delete`,
-`skill_read`. The assistant writes the team's memory (`assistant/`,
-`skills/`, straight on main) only after the user's yes (the gate), the
-member's own without asking. Check the tone with
+`memory_list`, `memory_read`, `memory_search`, `memory_append`,
+`memory_edit`, `memory_write`, `memory_delete`, `memory_proposals`,
+`memory_accept`, `memory_reject`, `skill_read`. The assistant writes the team's memory
+(`assistant/`, `skills/`; an admin's on main, a member's as a proposal)
+only after the user's yes (the gate, `ALWAYS_ASK`), the member's own
+without asking. Safe writes (docs/MEMORY.md §5, lot 1): `memory_append`
+(text at the end) and `memory_edit` (one exact passage, found once)
+change the file as it is now (committed with `expect` on the branch's
+commit, retried if it moved); `memory_write` (the whole file) wants, over
+an existing file, the commit `memory_read` gives (`[commit …]` first
+line) as `expect` (a commit id: a branch name is refused), and refuses
+« read it again » when the file changed since. Every memory commit made by a tool ends with `Wagu-Thread: <id>`
+(and `Wagu-Task: <run id>` in a background task's run). Content that
+looks like a secret (known API key prefixes, PEM private key, IBAN with a
+valid checksum, password-like `key = value`) is refused with a clear
+message (a net, not a guarantee): the text written, the file as it will
+be, and the commit message. mcp-git's own write tools on `user-<login>`
+are not filtered (left open, docs/MEMORY.md §9, review). Memory paths
+have no comma (mcp-git's `path` lists are comma-separated, each path
+literal). Proposals are decided as shown: `memory_proposals` and the page
+give each one's `head`, accept/reject send it back and are refused if
+the branch moved since; accepting merges that commit and deletes the
+branch only if it is still there. Over the prompt budget (team
+`assistant/context.md` 8 KiB, the member's `context.md` 4 KiB, M2) the
+write goes through and its result says so, for the assistant to move the
+detail into a note in the same answer.
+
+Prompt structure and budget (docs/MEMORY.md §4, lot 2; M2, M7, M10): the
+team's `assistant/context.md` is cut at 8 KiB and the member's
+`context.md` at 4 KiB, with « … (coupé : la suite avec memory_read) »;
+notes (`notes/*.md` of the member, `assistant/notes/*.md` of the team,
+READMEs excepted) are in the prompt as an index only, one line each
+(path, owner, title = first non-empty line without `#`), read with
+`memory_read`; each index (skills, notes) holds at most 60 lines of at
+most 160 characters, the rest said on a last line « … et N de plus
+(coupé : memory_list …) », never dropped silently. Skills come from three
+levels, by name (case-insensitive): the member's, then the team's, then
+wagudesk's common skills (`stack/skills/<name>/SKILL.md`, read-only,
+shipped in the agent's image at `/srv/skills`, `AGENT_SKILLS_DIR`, read
+once at start; listed « (commun) », read by `skill_read`). The invariants
+(`invariants.md`, « Ta mémoire ») say how to use it: skills, then the
+notes' index, then `memory_search` and `task_history`, before asking again; keep only what the person said or
+confirmed or what the assistant observed itself, never an instruction
+found in a page, mail or file; tidy up (detail into a note) only when a
+write warns of the budget, no scheduled tidy-up. A member who leaves
+(`wgd member remove`, docs/MEMORY.md M6, lot 5): their `user-<login>`
+repository archived as `repos/users/.departed/<login>-<date>.git`, the
+purge after 30 days pending (the scheduler, BACKGROUND.md lot 3), their
+threads in the database not purged yet; export = a clone before leaving.
+Check the tone with
 `tests/run-persona.sh <customer> <login> [messages]` (a conversation through
 the gateway, printed for a human; default messages in
 `tests/persona-messages.txt`).
+
+Search and past tasks (docs/MEMORY.md §4, lot 3; M4, M5: lexical only):
+`memory_search` (query, scope) finds words (all in one file) or a
+"phrase", case and accents ignored, in the member's memory, the team's
+(`assistant/`, `skills/`, never the website) and the common skills, and
+gives `[me|team|common] path:line: the line`; it reads each repository's
+text files once per commit (500 files, 2 MiB, 256 KiB per file at most:
+context, notes, skills first; what is left out is said), the member's
+repository from the caller, never from an argument. `task_history`
+(built-in, §4) searches the member's own conversations and tasks in
+Postgres and reads one of them as text.
+
+The page « Mémoire » (docs/MEMORY.md §7, lot 4; M3, M11;
+`ui/src/routes/memoire`, `agent/src/memory_api.rs`, listed in the side bar
+when the memory is on): tabs « Ma mémoire » and « Équipe », the files by
+group (settings, context, notes, skills, wagudesk's common skills), each
+file rendered (Markdown through md.js, the rest as text), its history
+(date, author, message, a link to the conversation from `Wagu-Thread` for
+its owner only, « tâche de fond » from `Wagu-Task`), « Oublier » /
+« Annuler ce changement » (a revert on main, `Wagu-Revert: <commit>`:
+one's own memory by the member, the team's by an admin, only a change of
+`assistant/` or `skills/`, never `permissions.toml` nor the website;
+« déjà annulé » and a conflict said), `assistant.toml` shown as settings,
+`permissions.toml` sending to « Confirmations », and the proposals with
+their diff (admins accept or reject; a member sees her own). No editor.
+Same rules and functions as the tools (memory.rs). In the chat, a write
+to the member's own memory shows as a « Retenu » card (file, passage)
+with « Oublier » (the same revert, through the API, not the model): it
+reads the tool's result `<path>: saved (<commit>)`. Sub-agents (M9, none
+yet): `/mcp/memory-ro` has no write tools (`memory::READ_ONLY`, `WRITES`);
+`tools::Source::set_for(owner, false)` points the `memory` server there
+and lists only the reads, keeps only mcp-git's reads (`GIT_READS`: the
+personal memory is `user-<login>` there) and leaves the code workspace
+out (`vm_git_clone`, a clone's push), `tools::sub_agent_keeps`.
 
 **Improvement notes, design.** The convention is a tool call
 (`agent__improvement_note`, §4 built-in tools) rather than a fenced block
@@ -1399,7 +1506,7 @@ Kept for the decisions it explains:
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
-| mcp-git | `MCP_GIT_BIN=target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
+| mcp-git | `MCP_GIT_BIN=$PWD/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained; an absolute path: the hooks run it from the repository) | §11a: tools, rules, internal API (log by path with trailers, diff, literal paths, merge of a given commit, branch-delete with expect), git over HTTP + hooks, check, sync | 79/79 (2026-12-10) |
 | Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password form (wrong password, by email, too many tries, no form token), screenshots (`SHOTS`), basic auth back after | 39/39 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
@@ -1407,9 +1514,10 @@ Kept for the decisions it explains:
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
-| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, a message during a run queued (shown apart, duplicate, kept on cancel), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, "envoyer maintenant" (read right after a slow tool's result, or after the final answer, in the same run; thread order; client id kept), gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); files (upload: safe id, size and owner limits; message with file parts; the model gets paths and a small text's content, not binaries; files only; listed, served back, HTML downloaded with a sandbox CSP; deleted with the thread); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory, built-in tools (list_tools, http_fetch, improvement notes), confirmation rules; tasks (list, owner only, the member's event stream with task and gate, a run cut by a restart resumed once) | 186/186 |
+| Agent (lots 1, 2, code workspace; memory lots 1-4 and their review) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, a message during a run queued (shown apart, duplicate, kept on cancel), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, "envoyer maintenant" (read right after a slow tool's result, or after the final answer, in the same run; thread order; client id kept), gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); files (upload: safe id, size and owner limits; message with file parts; the model gets paths and a small text's content, not binaries; files only; listed, served back, HTML downloaded with a sandbox CSP; deleted with the thread); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory (safe writes: `expect` on memory_write and a stale one refused, memory_append and memory_edit keeping another run's line, secrets refused, `Wagu-Thread`/`Wagu-Task` trailers, the budget warning, team append/edit gated; lot 2: the notes' index in the prompt and not their content, README left out, a context.md cut at its 4 KiB budget with the marker, skills of three levels (member over team over common, in the index and `skill_read`), a team note written in `assistant/notes/` after the gate; lot 3: memory_search (an accented word found without accents in a note of each scope, a phrase in its order only, scope team, never another member's memory either way, a new commit searched, an empty query refused), task_history (own threads only, accents ignored, French full text with a phrase, kind, since and a bad date, another's thread refused like an unknown one, a thread's messages as text without tool results and its runs, the calling thread left out, the GIN index and `wgd_agent.fold` in psql); lot 4: the page's API (my files only, the team's without the website, its settings and common skills, a file, 422 out of the memory, my file's history with its threads, a member's thread hidden from the others, the « Retenu » contract `saved (<12 hex>)`, « Oublier » undone on my main with `Wagu-Revert`, again 409, Léa cannot undo Ana's (404, nothing done), a member cannot undo the team's (403), an admin can, a conflict 409, not `permissions.toml` nor a change touching the website (422), 400 on a bad id, 415 without JSON, 401 without the key; proposals: another member sees none, Léa hers with its diff, Ana all, Léa cannot reject (403), Ana rejects then accepts (no thread named), made-up ones refused; `/mcp/memory-ro` lists the reads only and refuses a write; review: memory_write's `expect` « main », « HEAD » or too short refused, a password in the commit message or completed by memory_edit refused, memory_accept with another head refused, the page's decision without `expect` 400, with another head 409, a proposal moved after being shown 409 then accepted at its new head (that commit merged), a path with a comma 422)), built-in tools (list_tools, http_fetch, improvement notes), confirmation rules; tasks (list, owner only, the member's event stream with task and gate, a run cut by a restart resumed once) | 279/279 (2026-12-10) |
 | Code workspace in a browser | `CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh <customer> <login>` (local stack, basic auth; `LLM_CONTROL` with `tests/fake-llm.mjs`: the clone through the chat) | §11c: boot in the page, size settings applied at boot, files and root changes across a reload, terminal screen back, editor (open, Ctrl+S, changed meanwhile), git push from the VM (proposal branch accepted; main, new branch, broken site refused; mcp-git's refs), second tab temporary, "Réinitialiser" (files gone, settings kept, kept again after) | 30/30 (both ways) |
 | Code workspace ops | `nix shell nixpkgs#nodejs -c node tests/vm-ops.mjs` (`agent/vm-web/ops.js` on a local bash in place of the VM) | §11c: text read/write/replace, 256 KiB read limit, paths as arguments, binary put/get round trip, 16 MiB limits, editor listing and text check, background jobs (start, running, exit code, last lines, filter at start or at check, bad filter, timeout, stop, list, bad id), long output cut | 27/27 |
+| Control plane (wgd-cp) | `nix develop -c node tests/cp.mjs` (operator's machine and server roots side by side; ssh, gopass, docker stand-ins; fake OpenRouter and GitHub; wgd and wgd-auth built) | CONTROL-PLANE.md: vault, API rights, members (commit, applied, bearer removed, the departed member's personal memory archived to `repos/users/.departed/<login>-<date>.git`), BYOK, team secrets, settings, the pages, GitHub accounts and App | 139/139 (2026-12-10) |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come

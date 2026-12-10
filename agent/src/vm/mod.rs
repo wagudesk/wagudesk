@@ -46,45 +46,13 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 /// vm_put and vm_get: at most this many bytes per file.
 pub const FILE_MAX: usize = 16 << 20;
-
-/// The tag oi-kit's MCP client puts on each call (`_meta`): the model's tool call id.
-const CALL_ID: &str = "agent-tool-call-request-id";
-
-/// Which thread a vm_* call comes from (vm_get files the result there).
-/// Just before a call runs, tools.rs (`Source::decorate`) records its tool
-/// call id with the run's thread, until the call ends; the call arrives
-/// here tagged with that id. Keyed by owner too: a call is only ever found
-/// for the member whose bearer made it.
-#[derive(Default)]
-pub struct Calls(Mutex<HashMap<(String, String), Uuid>>);
-
-pub struct CallGuard(Arc<Calls>, (String, String));
-
-impl Calls {
-    pub fn enter(self: &Arc<Self>, owner: &str, call: &str, thread: Uuid) -> CallGuard {
-        let key = (owner.to_string(), call.to_string());
-        self.0.lock().unwrap().insert(key.clone(), thread);
-        CallGuard(self.clone(), key)
-    }
-
-    fn thread(&self, owner: &str, call: &str) -> Option<Uuid> {
-        self.0.lock().unwrap().get(&(owner.to_string(), call.to_string())).copied()
-    }
-}
-
-impl Drop for CallGuard {
-    fn drop(&mut self) {
-        self.0 .0.lock().unwrap().remove(&self.1);
-    }
-}
 
 /// The workspace's parts, when it is on (AGENT_VM=on).
 pub struct Workspace {
@@ -96,8 +64,6 @@ pub struct Workspace {
     root: PathBuf,
     /// This server's own MCP endpoint, for its client (tools.rs).
     pub mcp_url: String,
-    /// The calls in flight, with their thread.
-    pub calls: Arc<Calls>,
 }
 
 impl Workspace {
@@ -121,7 +87,6 @@ impl Workspace {
             git,
             root: std::env::var("AGENT_VM_DIR").ok().filter(|s| !s.is_empty()).map_or_else(|| PathBuf::from("/srv/vm"), PathBuf::from),
             mcp_url: format!("http://127.0.0.1:{port}/mcp/vm"),
-            calls: Arc::default(),
         }))
     }
 }
@@ -249,7 +214,6 @@ async fn wisp_upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSo
 struct Tools {
     app: Arc<App>,
     hub: Arc<hub::Hub>,
-    calls: Arc<Calls>,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -402,13 +366,13 @@ type Parts = axum::http::request::Parts;
 #[tool_router]
 impl Tools {
     fn new(app: Arc<App>, ws: Arc<Workspace>) -> Self {
-        Self { app, hub: ws.hub.clone(), calls: ws.calls.clone(), tool_router: Self::tool_router() }
+        Self { app, hub: ws.hub.clone(), tool_router: Self::tool_router() }
     }
 
-    /// The caller and the thread this call comes from (Calls).
+    /// The caller and the thread this call comes from (tools::Calls).
     fn thread(&self, parts: &Parts, meta: &RequestMetaObject) -> Result<(Member, Uuid), String> {
         let c = caller(parts)?;
-        let thread = meta.0 .0.get(CALL_ID).and_then(Value::as_str).and_then(|id| self.calls.thread(&c.login, id));
+        let thread = self.app.calls.thread(&c.login, meta);
         thread.map(|t| (c, t)).ok_or_else(|| "this call is not part of a conversation: vm_get works from the chat only".to_string())
     }
 

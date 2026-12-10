@@ -12,6 +12,7 @@
 !mcp/mail
 !mcp/dns
 !mcp/llm
+!stack/skills
 !build/bins
 !ui
 **/target

@@ -50,6 +50,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::files::router(app.clone()))
         .merge(crate::vm::router(app.clone()))
         .merge(crate::memory::router(app.clone()))
+        .merge(crate::memory_api::router(app.clone()))
         .merge(crate::tasks::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
@@ -129,7 +130,7 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let on = !app.auth_url.is_empty() && !app.team.is_empty();
     let team_url = (on && (m.role == "admin" || sup)).then(|| format!("{}/team/{}", app.auth_url, app.team));
     let admin_url = (on && sup).then(|| format!("{}/admin?team={}", app.auth_url, app.team));
-    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
+    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "memory": app.memory.is_some(), "issues_repo": issues_repo })).into_response()
 }
 
 /// "owner/repo" as GitHub names them.

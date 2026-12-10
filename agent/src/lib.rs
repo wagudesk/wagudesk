@@ -16,6 +16,8 @@
 //! the model has no vision, and the files users attach, files.rs: the
 //! volume it reads chat attachments from; unset: no files in the chat),
 //! AGENT_UI_DIR (the chat page, ui/build: served for any other path),
+//! AGENT_SKILLS_DIR (wagudesk's common skills, stack/skills in the image:
+//! memory.rs),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs).
 
@@ -28,6 +30,7 @@ mod store;
 mod tasks;
 mod tools;
 mod memory;
+mod memory_api;
 mod view;
 mod vm;
 
@@ -117,6 +120,8 @@ pub struct App {
     pub live: Mutex<HashMap<uuid::Uuid, Arc<run::Live>>>,
     /// Runs as tasks: rows, limits, the members' event stream (tasks.rs).
     pub tasks: tasks::Tasks,
+    /// This server's own tool calls in flight, with their thread (tools.rs).
+    pub calls: Arc<tools::Calls>,
 }
 
 impl App {
@@ -179,6 +184,7 @@ pub async fn main() -> Result<()> {
         model,
         live: Mutex::new(HashMap::new()),
         tasks: tasks::Tasks::from_env(),
+        calls: Arc::default(),
     });
     // Runs a restart cut: interrupted, resumed once (tasks.rs).
     if let Err(e) = tasks::recover(&app).await {

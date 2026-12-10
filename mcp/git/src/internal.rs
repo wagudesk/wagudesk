@@ -7,15 +7,17 @@
 //! GET  /internal/rev?repo&rev                 -> commit id (404: none)
 //! GET  /internal/archive?repo&rev[&path]       -> .tar.gz
 //! GET  /internal/changes?repo&from&to          -> [{status, path}]
-//! GET  /internal/log?repo&rev[&first_parent][&n][&range] -> [{commit, date, author, subject, parents}]
+//! GET  /internal/log?repo&rev[&first_parent][&n][&range][&path] -> [{commit, date, author, subject, parents, trailers:{Key: value}}]
+//!      (path: comma-separated, the commits touching them; literal, no glob)
+//! GET  /internal/diff?repo&from&to[&path]      -> unified diff, text (cut at 64 KiB)
 //! GET  /internal/branches?repo                 -> [{name, commit}]
 //! GET  /internal/file?repo[&rev]&path          -> the file (404: none), x-commit
 //! GET  /internal/files?repo[&rev][&path]       -> {commit, files:[{path, size}]} (commit null: empty)
 //! GET  /internal/merge-base?repo&from&to     -> commit (404: none)
 //! POST /internal/branch      {repo, name, from}
-//! POST /internal/branch-delete {repo, name}
+//! POST /internal/branch-delete {repo, name, [expect]} (expect: only if it still points there)
 //! POST /internal/commit      {repo, branch, [expect], who, message, changes:[{path, content|null}]} -> {commit|null}
-//! POST /internal/merge       {repo, branch, into, who, message} -> {commit} (not applied)
+//! POST /internal/merge       {repo, branch, [commit], into, who, message} -> {commit} (not applied; commit: that one of the branch)
 //! POST /internal/update      {repo, branch, commit, expect} -> {note}
 //! POST /internal/revert      {repo, branch, target, who, message} -> {commit}
 //! POST /internal/sync        {repo} -> {note}
@@ -84,6 +86,23 @@ pub struct Q {
     range: Option<String>,
 }
 
+/// A diff is cut there (the page shows it, the agent reads it).
+const DIFF_MAX: usize = 64 * 1024;
+
+/// `--` then the paths (comma-separated, each checked), or nothing. Each
+/// one literal (`:(literal)`): no glob nor pathspec magic (`*`, `:!x`).
+fn paths(p: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let list: Vec<&str> = p.unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = vec!["--".to_string()];
+    for s in list {
+        out.push(format!(":(literal){}", crate::repos::clean_path(s)?));
+    }
+    Ok(out)
+}
+
 macro_rules! guard {
     ($h:expr) => {
         if !authorized(&$h) {
@@ -138,7 +157,13 @@ pub async fn get(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extract
             "branches" => Json(rs.branches(&repo)?.into_iter().map(|(n, c)| json!({"name": n, "commit": c})).collect::<Vec<_>>()).into_response(),
             "log" => {
                 let n = q.n.unwrap_or(20).clamp(1, 200).to_string();
-                let mut args = vec!["log".to_string(), "-n".into(), n, "--date=format:%Y-%m-%d %H:%M".into(), "--format=%H%x1f%ad%x1f%an%x1f%s%x1f%P".into()];
+                let mut args = vec![
+                    "log".to_string(),
+                    "-n".into(),
+                    n,
+                    "--date=format:%Y-%m-%d %H:%M".into(),
+                    "--format=%H%x1f%ad%x1f%an%x1f%s%x1f%P%x1f%(trailers:only,unfold,separator=%x1e)".into(),
+                ];
                 if q.first_parent == Some(true) {
                     args.push("--first-parent".into());
                 }
@@ -150,17 +175,42 @@ pub async fn get(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extract
                     }
                     None => args.push(rs.resolve(&repo, q.rev.as_deref())?),
                 }
+                args.extend(paths(q.path.as_deref())?);
                 let a: Vec<&str> = args.iter().map(String::as_str).collect();
                 let out = rs.git(&repo, &a)?;
                 Json(
                     out.lines()
                         .filter_map(|l| {
                             let f: Vec<&str> = l.split('\x1f').collect();
-                            (f.len() == 5).then(|| json!({"commit": f[0], "date": f[1], "author": f[2], "subject": f[3], "parents": f[4].split_whitespace().collect::<Vec<_>>()}))
+                            // Trailers (Wagu-Thread, Wagu-Revert…): the last value of a key wins.
+                            let trailers: serde_json::Map<String, Value> = f
+                                .get(5)?
+                                .split('\x1e')
+                                .filter_map(|t| t.split_once(": ").map(|(k, v)| (k.trim().to_string(), json!(v.trim()))))
+                                .collect();
+                            (f.len() == 6).then(|| {
+                                json!({"commit": f[0], "date": f[1], "author": f[2], "subject": f[3], "parents": f[4].split_whitespace().collect::<Vec<_>>(), "trailers": trailers})
+                            })
                         })
                         .collect::<Vec<_>>(),
                 )
                 .into_response()
+            }
+            "diff" => {
+                let (a, b) = (rs.resolve(&repo, q.from.as_deref())?, rs.resolve(&repo, q.to.as_deref())?);
+                let mut args = vec!["diff".to_string(), "--no-color".into(), "--no-renames".into(), "-U3".into(), a, b];
+                args.extend(paths(q.path.as_deref())?);
+                let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                let mut out = rs.git(&repo, &a)?;
+                if out.len() > DIFF_MAX {
+                    let mut end = DIFF_MAX;
+                    while !out.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    out.truncate(end);
+                    out.push_str("\n… (coupé)");
+                }
+                ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], out).into_response()
             }
             _ => (StatusCode::NOT_FOUND, "unknown").into_response(),
         })
@@ -178,7 +228,7 @@ pub async fn post(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extrac
         Ok(match what.as_str() {
             "branch" => json!({ "commit": rs.create_branch(&repo, &s("name"), &s("from"))? }),
             "branch-delete" => {
-                rs.delete_branch(&repo, &s("name"))?;
+                rs.delete_branch(&repo, &s("name"), b.get("expect").and_then(Value::as_str))?;
                 json!({})
             }
             "commit" => {
@@ -189,7 +239,7 @@ pub async fn post(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extrac
                 }
                 json!({ "commit": rs.commit(&repo, &who()?, &s("branch"), Some(&s("expect")), &s("message"), &changes)? })
             }
-            "merge" => json!({ "commit": rs.merge(&repo, &who()?, &s("branch"), &s("into"), &s("message"))? }),
+            "merge" => json!({ "commit": rs.merge(&repo, &who()?, &s("branch"), b.get("commit").and_then(Value::as_str), &s("into"), &s("message"))? }),
             "update" => json!({ "note": rs.update(&repo, &s("branch"), &s("commit"), &s("expect"))? }),
             "revert" => json!({ "commit": rs.revert(&repo, &who()?, &s("branch"), &s("target"), &s("message"))? }),
             "sync" => json!({ "note": rs.sync(&repo)? }),

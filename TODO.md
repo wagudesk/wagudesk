@@ -37,7 +37,7 @@
 - [ ] outil de gestion de calendrier / events (infomaniak calendar?)
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
 - [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lot 1 fait ; lots 2 à 4)
-- [ ] Mémoire de l'agent (workspace : faits, préférences, notes, skills, tâches passées et récurrentes, scripts) : proposition dans docs/MEMORY.md, décisions M1–M11 à prendre (le scheduler : docs/BACKGROUND.md)
+- [ ] Mémoire de l'agent (workspace : faits, préférences, notes, skills, tâches passées et récurrentes, scripts) : proposition dans docs/MEMORY.md, M1–M11 décidées, lots 1 (écritures sûres), 2 (index des notes, budget du prompt, skills communs), 3 (recherche `memory_search`, tâches passées `task_history`) et 4 (page « Mémoire », carte « Retenu » avec « Oublier », sous-agents en lecture seule) faits ; restent les lots 5 et 6 (le scheduler : docs/BACKGROUND.md)
 - [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`
 - [ ] Premier vrai achat d'un pack (12 CHF) de bout en bout
@@ -45,7 +45,7 @@
 - [ ] Traces OpenTelemetry dans wgd-agent
 - [x] ajouter un vscode (web version) dans la meme idee que le terminal qui permet d'editer les fichiers de la vm. (CodeMirror 6, onglet « Fichiers » : VS Code ne tient pas dans la VM du navigateur, docs/PROJECT.md §11c)
 - [ ] ouvrir les fichier binaires aussi, principalent les images et fichiers medias via l interface a la vscode, avec une arborescence de fichier pas just kist file
-- [ ] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (peut-etre rester simple ici, vu que l'agent a deja la main mise dessus)
+- [x] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (fait : page « Mémoire », lecture, historique, annuler, propositions ; modifier passe par l'agent, l'espace de code ou GitHub, M11 de docs/MEMORY.md)
 
 ### Libre-service (control plane : docs/CONTROL-PLANE.md ; D1–D6 décidées, phases 1–2 installées sur quizz-vps, phases 3–4 et le GitHub de l'équipe codés, à installer)
 

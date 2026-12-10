@@ -216,6 +216,7 @@ pub fn commit_customer(ctx: &Ctx, id: &str, by: &str, subject: &str, edit: impl 
 /// `wgd member <id> …`: customer.toml changed by a commit, pushed, applied.
 pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool) -> Result<()> {
     let text = commit_customer(ctx, id, by, &format!("members: {}", change.describe()), |t| edit_members(t, &change))?;
+    let mut gone = None;
     if let Change::Remove { email } = change {
         // Its MCP bearer and gateway password go with it.
         let login = text
@@ -226,17 +227,60 @@ pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool)
                     t.get("login").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| email.split('@').next().unwrap_or_default().to_string())
                 })
             });
-        if let Some(l) = login {
+        if let Some(l) = &login {
             secrets::remove(&ctx.secret(id, &format!("mcp/{l}")))?;
             secrets::remove(&ctx.secret(id, &format!("login/{l}")))?;
         }
+        gone = login;
     }
     crate::sync_users(ctx, id, remote_stack)?;
     crate::connect_mcp(ctx, id, remote_stack)?;
+    // Their access gone: their personal memory archived (docs/MEMORY.md M6).
+    if let Some(l) = &gone {
+        archive_personal(ctx, id, l, remote_stack)?;
+    }
     // The team's repo follows (a GitHub failure does not undo the rest:
     // it is kept and shown on the pages).
     if let Err(e) = crate::gh_sync::sync(ctx, id) {
         println!("  GitHub: {e:#} (the repo's access not changed)");
+    }
+    Ok(())
+}
+
+/// The script that archives a member's personal repository (mcp-git's
+/// `repos/users/<login>.git`, docs/MEMORY.md M6) under `repos`: moved to
+/// `users/.departed/<login>-<date>.git` (UTC date of the archive, `-2`,
+/// `-3`… if they leave twice the same day), its path printed; none: nothing.
+/// The purge after 30 days is the scheduler's (not done yet). mcp-git makes
+/// an empty repository again if the same login comes back.
+fn archive_script(repos: &str, login: &str) -> String {
+    let (u, l) = (sh_quote(&format!("{repos}/users")), sh_quote(login));
+    format!(
+        "set -e; u={u}; l={l}; [ -d \"$u/$l.git\" ] || exit 0; mkdir -p \"$u/.departed\"; \
+         d=\"$u/.departed/$l-$(date -u +%Y-%m-%d)\"; n=; i=1; \
+         while [ -e \"$d$n.git\" ]; do i=$((i+1)); n=-$i; done; \
+         mv \"$u/$l.git\" \"$d$n.git\"; echo \"users/.departed/${{d##*/}}$n.git\""
+    )
+}
+
+/// A departed member's personal repository archived, on the server
+/// (`remote_stack`) or here.
+fn archive_personal(ctx: &Ctx, id: &str, login: &str, remote_stack: bool) -> Result<()> {
+    // mcp-git's rule for a personal repository (mcp/git/src/repos.rs
+    // valid_login): another login never had one.
+    let ok = !login.is_empty() && login.len() <= 64 && !login.starts_with(['.', '-']) && login.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !ok {
+        return Ok(());
+    }
+    let cmd = if remote_stack {
+        remote::ssh(ctx, &archive_script(&format!("{}/customers/{id}/repos", ctx.cfg.deploy.dir), login))
+    } else {
+        Cmd::new("sh").args(["-c", &archive_script(&ctx.cdir(id).join("repos").display().to_string(), login)])
+    };
+    let out = run_out(cmd).with_context(|| format!("archive the personal memory of {login}"))?;
+    match out.trim() {
+        "" => println!("  {login}: no personal memory to archive"),
+        p => println!("  {login}: personal memory archived to repos/{p} (purge after 30 days: pending, the scheduler)"),
     }
     Ok(())
 }
@@ -843,6 +887,29 @@ site = true
         assert!(valid_secret(" \n").is_err());
         assert!(valid_secret("a\nb").is_err());
         assert!(valid_secret(&"x".repeat(4097)).is_err());
+    }
+
+    #[test]
+    fn archive_personal_repo() {
+        let t = std::env::temp_dir().join(format!("wgd-archive-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(t.join("repos/users/max.git/refs")).unwrap();
+        fs::write(t.join("repos/users/max.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(t.join("repos/users/ana.git")).unwrap();
+        let repos = t.join("repos").display().to_string();
+        let go = |l: &str| run_out(Cmd::new("sh").args(["-c", &archive_script(&repos, l)])).unwrap().trim().to_string();
+        let first = go("max");
+        let date = first.strip_prefix("users/.departed/max-").and_then(|r| r.strip_suffix(".git")).unwrap();
+        assert!(date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-', "{first}");
+        assert!(t.join("repos").join(&first).join("HEAD").exists() && !t.join("repos/users/max.git").exists());
+        assert!(t.join("repos/users/ana.git").exists());
+        // Back, then gone again the same day: a second archive beside the first.
+        fs::create_dir_all(t.join("repos/users/max.git")).unwrap();
+        assert_eq!(go("max"), format!("users/.departed/max-{date}-2.git"));
+        assert!(t.join("repos").join(&first).exists());
+        // No repository (never used the memory): nothing.
+        assert_eq!(go("zoe"), "");
+        let _ = fs::remove_dir_all(&t);
     }
 
     #[test]

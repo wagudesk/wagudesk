@@ -370,10 +370,18 @@ try {
   r = await api('POST', '/v1/teams/acme/members/role', { by: 'ana@acme.test', email: 'cy@acme.test', role: 'admin' })
   task = await waitTask(r.v?.task)
   check(task.state === 'done' && /role = "admin"/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`).split('cy@acme.test')[1] ?? ''), 'role: cy admin')
+  // Max's personal memory (mcp-git's volume: customers/acme/repos/users/max.git).
+  const USERS = join(DIR, 'customers/acme/repos/users')
+  sh(`git init -q --bare -b main "${join(USERS, 'max.git')}"`, { env })
+  mkdirSync(join(USERS, 'ana.git'), { recursive: true })
   r = await api('POST', '/v1/teams/acme/members/remove', { by: 'cy@acme.test', email: 'max@acme.test' })
   task = await waitTask(r.v?.task, 'cy@acme.test')
   const after = JSON.parse(readFileSync(join(DIR, 'customers/acme/agent/members.json'), 'utf8'))
   check(task.state === 'done' && !after.some((m) => m.login === 'max') && !existsSync(join(VAULT, 'wagudesk/acme/mcp/max.age')), 'remove (by the new admin): gone from the agent, bearer removed', JSON.stringify(task))
+  const today = new Date().toISOString().slice(0, 10)
+  const departed = join(USERS, `.departed/max-${today}.git`)
+  check(!existsSync(join(USERS, 'max.git')) && existsSync(join(departed, 'HEAD')) && existsSync(join(USERS, 'ana.git')) && task.log.some((l) => l.includes(`archived to repos/users/.departed/max-${today}.git`) && /30 days: pending/.test(l)),
+    "remove: max's personal memory archived (dated), ana's kept, the purge said pending", JSON.stringify(task.log))
 
   // BYOK.
   r = await api('POST', '/v1/teams/acme/byok', { by: 'ana@acme.test', key: BAD })

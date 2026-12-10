@@ -227,7 +227,10 @@ CLI et en service.
 - **Membres et BYOK** (`cp/src/team.rs`) : `wgd member <id> add|remove|role`
   (n'importe quelle adresse : `sso_domain` n'est plus qu'une
   information ; commit dans `customer.toml`, auteur = qui agit, puis sync-users +
-  connect-mcp ; le bearer MCP d'un membre retiré est supprimé),
+  connect-mcp ; le bearer MCP d'un membre retiré est supprimé, et sa
+  mémoire perso `repos/users/<login>.git` déplacée dans
+  `repos/users/.departed/<login>-<date>.git`, purge à 30 jours à faire par
+  le planificateur : docs/MEMORY.md lot 5),
   `wgd byok <id> set|remove` (clé vérifiée chez OpenRouter, `secrets.env` et
   le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si
   l'application échoue). `wgd member <id> github <email> [login]` et

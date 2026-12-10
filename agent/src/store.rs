@@ -3,6 +3,11 @@
 //! files the assistant hands the user (vm_get: deleted with their thread),
 //! runs (tasks.rs: one row per run of a thread; the thread keeps the task's
 //! kind, last status and summary).
+//!
+//! Past tasks (task_history, builtin.rs; docs/MEMORY.md §4, M4, M5): a
+//! French full-text index on each thread's title and summary, accents
+//! folded by `wgd_agent.fold` (no unaccent extension: it is not immutable
+//! and not always there), lexical only.
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -82,9 +87,33 @@ create table if not exists wgd_agent.runs (
 );
 create index if not exists runs_thread on wgd_agent.runs (thread_id, started_at desc);
 create index if not exists runs_open on wgd_agent.runs (status) where status in ('queued', 'running');
+-- Lowercase without accents: translated before lower(), which knows only
+-- ASCII under a C locale (both lists the same length, or translate drops).
+create or replace function wgd_agent.fold(t text) returns text language sql immutable parallel safe as $f$
+  select lower(translate(replace(replace(replace(replace(coalesce(t, ''), 'œ', 'oe'), 'Œ', 'oe'), 'æ', 'ae'), 'Æ', 'ae'),
+    'àáâãäåçèéêëìíîïñòóôõöøùúûüýÿÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝŸ’',
+    'aaaaaaceeeeiiiinoooooouuuuyyaaaaaaceeeeiiiinoooooouuuuyy'''))
+$f$;
+create or replace function wgd_agent.thread_doc(title text, summary text) returns tsvector language sql immutable parallel safe as $f$
+  select to_tsvector('french'::regconfig, wgd_agent.fold(coalesce(title, '') || ' ' || coalesce(summary, '')))
+$f$;
+create index if not exists threads_fts on wgd_agent.threads using gin (wgd_agent.thread_doc(title, summary));
 "#;
 
 const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary";
+
+/// task_history's filters (`query`: websearch syntax, words, "phrase", -word).
+pub struct HistoryQuery {
+    pub query: Option<String>,
+    pub kind: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+    /// The calling thread, left out.
+    pub exclude: Option<Uuid>,
+    pub limit: i64,
+}
+
+/// One run of a thread: started, trigger, status, why it stopped.
+pub type RunLine = (DateTime<Utc>, String, String, Option<String>);
 
 fn thread(r: &sqlx::postgres::PgRow) -> Thread {
     Thread { id: r.get("id"), title: r.get("title"), created_at: r.get("created_at"), updated_at: r.get("updated_at"), kind: r.get("kind"), status: r.get("status"), summary: r.get("summary") }
@@ -109,6 +138,44 @@ impl Db {
         Ok(rows.iter().map(thread).collect())
     }
 
+    /// The member's own threads (docs/MEMORY.md M4), best match first with
+    /// a query, else newest first. The runs of a team's scheduled task
+    /// (its owner and the admins, M4) wait for scheduled tasks
+    /// (BACKGROUND.md lot 3): then a column naming the task (e.g.
+    /// `threads.task`, its file) and `or (<team task> and <admin>)` here.
+    pub async fn history(&self, owner: &str, q: &HistoryQuery) -> Result<Vec<Thread>> {
+        let cols = THREAD_COLS.split(", ").map(|c| format!("t.{c}")).collect::<Vec<_>>().join(", ");
+        let rows = sqlx::query(&format!(
+            "select {cols} from wgd_agent.threads t
+             where t.owner = $1
+               and ($2::text is null or wgd_agent.thread_doc(t.title, t.summary) @@ websearch_to_tsquery('french', wgd_agent.fold($2)))
+               and ($3::text is null or t.kind = $3)
+               and ($4::timestamptz is null or t.updated_at >= $4)
+               and ($5::uuid is null or t.id <> $5)
+             order by case when $2::text is null then 0 else ts_rank(wgd_agent.thread_doc(t.title, t.summary), websearch_to_tsquery('french', wgd_agent.fold($2))) end desc, t.updated_at desc
+             limit $6"
+        ))
+        .bind(owner)
+        .bind(&q.query)
+        .bind(&q.kind)
+        .bind(q.since)
+        .bind(q.exclude)
+        .bind(q.limit)
+        .fetch_all(&self.0)
+        .await?;
+        Ok(rows.iter().map(thread).collect())
+    }
+
+    /// A thread's last runs, newest first (the caller checked its owner).
+    pub async fn runs_of(&self, thread: Uuid, n: i64) -> Result<Vec<RunLine>> {
+        let rows = sqlx::query("select started_at, trigger, status, reason from wgd_agent.runs where thread_id = $1 order by started_at desc limit $2")
+            .bind(thread)
+            .bind(n)
+            .fetch_all(&self.0)
+            .await?;
+        Ok(rows.iter().map(|r| (r.get("started_at"), r.get("trigger"), r.get("status"), r.get("reason"))).collect())
+    }
+
     /// The thread if `owner` has it (someone else's is "not found").
     pub async fn thread(&self, id: Uuid, owner: &str) -> Result<Option<Thread>> {
         let r = sqlx::query(&format!("select {THREAD_COLS} from wgd_agent.threads where id = $1 and owner = $2"))
@@ -117,6 +184,15 @@ impl Db {
             .fetch_optional(&self.0)
             .await?;
         Ok(r.as_ref().map(thread))
+    }
+
+    /// Which of `ids` are `owner`'s threads (the memory page links only those).
+    pub async fn owned_threads(&self, owner: &str, ids: &[Uuid]) -> Result<std::collections::HashSet<Uuid>> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows = sqlx::query("select id from wgd_agent.threads where owner = $1 and id = any($2)").bind(owner).bind(ids).fetch_all(&self.0).await?;
+        Ok(rows.iter().map(|r| r.get("id")).collect())
     }
 
     /// Creates `id` for `owner` (nothing if it exists); None if it is someone else's.
