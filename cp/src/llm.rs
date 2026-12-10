@@ -219,7 +219,7 @@ impl Ctx {
     /// set-endpoint`, vault <id>/llm/endpoint): its key, URL and model in
     /// place of OpenRouter's; wgd-llm leaves it alone, as a BYOK team.
     pub fn llm_endpoint(&self, id: &str) -> Option<Endpoint> {
-        Endpoint::parse(&secret_get(&self.secret(id, "llm/endpoint")).ok()?).ok()
+        Endpoint::parse(&crate::util::secret_get_full(&self.secret(id, "llm/endpoint")).ok()?).ok()
     }
     /// The team pays its AI itself: its OpenRouter key or its own endpoint.
     pub fn own_llm(&self, id: &str) -> bool {
