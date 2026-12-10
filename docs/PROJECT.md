@@ -1013,12 +1013,18 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   wgd-llm's env file; without them wgd-llm sells nothing (503, said so).
   The operator keeps OpenRouter's balance funded: a key's limit only
   allows spending from wagudesk's prepaid OpenRouter credit.
-- **Superadmin page** (`auth.<domain>/admin`, wgd-auth `admin.rs`): every
-  team on one page: credit left (gauge), used this month, extra kept,
-  model, payments, members (login, role, password set), history; forms
-  to give free credit and change the model. Only for `superadmins`
-  (403 otherwise, logged); the home page shows them a link. Forms carry a
-  signed token (kind `admin`, 1 h); query text is never shown. wgd-auth
+- **Superadmin page** (`auth.<domain>/admin`, wgd-auth `admin.rs`): a panel
+  on the left lists the teams (credit left, a coloured dot when low or out)
+  and totals (used this month, credit left, Stripe sales, members); one team
+  at a time on the right (`/admin?team=<id>`, the first by default): links
+  (chat, site), credit left (gauge), used this month, extra kept, spent in
+  all; give free credit (+5, +10, +25 or any amount up to `max_credit_usd`);
+  the model (id, providers, note) and a select to change it; payments (sales
+  in CHF, credit bought, credit given, pending sessions, Stripe account or
+  not); members (login, role, password set); history (last 30). Only for
+  `superadmins` (403 otherwise, logged); the home page shows them an
+  "Administration" row. Forms carry a signed token
+  (kind `admin`, 1 h); query text is never shown. wgd-auth
   calls wgd-llm's admin API (`GET /v1/admin/teams`, `POST /v1/admin/credit`,
   `POST /v1/admin/model`) with `X-Wgd-Admin-Key` (gopass
   `<prefix>/auth/llm-admin-key`, in both env files) and only from
@@ -1100,7 +1106,7 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
 | DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
-| Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home link, strict CSP, teams and members, figures, forged token, amount over max or not a number, free credit, flash and history, query text not shown, model change (preset), unknown model, admin API wrong or no key, unknown team | 19/19 |
+| Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come

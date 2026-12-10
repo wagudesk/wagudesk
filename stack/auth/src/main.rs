@@ -327,8 +327,8 @@ async fn home(State(app): St, h: HeaderMap) -> Response {
     // Superadmin: every team (a team's chat still needs an account there).
     if superadmin {
         let others: Vec<_> = users.customers.values().filter(|c| !mine(c)).collect();
-        card.push_str("<div class=\"section\">Toutes les équipes <span class=\"badge\">Superadmin</span></div><a class=\"btn ink\" href=\"/admin\" style=\"margin:0 0 12px\">Administration : crédit, modèles, membres</a>");
-        card.push_str("<div class=\"teams\">");
+        card.push_str("<div class=\"section\">Toutes les équipes <span class=\"badge\">Superadmin</span></div><div class=\"teams\">");
+        card.push_str(&ui::admin_link(users.customers.len()));
         if others.is_empty() {
             card.push_str("<p class=\"lede\" style=\"margin:0\">Aucune autre équipe.</p>");
         }

@@ -111,14 +111,19 @@ try {
   check(r.status === 403 && keys.ha.limit === 10, 'team admin cannot post either')
 
   r = await get('/', BOSS)
-  check(/href="\/admin"/.test(await r.text()), 'home: link to the admin page for a superadmin')
+  check(/<a class="tl sa" href="\/admin">/.test(await r.text()), 'home: an "Administration" row for a superadmin')
   r = await get('/admin', BOSS)
   let html = await r.text()
   const csp = r.headers.get('content-security-policy') || ''
   check(r.status === 200 && /form-action 'self'/.test(csp) && !/script-src/.test(csp), 'admin page: 200, strict CSP', csp)
-  check(/L&#39;Atelier/.test(html) && /Bistrot/.test(html) && /ana@atelier\.example/.test(html) && /zoe@bistrot\.example/.test(html) && /href="https:\/\/chat-atelier\.example\/"/.test(html), 'both teams, members, chat links')
-  check(/6\.50 \$/.test(html) && /0\.20 \$/.test(html) && /lv-low/.test(html) && /<option value="sonnet">Claude Sonnet 5\.5/.test(html) && /<option value="deepseek" selected>/.test(html), 'credit left (6.50, 0.20 low), model select', html.match(/<div class="stats">.*?<\/div><\/div>/s)?.[0])
-  check(/<td><code>ana<\/code><\/td><td><span class="pill">admin<\/span><\/td><td>oui<\/td>/.test(html) && /<td><code>max<\/code><\/td><td>membre<\/td><td>—<\/td>/.test(html), 'members: login, role, password set or not')
+  check(/class="si on" href="\/admin\?team=atelier" aria-current="page"/.test(html) && /href="\/admin\?team=bistrot"/.test(html) && /<i class="dot low"[^>]*><\/i>0\.20 \$ restants/.test(html), 'left panel: both teams, first selected, credit at a glance')
+  check(/<h1>L&#39;Atelier<\/h1>/.test(html) && /ana@atelier\.example/.test(html) && !/zoe@bistrot\.example/.test(html) && /href="https:\/\/chat-atelier\.example\/"/.test(html) && /href="https:\/\/atelier\.example\/"/.test(html), 'one team only: its members, chat and site links')
+  check(/6\.50 \$/.test(html) && /50\.00 \$/.test(html) && /<option value="sonnet">Claude Sonnet 5\.5/.test(html) && /<option value="deepseek" selected>/.test(html) && /Ventes Stripe<b>0\.00 CHF/.test(html), 'figures (left 6.50, total spent 50), model select, totals', html.match(/<div class="stats">.*?<\/div><\/div>/s)?.[0])
+  check(/<td><code>ana<\/code><\/td><td><span class="pill">admin<\/span><\/td><td class="hide-sm">oui<\/td>/.test(html) && /<td><code>max<\/code><\/td><td>membre<\/td><td class="hide-sm">—<\/td>/.test(html) && /2 · 1 admin · 1 avec mot de passe/.test(html), 'members: login, role, password set or not, counts')
+  html = await (await get('/admin?team=bistrot', BOSS)).text()
+  check(/<h1>Bistrot<\/h1>/.test(html) && /zoe@bistrot\.example/.test(html) && !/ana@atelier/.test(html) && /lv-low/.test(html), 'team picked in the panel')
+  html = await (await get('/admin?team=%3Cnope%3E', BOSS)).text()
+  check(/<h1>L&#39;Atelier<\/h1>/.test(html) && !/<nope>/.test(html), 'unknown team: the first one, nothing echoed')
   const t = tokenOf(html)
 
   r = await post('/admin/credit', BOSS, { t: 'forged.token', team: 'atelier', usd: '15' })
@@ -127,16 +132,20 @@ try {
   check(r.status === 302 && /err=amount/.test(r.headers.get('location')) && keys.ha.limit === 10, 'more than max: "amount"', r.headers.get('location'))
   r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: 'abc' })
   check(/err=amount/.test(r.headers.get('location')), 'not a number: "amount"')
-  r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: '15' })
-  check(r.status === 302 && r.headers.get('location') === '/admin?ok=credit#t-atelier' && keys.ha.limit === 25, `credit given: limit 25 (${keys.ha.limit})`, r.headers.get('location'))
-  html = await (await get('/admin?ok=credit', BOSS)).text()
-  check(/Crédit offert\./.test(html) && /<b>\+15\.00 \$<\/b> offert <span class="by">par boss@wagudesk\.example/.test(html) && /21\.50 \$/.test(html), 'flash, history line, new figures')
+  r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: '10' })
+  check(r.status === 302 && r.headers.get('location') === '/admin?team=atelier&ok=credit' && keys.ha.limit === 20, `quick button (+10): limit 20 (${keys.ha.limit})`, r.headers.get('location'))
+  r = await post('/admin/credit', BOSS, { t, team: 'atelier', usd: '5' })
+  check(keys.ha.limit === 25, `second gift (+5): limit 25 (${keys.ha.limit})`)
+  html = await (await get('/admin?team=atelier&ok=credit', BOSS)).text()
+  check(/Crédit offert\./.test(html) && /<span class="pill">offert<\/span> <b>\+5\.00 \$<\/b><\/td><td class="hide-sm">boss@wagudesk\.example/.test(html) && /21\.50 \$/.test(html) && /Crédit offert<\/span><b>15\.00 \$/.test(html), 'flash, history rows, new figures, total given')
   html = await (await get('/admin?ok=%3Cscript%3E&err=%3Cb%3Ex', BOSS)).text()
   check(!/<script>/.test(html) && !/<b>x/.test(html), 'query text never shown')
 
   r = await post('/admin/model', BOSS, { t, team: 'bistrot', name: 'sonnet' })
   const preset = calls.filter((c) => c.startsWith('POST /presets/wagudesk-team-bistrot/')).at(-1) || ''
-  check(r.headers.get('location') === '/admin?ok=model#t-bistrot' && preset.includes('anthropic/claude-sonnet-5.5'), "model changed: bistrot's preset", preset)
+  check(r.headers.get('location') === '/admin?team=bistrot&ok=model' && preset.includes('anthropic/claude-sonnet-5.5'), "model changed: bistrot's preset", preset)
+  html = await (await get('/admin?team=bistrot', BOSS)).text()
+  check(/<p class="mname">Claude Sonnet 5\.5<\/p>/.test(html) && /<span class="pill grey">modèle<\/span> → <b>sonnet<\/b>/.test(html), 'model panel and history follow')
   r = await post('/admin/model', BOSS, { t, team: 'bistrot', name: 'gpt-x' })
   check(/err=llm/.test(r.headers.get('location')), 'unknown model: refused')
 
@@ -152,12 +161,12 @@ try {
   if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
     const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
-    for (const [name, scheme, width] of [['admin-light', 'light', 1280], ['admin-dark', 'dark', 1280], ['admin-phone', 'light', 390]]) {
+    for (const [name, scheme, width, path] of [['admin-light', 'light', 1280, '/admin?team=atelier&ok=credit'], ['admin-dark', 'dark', 1280, '/admin?team=bistrot'], ['admin-phone', 'light', 390, '/admin?team=atelier'], ['home', 'light', 1280, '/']]) {
       const page = await browser.newPage()
       await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
       await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: scheme }])
       await page.setCookie({ name: 'wgd_sso', value: BOSS.slice('wgd_sso='.length), url: AUTH })
-      await page.goto(`${AUTH}/admin?ok=credit`, { waitUntil: 'networkidle0' })
+      await page.goto(AUTH + path, { waitUntil: 'networkidle0' })
       await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`), fullPage: true })
     }
     await browser.close()

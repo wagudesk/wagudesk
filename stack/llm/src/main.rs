@@ -683,7 +683,15 @@ async fn admin_teams(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<S
                 let st = &inner.state[&id];
                 let mut v = App::status_json(&inner.cfg, team, st, &k);
                 v["paid_count"] = Value::from(st.paid.len());
-                v["history"] = Value::from(st.history.iter().rev().take(20).cloned().collect::<Vec<_>>());
+                v["used_total"] = Value::from(round2(k.usage));
+                // Totals over the whole history (the list below is cut).
+                let sum = |paid: bool, k: &str| round2(st.history.iter().filter(|h| h.get("paid_chf").is_some() == paid && h.get("credit_usd").is_some()).filter_map(|h| h.get(k).and_then(Value::as_f64)).sum::<f64>() + 0.0); // + 0.0: an empty sum is -0.0
+                v["paid_chf_total"] = Value::from(sum(true, "paid_chf"));
+                v["bought_usd_total"] = Value::from(sum(true, "credit_usd"));
+                v["given_usd_total"] = Value::from(sum(false, "credit_usd"));
+                v["stripe_account"] = Value::from(!st.stripe_account.is_empty());
+                v["pending"] = Value::from(st.pending.values().cloned().collect::<Vec<_>>());
+                v["history"] = Value::from(st.history.iter().rev().take(30).cloned().collect::<Vec<_>>());
                 v
             }
             Err(e) => {
