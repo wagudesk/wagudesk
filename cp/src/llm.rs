@@ -316,6 +316,8 @@ pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
 pub fn central_env(ctx: &Ctx) -> Result<String> {
     let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
     let mut env = format!("OPENROUTER_MANAGEMENT_KEY={}\nPRESET_PREFIX={PRESET_PREFIX}\n", gopass_get(&or.management_key_gopass)?);
+    // wgd-auth's superadmin page (from wgd-auth's address only).
+    env.push_str(&format!("LLM_ADMIN_KEY={}\nLLM_ADMIN_FROM={}\n", admin_key(ctx)?, crate::auth::AUTH_IP));
     // Payments: without both secrets, wgd-llm sells nothing (says so).
     match (gopass_get(&or.stripe_key_gopass), gopass_get(&or.stripe_webhook_gopass)) {
         (Ok(k), Ok(w)) if !k.is_empty() && !w.is_empty() => env.push_str(&format!("STRIPE_SECRET_KEY={k}\nSTRIPE_WEBHOOK_SECRET={w}\n")),
@@ -430,4 +432,17 @@ pub fn stripe_setup(ctx: &Ctx) -> Result<()> {
         or.stripe_webhook_gopass
     );
     Ok(())
+}
+
+/// wgd-auth <-> wgd-llm (the superadmin page): gopass <prefix>/auth/llm-admin-key, made once.
+pub fn admin_key(ctx: &Ctx) -> Result<String> {
+    let path = format!("{}/auth/llm-admin-key", ctx.cfg.gopass.prefix);
+    match gopass_get(&path) {
+        Ok(k) if k.len() >= 32 => Ok(k),
+        _ => {
+            let k = crate::util::random_hex(32);
+            gopass_put(&path, &k)?;
+            Ok(k)
+        }
+    }
 }

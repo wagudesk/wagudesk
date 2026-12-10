@@ -216,7 +216,12 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
         let d = &ctx.cfg.deploy.dir;
         remote::ensure_dir(ctx, "auth")?;
         remote::rsync_app(ctx)?;
-        remote::put_private(ctx, "auth/auth.env", &env_file(&ctx.auth_url(), &key, &providers(ctx)?, &ctx.cfg.auth.brand))?;
+        let mut auth_env = env_file(&ctx.auth_url(), &key, &providers(ctx)?, &ctx.cfg.auth.brand);
+        if ctx.llm_central() {
+            // The superadmin page reads and acts through wgd-llm's admin API.
+            auth_env.push_str(&format!("LLM_URL=http://{}:8000\nLLM_ADMIN_KEY={}\n", crate::llm::LLM_IP, crate::llm::admin_key(ctx)?));
+        }
+        remote::put_private(ctx, "auth/auth.env", &auth_env)?;
         remote::put_private(ctx, "auth/users.json", &render_users(ctx, true)?)?;
         // wgd-llm beside it (the teams' OpenRouter keys), with models listed.
         let llm = ctx.llm_central();

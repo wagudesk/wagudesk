@@ -23,8 +23,10 @@
 //! of a JSON list {id, name, issuer, client_id, client_secret}),
 //! AUTH_USERS_FILE (written by `wgd`: {customers: {<id>: {name, origin,
 //! users: [{email, login, role, name, password_hash}]}}, superadmins}),
-//! AUTH_BRAND (the assistant's name), AUTH_LISTEN.
+//! AUTH_BRAND (the assistant's name), AUTH_LISTEN; LLM_URL and LLM_ADMIN_KEY
+//! (wgd-llm's admin API, for the superadmin page `/admin`: admin.rs).
 
+mod admin;
 mod oidc;
 mod token;
 mod ui;
@@ -57,7 +59,7 @@ struct UsersFile {
     #[serde(default)]
     customers: BTreeMap<String, Customer>,
     /// wagudesk's own operators (wagudesk.toml [auth] superadmins): every
-    /// team on the home page; the superadmin page to come.
+    /// team on the home page, and the superadmin page (admin.rs).
     #[serde(default)]
     superadmins: Vec<String>,
 }
@@ -175,6 +177,8 @@ struct App {
     /// bcrypt of a random string (cost as wgd's): checked when the login is
     /// unknown, so both cases take the same time.
     dummy: String,
+    /// wgd-llm's admin API (LLM_URL, LLM_ADMIN_KEY): the superadmin page.
+    llm: Option<(String, String)>,
 }
 type St = State<Arc<App>>;
 
@@ -205,6 +209,10 @@ async fn main() -> Result<()> {
         used: Mutex::new(HashMap::new()),
         fails: Mutex::new(HashMap::new()),
         dummy: bcrypt::hash(random(16), 11)?,
+        llm: match (std::env::var("LLM_URL"), std::env::var("LLM_ADMIN_KEY")) {
+            (Ok(u), Ok(k)) if !u.is_empty() && k.len() >= 32 => Some((u.trim_end_matches('/').to_string(), k)),
+            _ => None,
+        },
     });
     let n = app.users.get().customers.len();
     tracing::info!("{} provider(s), {n} customer(s), public {}", app.providers.len(), app.public);
@@ -217,6 +225,9 @@ async fn main() -> Result<()> {
         .route("/callback/{provider}", get(callback))
         .route("/go", get(go))
         .route("/logout", get(logout))
+        .route("/admin", get(admin::page))
+        .route("/admin/credit", post(admin::credit))
+        .route("/admin/model", post(admin::model))
         .route("/health", get(|| async { "ok" }))
         .route("/verify", get(verify))
         .route("/__wgd/auth/callback", get(host_callback))
@@ -316,7 +327,8 @@ async fn home(State(app): St, h: HeaderMap) -> Response {
     // Superadmin: every team (a team's chat still needs an account there).
     if superadmin {
         let others: Vec<_> = users.customers.values().filter(|c| !mine(c)).collect();
-        card.push_str("<div class=\"section\">Toutes les équipes <span class=\"badge\">Superadmin</span></div><div class=\"teams\">");
+        card.push_str("<div class=\"section\">Toutes les équipes <span class=\"badge\">Superadmin</span></div><a class=\"btn ink\" href=\"/admin\" style=\"margin:0 0 12px\">Administration : crédit, modèles, membres</a>");
+        card.push_str("<div class=\"teams\">");
         if others.is_empty() {
             card.push_str("<p class=\"lede\" style=\"margin:0\">Aucune autre équipe.</p>");
         }

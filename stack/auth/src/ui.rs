@@ -117,6 +117,45 @@ input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--a
 .foot a,.link{color:var(--muted);font-weight:600;text-decoration:none;border-radius:6px}
 .foot a:hover,.link:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px}
 .note{margin:22px 0 0;color:var(--faint);font-size:13px;text-align:center}
+.shell.wide{max-width:1000px}
+.shell.wide .card{padding:30px}
+.flash{display:flex;gap:10px;align-items:center;padding:12px 14px;margin:0 0 20px;border-radius:10px;background:var(--positive-soft);color:var(--positive-text);font-size:14px}
+.org{border:1px solid var(--border);border-radius:14px;padding:18px 20px;margin:0 0 18px;background:var(--surface)}
+.org header{display:flex;align-items:center;gap:14px;margin:0 0 16px}
+.org .ini{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--accent-soft);color:var(--accent-text);font:600 17px var(--display)}
+.org .txt b{display:block;font:600 18px/1.2 var(--display)}
+.org .txt span{color:var(--faint);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 14px}
+.stats>div{border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:var(--soft);min-width:0}
+.stats span{display:block;font-size:12px;font-weight:600;color:var(--muted)}
+.stats b{display:block;font:600 21px/1.3 var(--display);margin:2px 0}
+.stats b.small{font-size:15px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stats b.lv-low{color:#b26a00}.stats b.lv-out{color:var(--danger-text)}
+.stats small{display:block;color:var(--faint);font-size:12px}
+.gauge{display:block;height:4px;border-radius:2px;background:var(--muted-bg);margin:4px 0 6px;overflow:hidden}
+.gauge i{display:block;height:100%;background:var(--accent)}
+.acts{display:flex;flex-wrap:wrap;gap:12px 24px;margin:0 0 14px}
+form.inline{flex-direction:row;align-items:flex-end;gap:8px}
+form.inline label{font-size:12px}
+form.inline input{width:110px;height:40px}
+form.inline .btn{width:auto;min-height:40px}
+select{height:40px;padding:0 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:14px var(--sans);min-width:200px}
+select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--border)}
+td{padding:8px;border-bottom:1px solid var(--border);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td.who span{display:block;color:var(--faint);font-size:12px}
+code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+.pill{display:inline-flex;padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:12px;font-weight:600}
+.hist{margin:12px 0 0}
+.hist summary{justify-content:flex-start;padding:4px 0;font-size:13px}
+.hist ul{margin:0;padding:0;list-style:none;font-size:13px}
+.hist li{padding:4px 0;border-bottom:1px dashed var(--border)}
+.hist .when{color:var(--faint);margin-right:6px}.hist .by{color:var(--faint)}
+.tbl{overflow-x:auto}
+@media (max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:560px){.shell.wide .card{padding:22px 16px}.org{padding:16px 14px}.acts form.inline{flex-wrap:wrap;width:100%}.acts form.inline label{flex:1 1 160px}.acts select,.acts form.inline input{width:100%;min-width:0}th:nth-child(4),td:nth-child(4){display:none}}
 @media (max-width:480px){body{padding:24px 14px;justify-content:flex-start}.brand{margin:8px 0 22px}.card{padding:26px 22px;border-radius:14px}h1{font-size:23px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 "#;
@@ -125,18 +164,28 @@ pub fn page(status: StatusCode, title: &str, card: &str, foot: &str) -> Response
     page_to(status, title, card, foot, "")
 }
 
+/// A wider page (the superadmin page).
+pub fn page_wide(status: StatusCode, title: &str, card: &str, foot: &str) -> Response {
+    render(status, title, card, foot, "", true)
+}
+
 /// A page whose form ends on another origin (`form_to`: the team's chat):
 /// browsers apply form-action to every redirect after the submit.
 pub fn page_to(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str) -> Response {
+    render(status, title, card, foot, form_to, false)
+}
+
+fn render(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str, wide: bool) -> Response {
     let html = format!(
         r#"<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><meta name="color-scheme" content="light dark">
 <title>{title} · wagudesk</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin>
-<style>{CSS}</style></head><body><div class="shell">
+<style>{CSS}</style></head><body><div class="shell{wide}">
 <a class="brand" href="/" aria-label="wagudesk"><img src="/assets/logo.svg" alt=""><span>wagudesk</span></a>
 <main class="card">{card}</main>{foot}</div></body></html>"#,
         title = esc(title),
+        wide = if wide { " wide" } else { "" },
     );
     let mut r = (status, html).into_response();
     let h = r.headers_mut();
@@ -188,4 +237,5 @@ pub fn provider_mark(id: &str) -> &'static str {
 pub const ICON_LOCK: &str = r#"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>"#;
 pub const ICON_CHECK: &str = r#"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>"#;
 pub const ICON_WARN: &str = r#"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>"#;
+pub const ICON_CHECK_SM: &str = r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>"#;
 pub const ICON_CHEVRON: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>"#;

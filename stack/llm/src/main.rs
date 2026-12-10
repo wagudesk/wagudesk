@@ -22,6 +22,8 @@
 //! - `POST /v1/checkout` {pack, by, email}: a Stripe Checkout link for a
 //!   pack (stripe.rs); credited when Stripe confirms the payment. Free
 //!   extra credit (`/v1/credit`) only for wagudesk's superadmins.
+//! - `/v1/admin/teams`, `/v1/admin/credit`, `/v1/admin/model`: wgd-auth's
+//!   superadmin page only (LLM_ADMIN_KEY, from wgd-auth's address).
 //! - `POST /stripe/events`: Stripe's event destination (signed), public
 //!   through the edge (auth.<domain>/stripe/events).
 //!
@@ -650,6 +652,121 @@ async fn stripe_events(State(app): State<Shared>, headers: HeaderMap, body: axum
     }
 }
 
+// ---------- wgd-auth's superadmin page ----------
+
+/// wgd-auth only: LLM_ADMIN_KEY, from LLM_ADMIN_FROM (wgd-auth's address).
+fn admin_ok(headers: &HeaderMap, peer: &SocketAddr) -> Result<(), Response> {
+    let want = std::env::var("LLM_ADMIN_KEY").unwrap_or_default();
+    let from = std::env::var("LLM_ADMIN_FROM").unwrap_or_else(|_| "172.30.250.10".into());
+    let got = headers.get("x-wgd-admin-key").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let same = want.len() >= 32 && got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+    if !same || peer.ip().to_string() != from {
+        tracing::warn!(%peer, "admin request refused");
+        return Err(err(StatusCode::FORBIDDEN, "admin only"));
+    }
+    Ok(())
+}
+
+/// Every team: its figures (OpenRouter now), model, payments, history.
+async fn admin_teams(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = admin_ok(&headers, &peer) {
+        return r;
+    }
+    let mut inner = app.inner.lock().await;
+    app.reload(&mut inner);
+    let ids: Vec<String> = inner.cfg.customers.keys().cloned().collect();
+    let mut teams = serde_json::Map::new();
+    for id in ids {
+        let v = match app.reconcile(&mut inner, &id).await {
+            Ok(k) => {
+                let team = &inner.cfg.customers[&id];
+                let st = &inner.state[&id];
+                let mut v = App::status_json(&inner.cfg, team, st, &k);
+                v["paid_count"] = Value::from(st.paid.len());
+                v["history"] = Value::from(st.history.iter().rev().take(20).cloned().collect::<Vec<_>>());
+                v
+            }
+            Err(e) => {
+                tracing::warn!(team = id, "admin: {e:#}");
+                json!({ "error": "OpenRouter unreachable" })
+            }
+        };
+        teams.insert(id, v);
+    }
+    Json(json!({ "teams": teams, "models": inner.cfg.models, "max_credit_usd": inner.cfg.max_credit_usd })).into_response()
+}
+
+#[derive(Deserialize)]
+struct AdminCredit {
+    team: String,
+    usd: f64,
+    by: String,
+}
+
+/// Free extra credit, from the superadmin page (wgd-auth checked who).
+async fn admin_credit(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(req): Json<AdminCredit>) -> Response {
+    if let Err(r) = admin_ok(&headers, &peer) {
+        return r;
+    }
+    let mut inner = app.inner.lock().await;
+    app.reload(&mut inner);
+    if !inner.cfg.customers.contains_key(&req.team) {
+        return err(StatusCode::NOT_FOUND, "unknown team");
+    }
+    let max = inner.cfg.max_credit_usd;
+    if !(req.usd.is_finite() && req.usd >= 1.0 && req.usd <= max) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, format!("usd: from 1 to {max}"));
+    }
+    let usd = round2(req.usd);
+    if let Err(e) = app.reconcile(&mut inner, &req.team).await {
+        tracing::warn!(team = req.team, "admin credit: {e:#}");
+        return err(StatusCode::BAD_GATEWAY, "OpenRouter unreachable");
+    }
+    let st = inner.state.get_mut(&req.team).expect("reconciled");
+    st.extra_left = round2(st.extra_left + usd);
+    st.history.push(json!({ "at": now_secs(), "credit_usd": usd, "by": req.by, "free": true }));
+    tracing::info!(team = req.team, usd, by = req.by, extra_left = st.extra_left, "free credit (superadmin page)");
+    match app.reconcile(&mut inner, &req.team).await {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => {
+            tracing::warn!(team = req.team, "admin credit: limit not set yet: {e:#}");
+            err(StatusCode::BAD_GATEWAY, "credit recorded; OpenRouter unreachable, the limit follows within 15 minutes")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AdminModel {
+    team: String,
+    name: String,
+    by: String,
+}
+
+async fn admin_model(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(req): Json<AdminModel>) -> Response {
+    if let Err(r) = admin_ok(&headers, &peer) {
+        return r;
+    }
+    let mut inner = app.inner.lock().await;
+    app.reload(&mut inner);
+    if !inner.cfg.customers.contains_key(&req.team) {
+        return err(StatusCode::NOT_FOUND, "unknown team");
+    }
+    if !inner.cfg.models.iter().any(|m| m.name == req.name) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "unknown model");
+    }
+    let st = inner.state.entry(req.team.clone()).or_default();
+    st.model = req.name.clone();
+    st.history.push(json!({ "at": now_secs(), "model": req.name, "by": req.by }));
+    tracing::info!(team = req.team, model = req.name, by = req.by, "model chosen (superadmin page)");
+    match app.reconcile(&mut inner, &req.team).await {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => {
+            tracing::warn!(team = req.team, "admin model: {e:#}");
+            err(StatusCode::BAD_GATEWAY, "model recorded; OpenRouter unreachable, it applies within 15 minutes")
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -705,6 +822,9 @@ async fn main() -> Result<()> {
         .route("/v1/model", post(model))
         .route("/v1/checkout", post(checkout))
         .route("/stripe/events", post(stripe_events))
+        .route("/v1/admin/teams", get(admin_teams))
+        .route("/v1/admin/credit", post(admin_credit))
+        .route("/v1/admin/model", post(admin_model))
         .route("/health", get(|| async { "ok" }))
         .with_state(app);
     let listen = env("LLM_LISTEN", "0.0.0.0:8000");

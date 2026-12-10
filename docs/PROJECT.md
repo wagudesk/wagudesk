@@ -350,6 +350,7 @@ for the admin API.
 | `wagudesk/<id>/llm-service-key` | the team's key for wgd-llm (mcp-llm; made by `deploy`) |
 | `wagudesk/stripe` | Stripe secret key (live; first line), for wgd-llm |
 | `wagudesk/stripe-webhook` | signing secret of Stripe's event destination (`wgd stripe-setup`) |
+| `wagudesk/auth/llm-admin-key` | key of wgd-llm's admin API, for wgd-auth's superadmin page (made by `wgd auth up`) |
 | `wagudesk/<id>/age` | the workspace's age key (multi-line) |
 | `wagudesk/<id>/users/<email>` | the user's IronClaw API token (per instance: replaced by the server's after `sync-users --remote`) |
 | `wagudesk/<id>/login/<login>` | gateway password |
@@ -1012,6 +1013,17 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   wgd-llm's env file; without them wgd-llm sells nothing (503, said so).
   The operator keeps OpenRouter's balance funded: a key's limit only
   allows spending from wagudesk's prepaid OpenRouter credit.
+- **Superadmin page** (`auth.<domain>/admin`, wgd-auth `admin.rs`): every
+  team on one page: credit left (gauge), used this month, extra kept,
+  model, payments, members (login, role, password set), history; forms
+  to give free credit and change the model. Only for `superadmins`
+  (403 otherwise, logged); the home page shows them a link. Forms carry a
+  signed token (kind `admin`, 1 h); query text is never shown. wgd-auth
+  calls wgd-llm's admin API (`GET /v1/admin/teams`, `POST /v1/admin/credit`,
+  `POST /v1/admin/model`) with `X-Wgd-Admin-Key` (gopass
+  `<prefix>/auth/llm-admin-key`, in both env files) and only from
+  wgd-auth's address (`LLM_ADMIN_FROM`, 172.30.250.10). Test:
+  `tests/admin-page.mjs`.
 - **Test**: `tests/llm-mcp.mjs` (a fake OpenRouter and a fake Stripe in the
   script, both binaries started by it).
 
@@ -1088,6 +1100,7 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
 | DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
+| Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home link, strict CSP, teams and members, figures, forged token, amount over max or not a number, free credit, flash and history, query text not shown, model change (preset), unknown model, admin API wrong or no key, unknown team | 19/19 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
@@ -1264,3 +1277,4 @@ Known issues:
 | 2026-12-10 | LLM credit and model from the chat: a central wgd-llm holds OpenRouter's management key (never in a team's stack); each stack's mcp-llm asks it with a per-team key from the team's network; extra credit kept until used (limit = monthly + extra left, settled each month); one preset per team; a curated model list in wagudesk.toml | user choices (admins after an explicit yes; credit kept until used; curated list); the management key can make and change every key |
 | 2026-12-10 | Backups: one archive per team per day, encrypted with age for the team's existing workspace key (public keys only on the server), to Infomaniak Object Storage (S3 on Ceph), by a systemd timer; restore decrypts on the operator's machine | user choice ("encrypter par organisation et mettre ça sur un s3 infomaniak"); a server or bucket leak reveals nothing; tools in an image, nothing installed on the host |
 | 2026-12-10 | Extra AI credit is paid with Stripe (superadmins free): fixed packs in CHF with a margin, no invoice, live keys; Stripe API v2 where it exists (customer accounts, event destination with thin events), Checkout Sessions v1 for the payment; the session read back from Stripe before crediting, pending ones re-checked | user choices (packs, CHF + margin, no invoice, live); v2 has no payment API; an event is only a pointer, a lost one still credits |
+| 2026-12-10 | Superadmin page in wgd-auth (sessions and superadmins already there), LLM actions through a separate admin API of wgd-llm (own key, wgd-auth's address only) rather than giving wgd-auth the management key | roadmap step 1 (user); the management key stays in one place |
