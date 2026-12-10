@@ -13,6 +13,9 @@
 //!    and its chat answer (no 5xx).
 //! 4. A summary: each step, what it changed, what was checked, its time.
 //!
+//! `wgd eager-release`: the same, wgd-cp installed and restarted even when
+//! nothing changed.
+//!
 //! `--dry-run` changes nothing on the server: it builds wgd here, compares,
 //! and prints what would be done.
 
@@ -138,13 +141,15 @@ fn wait_team(ctx: &Ctx, id: &str, secs: u32) -> Result<usize> {
 }
 
 /// Step 1: wgd-cp as built here.
-fn cp(ctx: &Ctx, dry_run: bool) -> Result<(String, String)> {
+fn cp(ctx: &Ctx, dry_run: bool, eager: bool) -> Result<(String, String)> {
     let bin = server::build_binary(ctx)?;
     let new_bin = server::sha256(&bin)? != server::installed_sha(ctx)?;
     let toml = server::server_toml(ctx)?;
     let new_toml = toml != server::installed_toml(ctx)?;
     let (unit_there, unit) = server::units(ctx)?;
     let new_unit = unit != unit_there;
+    // eager: all of it again, changed or not.
+    let (new_bin, new_toml, new_unit) = (new_bin || eager, new_toml || eager, new_unit || eager);
     let changed: Vec<&str> = [(new_bin, "binary"), (new_toml, "wagudesk.toml"), (new_unit, "unit")]
         .iter()
         .filter(|(c, _)| *c)
@@ -205,7 +210,7 @@ fn team(ctx: &Ctx, id: &str, dry_run: bool) -> Result<(String, String)> {
     Ok(("deployed".into(), format!("{n} containers running, agent ready, site {site}, chat {chat}")))
 }
 
-pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool) -> Result<()> {
+pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool, eager: bool) -> Result<()> {
     if ctx.cfg.server.local || !ctx.cfg.deploy.cp {
         bail!("wgd release runs on the operator's machine, with [deploy] cp = true");
     }
@@ -221,10 +226,10 @@ pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool) -> Result<()> {
         }
         teams.to_vec()
     };
-    println!("release{}: wgd-cp, wgd-auth, then {}", if dry_run { " (dry run: nothing changes on the server)" } else { "" }, if ids.is_empty() { "no team".into() } else { ids.join(", ") });
+    println!("{}release{}: wgd-cp, wgd-auth, then {}", if eager { "eager " } else { "" }, if dry_run { " (dry run: nothing changes on the server)" } else { "" }, if ids.is_empty() { "no team".into() } else { ids.join(", ") });
     let mut rep = Report::default();
     let r = (|| -> Result<()> {
-        rep.step("wgd-cp", || cp(ctx, dry_run))?;
+        rep.step("wgd-cp", || cp(ctx, dry_run, eager))?;
         rep.step("wgd-auth", || auth(ctx, dry_run))?;
         for id in &ids {
             rep.step(id, || team(ctx, id, dry_run))?;

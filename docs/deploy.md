@@ -110,6 +110,7 @@ with one command, in order, stopping at the first failure:
 wgd --debug release --dry-run         # nothing changes on the server: wgd built here, compared, the plan
 wgd --debug release                   # wgd-cp, wgd-auth, every deployed team
 wgd --debug release --teams wagulu    # wgd-cp, wgd-auth, then only these teams
+wgd --debug eager-release             # everything, changed or not (wgd-cp reinstalled and restarted too)
 ```
 
 1. **wgd-cp**: wgd built here for the server; when the binary, the

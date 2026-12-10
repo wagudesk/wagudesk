@@ -252,6 +252,17 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// `release`, everything taken whether it changed or not: wgd-cp's
+    /// binary, config and unit installed again and wgd-cp restarted, then
+    /// wgd-auth and the teams as `release` does.
+    EagerRelease {
+        /// Only these teams (comma-separated; deployed already).
+        #[arg(long, value_delimiter = ',')]
+        teams: Vec<String>,
+        /// Change nothing on the server: build wgd here, print the plan.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// wgd-cp on the server, one step at a time from here: binary, config,
     /// service (cp/src/server.rs, docs/CONTROL-PLANE.md §10).
     Server {
@@ -1223,7 +1234,8 @@ fn main() -> Result<()> {
         },
         Command::Serve => serve::serve(ctx),
         Command::Server { cmd: ServerCommand::Install { step } } => server::install(&ctx, &step),
-        Command::Release { teams, dry_run } => release::release(&ctx, &teams, dry_run),
+        Command::Release { teams, dry_run } => release::release(&ctx, &teams, dry_run, false),
+        Command::EagerRelease { teams, dry_run } => release::release(&ctx, &teams, dry_run, true),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }
