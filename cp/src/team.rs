@@ -303,10 +303,16 @@ pub fn byok(ctx: &Ctx, id: &str, set: bool, remote_stack: bool) -> Result<String
         println!("  {id}: the team's OpenRouter key ({label}) checked and kept");
         format!("key {label}")
     } else {
-        if ctx.byok_key(id).is_none() {
+        let endpoint = ctx.secret(id, "llm/endpoint");
+        if ctx.byok_key(id).is_none() && ctx.llm_endpoint(id).is_none() {
             bail!("{id} has no key of its own");
         }
-        secrets::remove(&path)?;
+        if ctx.byok_key(id).is_some() {
+            secrets::remove(&path)?;
+        }
+        if ctx.llm_endpoint(id).is_some() {
+            secrets::remove(&endpoint)?;
+        }
         println!("  {id}: back on wagudesk's key");
         String::new()
     };
@@ -619,6 +625,43 @@ pub fn member_cmd(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: b
     let r = member(ctx, id, change, by, remote_stack);
     record(ctx, id, by, action, &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
     r
+}
+
+/// `wgd byok <id> set-endpoint`: the team's own OpenAI-compatible
+/// endpoint (stdin: key, url:, model:), checked, kept, applied.
+pub fn endpoint(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<String> {
+    ctx.customer_file(id)?;
+    let path = ctx.secret(id, "llm/endpoint");
+    let before = secrets::get(&path).ok();
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    let e = crate::llm::Endpoint::parse(&text)?;
+    // It answers with this key (the list of models).
+    let probe = ureq::get(&format!("{}/models", e.url)).set("Authorization", &format!("Bearer {}", e.key)).timeout(std::time::Duration::from_secs(20)).call();
+    if let Err(err) = probe {
+        bail!("{}: the endpoint refused the key or cannot be reached ({err})", e.url);
+    }
+    secrets::put(&path, text.trim())?;
+    println!("  {id}: own endpoint {} ({}) checked and kept", e.url, e.model);
+    if remote_stack {
+        if let Err(err) = remote::push_llm(ctx, id) {
+            let _ = match &before {
+                Some(k) => secrets::put(&path, k),
+                None => secrets::remove(&path),
+            };
+            return Err(err.context("not applied: back as it was"));
+        }
+    } else {
+        println!("  local stack: `wgd up {id}` applies it");
+    }
+    Ok(format!("endpoint {} {}", e.url, e.model))
+}
+
+pub fn endpoint_cmd(ctx: &Ctx, id: &str, by: &str, remote_stack: bool) -> Result<()> {
+    let r = endpoint(ctx, id, remote_stack);
+    let detail = r.as_ref().map(|d| d.clone()).unwrap_or_default();
+    record(ctx, id, by, "byok.set", &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+    r.map(|_| ())
 }
 
 pub fn byok_cmd(ctx: &Ctx, id: &str, set: bool, by: &str, remote_stack: bool) -> Result<()> {

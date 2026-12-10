@@ -117,6 +117,41 @@ fn api() -> String {
     std::env::var("WGD_OPENROUTER_API").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| API.to_string())
 }
 
+/// A team's own OpenAI-compatible endpoint: the API key on the first line,
+/// then `url: https://…/v1/` and `model: <name>` (gopass's layout).
+pub struct Endpoint {
+    pub key: String,
+    pub url: String,
+    pub model: String,
+}
+
+impl Endpoint {
+    pub fn parse(text: &str) -> Result<Endpoint> {
+        let mut lines = text.lines();
+        let key = lines.next().unwrap_or("").trim().to_string();
+        let (mut url, mut model) = (String::new(), String::new());
+        for l in lines {
+            if let Some((k, v)) = l.split_once(':') {
+                match k.trim() {
+                    "url" => url = v.trim().to_string(),
+                    "model" => model = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+        }
+        if key.len() < 8 || key.contains(char::is_whitespace) || key.contains(':') {
+            bail!("the first line must be the API key");
+        }
+        if !url.starts_with("https://") || url.contains(char::is_whitespace) {
+            bail!("url: https://…");
+        }
+        if model.is_empty() || model.contains(char::is_whitespace) {
+            bail!("model: <name>");
+        }
+        Ok(Endpoint { key, url: url.trim_end_matches('/').to_string(), model })
+    }
+}
+
 /// A team's own OpenRouter key (BYOK): OpenRouter must know it (GET /key).
 /// Its label, limit and usage, for the history.
 pub fn check_byok(key: &str) -> Result<Value> {
@@ -166,6 +201,10 @@ impl Ctx {
     /// else [llm.openrouter.preset] model).
     pub fn llm_env(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
         let l = &self.cfg.llm;
+        // The team's own endpoint: its URL and model, images included.
+        if let Some(e) = self.llm_endpoint(id) {
+            return vec![("LLM_BASE_URL", e.url), ("LLM_MODEL", e.model.clone()), ("VISION_MODEL", e.model)];
+        }
         if self.byok_key(id).is_some() {
             let or = self.openrouter();
             let plain = or
@@ -176,6 +215,16 @@ impl Ctx {
         let model = if remote && self.llm_central() { format!("@preset/{PRESET_PREFIX}{id}") } else { l.model.clone() };
         vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", model), ("VISION_MODEL", l.model.clone())]
     }
+    /// The team's own OpenAI-compatible endpoint (`wgd byok <id>
+    /// set-endpoint`, vault <id>/llm/endpoint): its key, URL and model in
+    /// place of OpenRouter's; wgd-llm leaves it alone, as a BYOK team.
+    pub fn llm_endpoint(&self, id: &str) -> Option<Endpoint> {
+        Endpoint::parse(&secret_get(&self.secret(id, "llm/endpoint")).ok()?).ok()
+    }
+    /// The team pays its AI itself: its OpenRouter key or its own endpoint.
+    pub fn own_llm(&self, id: &str) -> bool {
+        self.byok_key(id).is_some() || self.llm_endpoint(id).is_some()
+    }
     /// The team's own OpenRouter key (BYOK, gopass <id>/openrouter/byok).
     pub fn byok_key(&self, id: &str) -> Option<String> {
         self.openrouter()?;
@@ -184,6 +233,9 @@ impl Ctx {
     /// The customer's LLM key: its own (BYOK), else with OpenRouter one made
     /// by wagudesk on first use.
     pub fn llm_key(&self, id: &str) -> Result<String> {
+        if let Some(e) = self.llm_endpoint(id) {
+            return Ok(e.key);
+        }
         let Some(or) = self.openrouter() else {
             let p = self.cfg.llm.api_key_gopass.as_deref().ok_or_else(|| anyhow!("wagudesk.toml [llm]: no api_key_gopass nor [llm.openrouter]"))?;
             return secret_get(p);
@@ -323,7 +375,7 @@ pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
     let mut customers = serde_json::Map::new();
     for id in &ids {
         // BYOK: wgd-llm leaves the team's key alone (no limit, no credit).
-        let byok = ctx.byok_key(id).is_some();
+        let byok = ctx.own_llm(id);
         let hash = if byok {
             String::new()
         } else {
@@ -375,7 +427,7 @@ pub fn central_env(ctx: &Ctx) -> Result<String> {
 pub fn central_push(ctx: &Ctx, wait_for: Option<&str>) -> Result<()> {
     crate::remote::put_private(ctx, "auth/llm/config.json", &central_config(ctx, wait_for)?)?;
     // A BYOK team has no preset (its model is plain, Ctx::llm_env).
-    if let Some(id) = wait_for.filter(|id| ctx.byok_key(id).is_none()) {
+    if let Some(id) = wait_for.filter(|id| !ctx.own_llm(id)) {
         crate::util::run(crate::remote::ssh(
             ctx,
             &format!(
@@ -488,5 +540,19 @@ pub fn admin_key(ctx: &Ctx) -> Result<String> {
             secret_put(&path, &k)?;
             Ok(k)
         }
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::Endpoint;
+
+    #[test]
+    fn parse() {
+        let e = Endpoint::parse("sk-abcdefgh123\nurl: https://api.example.ai/v1/\nmodel: claude-x-5.2\n").unwrap();
+        assert_eq!((e.key.as_str(), e.url.as_str(), e.model.as_str()), ("sk-abcdefgh123", "https://api.example.ai/v1", "claude-x-5.2"));
+        assert!(Endpoint::parse("url: https://x/v1\nmodel: m").is_err());
+        assert!(Endpoint::parse("sk-abcdefgh123\nurl: http://x/v1\nmodel: m").is_err());
+        assert!(Endpoint::parse("sk-abcdefgh123\nurl: https://x/v1").is_err());
     }
 }

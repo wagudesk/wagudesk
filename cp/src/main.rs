@@ -330,6 +330,9 @@ enum GithubCommand {
 #[derive(Subcommand)]
 enum ByokCommand {
     Set,
+    /// The team's own OpenAI-compatible endpoint, on stdin: the API key on
+    /// the first line, then `url: https://…/v1/` and `model: <name>`.
+    SetEndpoint,
     Remove,
 }
 
@@ -1200,6 +1203,7 @@ fn main() -> Result<()> {
             };
             gh_app::change_cmd(&ctx, &id, change, &by, remote)
         }
+        Command::Byok { id, cmd: ByokCommand::SetEndpoint, by, remote } => team::endpoint_cmd(&ctx, &id, &by.unwrap_or_else(operator), remote),
         Command::Byok { id, cmd, by, remote } => team::byok_cmd(&ctx, &id, matches!(cmd, ByokCommand::Set), &by.unwrap_or_else(operator), remote),
         Command::Team { id, cmd, by, remote } => {
             let by = by.unwrap_or_else(operator);
