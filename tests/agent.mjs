@@ -143,12 +143,12 @@ const call = async (method, path, login = 'ana', body, key) => {
 }
 
 // An SSE listener: collects events until stopped.
-const listen = (thread, login = 'ana') => {
+const listen = (thread, login = 'ana', path = `/api/v1/threads/${thread}/events`) => {
   const events = []
   const ctl = new AbortController()
   const done = (async () => {
     try {
-      const res = await fetch(`${BASE}/api/v1/threads/${thread}/events`, { headers: H(login), signal: ctl.signal })
+      const res = await fetch(`${BASE}${path}`, { headers: H(login), signal: ctl.signal })
       events.status = res.status
       const reader = res.body.getReader()
       const dec = new TextDecoder()
@@ -360,6 +360,55 @@ try {
   await s1.stop()
   const last = requests.at(-1)?.messages || []
   check(x.json?.queued === true && requests.length === reqs0 + 2 && last.at(-1)?.role === 'user' && JSON.stringify(last.at(-1).content).includes('Et en bref') && last.at(-2)?.role === 'assistant', 'during the final answer: one more turn after it, same run', last.slice(-2))
+
+  // ---------- background tasks, lot 1 (docs/BACKGROUND.md §3, tasks.rs) ----------
+  // Each run has its row; the thread is a task with its last status.
+  x = await call('GET', '/api/v1/tasks')
+  let tk = x.json?.tasks?.find((t) => t.id === T2)
+  check(x.status === 200 && tk?.status === 'done' && tk.run?.trigger === 'user' && tk.run?.ended_at && tk.run?.status === 'done', 'tasks: the thread, done, its last run', tk)
+  x = await call('GET', '/api/v1/tasks', 'max')
+  check(x.status === 200 && !x.json.tasks.some((t) => t.id === T2), 'tasks: someone else\'s are not listed', x.json.tasks?.map((t) => t.id))
+  check((await call('GET', '/api/v1/tasks', 'ana', undefined, 'wrong')).status === 401, 'tasks: without the gateway: 401')
+  // The member's event stream: the list first, then task (running, done)
+  // and gate (waiting for them); nothing for another member.
+  const T9 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T9}`)
+  const evA = listen(null, 'ana', '/api/v1/events'), evM = listen(null, 'max', '/api/v1/events')
+  await sleep(200)
+  check(evA.events[0]?.event === 'tasks' && Array.isArray(evA.events[0].data.tasks), 'events: the list first', evA.events[0])
+  await turn(T9, { text: 'Bonjour' })
+  check(await evA.until((e) => e.event === 'task' && e.data.id === T9 && e.data.status === 'done'), 'events: task done', evA.events.filter((e) => e.event === 'task').map((e) => e.data.status))
+  check(evA.events.some((e) => e.event === 'task' && e.data.id === T9 && e.data.status === 'running'), 'events: task running first')
+  script.push({ tool: 'site__publish', args: {}, id: 'call_bg_pub' }, { text: 'Publié.' })
+  t = await turn(T9, { text: 'Publie' })
+  check(t.end?.status === 'waiting' && await evA.until((e) => e.event === 'gate' && e.data.thread === T9 && e.data.gates?.[0]?.id === 'call_bg_pub'), 'events: gate, waiting for me', evA.events.filter((e) => e.event === 'gate'))
+  x = await call('GET', '/api/v1/tasks')
+  tk = x.json.tasks.find((t) => t.id === T9)
+  check(tk?.status === 'waiting' && tk.gates?.[0]?.id === 'call_bg_pub' && x.json.tasks[0].id === T9, 'tasks: waiting, its gate, listed first', tk)
+  await call('POST', `/api/v1/threads/${T9}/gates/call_bg_pub`, 'ana', { allow: false })
+  check(await evA.until((e) => e.event === 'task' && e.data.id === T9 && e.data.status === 'done' && evA.events.indexOf(e) > evA.events.findIndex((g) => g.event === 'gate')), 'events: answered from anywhere, the task goes on to done')
+  await evA.stop(); await evM.stop()
+  check(!evM.events.some((e) => (e.event === 'task' || e.event === 'gate') && (e.data.id === T9 || e.data.thread === T9)), 'events: another member hears nothing of it', evM.events.map((e) => e.event))
+
+  // A restart in the middle of a run: interrupted, resumed once, said in
+  // the thread; the new run is a `resume`.
+  const T10 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T10}`)
+  mode = 'slow'
+  x = await call('POST', `/api/v1/threads/${T10}/messages`, 'ana', { id: randomUUID(), text: 'Réponds longuement' })
+  await sleep(900)
+  agent.kill('SIGKILL'); await sleep(400)
+  mode = 'normal'
+  await startAgent()
+  let resumed = null
+  for (let i = 0; i < 100 && !resumed; i++) {
+    const r = await call('GET', `/api/v1/threads/${T10}`)
+    if (!r.json.running && r.json.messages.some((m) => /a redémarré/.test(textOf(m)))) resumed = r.json
+    else await sleep(100)
+  }
+  check(resumed && /Bonjour à toi/.test(textOf(resumed.messages.at(-1))), 'restart: the run resumed, said in the thread, then answered', resumed?.messages?.map(textOf))
+  tk = (await call('GET', '/api/v1/tasks')).json.tasks.find((t) => t.id === T10)
+  check(tk?.status === 'done' && tk.run?.trigger === 'resume', 'restart: the new run is a resume, done', tk)
 
   // Without a bearer: no tools.
   const T3 = randomUUID()

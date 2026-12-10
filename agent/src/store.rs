@@ -1,6 +1,8 @@
 //! Postgres (the stack's, schema wgd_agent): threads, messages as oi-kit
 //! produced them (JSON, in order; a conversation is their replay), usage,
-//! files the assistant hands the user (vm_get: deleted with their thread).
+//! files the assistant hands the user (vm_get: deleted with their thread),
+//! runs (tasks.rs: one row per run of a thread; the thread keeps the task's
+//! kind, last status and summary).
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -17,6 +19,11 @@ pub struct Thread {
     pub title: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The task: chat (for now; background, sub, scheduled later), its
+    /// last run's status (none: never ran), what it came to.
+    pub kind: String,
+    pub status: Option<String>,
+    pub summary: Option<String>,
 }
 
 const SCHEMA: &str = r#"
@@ -55,13 +62,39 @@ create table if not exists wgd_agent.files (
   created_at timestamptz not null default now()
 );
 create index if not exists files_thread on wgd_agent.files (thread_id);
+alter table wgd_agent.threads add column if not exists kind text not null default 'chat';
+alter table wgd_agent.threads add column if not exists status text;
+alter table wgd_agent.threads add column if not exists summary text;
+alter table wgd_agent.threads add column if not exists max_turns int;
+create table if not exists wgd_agent.runs (
+  id uuid primary key,
+  thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
+  owner text not null,
+  trigger text not null,
+  status text not null,
+  reason text,
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,
+  calls int not null default 0,
+  input_tokens bigint not null default 0,
+  output_tokens bigint not null default 0,
+  cost double precision not null default 0
+);
+create index if not exists runs_thread on wgd_agent.runs (thread_id, started_at desc);
+create index if not exists runs_open on wgd_agent.runs (status) where status in ('queued', 'running');
 "#;
 
+const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary";
+
 fn thread(r: &sqlx::postgres::PgRow) -> Thread {
-    Thread { id: r.get("id"), title: r.get("title"), created_at: r.get("created_at"), updated_at: r.get("updated_at") }
+    Thread { id: r.get("id"), title: r.get("title"), created_at: r.get("created_at"), updated_at: r.get("updated_at"), kind: r.get("kind"), status: r.get("status"), summary: r.get("summary") }
 }
 
 impl Db {
+    pub fn pool(&self) -> &PgPool {
+        &self.0
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await.context("Postgres")?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.context("schema")?;
@@ -69,7 +102,7 @@ impl Db {
     }
 
     pub async fn threads(&self, owner: &str) -> Result<Vec<Thread>> {
-        let rows = sqlx::query("select id, title, created_at, updated_at from wgd_agent.threads where owner = $1 order by updated_at desc limit 200")
+        let rows = sqlx::query(&format!("select {THREAD_COLS} from wgd_agent.threads where owner = $1 order by updated_at desc limit 200"))
             .bind(owner)
             .fetch_all(&self.0)
             .await?;
@@ -78,7 +111,7 @@ impl Db {
 
     /// The thread if `owner` has it (someone else's is "not found").
     pub async fn thread(&self, id: Uuid, owner: &str) -> Result<Option<Thread>> {
-        let r = sqlx::query("select id, title, created_at, updated_at from wgd_agent.threads where id = $1 and owner = $2")
+        let r = sqlx::query(&format!("select {THREAD_COLS} from wgd_agent.threads where id = $1 and owner = $2"))
             .bind(id)
             .bind(owner)
             .fetch_optional(&self.0)

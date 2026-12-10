@@ -25,6 +25,7 @@ mod fetch;
 mod files;
 mod run;
 mod store;
+mod tasks;
 mod tools;
 mod memory;
 mod view;
@@ -107,6 +108,8 @@ pub struct App {
     pub model: ModelConfig,
     /// Per thread: its live run (events, partial message, cancellation).
     pub live: Mutex<HashMap<uuid::Uuid, Arc<run::Live>>>,
+    /// Runs as tasks: rows, limits, the members' event stream (tasks.rs).
+    pub tasks: tasks::Tasks,
 }
 
 impl App {
@@ -165,7 +168,12 @@ async fn main() -> Result<()> {
         provider,
         model,
         live: Mutex::new(HashMap::new()),
+        tasks: tasks::Tasks::from_env(),
     });
+    // Runs a restart cut: interrupted, resumed once (tasks.rs).
+    if let Err(e) = tasks::recover(&app).await {
+        tracing::error!("recovery: {e:#}");
+    }
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

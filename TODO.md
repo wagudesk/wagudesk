@@ -21,7 +21,7 @@
 - [x] list_tools() donne la liste des tools une description et le chemin pour acceder a leur doc d utilisation (fait : `list_tools`, `tool=` pour la doc d'un outil, `server=` pour un serveur)
 - [ ] ajouter les fonctions d'ergonomie du chat:
   - [x] reqwest wrappe pour l'agent direct (fait : `http_fetch`, adresses publiques seulement, GET libre, le reste confirmé)
-  - laisser tourner en fond
+  - [x] laisser tourner en fond (lot 1 de docs/BACKGROUND.md : runs durables, reprise après redémarrage, « Tâches », événements par membre)
   - [x] envoyer le texte maintenant (steer : lu à la prochaine étape du run, docs/PROJECT.md §4)
   - [x] mode ouvert tout le temps (details de tools toujours ouvert)
   - [x] mode normal (comme actuel)
@@ -35,7 +35,7 @@
 - [x] docker build une fois local et deploye en poussant les images sur le disque distant (`cp/src/images.rs`, `stack/images.yml` : tags = hash des sources, `docker save | zstd | ssh docker load` des seules images absentes, `wgd deploy --dry-run`, `--remote-build` en secours ; premier vrai deploy a faire)
 - [x] interface de gestion des pemrission des outils agents (fait : page « Confirmations », règles de l'équipe dans `assistant/permissions.toml`, admins seulement)
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
-- [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lots 1 à 4)
+- [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lot 1 fait ; lots 2 à 4)
 - [ ] Workspace: la memoire de l'agent complet, ses skills, ses taches passees, ses taches recurrentes, ses scripts, un scheduler pour executer des taches predefinies, bref sa memoire globale.
 - [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`

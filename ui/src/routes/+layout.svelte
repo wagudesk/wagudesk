@@ -11,6 +11,7 @@
   import Terminal from '#lib/Terminal.svelte'
   import { vm, show } from '#lib/vm.svelte.js'
   import { prefs, setPref } from '#lib/prefs.svelte.js'
+  import { tasks, count, viewing } from '#lib/tasks.svelte.js'
 
   let { children } = $props()
   onMount(boot)
@@ -51,6 +52,11 @@
   })
 
   $effect(() => { page.url.pathname; app.side = false })
+
+  // Tâches: the badge (waiting for me, ended unseen), the thread on screen.
+  const badge = $derived(count())
+  const waitingIds = $derived(new Set(tasks.list.filter((t) => t.status === 'waiting').map((t) => t.id)))
+  $effect(() => viewing(current))
 </script>
 
 {#if app.error}
@@ -68,13 +74,18 @@
         <button class="icon only-mobile" aria-label="Fermer" onclick={() => (app.side = false)}><Icon name="close" /></button>
       </div>
       <a class="btn new" href="{base}/"><Icon name="plus" size={16} /> Nouvelle conversation</a>
+      <a class="tasks-link" class:on={page.url.pathname === `${base}/tasks`} href="{base}/tasks" title="Ce que l'assistant fait, ce qui attend votre confirmation">
+        <Icon name="tasks" size={16} /> <span>Tâches</span>
+        {#if badge.running}<span class="live" aria-label="{badge.running} en cours"></span>{/if}
+        {#if badge.waiting + badge.unseen}<span class="badge" class:wait={badge.waiting} aria-label="{badge.waiting} en attente, {badge.unseen} finies">{badge.waiting + badge.unseen}</span>{/if}
+      </a>
       <nav class="threads" aria-label="Conversations">
         {#each groups as [label, list]}
           <div class="group">{label}</div>
           {#each list as t (t.id)}
             <div class="thread" class:on={t.id === current}>
               <a href="{base}/t/{t.id}" title={t.title || 'Sans titre'}>
-                {#if t.running}<span class="live" aria-label="en cours"></span>{/if}
+                {#if t.running}<span class="live" aria-label="en cours"></span>{:else if waitingIds.has(t.id)}<span class="wait" aria-label="attend votre confirmation"></span>{/if}
                 <span class="title">{t.title || 'Sans titre'}</span>
               </a>
               <button class="icon del" aria-label="Supprimer" title="Supprimer" onclick={() => remove(t)}><Icon name="trash" size={15} /></button>
@@ -106,7 +117,7 @@
     <button class="scrim" aria-label="Fermer le menu" onclick={() => (app.side = false)}></button>
     <main class="main">
       <header class="top only-mobile">
-        <button class="icon" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" /></button>
+        <button class="icon menu" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" />{#if badge.waiting + badge.unseen}<span class="dot-badge"></span>{/if}</button>
         <span class="t">{app.threads.find((t) => t.id === current)?.title || app.me?.assistant || 'Wagu'}</span>
         {#if app.me?.code}<button class="icon" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
         {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}
@@ -158,6 +169,16 @@
   .term .dot[data-state='ready'] { display: block; background: #3fb950; }
   .term .dot[data-state='error'] { display: block; background: #f85149; }
   .top .on { color: var(--accent); }
+  .tasks-link { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 14px; }
+  .tasks-link:hover { background: var(--sand-2); color: var(--ink); }
+  .tasks-link.on { background: var(--accent-soft); color: var(--accent); }
+  .tasks-link .live { margin-left: auto; }
+  .badge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--sand-2); color: var(--ink); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
+  .tasks-link .live + .badge { margin-left: 0; }
+  .badge.wait { background: var(--accent); color: var(--on-accent); }
+  .wait { width: 7px; height: 7px; border-radius: 50%; background: #e5a823; flex: none; }
+  .menu { position: relative; }
+  .dot-badge { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
   .top { display: none; }
   .only-mobile { display: none; }
   .scrim { display: none; }

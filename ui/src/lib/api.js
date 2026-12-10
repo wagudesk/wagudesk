@@ -34,6 +34,7 @@ export const api = {
   answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),
   permissions: () => call('GET', '/permissions'),
   setPermissions: (ask) => call('PUT', '/permissions', { ask }),
+  tasks: () => call('GET', '/tasks').then((r) => r.tasks),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
   files: (id) => call('GET', `/threads/${id}/files`).then((r) => r.files),
   file: (thread, file) => `${base}/api/v1/threads/${thread}/files/${encodeURIComponent(file)}`,
@@ -67,6 +68,22 @@ export function size(n) {
 export function listen(id, on, onLost) {
   const es = new EventSource(`${base}/api/v1/threads/${id}/events`)
   for (const name of ['run', 'delta', 'message', 'gate', 'partial']) {
+    es.addEventListener(name, (e) => {
+      try { on(name, JSON.parse(e.data)) } catch (err) { console.warn(name, err) }
+    })
+  }
+  es.onerror = () => {
+    es.close()
+    onLost?.()
+  }
+  return () => es.close()
+}
+
+/** The member's events across their threads (tasks, task, gate, resync).
+ *  On a lost connection: `onLost` (the caller reopens; `tasks` comes again). */
+export function listenTasks(on, onLost) {
+  const es = new EventSource(`${base}/api/v1/events`)
+  for (const name of ['tasks', 'task', 'gate', 'resync']) {
     es.addEventListener(name, (e) => {
       try { on(name, JSON.parse(e.data)) } catch (err) { console.warn(name, err) }
     })

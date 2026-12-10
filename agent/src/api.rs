@@ -49,7 +49,8 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::builtin::router(app.clone()))
         .merge(crate::files::router(app.clone()))
         .merge(crate::vm::router(app.clone()))
-        .merge(crate::memory::router(app));
+        .merge(crate::memory::router(app.clone()))
+        .merge(crate::tasks::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
         None => r,
@@ -222,7 +223,7 @@ async fn threads(State(app): St, h: HeaderMap) -> Response {
                 .into_iter()
                 .map(|t| {
                     let running = live.get(&t.id).is_some_and(|l| l.running.load(Ordering::SeqCst));
-                    json!({ "id": t.id, "title": t.title, "updated_at": t.updated_at, "running": running })
+                    json!({ "id": t.id, "title": t.title, "updated_at": t.updated_at, "running": running, "status": t.status })
                 })
                 .collect();
             Json(json!({ "threads": list })).into_response()

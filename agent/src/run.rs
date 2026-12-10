@@ -129,6 +129,8 @@ struct Runtime {
     thread: Uuid,
     owner: String,
     live: Arc<Live>,
+    /// Its row and step (tasks.rs).
+    task: Arc<crate::tasks::Run>,
 }
 
 #[async_trait]
@@ -152,12 +154,14 @@ impl EffectHandler<Session, Effect> for Runtime {
                     if let Err(e) = self.app.db.add_usage(self.thread, &self.owner, u).await {
                         tracing::warn!(thread = %self.thread, "usage: {e:#}");
                     }
+                    self.task.on_usage(u).await;
                 }
             }
         }
         let messages = merged.messages();
         self.app.db.add_messages(self.thread, messages).await?;
         *self.live.partial.lock().unwrap() = Conversation::empty();
+        self.task.on_messages(messages).await;
         for m in messages {
             if let Some(v) = crate::view::message(m) {
                 self.live.send("message", v);
@@ -189,18 +193,17 @@ impl InferenceRequestPreparer<Session> for Prompt {
     }
 }
 
-/// Model turns in a row without the user (tool rounds).
-const MAX_TURNS: u32 = 40;
-
-fn machine(app: &Arc<App>, steer: SteerQueue, cancel: CancellationToken) -> StateMachine<'static, Session, Effect> {
+/// `max_turns`: model turns in a row without the user (tool rounds), the
+/// task's (tasks.rs).
+fn machine(app: &Arc<App>, steer: SteerQueue, cancel: CancellationToken, max_turns: u32) -> StateMachine<'static, Session, Effect> {
     StateMachine::new(
         vec![
             // The gate first (it holds back the calls waiting for a yes), then
-            // the MCP calls, then whatever no one runs (answered with an error).
+            // the MCP calls; the provider's turn last.
             Step::Operation(Arc::new(ToolApprovalOperation::new(Arc::new(crate::tools::Gate(app.clone()))).with_declined_message("L'utilisateur a refusé cette action."))),
             Step::Operation(Arc::new(ExtensionOperation::new(Arc::new(crate::tools::Source(app.clone()))))),
             Step::Operation(Arc::new(UnhandledToolCallsOperation::new())),
-            Step::Operation(Arc::new(MaxTurnsOperation::new(MAX_TURNS))),
+            Step::Operation(Arc::new(MaxTurnsOperation::new(max_turns))),
             // What the user sent meanwhile, just before the model's next turn.
             Step::Operation(Arc::new(SteerOperation::new(steer))),
             Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(app.provider.clone(), app.model.clone()).with_request_preparer(Arc::new(Prompt(app.clone()))))),
@@ -212,11 +215,35 @@ fn machine(app: &Arc<App>, steer: SteerQueue, cancel: CancellationToken) -> Stat
 /// Runs the thread until the assistant is done (spawned; the thread was
 /// claimed with `Live::start`).
 pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, cancel: CancellationToken) {
+    run_task(app, thread, owner, live, cancel, "user").await
+}
+
+/// `run`, saying what started it (user: a message or a gate's answer;
+/// resume: after a restart, tasks.rs). The run has its row in
+/// wgd_agent.runs and may wait for its place first (`queued`). Messages
+/// sent meanwhile ("envoyer maintenant") join at the next step; one sent
+/// as the last step ended gives another round of the same run (one row).
+pub async fn run_task(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, cancel: CancellationToken, trigger: &'static str) {
+    let task = match crate::tasks::begin(&app, thread, &owner, trigger, &live, &cancel).await {
+        Ok(Some(t)) => Arc::new(t),
+        Ok(None) => {
+            live.running.store(false, Ordering::SeqCst);
+            live.send("run", json!({ "status": "cancelled" }));
+            return;
+        }
+        Err(e) => {
+            tracing::error!(%thread, "run row: {e:#}");
+            live.running.store(false, Ordering::SeqCst);
+            live.send("run", json!({ "status": "failed", "error": "erreur interne" }));
+            return;
+        }
+    };
     live.send("run", json!({ "status": "running" }));
-    let end = loop {
-        let end = round(&app, thread, &owner, &live, &cancel).await;
+    use crate::tasks::Outcome;
+    let outcome = loop {
+        let outcome = round(&app, thread, &owner, &live, &cancel, &task).await;
         let mut q = live.steer.lock().await;
-        if q.is_empty() || cancel.is_cancelled() || end["status"] == "failed" {
+        if q.is_empty() || cancel.is_cancelled() || outcome.status == "failed" {
             // Stopped with messages still queued: kept in the thread, unanswered.
             let left: Vec<Message> = q.drain(..).map(Message::with_steer).collect();
             if !left.is_empty() {
@@ -225,29 +252,41 @@ pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, ca
                     Err(e) => tracing::warn!(%thread, "queued messages: {e:#}"),
                 }
             }
+            // The row closed before the thread is free (the queue's lock:
+            // a message now starts a new run, with its own row).
+            task.finish(outcome.clone()).await;
             live.running.store(false, Ordering::SeqCst);
-            break end;
+            break outcome;
         }
         drop(q);
         // Sent as the last step ended: another round. Writing instead of
         // answering a gate refuses its calls, as for a new message.
-        if end["status"] == "waiting" {
+        if outcome.status == "waiting" {
             match crate::api::close_gates(&app, thread).await {
                 Ok(ids) => ids.into_iter().for_each(|id| live.send("gate", json!({ "id": id, "answer": "deny" }))),
                 Err(e) => {
                     tracing::error!(%thread, "closing gates: {e:#}");
+                    let o = Outcome { status: "failed", reason: Some("erreur interne".into()), error: Some("erreur interne".into()), ..Default::default() };
+                    let _q = live.steer.lock().await;
+                    task.finish(o.clone()).await;
                     live.running.store(false, Ordering::SeqCst);
-                    break json!({ "status": "failed", "error": "erreur interne" });
+                    break o;
                 }
             }
         }
     };
-    tracing::info!(%thread, status = %end["status"], "run ended");
+    let end = match outcome.status {
+        "failed" => json!({ "status": "failed", "error": outcome.error, "reason": outcome.reason }),
+        "waiting" => json!({ "status": "waiting", "gates": outcome.gates }),
+        s => json!({ "status": s }),
+    };
+    tracing::info!(%thread, status = outcome.status, reason = ?outcome.reason, "run ended");
     live.send("run", end);
 }
 
 /// One pass of the machine, to its end (done, waiting, failed, cancelled).
-async fn round(app: &Arc<App>, thread: Uuid, owner: &str, live: &Arc<Live>, cancel: &CancellationToken) -> Value {
+async fn round(app: &Arc<App>, thread: Uuid, owner: &str, live: &Arc<Live>, cancel: &CancellationToken, task: &Arc<crate::tasks::Run>) -> crate::tasks::Outcome {
+    use crate::tasks::Outcome;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let emitter = Emitter::new(tx, cancel.clone());
     let fwd_live = live.clone();
@@ -267,25 +306,19 @@ async fn round(app: &Arc<App>, thread: Uuid, owner: &str, live: &Arc<Live>, canc
             }
         }
     });
-    let rt = Runtime { app: app.clone(), thread, owner: owner.to_string(), live: live.clone() };
-    let result = machine(app, live.steer.clone(), cancel.clone()).run(&rt, &thread.to_string(), &emitter).await;
+    let rt = Runtime { app: app.clone(), thread, owner: owner.to_string(), live: live.clone(), task: task.clone() };
+    let result = machine(app, live.steer.clone(), cancel.clone(), task.max_turns).run(&rt, &thread.to_string(), &emitter).await;
     drop(emitter);
     let _ = forward.await;
     *live.partial.lock().unwrap() = Conversation::empty();
     match result {
-        _ if cancel.is_cancelled() => json!({ "status": "cancelled" }),
-        Ok(s) => {
-            let gates = crate::view::pending_gates(&s.conversation);
-            match s.conversation.messages().last().and_then(|m| m.error_kind().map(|_| crate::view::parts(m))) {
-                Some(parts) => json!({ "status": "failed", "error": parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ") }),
-                // Held back by the gate: the run goes on with the answer.
-                None if !gates.is_empty() => json!({ "status": "waiting", "gates": gates }),
-                None => json!({ "status": "done" }),
-            }
-        }
+        _ if cancel.is_cancelled() => Outcome { status: "cancelled", ..Default::default() },
+        // Failed (with why), held back by the gate (the run goes on with
+        // the answer), or done.
+        Ok(s) => crate::tasks::outcome(&s.conversation),
         Err(e) => {
             tracing::error!(%thread, "run: {e:#}");
-            json!({ "status": "failed", "error": "erreur interne" })
+            Outcome { status: "failed", reason: Some("erreur interne".into()), error: Some("erreur interne".into()), ..Default::default() }
         }
     }
 }
