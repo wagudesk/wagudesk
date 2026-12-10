@@ -393,6 +393,18 @@ pub fn migrate(ctx: &Ctx) -> Result<()> {
 }
 
 /// `wgd secrets export`: the server's vault back into this machine's gopass
+/// `git pull` of every team's workspace here (wgd-cp commits there).
+pub fn pull_all(ctx: &Ctx) -> Result<()> {
+    let gh = ctx.gh()?;
+    for e in std::fs::read_dir(ctx.customers())?.flatten() {
+        let ws = e.path().join("ws");
+        if ws.join(".git").exists() {
+            run(Cmd::new("git").arg("-C").arg(&ws).args(["pull", "-q", "--ff-only"]).gh_auth(&gh)).with_context(|| format!("git pull {}", ws.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// (only what differs).
 pub fn export(ctx: &Ctx) -> Result<()> {
     if secrets::vault().is_some() {

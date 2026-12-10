@@ -184,7 +184,7 @@ try {
   writeFileSync(p('operator.key'), opKey)
   const opPub = opKey.match(/public key: (age1\S+)/)[1]
   let r = tryRun(() => server(['secrets', 'init', '--operator', opPub, '--identity', SKEY]))
-  check(r.ok && existsSync(SKEY) && (statSync(SKEY).mode & 0o777) === 0o600 && readFileSync(join(VAULT, '.recipients'), 'utf8').includes(opPub), 'secrets init: server key (0600), recipients: server + operator', r.out)
+  check(r.ok && existsSync(SKEY) && (statSync(SKEY).mode & 0o777) === 0o400 && readFileSync(join(VAULT, '.recipients'), 'utf8').includes(opPub), 'secrets init: server key (0400), recipients: server + operator', r.out)
   r = tryRun(() => laptop(['secrets', 'migrate']))
   check(r.ok && /6 secret\(s\) to the server's vault/.test(r.out), 'migrate: gopass (prefix + config secrets) to the vault, over ssh', r.out)
   const age = (path) => sh(`age -d -i "${p('operator.key')}" "${join(VAULT, path + '.age')}"`)

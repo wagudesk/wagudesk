@@ -4,9 +4,11 @@
 //!
 //! The vault: one file per secret, `<dir>/<gopass path>.age`, encrypted with
 //! age for every recipient of `<dir>/.recipients` (the server's key and the
-//! operator's own), 0600. The server's private key is a systemd credential
-//! (`$CREDENTIALS_DIRECTORY/wgd-vault-key`) or the file named by
-//! WGD_VAULT_IDENTITY. The paths are gopass's, so migrating is a copy
+//! operator's own), 0600. The server's private key: the file named by
+//! WGD_VAULT_IDENTITY, else `[server] identity` (0400, the service's user
+//! only: `wgd serve` and the commands over SSH read it alike), else a systemd
+//! credential (`$CREDENTIALS_DIRECTORY/wgd-vault-key`). The paths are
+//! gopass's, so migrating is a copy
 //! (`wgd secrets migrate`, `wgd secrets export`).
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -26,14 +28,24 @@ pub enum Backend {
 }
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
+/// `[server] identity`: the server's key, when no env says otherwise.
+static IDENTITY: OnceLock<PathBuf> = OnceLock::new();
 
 /// Once, from wagudesk.toml (main).
-pub fn init(vault: Option<&str>) {
+pub fn init(vault: Option<&str>, identity: Option<&str>) {
     let b = match vault {
         Some(d) if !d.is_empty() => Backend::Vault(Vault { dir: PathBuf::from(d) }),
         _ => Backend::Gopass,
     };
     let _ = BACKEND.set(b);
+    if let Some(i) = identity.filter(|i| !i.is_empty()) {
+        let _ = IDENTITY.set(PathBuf::from(i));
+    }
+}
+
+/// `[server] identity`, if set.
+pub fn configured_identity() -> Option<&'static Path> {
+    IDENTITY.get().map(PathBuf::as_path)
 }
 
 fn backend() -> &'static Backend {
@@ -117,17 +129,21 @@ pub struct Vault {
     pub dir: PathBuf,
 }
 
-/// The server's identity: the systemd credential, else WGD_VAULT_IDENTITY.
+/// The server's identity: WGD_VAULT_IDENTITY, else `[server] identity`,
+/// else the systemd credential.
 fn identity_file() -> Result<PathBuf> {
     if let Ok(f) = std::env::var("WGD_VAULT_IDENTITY") {
         if !f.is_empty() {
             return Ok(PathBuf::from(f));
         }
     }
+    if let Some(f) = configured_identity() {
+        return Ok(f.to_path_buf());
+    }
     if let Ok(d) = std::env::var("CREDENTIALS_DIRECTORY") {
         return Ok(Path::new(&d).join("wgd-vault-key"));
     }
-    bail!("vault: no identity (systemd credential wgd-vault-key, or WGD_VAULT_IDENTITY)")
+    bail!("vault: no identity ([server] identity, WGD_VAULT_IDENTITY, or the systemd credential wgd-vault-key)")
 }
 
 /// The AGE-SECRET-KEY lines of an identity file (age-keygen's format).
@@ -275,13 +291,13 @@ pub fn init_vault(v: &Vault, identity: &Path, operator: &str) -> Result<()> {
         parse_identities(&fs::read_to_string(identity)?)?[0].to_public().to_string()
     } else {
         let (text, public) = keygen();
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(identity)
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o400).open(identity)
             .with_context(|| format!("create {}", identity.display()))?;
         f.write_all(text.as_bytes())?;
-        println!("server key: {} (keep it as the systemd credential wgd-vault-key)", identity.display());
+        println!("server key: {} (0400, [server] identity)", identity.display());
         public
     };
-    let body = format!("# the server (wgd-vault-key)\n{server}\n# the operator\n{}\n", operator.trim());
+    let body = format!("# the server ([server] identity)\n{server}\n# the operator\n{}\n", operator.trim());
     let f = v.dir.join(".recipients");
     let changed = fs::read_to_string(&f).map(|s| s != body).unwrap_or(true);
     fs::write(&f, &body)?;

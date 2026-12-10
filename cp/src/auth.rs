@@ -203,6 +203,14 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
         if !ctx.sso(true) {
             bail!("wagudesk.toml [auth] mode is not \"sso\"");
         }
+        if ctx.cfg.deploy.cp {
+            // wgd-cp holds the truth (members, keys changed from the pages):
+            // its secrets and the teams' workspaces first, so that what is
+            // rendered here (users, wgd-llm's teams) undoes nothing.
+            println!("wgd-cp: the server's secrets and the workspaces first");
+            crate::team::export(ctx)?;
+            crate::team::pull_all(ctx)?;
+        }
         let kpath = format!("{}/auth/key", ctx.cfg.gopass.prefix);
         let key = match secret_get(&kpath) {
             Ok(k) if k.len() >= 64 => k,

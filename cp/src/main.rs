@@ -21,6 +21,7 @@ mod mail;
 mod otel;
 mod remote;
 mod secrets;
+mod server;
 mod serve;
 mod team;
 mod util;
@@ -196,6 +197,12 @@ enum Command {
     },
     /// On the server: wgd-cp's API for wgd-auth's pages (cp/src/serve.rs).
     Serve,
+    /// wgd-cp on the server, one step at a time from here: binary, config,
+    /// service (cp/src/server.rs, docs/CONTROL-PLANE.md §10).
+    Server {
+        #[command(subcommand)]
+        cmd: ServerCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -222,6 +229,14 @@ enum ByokCommand {
 }
 
 #[derive(Subcommand)]
+enum ServerCommand {
+    /// One step: show (what config and service would write), binary (wgd
+    /// built here, installed there), config (the
+    /// server's wagudesk.toml and stack/), service (the systemd unit wgd-cp).
+    Install { step: String },
+}
+
+#[derive(Subcommand)]
 enum SecretsCommand {
     /// On the server: the vault ([server] vault), its recipients (the
     /// server's key, made into --identity if needed, and the operator's).
@@ -229,9 +244,9 @@ enum SecretsCommand {
         /// The operator's age public key (age1…).
         #[arg(long)]
         operator: String,
-        /// The server's age identity (kept as the systemd credential).
+        /// The server's age identity, made if missing (default: [server] identity).
         #[arg(long)]
-        identity: PathBuf,
+        identity: Option<PathBuf>,
     },
     /// gopass's secrets into the server's vault (over ssh stdin), the
     /// teams' state to wgd-cp's root.
@@ -342,7 +357,7 @@ pub struct Config {
 
 /// wgd on the server itself (wgd-cp, docs/CONTROL-PLANE.md): only in the
 /// server's wagudesk.toml.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 pub struct ServerCfg {
     /// This machine is the server ([deploy] dir is here): what wgd does over
     /// SSH elsewhere runs here (sh, a local rsync); no image is built here.
@@ -351,6 +366,10 @@ pub struct ServerCfg {
     /// The secrets vault (age files) instead of gopass (cp/src/secrets.rs).
     #[serde(default)]
     pub vault: String,
+    /// The server's age key for the vault (a 0400 file of the user that
+    /// runs wgd there: the service and the commands over SSH).
+    #[serde(default)]
+    pub identity: String,
     /// `wgd serve`: where its API listens (the host's address on
     /// wagudesk-auth), and the only address it answers (wgd-auth's).
     #[serde(default = "default_cp_listen")]
@@ -358,6 +377,13 @@ pub struct ServerCfg {
     #[serde(default = "default_cp_from")]
     pub allow_from: String,
 }
+impl Default for ServerCfg {
+    /// No [server] section: the same defaults as its fields'.
+    fn default() -> Self {
+        ServerCfg { local: false, vault: String::new(), identity: String::new(), listen: default_cp_listen(), allow_from: default_cp_from() }
+    }
+}
+
 fn default_cp_listen() -> String {
     "172.30.250.1:8100".into()
 }
@@ -828,7 +854,7 @@ fn main() -> Result<()> {
     images::set_debug(cli.debug);
     let cfg: Config = toml::from_str(&fs::read_to_string(root.join("wagudesk.toml"))?)
         .context("parse wagudesk.toml")?;
-    secrets::init(Some(cfg.server.vault.as_str()));
+    secrets::init(Some(cfg.server.vault.as_str()), Some(cfg.server.identity.as_str()));
     let ctx = Ctx { root, cfg };
     // [deploy] cp, on the operator's machine: what changes the server goes
     // through wgd-cp.
@@ -900,6 +926,7 @@ fn main() -> Result<()> {
         Command::Secrets { cmd } => match cmd {
             SecretsCommand::Init { operator, identity } => {
                 let v = secrets::vault().context("wagudesk.toml: no [server] vault")?;
+                let identity = identity.or_else(|| secrets::configured_identity().map(Path::to_path_buf)).context("--identity, or [server] identity in wagudesk.toml")?;
                 secrets::init_vault(v, &identity, &operator)
             }
             SecretsCommand::Migrate => team::migrate(&ctx),
@@ -908,6 +935,7 @@ fn main() -> Result<()> {
             SecretsCommand::Dump => team::dump(),
         },
         Command::Serve => serve::serve(ctx),
+        Command::Server { cmd: ServerCommand::Install { step } } => server::install(&ctx, &step),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }

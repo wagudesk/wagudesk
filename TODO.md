@@ -34,6 +34,7 @@
 - [x] vm config, petit interface ui pour configurer cpu ram et disk de la vm inbrowser (« Réglages » du terminal, par utilisateur dans ce navigateur, au prochain démarrage)
 - [x] docker build une fois local et deploye en poussant les images sur le disque distant (`cp/src/images.rs`, `stack/images.yml` : tags = hash des sources, `docker save | zstd | ssh docker load` des seules images absentes, `wgd deploy --dry-run`, `--remote-build` en secours ; en prod depuis le 2026-12-10 : 132 Mio la première fois, rien ensuite)
 - [x] interface de gestion des pemrission des outils agents (fait : page « Confirmations », règles de l'équipe dans `assistant/permissions.toml`, admins seulement)
+- [ ] outil de gestion de calendrier / events (infomaniak calendar?)
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
 - [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lot 1 fait ; lots 2 à 4)
 - [ ] Workspace: la memoire de l'agent complet, ses skills, ses taches passees, ses taches recurrentes, ses scripts, un scheduler pour executer des taches predefinies, bref sa memoire globale.
@@ -55,7 +56,7 @@
 - [ ] Config GitHub perso (et donc des projets perso)
 - [ ] Superadmin : créer, modifier, supprimer une organisation
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
-- [ ] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10), ensemble
+- [ ] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), ensemble
 
 ## Side quest : remplacer IronClaw
 
