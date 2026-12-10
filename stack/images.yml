@@ -10,42 +10,31 @@
 name: wagudesk-images
 
 services:
+  # The team's MCP servers: one image (mcp/Dockerfile), one service each.
+  mcp: &mcp
+    image: ${WGD_IMAGE_MCP:-wagudesk/mcp:local}
+    build:
+      context: ../mcp
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
   mcp-site:
-    image: ${WGD_IMAGE_MCP_SITE:-wagudesk/mcp-site:local}
-    build:
-      context: ../mcp/site
-      args:
-        PROFILE: ${WGD_PROFILE:-release}
+    <<: *mcp
+    command: ["/usr/local/bin/mcp-site"]
   mcp-git:
-    image: ${WGD_IMAGE_MCP_GIT:-wagudesk/mcp-git:local}
-    build:
-      context: ../mcp/git
-      args:
-        PROFILE: ${WGD_PROFILE:-release}
+    <<: *mcp
+    command: ["/usr/local/bin/mcp-git"]
   mcp-compta:
-    image: ${WGD_IMAGE_MCP_COMPTA:-wagudesk/mcp-compta:local}
-    build:
-      context: ../mcp/compta
-      args:
-        PROFILE: ${WGD_PROFILE:-release}
+    <<: *mcp
+    command: ["/usr/local/bin/mcp-compta"]
   mcp-mail:
-    image: ${WGD_IMAGE_MCP_MAIL:-wagudesk/mcp-mail:local}
-    build:
-      context: ../mcp/mail
-      args:
-        PROFILE: ${WGD_PROFILE:-release}
+    <<: *mcp
+    command: ["/usr/local/bin/mcp-mail"]
   mcp-dns:
-    image: ${WGD_IMAGE_MCP_DNS:-wagudesk/mcp-dns:local}
-    build:
-      context: ../mcp/dns
-      args:
-        PROFILE: ${WGD_PROFILE:-release}
+    <<: *mcp
+    command: ["/usr/local/bin/mcp-dns"]
   mcp-llm:
-    image: ${WGD_IMAGE_MCP_LLM:-wagudesk/mcp-llm:local}
-    build:
-      context: ../mcp/llm
-      args:
-        PROFILE: ${WGD_PROFILE:-release}
+    <<: *mcp
+    command: ["/usr/local/bin/mcp-llm"]
   agent:
     image: ${WGD_IMAGE_AGENT:-wagudesk/agent:local}
     build:

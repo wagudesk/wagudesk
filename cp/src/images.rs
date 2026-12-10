@@ -18,7 +18,8 @@
 //! - Prune: per image on the server, the tags in use by a container, the
 //!   ones just deployed and the newest [deploy] keep_images others stay;
 //!   images of the former on-server builds (`wagudesk-<project>-<service>`)
-//!   go once no container uses them.
+//!   and the former one-per-server MCP images (`wagudesk/mcp-<name>`) go
+//!   once no container uses them.
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -41,12 +42,8 @@ pub struct Image {
 }
 
 pub const IMAGES: &[Image] = &[
-    Image { name: "mcp-site", env: "WGD_IMAGE_MCP_SITE", srcs: &["mcp/site"] },
-    Image { name: "mcp-git", env: "WGD_IMAGE_MCP_GIT", srcs: &["mcp/git"] },
-    Image { name: "mcp-compta", env: "WGD_IMAGE_MCP_COMPTA", srcs: &["mcp/compta"] },
-    Image { name: "mcp-mail", env: "WGD_IMAGE_MCP_MAIL", srcs: &["mcp/mail"] },
-    Image { name: "mcp-dns", env: "WGD_IMAGE_MCP_DNS", srcs: &["mcp/dns"] },
-    Image { name: "mcp-llm", env: "WGD_IMAGE_MCP_LLM", srcs: &["mcp/llm"] },
+    // The six MCP servers in one image (mcp/Dockerfile), a container each.
+    Image { name: "mcp", env: "WGD_IMAGE_MCP", srcs: &["mcp"] },
     Image { name: "agent", env: "WGD_IMAGE_AGENT", srcs: &["agent", "ui"] },
     // Context stack/, but only these (auth/Dockerfile.dockerignore).
     Image { name: "auth", env: "WGD_IMAGE_AUTH", srcs: &["stack/auth", "stack/brand"] },
@@ -55,7 +52,7 @@ pub const IMAGES: &[Image] = &[
 ];
 
 /// A customer's stack (stack/compose.yml).
-pub const CUSTOMER: &[&str] = &["mcp-site", "mcp-git", "mcp-compta", "mcp-mail", "mcp-dns", "mcp-llm", "agent"];
+pub const CUSTOMER: &[&str] = &["mcp", "agent"];
 /// The server's sign-in and LLM keys (stack/auth/compose.yml).
 pub const AUTH: &[&str] = &["auth"];
 pub const LLM: &[&str] = &["llm"];
@@ -408,7 +405,7 @@ fn prune_script(keep: usize, current: &[Ref], dry_run: bool) -> String {
          \t\t{rm} || true\n\
          \tdone\n\
          done\n\
-         docker image ls --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -E '^wagudesk-[a-z0-9-]+-(agent|ironclaw|mcp-[a-z]+|auth|llm):' | while read -r ref; do\n\
+         docker image ls --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -E '^(wagudesk-[a-z0-9-]+-(agent|ironclaw|mcp-[a-z]+|auth|llm)|wagudesk/mcp-[a-z]+):' | while read -r ref; do\n\
          \t{rm} || true\n\
          done\n\
          true"
@@ -483,5 +480,6 @@ mod tests {
         assert!(s.contains("cur='wagudesk/agent:abc'"));
         assert!(s.contains("tail -n +3"));
         assert!(s.contains("--format '{{.Repository}}:{{.Tag}}'"));
+        assert!(s.contains("|wagudesk/mcp-[a-z]+):"));
     }
 }
