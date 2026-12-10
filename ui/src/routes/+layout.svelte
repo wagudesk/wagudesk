@@ -8,6 +8,8 @@
   import { app, boot, refreshThreads, refreshCredit } from '#lib/state.svelte.js'
   import { api } from '#lib/api.js'
   import Icon from '#lib/Icon.svelte'
+  import Terminal from '#lib/Terminal.svelte'
+  import { vm, show } from '#lib/vm.svelte.js'
 
   let { children } = $props()
   onMount(boot)
@@ -81,6 +83,11 @@
           {#if app.me}<p class="none">Vos conversations apparaîtront ici.</p>{/if}
         {/each}
       </nav>
+      {#if app.me?.code}
+        <button class="term" class:on={vm.open} aria-pressed={vm.open} onclick={() => show(!vm.open)}>
+          <Icon name="terminal" size={16} /> <span>Terminal</span><span class="dot" data-state={vm.state}></span>
+        </button>
+      {/if}
       <div class="me">
         {#if credit}
           <button class="credit" data-level={credit.level} title={credit.title} onclick={refreshCredit}>
@@ -99,9 +106,11 @@
       <header class="top only-mobile">
         <button class="icon" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" /></button>
         <span class="t">{app.threads.find((t) => t.id === current)?.title || app.me?.assistant || 'Wagu'}</span>
+        {#if app.me?.code}<button class="icon" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
         <a class="icon" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
       </header>
       {@render children()}
+      {#if app.me?.code}<Terminal />{/if}
     </main>
   </div>
 {/if}
@@ -137,6 +146,14 @@
   .initial { width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 13px; flex: none; }
   .name { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .term { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+  .term:hover { background: var(--sand-2); color: var(--ink); }
+  .term.on { background: var(--accent-soft); color: var(--accent); }
+  .term .dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; display: none; }
+  .term .dot[data-state='booting'] { display: block; background: #e5a823; animation: pulse 1s infinite alternate; }
+  .term .dot[data-state='ready'] { display: block; background: #3fb950; }
+  .term .dot[data-state='error'] { display: block; background: #f85149; }
+  .top .on { color: var(--accent); }
   .top { display: none; }
   .only-mobile { display: none; }
   .scrim { display: none; }

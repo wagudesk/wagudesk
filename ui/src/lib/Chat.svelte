@@ -279,7 +279,7 @@
 </div>
 
 <style>
-  .chat { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .chat { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
   .col, .foot { width: 100%; max-width: 780px; margin: 0 auto; padding: 0 20px; }
   .col { padding-top: 24px; padding-bottom: 24px; display: flex; flex-direction: column; gap: 22px; }

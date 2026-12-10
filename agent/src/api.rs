@@ -64,7 +64,12 @@ fn static_files(dir: std::path::PathBuf) -> Router {
     let rest = Router::new()
         .fallback_service(ServeDir::new(&dir).fallback(index))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")));
-    immutable.merge(rest)
+    // Cross-origin isolated: the code workspace (mcp-vm's frame) gets
+    // shared memory for its CPUs. The page loads only same-origin resources.
+    immutable
+        .merge(rest)
+        .layer(SetResponseHeaderLayer::overriding(header::HeaderName::from_static("cross-origin-opener-policy"), HeaderValue::from_static("same-origin")))
+        .layer(SetResponseHeaderLayer::overriding(header::HeaderName::from_static("cross-origin-embedder-policy"), HeaderValue::from_static("require-corp")))
 }
 
 fn err(code: StatusCode, msg: &str) -> Response {
@@ -110,7 +115,7 @@ fn uuid(s: &str) -> Result<Uuid, Response> {
 
 async fn me(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
-    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some() })).into_response()
+    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "code": app.tools.get().servers.iter().any(|s| s.name == "code") })).into_response()
 }
 
 async fn threads(State(app): St, h: HeaderMap) -> Response {

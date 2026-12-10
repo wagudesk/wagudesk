@@ -1,0 +1,157 @@
+// The user's code workspace (module `code`, docs/PROJECT.md §11a): a Linux
+// VM in this tab, which the assistant drives through mcp-vm's vm_* tools.
+// - The bridge: a WebSocket to mcp-vm (/__wgd/vm/bridge, signed in by the
+//   gateway, which adds the login): the tool calls arrive here, and go to
+//   the machine.
+// - The machine: mcp-vm's frame (/__wgd/vm/frame.html: unkernel in workers,
+//   its own CSP) in an iframe that Terminal.svelte holds, in the layout:
+//   it stays across threads. Its files stay in this browser (OPFS) until
+//   "Réinitialiser". A reload starts it again if it was running.
+// One bridge per user: another tab of this user takes over, focusing this
+// one takes it back.
+
+export const BASE = '/__wgd/vm/'
+export const STATES = { off: 'Éteint', booting: 'Démarrage…', ready: 'Prêt', error: 'Erreur' }
+
+export const vm = $state({
+  src: null, // the frame's address while the machine runs, else null
+  gen: 0, // a new frame each time it (re)starts
+  open: false, // the drawer
+  state: 'off',
+  text: '',
+})
+
+let frame = null // the iframe (Terminal.svelte)
+let waiter = null // until the current frame is ready
+let alive = null // at the frame's first message: it listens from then on
+let onAlive = null
+let ws = null
+let replaced = false
+let retry = 1000
+let seq = 0
+const calls = new Map()
+let started = false
+
+const UI_KEY = 'wgd-vm-ui'
+const saveUi = () => { try { sessionStorage.setItem(UI_KEY, JSON.stringify({ running: !!vm.src, open: vm.open })) } catch {} }
+const loadUi = () => { try { return JSON.parse(sessionStorage.getItem(UI_KEY) || '{}') } catch { return {} } }
+
+const send = (o) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)) }
+
+function setState(s, text = '') {
+  vm.state = s
+  vm.text = text
+  send({ event: 'state', state: s, text })
+}
+
+/** Start the machine (a running one is closed first; the files stay). reset: wipe them first. */
+export function start(reset = false) {
+  stop()
+  vm.gen++
+  vm.src = BASE + (reset ? 'frame.html?reset=1' : 'frame.html')
+  alive = new Promise((resolve) => { onAlive = resolve })
+  const ready = new Promise((resolve, reject) => { waiter = { resolve, reject } })
+  ready.catch(() => {})
+  saveUi()
+  return ready
+}
+
+export function stop() {
+  if (!vm.src) return
+  vm.src = null
+  waiter?.reject(new Error('the machine was stopped'))
+  waiter = null
+  for (const [, c] of calls) c.reject(new Error('the machine was stopped'))
+  calls.clear()
+  setState('off')
+  saveUi()
+}
+
+export function show(on) {
+  if (on && !vm.src) start()
+  vm.open = on
+  saveUi()
+}
+
+async function frameCall(op, args) {
+  const gen = vm.gen
+  await alive
+  if (!vm.src || vm.gen !== gen || !frame?.contentWindow) throw new Error('the machine was stopped')
+  return new Promise((resolve, reject) => {
+    const id = ++seq
+    calls.set(id, { resolve, reject })
+    frame.contentWindow.postMessage({ type: 'wgd-vm-call', id, op, args }, location.origin)
+  })
+}
+
+async function handle(req) {
+  try {
+    let result
+    if (req.op === 'use') {
+      // The running machine if there is one, else it starts again from this
+      // browser's disk. The frame answers `setup` once booted.
+      if (!vm.src) start()
+      result = await frameCall('setup', req.args)
+    } else if (req.op === 'stop') {
+      const had = !!vm.src
+      stop()
+      result = had ? "Stopped. Its files stay in the user's browser: the next vm_use starts it again with them." : 'No machine was running.'
+    } else {
+      if (!vm.src) throw new Error('No workspace machine running: call vm_use first (it starts again with the files kept in the browser).')
+      result = await frameCall(req.op, req.args)
+    }
+    send({ id: req.id, ok: true, result })
+  } catch (e) {
+    send({ id: req.id, ok: false, error: String(e?.message ?? e) })
+  }
+}
+
+function connect() {
+  if (ws && ws.readyState <= WebSocket.OPEN) return
+  replaced = false
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${BASE}bridge`)
+  ws.onopen = () => { retry = 1000; send({ event: 'state', state: vm.state, text: vm.text }) }
+  ws.onmessage = (e) => {
+    let m
+    try { m = JSON.parse(e.data) } catch { return }
+    if (m.event === 'replaced') { replaced = true; return }
+    if (m.id != null && m.op) void handle(m)
+  }
+  ws.onclose = () => {
+    ws = null
+    if (replaced) return
+    setTimeout(connect, retry)
+    retry = Math.min(retry * 2, 30_000)
+  }
+}
+
+/** Terminal.svelte's iframe, or null. */
+export function setFrame(el) { frame = el }
+
+/** Once, when /me says the team has the module. */
+export function initVm() {
+  if (started) return
+  started = true
+  addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !vm.src || !frame || e.source !== frame.contentWindow) return
+    const d = e.data
+    if (d?.type === 'wgd-vm') {
+      onAlive?.()
+      setState(d.state, d.text)
+      if (d.state === 'ready') waiter?.resolve()
+      if (d.state === 'error') waiter?.reject(new Error(d.text))
+    } else if (d?.type === 'wgd-vm-reply') {
+      const c = calls.get(d.id)
+      if (!c) return
+      calls.delete(d.id)
+      d.ok ? c.resolve(d.result) : c.reject(new Error(d.error))
+    }
+  })
+  addEventListener('focus', () => { if (replaced) connect() })
+  connect()
+  const ui = loadUi()
+  if (ui.running) {
+    start()
+    vm.open = !!ui.open
+  }
+}
