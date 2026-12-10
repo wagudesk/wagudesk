@@ -45,7 +45,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/threads/{id}/messages/{mid}/images/{n}", get(image))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
         .with_state(app.clone())
-        .merge(crate::vm::router(app));
+        .merge(crate::vm::router(app.clone()))
+        .merge(crate::memory::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
         None => r,

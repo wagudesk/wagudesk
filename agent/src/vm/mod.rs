@@ -137,8 +137,9 @@ pub fn router(app: Arc<App>) -> Router {
     mcp.merge(page)
 }
 
-/// The bearer of a member (the one wgd gives them for the MCP servers).
-async fn auth(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
+/// The bearer of a member (the one wgd gives them for the MCP servers): the
+/// agent's own MCP servers (this one, memory) take only that.
+pub(crate) async fn auth(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
     let bearer = req
         .headers()
         .get(axum::http::header::AUTHORIZATION)

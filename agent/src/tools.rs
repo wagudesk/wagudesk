@@ -44,6 +44,10 @@ pub const DEFAULT_ASK: &[&str] = &[
     "llm_add_credit+code",
 ];
 
+/// Always asked, whatever AGENT_TOOLS says: a change to the team's memory
+/// (the whole team reads it).
+pub const ALWAYS_ASK: &[&str] = &["memory_write+scope=team", "memory_delete+scope=team", "memory_accept", "memory_reject"];
+
 #[derive(Deserialize, Default, Debug)]
 pub struct ToolsFile {
     #[serde(default)]
@@ -79,14 +83,22 @@ impl Source {
         let file = self.0.tools.get();
         let members = self.0.members.get();
         let bearer = members.iter().find(|m| m.login == owner).map(|m| m.bearer.clone()).unwrap_or_default();
-        // The code workspace: this server's own MCP endpoint (vm/mod.rs).
-        let own = self.0.vm.as_ref().map(|w| Server { name: "code".into(), url: w.mcp_url.clone(), description: String::new(), headers: HashMap::new(), timeout: Some(660) });
+        // This server's own MCP endpoints: the code workspace (vm/mod.rs),
+        // the memory (memory.rs).
+        let own: Vec<Server> = [
+            self.0.vm.as_ref().map(|w| ("code", w.mcp_url.clone(), 660)),
+            self.0.memory.as_ref().map(|m| ("memory", m.mcp_url.clone(), 180)),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(name, url, t)| Server { name: name.into(), url, description: String::new(), headers: HashMap::new(), timeout: Some(t) })
+        .collect();
         let configs = if bearer.is_empty() {
             vec![]
         } else {
             file.servers
                 .iter()
-                .filter(|s| own.is_none() || s.name != "code")
+                .filter(|s| !own.iter().any(|o| o.name == s.name))
                 .chain(own.iter())
                 .map(|s| {
                     let mut c = ExtensionConfig::streamable_http(s.name.clone(), s.url.clone(), s.description.clone(), s.timeout.unwrap_or(300));
@@ -119,9 +131,11 @@ pub fn asks(rule: &str, name: &str, args: Option<&Map<String, Value>>) -> bool {
     if tool != name && tool != short {
         return false;
     }
-    match arg {
+    match arg.map(|a| a.split_once('=').map_or((a, None), |(k, v)| (k, Some(v)))) {
         None => true,
-        Some(a) => args.and_then(|m| m.get(a)).is_some_and(|v| !v.is_null() && v.as_str() != Some("")),
+        // `tool+arg=value`: only when that argument has that value.
+        Some((a, Some(want))) => args.and_then(|m| m.get(a)).and_then(Value::as_str).is_some_and(|v| v == want),
+        Some((a, None)) => args.and_then(|m| m.get(a)).is_some_and(|v| !v.is_null() && v.as_str() != Some("")),
     }
 }
 
@@ -132,10 +146,11 @@ pub struct Gate(pub Arc<App>);
 impl ToolApproval<Session> for Gate {
     async fn check(&self, _: &Session, _: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
         let file = self.0.tools.get();
-        let rules: Vec<&str> = match &file.ask {
+        let mut rules: Vec<&str> = match &file.ask {
             Some(r) => r.iter().map(String::as_str).collect(),
             None => DEFAULT_ASK.to_vec(),
         };
+        rules.extend(ALWAYS_ASK);
         Ok(requests
             .iter()
             .map(|r| match r.tool_call.as_ref() {

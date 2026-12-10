@@ -60,7 +60,8 @@ const cfg = {
   repos: [
     { name: 'workspace', url: gh, key: join(T, 'dummy_key'), branches: 'wagu/*', writers: 'all', check: `http://127.0.0.1:${CHECK_PORT}/internal/check`, check_path: 'sites/main', seed, description: 'The website (Hugo) and the team settings.' },
     { name: 'tools', url: ghTools, key: join(T, 'dummy_key'), create_branches: true, description: 'Scripts.' }
-  ]
+  ],
+  personal: true
 }
 writeFileSync(join(T, 'git.json'), JSON.stringify(cfg))
 const sha = (s) => createHash('sha256').update(s).digest('hex')
@@ -251,6 +252,32 @@ try {
   check(!g.ok && /force push/.test(g.out), 'force push refused on a checked repo', g.out)
   g = await gitNet(vm, ...hdr(token), 'push', 'origin', ':wagu/demo')
   check(!g.ok, 'delete over HTTP refused', g.out)
+
+  // ------------------------------------------- personal repositories (memory)
+  r = await member.call('repo_list')
+  check(!r.error && /## user-bob/.test(r.text) && /yours only/.test(r.text) && !/user-ana/.test(r.text), 'repo_list: my personal repository, not the others\'', r.text)
+  r = await member.call('file_write', { repo: 'user-bob', branch: 'main', path: 'context.md', content: 'Bob aime le thé.\n' })
+  check(!r.error, 'my personal repository: I write its main', r.text)
+  r = await member.call('file_read', { repo: 'user-bob', path: 'context.md' })
+  check(!r.error && r.text.includes('thé'), 'and read it back', r.text)
+  r = await admin.call('file_read', { repo: 'user-bob', path: 'context.md' })
+  check(r.error && /someone else/.test(r.text), 'someone else\'s, even for an admin: not read', r.text)
+  r = await admin.call('file_write', { repo: 'user-bob', branch: 'main', path: 'x.md', content: 'x' })
+  check(r.error && /someone else/.test(r.text), 'nor written', r.text)
+  i = await internal('POST', 'token', { who: { login: 'ana', email: 'ana@example.com', role: 'admin' }, repos: ['user-bob'] })
+  check(i.status === 422, 'no git access to someone else\'s for the VM', i.text)
+  i = await internal('POST', 'token', { who: { login: 'bob', email: 'bob@example.com', role: 'member' }, repos: ['user-bob'] })
+  check(i.status === 200, 'my own: yes', i.text)
+  i = await internal('GET', 'files?repo=user-ana')
+  check(i.status === 200 && JSON.parse(i.text).files.length === 0 && JSON.parse(i.text).commit?.length === 40, 'internal: a new personal repository, empty, with its main', i.text)
+  i = await internal('GET', 'file?repo=user-bob&path=context.md')
+  check(i.status === 200 && i.text.includes('thé'), 'internal: a file', i.text)
+  i = await internal('GET', 'file?repo=user-bob&path=nope.md')
+  check(i.status === 404, `internal: no such file, 404 (${i.status})`)
+  i = await internal('GET', 'files?repo=workspace&path=sites/main/content')
+  check(i.status === 200 && JSON.parse(i.text).files.some((f) => f.path.endsWith('.md')), 'internal: the files of a folder', i.text)
+  i = await internal('GET', 'files?repo=user-..%2Fworkspace')
+  check(i.status === 422, `internal: no path trick in a login (${i.status})`, i.text)
 } catch (e) {
   check(false, 'unexpected error', e.stack)
 } finally {

@@ -541,7 +541,8 @@ impl Ctx {
     }
     /// mcp-git's repositories (MCP_DIR/git.json): the workspace (the site;
     /// proposals = branches wagu/*, checked by mcp-site), then customer.toml
-    /// [[git.repos]]. Paths are the container's.
+    /// [[git.repos]], and each member's personal repository (`user-<login>`,
+    /// the memory, made by mcp-git on first use). Paths are the container's.
     fn git_config(&self, id: &str) -> Result<String> {
         let cf = self.customer_file(id)?;
         let gh_org = &self.cfg.github.org;
@@ -572,7 +573,7 @@ impl Ctx {
                 "description": r.description,
             }));
         }
-        Ok(serde_json::to_string_pretty(&serde_json::json!({ "repos": repos }))? + "\n")
+        Ok(serde_json::to_string_pretty(&serde_json::json!({ "repos": repos, "personal": true }))? + "\n")
     }
     fn write_git_config(&self, id: &str) -> Result<()> {
         fs::create_dir_all(self.mcp_dir(id))?;
@@ -1196,7 +1197,7 @@ fn default_brand_tone() -> String {
     "professionnel et chaleureux".into()
 }
 
-/// SYSTEM.md = wagudesk's persona (stack/ironclaw/persona/base.md, with the
+/// SYSTEM.md (IronClaw) = wagudesk's persona (stack/ironclaw/persona/base.md, with the
 /// customer's name, team, assistant name, brand tone) + the customer's
 /// context (workspace assistant/context.md) + IronClaw's own invariant
 /// sections (persona/invariants.md: computation, tool continuation, files,
@@ -1217,25 +1218,29 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let base = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/base.md"))?
-        .replace("{{NOM}}", &a.name)
+    // What the assistant can do today: kept in step with the MCP tools (and
+    // those of the modules that are on: code workspace, accounting).
+    let mut caps = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim().to_string();
+    for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md"), (cf.modules.mail, "capabilities-mail.md"), (cf.modules.dns, "capabilities-dns.md"), (ctx.cfg.llm.openrouter.is_some(), "capabilities-llm.md")] {
+        if on {
+            caps.push_str("\n\n");
+            caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona").join(file))?.trim());
+        }
+    }
+    let template = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/base.md"))?
         .replace("{{CLIENT}}", &cf.customer.name)
         .replace("{{EQUIPE}}", &team)
-        .replace("{{TON_MARQUE}}", &a.brand_tone)
-        // What the assistant can do today: kept in step with the MCP tools
-        // (and those of the modules that are on: code workspace, accounting).
-        .replace("{{CAPACITES}}", &{
-            let mut caps = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim().to_string();
-            for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md"), (cf.modules.mail, "capabilities-mail.md"), (cf.modules.dns, "capabilities-dns.md"), (ctx.cfg.llm.openrouter.is_some(), "capabilities-llm.md")] {
-                if on {
-                    caps.push_str("\n\n");
-                    caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona").join(file))?.trim());
-                }
-            }
-            caps
-        });
+        .replace("{{CAPACITES}}", &caps);
+    let base = template.replace("{{NOM}}", &a.name).replace("{{TON_MARQUE}}", &a.brand_tone);
     let context = fs::read_to_string(adir.join("context.md")).unwrap_or_default();
     let invariants = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/invariants.md"))?;
+    // wgd-agent's (AGENT.md): the same persona, with the name, the brand
+    // tone and the memory left for it to fill at each answer, from the
+    // workspace's main and the member's own repository (agent/src/memory.rs).
+    fs::create_dir_all(ctx.persona_dir(id))?;
+    let agent = format!("{}\n\n{{{{MEMOIRE}}}}\n\n{}\n", template.trim_end(), invariants.trim());
+    fs::write(ctx.persona_dir(id).join("AGENT.md"), &agent)?;
+    println!("persona for wgd-agent: AGENT.md ({} bytes, memory read live)", agent.len());
     let mut out = base.trim_end().to_string();
     if !context.trim().is_empty() {
         out.push_str(&format!("\n\n# Ce que tu sais de {}\n\n{}", cf.customer.name, context.trim()));

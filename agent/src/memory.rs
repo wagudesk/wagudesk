@@ -1,0 +1,607 @@
+//! Memory: what the assistant knows and keeps, in git (mcp-git, through its
+//! internal API: GIT_URL, INTERNAL_KEY).
+//!
+//! - The team's ("orga"): the `workspace` repository (AGENT_ORG_REPO), on
+//!   main: `assistant/assistant.toml` (name, brand tone),
+//!   `assistant/context.md` (what the assistant knows of the company),
+//!   `skills/<name>/SKILL.md`. Read live: a change merged there applies
+//!   from the next answer. The assistant writes only `assistant/` and
+//!   `skills/`, straight on main, once the user allowed it (the gate:
+//!   tools.rs DEFAULT_ASK).
+//! - Each member's own: their personal repository `user-<login>` (only
+//!   they see it): `context.md` (what the assistant knows of them, their
+//!   preferences), `skills/`, notes. Written without asking.
+//!
+//! The system prompt (`render`): the persona template (AGENT_SYSTEM, from
+//! `wgd persona`) with {{NOM}} and {{TON_MARQUE}} from assistant.toml and
+//! {{MEMOIRE}}: both contexts, the skills' index, how to use the memory.
+//! Snapshots are kept per commit: one small request per repository and
+//! answer to see whether it moved.
+//!
+//! Tools (`/mcp/memory`, the server `memory`, called on loopback with the
+//! member's bearer like `code`): memory_list, memory_read, memory_write,
+//! memory_delete, skill_read.
+
+use crate::{App, Member};
+use axum::{middleware, Router};
+use rmcp::{
+    handler::server::{router::tool::ToolRouter, tool::Extension, wrapper::Parameters},
+    model::{ServerCapabilities, ServerConfig},
+    tool, tool_handler, tool_router,
+    transport::streamable_http_server::{session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService},
+    ServerHandler,
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Read into the prompt at most this much of each context.md.
+const CONTEXT_MAX: usize = 16 * 1024;
+const SKILLS_MAX: usize = 60;
+const FILE_MAX: usize = 256 * 1024;
+/// What the assistant may write in the team's repository.
+const TEAM_PATHS: [&str; 2] = ["assistant/", "skills/"];
+/// A member's proposal for the team's memory: `wagu/memoire-<login>`.
+const PROPOSAL: &str = "wagu/memoire-";
+
+#[derive(Clone, Default)]
+struct Skill {
+    name: String,
+    description: String,
+    path: String,
+}
+
+/// One repository's memory at one commit.
+#[derive(Clone, Default)]
+struct Snapshot {
+    commit: String,
+    context: String,
+    skills: Vec<Skill>,
+    /// assistant.toml (the team's only).
+    name: Option<String>,
+    tone: Option<String>,
+}
+
+pub struct Memory {
+    http: reqwest::Client,
+    git: String,
+    key: String,
+    org: String,
+    cache: Mutex<HashMap<String, Snapshot>>,
+    /// This server's own MCP endpoint, for its client (tools.rs).
+    pub mcp_url: String,
+}
+
+#[derive(Deserialize)]
+struct Files {
+    commit: Option<String>,
+    files: Vec<FileEntry>,
+}
+#[derive(Deserialize)]
+struct FileEntry {
+    path: String,
+}
+
+#[derive(Deserialize, Default)]
+struct AssistantFile {
+    name: Option<String>,
+    brand_tone: Option<String>,
+}
+
+pub fn personal(login: &str) -> String {
+    format!("user-{login}")
+}
+
+fn is_admin(m: &Member) -> bool {
+    m.role == "admin" || m.role == "owner"
+}
+
+fn who_json(m: &Member) -> Value {
+    json!({ "login": m.login, "email": m.email, "role": m.role })
+}
+
+/// `name:` and `description:` of a SKILL.md's front matter (else the
+/// folder's name and the first line).
+fn skill_meta(path: &str, text: &str) -> Skill {
+    let folder = path.trim_end_matches("/SKILL.md").rsplit('/').next().unwrap_or(path).to_string();
+    let (mut name, mut description) = (folder, String::new());
+    let mut lines = text.lines();
+    let mut body_first = None;
+    if text.trim_start().starts_with("---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if l.trim() == "---" {
+                break;
+            }
+            let unquote = |v: &str| v.trim().trim_matches(['"', '\'']).to_string();
+            if let Some(v) = l.strip_prefix("name:") {
+                name = unquote(v);
+            } else if let Some(v) = l.strip_prefix("description:") {
+                description = unquote(v);
+            }
+        }
+    }
+    for l in lines {
+        if !l.trim().is_empty() {
+            body_first = Some(l.trim().trim_start_matches('#').trim().to_string());
+            break;
+        }
+    }
+    if description.is_empty() {
+        description = body_first.unwrap_or_default();
+    }
+    Skill { name, description: description.chars().take(300).collect(), path: path.to_string() }
+}
+
+fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.trim().to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n… (coupé : la suite avec memory_read)", s[..end].trim_end())
+}
+
+impl Memory {
+    /// From the environment (GIT_URL, INTERNAL_KEY; AGENT_ORG_REPO, default
+    /// `workspace`). None without mcp-git: no memory, the persona as it is.
+    pub fn from_env(listen: &str) -> Option<Arc<Self>> {
+        let git = std::env::var("GIT_URL").ok().filter(|u| !u.is_empty())?;
+        let key = std::env::var("INTERNAL_KEY").ok().filter(|k| k.len() >= 32)?;
+        let port = listen.rsplit_once(':').map_or("3000", |(_, p)| p);
+        Some(Arc::new(Self {
+            http: reqwest::Client::builder().timeout(Duration::from_secs(20)).build().ok()?,
+            git: git.trim_end_matches('/').to_string(),
+            key,
+            org: std::env::var("AGENT_ORG_REPO").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "workspace".into()),
+            cache: Mutex::new(HashMap::new()),
+            mcp_url: format!("http://127.0.0.1:{port}/mcp/memory"),
+        }))
+    }
+
+    async fn get(&self, what: &str, query: &[(&str, &str)]) -> Result<reqwest::Response, String> {
+        self.http
+            .get(format!("{}/internal/{what}", self.git))
+            .header("x-wgd-internal-key", &self.key)
+            .query(query)
+            .send()
+            .await
+            .map_err(|e| format!("mcp-git unreachable: {e}"))
+    }
+
+    async fn files(&self, repo: &str, dir: &str) -> Result<Files, String> {
+        let r = self.get("files", &[("repo", repo), ("path", dir)]).await?;
+        if !r.status().is_success() {
+            return Err(r.text().await.unwrap_or_default());
+        }
+        r.json().await.map_err(|e| e.to_string())
+    }
+
+    /// A file on main (None: no such file).
+    async fn file(&self, repo: &str, path: &str) -> Result<Option<String>, String> {
+        self.file_at(repo, "main", path).await
+    }
+
+    /// A file at a branch (None: no such file).
+    async fn file_at(&self, repo: &str, rev: &str, path: &str) -> Result<Option<String>, String> {
+        let r = self.get("file", &[("repo", repo), ("rev", rev), ("path", path)]).await?;
+        match r.status().as_u16() {
+            200 => {
+                let b = r.bytes().await.map_err(|e| e.to_string())?;
+                String::from_utf8(b.to_vec()).map(Some).map_err(|_| format!("`{path}` is not a text file"))
+            }
+            404 => Ok(None),
+            _ => Err(r.text().await.unwrap_or_default()),
+        }
+    }
+
+    /// One commit on main.
+    async fn post(&self, what: &str, body: Value) -> Result<Value, String> {
+        let r = self
+            .http
+            .post(format!("{}/internal/{what}", self.git))
+            .header("x-wgd-internal-key", &self.key)
+            .timeout(Duration::from_secs(120))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("mcp-git unreachable: {e}"))?;
+        let ok = r.status().is_success();
+        let text = r.text().await.unwrap_or_default();
+        if !ok {
+            return Err(text.trim().to_string());
+        }
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
+    /// One commit on a branch (None: nothing changed).
+    async fn commit(&self, repo: &str, branch: &str, who: &Member, message: &str, changes: Vec<Value>) -> Result<Option<String>, String> {
+        let v = self.post("commit", json!({ "repo": repo, "branch": branch, "who": who_json(who), "message": message, "changes": changes })).await?;
+        Ok(v.get("commit").and_then(Value::as_str).map(str::to_string))
+    }
+
+    /// A change to a memory. Mine, or the team's by an admin: on main. The
+    /// team's by a member: on their proposal (PROPOSAL<login>, made from
+    /// main if needed), for an admin to accept (memory_accept).
+    async fn change(&self, scope: Scope, m: &Member, message: &str, changes: Vec<Value>) -> Result<String, String> {
+        let (repo, branch) = match scope {
+            Scope::Me => (personal(&m.login), "main".to_string()),
+            Scope::Team if is_admin(m) => (self.org.clone(), "main".to_string()),
+            Scope::Team => {
+                let b = format!("{PROPOSAL}{}", m.login);
+                if !self.branches(&self.org).await?.iter().any(|(n, _)| *n == b) {
+                    self.post("branch", json!({ "repo": self.org, "name": b, "from": "main" })).await?;
+                }
+                (self.org.clone(), b)
+            }
+        };
+        let c = self.commit(&repo, &branch, m, message, changes).await?;
+        Ok(match (c, branch.as_str()) {
+            (None, _) => "unchanged".into(),
+            (Some(c), "main") => format!("saved ({})", &c[..c.len().min(12)]),
+            (Some(_), b) => format!("proposed on {b}: an admin of the team accepts it (memory_accept) before it applies; tell the user"),
+        })
+    }
+
+    async fn branches(&self, repo: &str) -> Result<Vec<(String, String)>, String> {
+        let r = self.get("branches", &[("repo", repo)]).await?;
+        if !r.status().is_success() {
+            return Err(r.text().await.unwrap_or_default());
+        }
+        let v: Vec<Value> = r.json().await.map_err(|e| e.to_string())?;
+        Ok(v.iter().filter_map(|b| Some((b.get("name")?.as_str()?.to_string(), b.get("commit")?.as_str()?.to_string()))).collect())
+    }
+
+    /// A repository's memory, from the cache while main has not moved.
+    async fn snapshot(&self, repo: &str, context_path: &str, team: bool) -> Result<Snapshot, String> {
+        let all = self.files(repo, "").await?;
+        let commit = all.commit.unwrap_or_default();
+        if let Some(s) = self.cache.lock().unwrap().get(repo).filter(|s| s.commit == commit) {
+            return Ok(s.clone());
+        }
+        let mut s = Snapshot { commit: commit.clone(), ..Default::default() };
+        if !commit.is_empty() {
+            s.context = self.file(repo, context_path).await?.unwrap_or_default();
+            if team {
+                if let Some(t) = self.file(repo, "assistant/assistant.toml").await? {
+                    let a: AssistantFile = toml::from_str(&t).unwrap_or_default();
+                    (s.name, s.tone) = (a.name, a.brand_tone);
+                }
+            }
+            for f in all.files.iter().filter(|f| f.path.starts_with("skills/") && f.path.ends_with("/SKILL.md")).take(SKILLS_MAX) {
+                if let Some(t) = self.file(repo, &f.path).await? {
+                    s.skills.push(skill_meta(&f.path, &t));
+                }
+            }
+        }
+        self.cache.lock().unwrap().insert(repo.to_string(), s.clone());
+        Ok(s)
+    }
+
+    /// The persona template with the memory in it, for this member.
+    pub async fn render(&self, template: &str, default_name: &str, m: &Member) -> String {
+        let org = self.snapshot(&self.org, "assistant/context.md", true).await.unwrap_or_else(|e| {
+            tracing::warn!("team memory: {e}");
+            Snapshot::default()
+        });
+        let mine = self.snapshot(&personal(&m.login), "context.md", false).await.unwrap_or_else(|e| {
+            tracing::warn!(login = m.login, "personal memory: {e}");
+            Snapshot::default()
+        });
+        let who = if m.name.is_empty() { m.login.clone() } else { m.name.clone() };
+        let mut mem = String::new();
+        if !org.context.trim().is_empty() {
+            mem.push_str(&format!("# Ce que tu sais de l'équipe (mémoire de l'équipe : assistant/context.md)\n\n{}\n\n", cut(&org.context, CONTEXT_MAX)));
+        }
+        mem.push_str(&format!(
+            "# Ce que tu sais de {who} (sa mémoire personnelle : context.md, lui seul la voit)\n\n{}\n\n",
+            if mine.context.trim().is_empty() { "(rien encore)".to_string() } else { cut(&mine.context, CONTEXT_MAX) }
+        ));
+        let skills: Vec<String> = mine
+            .skills
+            .iter()
+            .map(|s| format!("- {} (à {who}) : {}", s.name, s.description))
+            .chain(org.skills.iter().filter(|s| !mine.skills.iter().any(|x| x.name == s.name)).map(|s| format!("- {} (équipe) : {}", s.name, s.description)))
+            .collect();
+        if !skills.is_empty() {
+            mem.push_str(&format!(
+                "# Tes skills\n\nDes façons de faire déjà écrites. Avant une tâche qui correspond, lis le skill avec skill_read et suis-le.\n\n{}\n\n",
+                skills.join("\n")
+            ));
+        }
+        mem.push_str(&format!(
+            "# Ta mémoire\n\n\
+             Tu as deux mémoires, des fichiers que tu lis et écris avec memory_list, memory_read, memory_write et memory_delete :\n\
+             - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; skills/<nom>/SKILL.md ; notes/. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
+             - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise, et skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
+             Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Lis un fichier avant de le réécrire, garde-le court et rangé, et ne mets jamais de mot de passe ni de secret en mémoire.",
+            team_rule = if is_admin(m) {
+                "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
+                    .replace("{who}", &who)
+            } else {
+                format!("{who} n'est pas admin : ce que tu y écris devient sa proposition, qu'un admin de l'équipe validera ; dis-le-lui.")
+            },
+        ));
+        let name = org.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| default_name.to_string());
+        let tone = org.tone.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "professionnel et chaleureux".into());
+        let out = template.replace("{{NOM}}", &name).replace("{{TON_MARQUE}}", &tone);
+        if out.contains("{{MEMOIRE}}") {
+            out.replace("{{MEMOIRE}}", mem.trim_end())
+        } else {
+            format!("{}\n\n{}", out.trim_end(), mem.trim_end())
+        }
+    }
+}
+
+/// Without memory: the template's markers filled with defaults.
+pub fn render_plain(template: &str, name: &str) -> String {
+    template.replace("{{NOM}}", name).replace("{{TON_MARQUE}}", "professionnel et chaleureux").replace("\n\n{{MEMOIRE}}", "").replace("{{MEMOIRE}}", "")
+}
+
+// ------------------------------------------------------------------ tools
+
+/// The memory tools' routes (none without memory).
+pub fn router(app: Arc<App>) -> Router {
+    let Some(mem) = app.memory.clone() else { return Router::new() };
+    let mut config = StreamableHttpServerConfig::default();
+    config.allowed_hosts = vec!["127.0.0.1".into(), "localhost".into()];
+    let service = StreamableHttpService::new(move || Ok(Tools::new(mem.clone())), Arc::new(LocalSessionManager::default()), config);
+    Router::new().route_service("/mcp/memory", service).layer(middleware::from_fn_with_state(app, crate::vm::auth))
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    /// The member's own memory (their personal repository).
+    Me,
+    /// The team's memory (the workspace repository: assistant/ and skills/).
+    Team,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ScopeArgs {
+    /// "me" (your memory of this user, private to them) or "team" (the team's: assistant/, skills/).
+    scope: Scope,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadArgs {
+    /// "me" or "team".
+    scope: Scope,
+    /// File path in that memory, e.g. "context.md" (me), "assistant/context.md" (team), "skills/devis/SKILL.md".
+    path: String,
+    /// Team only: read it as a member's proposal has it (e.g. "wagu/memoire-ana", see memory_proposals). Default: as it applies now.
+    #[serde(default)]
+    proposal: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProposalArgs {
+    /// The proposal, as memory_proposals lists it (e.g. "wagu/memoire-ana").
+    proposal: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct NoArgs {}
+
+/// A proposal's branch, from what the assistant gives ("wagu/memoire-ana" or "ana").
+fn proposal_branch(p: &str) -> Result<String, String> {
+    let p = p.trim();
+    let login = p.strip_prefix(PROPOSAL).unwrap_or(p);
+    if login.is_empty() || !login.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+        return Err(format!("not a proposal: {p:?} (memory_proposals)"));
+    }
+    Ok(format!("{PROPOSAL}{login}"))
+}
+
+fn admin_only(m: &Member) -> Result<(), String> {
+    if is_admin(m) {
+        Ok(())
+    } else {
+        Err(format!("{} is not an admin of the team: only an admin accepts or rejects changes to the team's memory", m.login))
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WriteArgs {
+    /// "me" or "team" (team: only assistant/… and skills/…; the user confirms).
+    scope: Scope,
+    /// File path in that memory.
+    path: String,
+    /// The whole new content of the file (Markdown). Read it first and keep what is still true.
+    content: String,
+    /// One line saying what changed (the history's message).
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DeleteArgs {
+    /// "me" or "team" (team: only assistant/… and skills/…; the user confirms).
+    scope: Scope,
+    /// File path in that memory.
+    path: String,
+    /// One line saying why (the history's message).
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SkillArgs {
+    /// The skill's name, as in the list of your skills.
+    name: String,
+}
+
+#[derive(Clone)]
+struct Tools {
+    mem: Arc<Memory>,
+    #[allow(dead_code)]
+    tool_router: ToolRouter<Self>,
+}
+
+type Parts = axum::http::request::Parts;
+
+fn caller(parts: &Parts) -> Result<Member, String> {
+    parts.extensions.get::<Member>().cloned().ok_or_else(|| "unauthenticated caller".to_string())
+}
+
+/// A relative path, without .. or git's own files.
+fn clean(p: &str) -> Result<String, String> {
+    let r = p.trim().trim_start_matches("./").trim_start_matches('/').to_string();
+    if r.is_empty() || r.split('/').any(|s| s.is_empty() || s == "." || s == ".." || s == ".git") || r.contains('\\') || r.contains('\0') {
+        return Err(format!("invalid path {p:?}: relative, without .. (e.g. context.md, skills/devis/SKILL.md)"));
+    }
+    Ok(r)
+}
+
+impl Tools {
+    fn new(mem: Arc<Memory>) -> Self {
+        Self { mem, tool_router: Self::tool_router() }
+    }
+
+    fn repo(&self, scope: Scope, m: &Member) -> String {
+        match scope {
+            Scope::Me => personal(&m.login),
+            Scope::Team => self.mem.org.clone(),
+        }
+    }
+
+    /// A path the assistant may write in that memory.
+    fn writable(scope: Scope, path: &str) -> Result<String, String> {
+        let p = clean(path)?;
+        if scope == Scope::Team && !TEAM_PATHS.iter().any(|t| p.starts_with(t)) {
+            return Err(format!("in the team's memory, only {} can change (the rest is the website and the team's settings)", TEAM_PATHS.join(" and ")));
+        }
+        Ok(p)
+    }
+}
+
+#[tool_router]
+impl Tools {
+    #[tool(description = "List the files of a memory: \"me\" (what you keep about this user: context.md, skills/, notes/; private to them) or \"team\" (the team's: assistant/context.md, skills/).")]
+    async fn memory_list(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ScopeArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let dirs: &[&str] = if a.scope == Scope::Team { &TEAM_PATHS } else { &[""] };
+        let mut out = Vec::new();
+        for d in dirs {
+            let f = self.mem.files(&self.repo(a.scope, &m), d.trim_end_matches('/')).await?;
+            out.extend(f.files.into_iter().map(|e| e.path));
+        }
+        Ok(if out.is_empty() { "(empty)".into() } else { out.join("\n") })
+    }
+
+    #[tool(description = "Read a file of a memory (\"me\" or \"team\"). Read a file before rewriting it.")]
+    async fn memory_read(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ReadArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let p = clean(&a.path)?;
+        let rev = match (&a.proposal, a.scope) {
+            (Some(b), Scope::Team) if !b.trim().is_empty() => proposal_branch(b)?,
+            _ => "main".to_string(),
+        };
+        match self.mem.file_at(&self.repo(a.scope, &m), &rev, &p).await? {
+            Some(t) if t.len() > FILE_MAX => Err(format!("`{p}` is over {} KiB", FILE_MAX / 1024)),
+            Some(t) => Ok(t),
+            None => Err(format!("no file `{p}` (memory_list)")),
+        }
+    }
+
+    #[tool(description = "Write a file of a memory, whole (Markdown). \"me\": what you keep about this user (context.md: facts and preferences; skills/<name>/SKILL.md; notes/…), saved at once, without asking. \"team\": what holds for the whole team (assistant/context.md, skills/<name>/SKILL.md only), after the user confirms; from an admin it applies at once, from a member it becomes their proposal (wagu/memoire-<login>) that an admin accepts.")]
+    async fn memory_write(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<WriteArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let p = Self::writable(a.scope, &a.path)?;
+        if a.content.len() > FILE_MAX {
+            return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
+        }
+        let msg = a.message.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Mémoire : {p}"));
+        let r = self.mem.change(a.scope, &m, &msg, vec![json!({ "path": p, "content": a.content })]).await?;
+        Ok(format!("{p}: {r}"))
+    }
+
+    #[tool(description = "Delete a file of a memory (\"me\", or \"team\": assistant/… and skills/… only, after the user confirms; a member's becomes a proposal).")]
+    async fn memory_delete(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<DeleteArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let p = Self::writable(a.scope, &a.path)?;
+        let msg = a.message.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Mémoire : {p} supprimé"));
+        match self.mem.change(a.scope, &m, &msg, vec![json!({ "path": p, "content": null })]).await? {
+            r if r == "unchanged" => Err(format!("no file `{p}`")),
+            r => Ok(format!("{p} deleted: {r}")),
+        }
+    }
+
+    #[tool(description = "The members' proposals for the team's memory (admins): each with its author, its changes and their messages.")]
+    async fn memory_proposals(&self, Extension(parts): Extension<Parts>, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        admin_only(&m)?;
+        let org = self.mem.org.clone();
+        let mut out = String::new();
+        for (b, _) in self.mem.branches(&org).await?.into_iter().filter(|(b, _)| b.starts_with(PROPOSAL)) {
+            let changes = self.mem.get("changes", &[("repo", &org), ("from", "main"), ("to", &b)]).await?.text().await.unwrap_or_default();
+            let log = self.mem.get("log", &[("repo", &org), ("range", &format!("main..{b}")), ("n", "20")]).await?.text().await.unwrap_or_default();
+            let changes: Vec<Value> = serde_json::from_str(&changes).unwrap_or_default();
+            let log: Vec<Value> = serde_json::from_str(&log).unwrap_or_default();
+            if changes.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("## {b} (de {})\n", b.trim_start_matches(PROPOSAL)));
+            for c in &changes {
+                out.push_str(&format!("- {} {}\n", c.get("status").and_then(Value::as_str).unwrap_or("?"), c.get("path").and_then(Value::as_str).unwrap_or("?")));
+            }
+            for l in &log {
+                out.push_str(&format!("  · {}\n", l.get("subject").and_then(Value::as_str).unwrap_or("")));
+            }
+            out.push_str(&format!("To see a file as proposed: memory_read with path and proposal \"{b}\".\n\n"));
+        }
+        Ok(if out.is_empty() { "No proposal for the team's memory.".into() } else { out })
+    }
+
+    #[tool(description = "Accept a member's proposal for the team's memory (admins; the user confirms): its changes apply to the team's memory (main).")]
+    async fn memory_accept(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        admin_only(&m)?;
+        let b = proposal_branch(&a.proposal)?;
+        let org = self.mem.org.clone();
+        let heads = self.mem.branches(&org).await?;
+        let main = heads.iter().find(|(n, _)| n == "main").map(|(_, c)| c.clone()).ok_or("no main")?;
+        if !heads.iter().any(|(n, _)| *n == b) {
+            return Err(format!("no proposal {b} (memory_proposals)"));
+        }
+        let v = self.mem.post("merge", json!({ "repo": org, "branch": b, "into": "main", "who": who_json(&m), "message": format!("Mémoire : proposition de {} acceptée", b.trim_start_matches(PROPOSAL)) })).await?;
+        let merged = v.get("commit").and_then(Value::as_str).ok_or("merge: no commit")?.to_string();
+        self.mem.post("update", json!({ "repo": org, "branch": "main", "commit": merged, "expect": main })).await?;
+        self.mem.post("branch-delete", json!({ "repo": org, "name": b })).await?;
+        Ok(format!("accepted: {b} is in the team's memory now"))
+    }
+
+    #[tool(description = "Reject a member's proposal for the team's memory (admins; the user confirms): it is dropped.")]
+    async fn memory_reject(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ProposalArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        admin_only(&m)?;
+        let b = proposal_branch(&a.proposal)?;
+        self.mem.post("branch-delete", json!({ "repo": self.mem.org, "name": b })).await?;
+        Ok(format!("rejected: {b} dropped"))
+    }
+
+    #[tool(description = "Read one of your skills (the list is in your instructions): the user's own first, then the team's.")]
+    async fn skill_read(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<SkillArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        for (repo, team) in [(personal(&m.login), false), (self.mem.org.clone(), true)] {
+            let s = self.mem.snapshot(&repo, if team { "assistant/context.md" } else { "context.md" }, team).await?;
+            if let Some(k) = s.skills.iter().find(|k| k.name.eq_ignore_ascii_case(a.name.trim())) {
+                return self.mem.file(&repo, &k.path).await?.ok_or_else(|| format!("skill `{}` not found", a.name));
+            }
+        }
+        Err(format!("no skill `{}`: see the list in your instructions", a.name))
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Tools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+}

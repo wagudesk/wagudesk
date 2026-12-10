@@ -144,14 +144,20 @@ impl EffectHandler<Session, Effect> for Runtime {
     }
 }
 
-/// The persona, then what the operations add (tools' instructions…).
+/// The persona with the memory in it (memory.rs: the team's, the member's,
+/// the skills), then what the operations add (tools' instructions…).
 struct Prompt(Arc<App>);
 
 #[async_trait]
 impl InferenceRequestPreparer<Session> for Prompt {
-    async fn prepare(&self, _: &Session, _: &Conversation, input: InferenceInput) -> Result<PreparedInferenceRequest> {
+    async fn prepare(&self, session: &Session, _: &Conversation, input: InferenceInput) -> Result<PreparedInferenceRequest> {
         let persona = self.0.persona.get();
-        let base = if persona.trim().is_empty() { format!("Tu es {}, l'assistant de l'équipe. Réponds en français, simplement.", self.0.name) } else { persona.to_string() };
+        let template = if persona.trim().is_empty() { "Tu es {{NOM}}, l'assistant de l'équipe. Réponds en français, simplement.\n\n{{MEMOIRE}}".to_string() } else { persona.to_string() };
+        let member = self.0.members.get().iter().find(|m| m.login == session.owner).cloned();
+        let base = match (&self.0.memory, member) {
+            (Some(mem), Some(m)) => mem.render(&template, &self.0.name, &m).await,
+            _ => crate::memory::render_plain(&template, &self.0.name),
+        };
         Ok(PreparedInferenceRequest {
             system_prompt: std::iter::once(base).chain(input.prompt_parts.into_iter().map(|(_, t)| t)).collect::<Vec<_>>().join("\n\n"),
             tools: input.tools,

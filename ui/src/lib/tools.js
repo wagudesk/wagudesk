@@ -1,6 +1,6 @@
 // Tools as people read them: "<server>__<tool>" → a label in French.
 
-const SERVERS = { site: 'Site', git: 'Code', code: 'Espace de code', compta: 'Compta', mail: 'Mail', dns: 'DNS', llm: 'IA' }
+const SERVERS = { site: 'Site', git: 'Code', code: 'Espace de code', memory: 'Mémoire', compta: 'Compta', mail: 'Mail', dns: 'DNS', llm: 'IA' }
 
 const TOOLS = {
   site_overview: 'Plan du site', site_read: 'Lecture d\'une page', proposal_start: 'Nouvelle proposition',
@@ -12,6 +12,9 @@ const TOOLS = {
   git_diff: 'Différences', file_list: 'Fichiers', file_read: 'Lecture d\'un fichier', src_get: 'Lecture de fichiers',
   file_write: 'Écriture d\'un fichier', file_replace: 'Modification d\'un fichier', file_delete: 'Suppression d\'un fichier',
   src_apply: 'Modifications de fichiers',
+  memory_list: 'Contenu de la mémoire', memory_read: 'Lecture de la mémoire', memory_write: 'Mémorisation', memory_delete: 'Oubli',
+  memory_proposals: 'Propositions pour la mémoire', memory_accept: 'Acceptation d\'une proposition', memory_reject: 'Refus d\'une proposition',
+  skill_read: 'Lecture d\'un skill',
   vm_use: 'Démarrage de l\'espace de code', vm_exec: 'Commande', vm_read: 'Lecture d\'un fichier', vm_write: 'Écriture d\'un fichier',
   vm_replace: 'Modification d\'un fichier', vm_git_clone: 'Clonage d\'un dépôt', vm_stop: 'Arrêt de l\'espace de code', vm_status: 'État de l\'espace de code',
   compta_thirdparties: 'Clients et fournisseurs', compta_thirdparty: 'Fiche client', compta_products: 'Catalogue',

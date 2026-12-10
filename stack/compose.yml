@@ -263,7 +263,7 @@ services:
       AGENT_GATEWAY_KEY: ${AGENT_GATEWAY_KEY:?set by wgd}
       AGENT_MEMBERS: /etc/wgd-agent/members.json
       AGENT_TOOLS: /etc/wgd-agent/tools.json
-      AGENT_SYSTEM: /etc/wgd/persona/SYSTEM.md
+      AGENT_SYSTEM: /etc/wgd/persona/AGENT.md
       AGENT_NAME: ${BRAND_NAME:-Wagu}
       AGENT_ATTACH_DIR: /attach
       LLM_BASE_URL: ${LLM_BASE_URL:-}

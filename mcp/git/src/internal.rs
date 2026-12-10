@@ -1,12 +1,16 @@
 //! The internal API, for the stack's own servers only (INTERNAL_KEY): mcp-site
-//! (proposals = branches of the workspace, builds, publication) and mcp-vm
-//! (git access for the code workspace). Never exposed by the edge.
+//! (proposals = branches of the workspace, builds, publication) and wgd-agent
+//! (the code workspace's git access; the team's and each member's memory:
+//! `workspace` and `user-<login>`). Never exposed by the edge. Personal
+//! repositories are reached here without an owner check: the agent checks.
 //!
 //! GET  /internal/rev?repo&rev                 -> commit id (404: none)
 //! GET  /internal/archive?repo&rev[&path]       -> .tar.gz
 //! GET  /internal/changes?repo&from&to          -> [{status, path}]
 //! GET  /internal/log?repo&rev[&first_parent][&n][&range] -> [{commit, date, author, subject, parents}]
 //! GET  /internal/branches?repo                 -> [{name, commit}]
+//! GET  /internal/file?repo[&rev]&path          -> the file (404: none), x-commit
+//! GET  /internal/files?repo[&rev][&path]       -> {commit, files:[{path, size}]} (commit null: empty)
 //! GET  /internal/merge-base?repo&from&to     -> commit (404: none)
 //! POST /internal/branch      {repo, name, from}
 //! POST /internal/branch-delete {repo, name}
@@ -113,6 +117,24 @@ pub async fn get(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extract
                     None => (StatusCode::NOT_FOUND, "no common ancestor").into_response(),
                 }
             }
+            "file" => {
+                let at = rs.resolve(&repo, q.rev.as_deref())?;
+                let path = crate::repos::clean_path(q.path.as_deref().unwrap_or(""))?;
+                match rs.blob(&repo, &at, &path)? {
+                    Some(b) => ([("x-commit", at)], b).into_response(),
+                    None => (StatusCode::NOT_FOUND, [("x-commit", at)], "no such file").into_response(),
+                }
+            }
+            "files" => {
+                // An empty repository (a personal one never written): nothing yet.
+                match rs.resolve(&repo, q.rev.as_deref()) {
+                    Ok(at) => {
+                        let files = rs.files(&repo, &at, q.path.as_deref().filter(|p| !p.is_empty()))?;
+                        Json(json!({ "commit": at, "files": files.into_iter().map(|(p, n)| json!({"path": p, "size": n})).collect::<Vec<_>>() })).into_response()
+                    }
+                    Err(_) => Json(json!({ "commit": null, "files": [] })).into_response(),
+                }
+            }
             "branches" => Json(rs.branches(&repo)?.into_iter().map(|(n, c)| json!({"name": n, "commit": c})).collect::<Vec<_>>()).into_response(),
             "log" => {
                 let n = q.n.unwrap_or(20).clamp(1, 200).to_string();
@@ -190,7 +212,7 @@ pub async fn token(State(rs): State<Arc<Repos>>, headers: HeaderMap, Json(b): Js
     };
     let repos: Vec<String> = b.get("repos").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     for r in &repos {
-        if let Err(e) = rs.get(r) {
+        if let Err(e) = rs.get_as(r, &who) {
             return (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")).into_response();
         }
     }

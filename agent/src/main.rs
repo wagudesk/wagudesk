@@ -20,6 +20,7 @@ mod api;
 mod run;
 mod store;
 mod tools;
+mod memory;
 mod view;
 mod vm;
 
@@ -89,6 +90,8 @@ pub struct App {
     pub ui_dir: Option<PathBuf>,
     /// The code workspace (module `code`), when on.
     pub vm: Option<Arc<vm::Workspace>>,
+    /// The team's and the members' memory (mcp-git), when it is reachable.
+    pub memory: Option<Arc<memory::Memory>>,
     pub name: String,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
@@ -145,12 +148,13 @@ async fn main() -> Result<()> {
         attach_dir: std::env::var("AGENT_ATTACH_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
         ui_dir: std::env::var("AGENT_UI_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.join("index.html").is_file()),
         vm: workspace,
+        memory: memory::Memory::from_env(&listen),
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
         provider,
         model,
         live: Mutex::new(HashMap::new()),
     });
-    tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), "ready");
+    tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");
     axum::serve(l, api::router(app)).with_graceful_shutdown(async {

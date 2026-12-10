@@ -908,6 +908,22 @@ const MAX_TEXT: u64 = 256 * 1024;
 const MAX_MEDIA: u64 = 5 * 1024 * 1024;
 
 /// May this path of the site change? (relative to sites/main)
+/// The assistant's memory in the workspace (wgd-agent): what it knows of the
+/// team (assistant/context.md, assistant.toml) and its skills.
+const MEMORY: [&str; 2] = ["assistant/", "skills/"];
+
+fn memory_path_ok(path: &str) -> Result<()> {
+    let p = Path::new(path);
+    if p.components().any(|c| !matches!(c, Component::Normal(_))) {
+        bail!("`{path}`: invalid path");
+    }
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !["md", "toml", "txt", "yaml", "yml", "json"].contains(&ext.as_str()) {
+        bail!("`{path}`: the assistant's memory holds text only (.md, .toml, .txt, .yaml, .json)");
+    }
+    Ok(())
+}
+
 fn site_path_ok(rel: &str) -> Result<()> {
     let first = rel.split('/').next().unwrap_or("");
     if DENIED_TOP.contains(&first) || rel.split('/').any(|s| s.starts_with('.')) {
@@ -970,11 +986,20 @@ pub fn check(cfg: &Cfg, meta: &CheckMeta, tgz: &[u8]) -> Result<()> {
     let prefix = format!("{SITE}/");
     let mut errors = Vec::new();
     let mut config_changed = false;
+    let mut site_changed = false;
     for c in &meta.changed {
+        // The assistant's memory (wgd-agent, memory.rs): text files only.
+        if MEMORY.iter().any(|m| c.path.starts_with(m)) {
+            if let Err(e) = memory_path_ok(&c.path) {
+                errors.push(format!("{e:#}"));
+            }
+            continue;
+        }
         let Some(rel) = c.path.strip_prefix(&prefix) else {
-            errors.push(format!("`{}`: only the site's files ({prefix}…) change on a proposal", c.path));
+            errors.push(format!("`{}`: only the site's files ({prefix}…) and the assistant's memory ({}) change here", c.path, MEMORY.join(", ")));
             continue;
         };
+        site_changed = true;
         if let Err(e) = site_path_ok(rel) {
             errors.push(format!("{e:#}"));
         }
@@ -982,6 +1007,14 @@ pub fn check(cfg: &Cfg, meta: &CheckMeta, tgz: &[u8]) -> Result<()> {
         if rel == "hugo.toml" && c.status == "D" {
             errors.push("hugo.toml cannot be deleted".into());
         }
+    }
+    // Only the memory changed: nothing of the site to build.
+    if !site_changed {
+        if !errors.is_empty() {
+            bail!("refused ({} problem(s)):\n{}", errors.len(), errors.join("\n"));
+        }
+        tracing::info!(branch = meta.branch, login = meta.login, files = meta.changed.len(), "check: accepted (memory only)");
+        return Ok(());
     }
     let dir = cfg.work.join("check").join(random_hex(8));
     let r = (|| -> Result<()> {

@@ -454,6 +454,138 @@ try {
   t = await turn(T4, { text: 'Et maintenant ?' })
   check(/page connected; machine: ready/.test(result(t)?.text || ''), 'status: page connected, machine ready', result(t))
   page.close()
+
+  // Memory (agent/src/memory.rs): the team's in the workspace repository,
+  // each member's in user-<login>, through mcp-git's internal API (a fake
+  // here, in memory). Admins change the team's memory, members propose.
+  const GKEY = 'k'.repeat(40)
+  const repos = {}
+  let seq = 0
+  const newId = (p) => `${p}${++seq}`.padEnd(40, '0')
+  const repoOf = (n) => (repos[n] ??= { main: { commit: newId('c'), files: {}, base: {}, log: [] } })
+  repoOf('workspace').main.files = {
+    'assistant/assistant.toml': 'name = "Wagou"\nbrand_tone = "joyeux"\n',
+    'assistant/context.md': 'L\'Atelier fait des bijoux (ORG-CONTEXT).\n',
+    'skills/devis/SKILL.md': '---\nname: devis\ndescription: Faire un devis propre\n---\n# Étapes\n1. DEVIS-STEPS\n',
+    'sites/main/hugo.toml': 'x',
+  }
+  const gitOps = []
+  const pending = {}
+  const diff = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((p) => a[p] !== b[p]).map((p) => ({ status: !(p in b) ? 'D' : !(p in a) ? 'A' : 'M', path: p }))
+  const git = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x'), q = Object.fromEntries(u.searchParams)
+      const send = (code, v, h = {}) => { res.writeHead(code, { 'Content-Type': typeof v === 'string' ? 'text/plain' : 'application/json', ...h }); res.end(typeof v === 'string' ? v : JSON.stringify(v)) }
+      if (req.headers['x-wgd-internal-key'] !== GKEY) return send(403, 'internal only')
+      const what = u.pathname.replace('/internal/', '')
+      const b = body ? JSON.parse(body) : {}
+      const r = repoOf(q.repo ?? b.repo)
+      const br = r[q.rev ?? 'main']
+      if (what === 'files') return send(200, { commit: br.commit, files: Object.keys(br.files).filter((p) => p.startsWith(q.path ? `${q.path}/` : '')).map((p) => ({ path: p, size: br.files[p].length })) })
+      if (what === 'file') return br && q.path in br.files ? send(200, br.files[q.path], { 'x-commit': br.commit }) : send(404, 'no such file')
+      if (what === 'branches') return send(200, Object.entries(r).map(([name, x]) => ({ name, commit: x.commit })))
+      if (what === 'changes') return send(200, diff(r[q.to].base, r[q.to].files))
+      if (what === 'log') return send(200, r[q.range.split('..')[1]].log)
+      gitOps.push({ what, ...b })
+      if (what === 'branch') { r[b.name] = { commit: r[b.from].commit, files: { ...r[b.from].files }, base: { ...r[b.from].files }, log: [] }; return send(200, { commit: r[b.name].commit }) }
+      if (what === 'commit') {
+        const x = r[b.branch]
+        if (!x) return send(422, `no branch ${b.branch}`)
+        let changed = false
+        for (const c of b.changes) {
+          if (c.content === null) { if (c.path in x.files) { delete x.files[c.path]; changed = true } } else if (x.files[c.path] !== c.content) { x.files[c.path] = c.content; changed = true }
+        }
+        if (!changed) return send(200, { commit: null })
+        x.commit = newId('c'); x.log.unshift({ commit: x.commit, subject: b.message, author: b.who.login })
+        return send(200, { commit: x.commit })
+      }
+      if (what === 'merge') { const id = newId('m'); pending[id] = { ...r[b.into].files, ...Object.fromEntries(diff(r[b.branch].base, r[b.branch].files).map((c) => [c.path, r[b.branch].files[c.path]])) }; for (const c of diff(r[b.branch].base, r[b.branch].files)) if (c.status === 'D') delete pending[id][c.path]; return send(200, { commit: id }) }
+      if (what === 'update') { if (r[b.branch].commit !== b.expect) return send(422, 'moved'); r[b.branch] = { ...r[b.branch], commit: b.commit, files: pending[b.commit] }; return send(200, { note: 'ok' }) }
+      if (what === 'branch-delete') { delete r[b.name]; return send(200, {}) }
+      send(404, 'unknown')
+    })
+  })
+  await new Promise((ok) => git.listen(0, '127.0.0.1', ok))
+  BEARERS['wmcp_lea_0123456789'] = 'lea'
+  writeFileSync(join(dir, 'members.json'), JSON.stringify([
+    { login: 'ana', email: 'ana@atelier.example', name: 'Ana Lopes', role: 'admin', bearer: 'wmcp_ana_0123456789' },
+    { login: 'max', email: 'max@atelier.example', name: 'Max', role: 'member' },
+    { login: 'lea', email: 'lea@atelier.example', name: 'Léa', role: 'member', bearer: 'wmcp_lea_0123456789' },
+  ]))
+  writeFileSync(join(dir, 'AGENT.md'), 'Tu es {{NOM}} (TEMPLATE), ton {{TON_MARQUE}}.\n\n{{MEMOIRE}}\n\nINVARIANTS-END')
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_SYSTEM: join(dir, 'AGENT.md') })
+  repoOf('user-ana').main.files['context.md'] = 'Ana préfère le tutoiement (ANA-CONTEXT).\n'
+  repoOf('user-ana').main.commit = newId('c')
+  const sysOf = (i) => requests[i]?.messages?.[0]?.content ?? ''
+  const T5 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T5}`)
+  script.push({ text: 'Bonjour Ana.' })
+  reqs0 = requests.length
+  await turn(T5, { text: 'Salut' })
+  let s = sysOf(reqs0)
+  check(/Tu es Wagou \(TEMPLATE\), ton joyeux\./.test(s) && s.includes('INVARIANTS-END'), 'name and tone from the team\'s assistant.toml, live', s.slice(0, 200))
+  check(s.includes('ORG-CONTEXT') && s.includes('ANA-CONTEXT') && /- devis \(équipe\) : Faire un devis propre/.test(s) && s.indexOf('ORG-CONTEXT') < s.indexOf('INVARIANTS-END'), 'prompt: team context, Ana\'s own, the skills\' index, in the template\'s place', s)
+  const memTools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  check(['memory__memory_write', 'memory__memory_read', 'memory__skill_read', 'memory__memory_accept'].every((n) => memTools.includes(n)), 'memory tools advertised as the server `memory`', memTools)
+  check(/Ana Lopes est admin/.test(s), 'an admin is told her changes apply', s.slice(-900))
+
+  // Ana's own memory: written at once, no gate.
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'Ana préfère le tutoiement. Elle aime le vert (ANA-2).\n' } }, { text: 'Noté.' })
+  t = await turn(T5, { text: 'Retiens que j\'aime le vert' })
+  check(result(t)?.ok === true && repos['user-ana'].main.files['context.md'].includes('ANA-2') && t.end?.status === 'done', 'my memory: written on my repository\'s main, no gate', result(t))
+  check(gitOps.at(-1)?.who?.login === 'ana' && gitOps.at(-1)?.branch === 'main', 'written as Ana', gitOps.at(-1))
+  script.push({ tool: 'memory__skill_read', args: { name: 'devis' } }, { text: 'Voilà.' })
+  t = await turn(T5, { text: 'Fais un devis' })
+  check(/DEVIS-STEPS/.test(result(t)?.text || ''), 'skill_read: the team\'s skill', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'customer.toml', content: 'x' } }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Change la config' })
+  // Gated (scope team) first: allow, then the tool refuses the path.
+  t = await turn(T5, { gate: t.end?.gates?.[0]?.id, allow: true })
+  check(result(t)?.ok === false && /only assistant\/ and skills\//.test(result(t)?.text || ''), 'team memory: nothing outside assistant/ and skills/', result(t))
+
+  // The team's memory by an admin: the gate, then main.
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'assistant/context.md', content: 'L\'Atelier fait des bijoux en argent (ORG-2).\n' }, id: 'call_mem1' }, { text: 'C\'est noté pour l\'équipe.' })
+  t = await turn(T5, { text: 'Retiens pour l\'équipe : argent' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_mem1' && !repos.workspace.main.files['assistant/context.md'].includes('ORG-2'), 'team memory: the gate first, nothing written yet', t.end)
+  t = await turn(T5, { gate: 'call_mem1', allow: true })
+  check(repos.workspace.main.files['assistant/context.md'].includes('ORG-2') && /saved/.test(result(t)?.text || ''), 'allowed (admin): on the team\'s main', result(t))
+  script.push({ text: 'ok' })
+  reqs0 = requests.length
+  await turn(T5, { text: 'Et alors ?' })
+  check(sysOf(reqs0).includes('ORG-2') && !sysOf(reqs0).includes('ORG-CONTEXT'), 'the next answer reads the new team memory', sysOf(reqs0).slice(0, 400))
+
+  // A member: her own memory apart; the team's becomes her proposal.
+  const T6 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T6}`, 'lea')
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'skills/emballage/SKILL.md', content: '---\nname: emballage\ndescription: Emballer un bijou\n---\nPapier kraft (LEA-SKILL).\n' }, id: 'call_mem2' }, { text: 'Proposé.' })
+  reqs0 = requests.length
+  t = await turn(T6, { text: 'Ajoute un skill d\'emballage pour l\'équipe' }, 'lea')
+  s = sysOf(reqs0)
+  check(!s.includes('ANA-2') && /Léa n'est pas admin/.test(s), 'Léa\'s prompt: not Ana\'s memory; told she proposes', s.slice(-900))
+  t = await turn(T6, { gate: 'call_mem2', allow: true }, 'lea')
+  check(repos.workspace['wagu/memoire-lea']?.files['skills/emballage/SKILL.md']?.includes('LEA-SKILL') && !('skills/emballage/SKILL.md' in repos.workspace.main.files) && /proposed on wagu\/memoire-lea/.test(result(t)?.text || ''), 'member: the change goes on her proposal, not on main', result(t))
+  script.push({ tool: 'memory__memory_accept', args: { proposal: 'wagu/memoire-lea' } }, { text: 'Non.' })
+  t = await turn(T6, { text: 'Accepte ma proposition' }, 'lea')
+  t = await turn(T6, { gate: t.end?.gates?.[0]?.id, allow: true }, 'lea')
+  check(result(t)?.ok === false && /not an admin/.test(result(t)?.text || '') && repos.workspace['wagu/memoire-lea'], 'a member cannot accept (even her own)', result(t))
+
+  // Ana sees it and accepts it.
+  script.push({ tool: 'memory__memory_proposals', args: {} }, { text: 'Une proposition.' })
+  t = await turn(T5, { text: 'Des propositions ?' })
+  check(/wagu\/memoire-lea \(de lea\)/.test(result(t)?.text || '') && /A skills\/emballage\/SKILL.md/.test(result(t)?.text || ''), 'admin: the proposals, with their changes', result(t))
+  script.push({ tool: 'memory__memory_accept', args: { proposal: 'lea' }, id: 'call_acc' }, { text: 'Acceptée.' })
+  t = await turn(T5, { text: 'Accepte-la' })
+  check(t.end?.gates?.[0]?.id === 'call_acc', 'accepting asks first', t.end)
+  t = await turn(T5, { gate: 'call_acc', allow: true })
+  check(repos.workspace.main.files['skills/emballage/SKILL.md']?.includes('LEA-SKILL') && repos.workspace.main.files['assistant/context.md'].includes('ORG-2') && !repos.workspace['wagu/memoire-lea'], 'accepted: on main, with what was there, proposal gone', result(t))
+  script.push({ text: 'ok' })
+  reqs0 = requests.length
+  await turn(T6, { text: 'Merci' }, 'lea')
+  check(/- emballage \(équipe\) : Emballer un bijou/.test(sysOf(reqs0)), 'the new skill is in everyone\'s index', sysOf(reqs0).slice(-1200))
+  git.close()
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {

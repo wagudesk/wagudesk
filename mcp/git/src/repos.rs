@@ -4,7 +4,7 @@
 //! Configuration (GIT_CONFIG_FILE, written by wgd):
 //!   {"repos": [{"name", "url", "key", "default_branch", "protected",
 //!               "branches", "writers", "create_branches", "check",
-//!               "check_path", "seed", "description"}]}
+//!               "check_path", "seed", "description"}], "personal": bool}
 //! - protected: branches nobody changes here (the default branch always).
 //! - branches: if set, the only branches that may change ("wagu/*").
 //! - writers: "admin" (default) or "all".
@@ -31,6 +31,14 @@ use std::time::{Duration, Instant};
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 pub const MAX_FILE: usize = 256 * 1024;
 
+/// The prefix of a member's personal repository: `user-<login>`.
+pub const PERSONAL: &str = "user-";
+
+/// A login fit for a repository name and a directory.
+pub fn valid_login(l: &str) -> bool {
+    !l.is_empty() && l.len() <= 64 && !l.starts_with(['.', '-']) && l.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct RepoCfg {
     pub name: String,
@@ -56,6 +64,10 @@ pub struct RepoCfg {
     pub seed: Option<String>,
     #[serde(default)]
     pub description: String,
+    /// A member's personal repository (`user-<login>`): only they see it,
+    /// and its default branch is theirs to change.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 fn default_branch() -> String {
     "main".into()
@@ -68,6 +80,9 @@ fn default_writers() -> String {
 struct ConfigFile {
     #[serde(default)]
     repos: Vec<RepoCfg>,
+    /// Personal repositories (`user-<login>`, made on first use).
+    #[serde(default)]
+    personal: bool,
 }
 
 pub struct Repo {
@@ -88,6 +103,10 @@ pub struct Token {
 
 pub struct Repos {
     pub list: Vec<Arc<Repo>>,
+    /// The members' personal repositories made so far (REPOS_DIR/users/).
+    mine: Mutex<HashMap<String, Arc<Repo>>>,
+    personal: bool,
+    root: PathBuf,
     known_hosts: String,
     tokens: Mutex<HashMap<String, Token>>,
 }
@@ -168,16 +187,74 @@ impl Repos {
             let dir = root.join(format!("{}.git", c.name));
             list.push(Arc::new(Repo { cfg: c, dir, lock: Mutex::new(()) }));
         }
-        Ok(Repos { list, known_hosts: env_or("GIT_KNOWN_HOSTS", "/etc/mcp-git/known_hosts"), tokens: Mutex::new(HashMap::new()) })
+        Ok(Repos {
+            list,
+            mine: Mutex::new(HashMap::new()),
+            personal: cf.personal,
+            root,
+            known_hosts: env_or("GIT_KNOWN_HOSTS", "/etc/mcp-git/known_hosts"),
+            tokens: Mutex::new(HashMap::new()),
+        })
     }
 
+    /// A repository by name: the configured ones, or a member's personal
+    /// one (`user-<login>`, made empty on first use). No access check: the
+    /// internal API and the hooks; members go through `get_as`.
     pub fn get(&self, name: &str) -> Result<Arc<Repo>> {
-        self.list.iter().find(|r| r.cfg.name == name.trim()).cloned().ok_or_else(|| {
-            anyhow!(
-                "unknown repository `{name}`; known: {}",
-                self.list.iter().map(|r| r.cfg.name.clone()).collect::<Vec<_>>().join(", ")
-            )
-        })
+        let name = name.trim();
+        if let Some(r) = self.list.iter().find(|r| r.cfg.name == name) {
+            return Ok(r.clone());
+        }
+        if let Some(login) = name.strip_prefix(PERSONAL).filter(|l| self.personal && valid_login(l)) {
+            let mut mine = self.mine.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = mine.get(login) {
+                return Ok(r.clone());
+            }
+            let cfg = RepoCfg {
+                name: name.to_string(),
+                url: None,
+                key: None,
+                default_branch: default_branch(),
+                protected: vec![],
+                branches: None,
+                writers: "all".into(),
+                create_branches: true,
+                check: None,
+                check_path: None,
+                seed: None,
+                description: format!("La mémoire personnelle de {login} (privée) : context.md (ce que tu sais de lui, ses préférences), skills/<nom>/SKILL.md, notes/."),
+                owner: Some(login.to_string()),
+            };
+            let r = Arc::new(Repo { cfg, dir: self.root.join("users").join(format!("{login}.git")), lock: Mutex::new(()) });
+            self.init(&r)?;
+            // A first, empty commit: its default branch exists from the start.
+            if self.rev(&r, &format!("refs/heads/{}", r.cfg.default_branch)).is_none() {
+                let tree = self.git_env(&r, &["hash-object", "-t", "tree", "-w", "--stdin"], &[], Some(b""))?;
+                let env = [("GIT_AUTHOR_NAME", "Wagu (wagudesk)"), ("GIT_AUTHOR_EMAIL", "wagu@wagudesk.invalid"), ("GIT_COMMITTER_NAME", "Wagu (wagudesk)"), ("GIT_COMMITTER_EMAIL", "wagu@wagudesk.invalid")];
+                let c = self.git_env(&r, &["commit-tree", tree.trim(), "-m", &format!("Mémoire de {login}")], &env, None)?;
+                self.git(&r, &["update-ref", &format!("refs/heads/{}", r.cfg.default_branch), c.trim()])?;
+            }
+            mine.insert(login.to_string(), r.clone());
+            return Ok(r);
+        }
+        Err(anyhow!(
+            "unknown repository `{name}`; known: {}",
+            self.list.iter().map(|r| r.cfg.name.clone()).collect::<Vec<_>>().join(", ")
+        ))
+    }
+
+    /// A repository `who` may see: not someone else's personal one.
+    pub fn get_as(&self, name: &str, who: &Who) -> Result<Arc<Repo>> {
+        let r = self.get(name)?;
+        match &r.cfg.owner {
+            Some(o) if *o != who.login => Err(anyhow!("`{}` is someone else's personal repository", name.trim())),
+            _ => Ok(r),
+        }
+    }
+
+    /// This member's personal repository, if they are on.
+    pub fn personal_of(&self, who: &Who) -> Option<Arc<Repo>> {
+        (self.personal && valid_login(&who.login)).then(|| self.get(&format!("{PERSONAL}{}", who.login)).ok()).flatten()
     }
 
     // ------------------------------------------------------------- tokens
@@ -392,11 +469,15 @@ impl Repos {
     // -------------------------------------------------------------- rules
 
     pub fn protected(&self, repo: &Repo, branch: &str) -> bool {
-        branch == repo.cfg.default_branch || repo.cfg.protected.iter().any(|p| glob(p, branch))
+        // A personal repository's default branch is its owner's to change.
+        (branch == repo.cfg.default_branch && repo.cfg.owner.is_none()) || repo.cfg.protected.iter().any(|p| glob(p, branch))
     }
 
     /// May `who` change `branch` of `repo`?
     pub fn may_write(&self, repo: &Repo, who: &Who, branch: &str) -> Result<()> {
+        if repo.cfg.owner.as_ref().is_some_and(|o| *o != who.login) {
+            bail!("`{}` is someone else's personal repository", repo.cfg.name);
+        }
         if self.protected(repo, branch) {
             bail!(
                 "`{branch}` of `{}` is protected: changes go on another branch{}",

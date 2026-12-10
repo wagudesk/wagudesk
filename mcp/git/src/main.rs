@@ -410,19 +410,24 @@ impl Git {
         Self { rs, tool_router: Self::tool_router() }
     }
 
-    #[tool(description = "The team's code repositories (the website's workspace and others): what each is, its default branch and who may change which branches. Start here.")]
+    #[tool(description = "The team's code repositories (the website's workspace and others) and your own personal one (user-<login>): what each is, its default branch and who may change which branches. Start here.")]
     async fn repo_list(&self, Extension(parts): Extension<http::request::Parts>, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let w = who(&parts)?;
         self.run(move |rs| {
             let mut out = String::new();
-            for r in &rs.list {
+            let mine = rs.personal_of(&w);
+            for r in rs.list.iter().chain(mine.iter()) {
                 let c = &r.cfg;
                 let n = rs.branches(r).map(|b| b.len()).unwrap_or(0);
                 out.push_str(&format!("## {}\n", c.name));
                 if !c.description.is_empty() {
                     out.push_str(&format!("{}\n", c.description));
                 }
-                out.push_str(&format!("- default branch: {} (protected), {n} branch(es)\n", c.default_branch));
+                if c.owner.is_some() {
+                    out.push_str(&format!("- yours only: default branch {} (you may change it), {n} branch(es)\n", c.default_branch));
+                } else {
+                    out.push_str(&format!("- default branch: {} (protected), {n} branch(es)\n", c.default_branch));
+                }
                 if !c.protected.is_empty() {
                     out.push_str(&format!("- also protected: {}\n", c.protected.join(", ")));
                 }
@@ -451,9 +456,10 @@ impl Git {
     }
 
     #[tool(description = "The branches of a repository with their last commit (date, author, subject).")]
-    async fn branch_list(&self, Parameters(a): Parameters<RepoArgs>) -> Result<String, String> {
+    async fn branch_list(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<RepoArgs>) -> Result<String, String> {
+        let w = who(&parts)?;
         self.run(move |rs| {
-            let repo = rs.get(&a.repo)?;
+            let repo = rs.get_as(&a.repo, &w)?;
             let mut out = Vec::new();
             for (name, c) in rs.branches(&repo)? {
                 let info = rs.git(&repo, &["log", "-1", "--date=format:%Y-%m-%d %H:%M", "--format=%ad %an: %s", &c])?;
@@ -469,7 +475,7 @@ impl Git {
     async fn branch_create(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<BranchCreateArgs>) -> Result<String, String> {
         let w = who(&parts)?;
         self.run(move |rs| {
-            let repo = rs.get(&a.repo)?;
+            let repo = rs.get_as(&a.repo, &w)?;
             let name = a.name.trim().to_string();
             rs.may_create(&repo, &w, &name)?;
             let at = rs.create_branch(&repo, &name, a.from.as_deref().unwrap_or(""))?;
@@ -479,9 +485,10 @@ impl Git {
     }
 
     #[tool(description = "History of a branch (or of one file or directory in it): commit, date, author, subject.")]
-    async fn git_log(&self, Parameters(a): Parameters<LogArgs>) -> Result<String, String> {
+    async fn git_log(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<LogArgs>) -> Result<String, String> {
+        let w = who(&parts)?;
         self.run(move |rs| {
-            let repo = rs.get(&a.repo)?;
+            let repo = rs.get_as(&a.repo, &w)?;
             let at = rs.resolve(&repo, a.rev.as_deref())?;
             let n = a.n.unwrap_or(20).clamp(1, 100).to_string();
             let mut args = vec!["log", "-n", &n, "--date=format:%Y-%m-%d %H:%M", "--format=%h %ad %an: %s", &at];
@@ -498,9 +505,10 @@ impl Git {
     }
 
     #[tool(description = "The changes of a branch (or between two branches/commits) as a unified diff: by default what `to` changes compared with where it left the default branch.")]
-    async fn git_diff(&self, Parameters(a): Parameters<DiffArgs>) -> Result<String, String> {
+    async fn git_diff(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<DiffArgs>) -> Result<String, String> {
+        let w = who(&parts)?;
         self.run(move |rs| {
-            let repo = rs.get(&a.repo)?;
+            let repo = rs.get_as(&a.repo, &w)?;
             let to = rs.resolve(&repo, Some(&a.to))?;
             let from = match a.from.as_deref().filter(|f| !f.trim().is_empty()) {
                 Some(f) => rs.resolve(&repo, Some(f))?,
@@ -534,9 +542,10 @@ impl Git {
     }
 
     #[tool(description = "List the files of a repository (at a branch or commit) with their sizes, optionally only under one directory.")]
-    async fn file_list(&self, Parameters(a): Parameters<FileListArgs>) -> Result<String, String> {
+    async fn file_list(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<FileListArgs>) -> Result<String, String> {
+        let w = who(&parts)?;
         self.run(move |rs| {
-            let repo = rs.get(&a.repo)?;
+            let repo = rs.get_as(&a.repo, &w)?;
             let at = rs.resolve(&repo, a.rev.as_deref())?;
             let files = rs.files(&repo, &at, a.dir.as_deref())?;
             if files.is_empty() {
@@ -555,9 +564,10 @@ impl Git {
     }
 
     #[tool(description = "Read a text file of a repository, at a branch or commit (default: the default branch). Always read a file before changing it.")]
-    async fn file_read(&self, Parameters(a): Parameters<FileReadArgs>) -> Result<String, String> {
+    async fn file_read(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<FileReadArgs>) -> Result<String, String> {
+        let w = who(&parts)?;
         self.run(move |rs| {
-            let repo = rs.get(&a.repo)?;
+            let repo = rs.get_as(&a.repo, &w)?;
             let at = rs.resolve(&repo, a.rev.as_deref())?;
             let path = clean_path(&a.path)?;
             match rs.blob(&repo, &at, &path)? {
@@ -571,9 +581,10 @@ impl Git {
     }
 
     #[tool(description = "Read several text files at once (by `paths`, or every text file under `dir`), to understand code before a change spanning files. Large results are cut: the rest is listed.")]
-    async fn src_get(&self, Parameters(a): Parameters<SrcGetArgs>) -> Result<String, String> {
+    async fn src_get(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<SrcGetArgs>) -> Result<String, String> {
+        let w = who(&parts)?;
         self.run(move |rs| {
-            let repo = rs.get(&a.repo)?;
+            let repo = rs.get_as(&a.repo, &w)?;
             let at = rs.resolve(&repo, a.rev.as_deref())?;
             let mut wanted: Vec<String> = Vec::new();
             for p in &a.paths {
