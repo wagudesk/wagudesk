@@ -123,7 +123,7 @@ const startAgent = async (extra = {}) => {
   agent = spawn(process.env.WGD_AGENT_BIN ?? 'agent/target/release/wgd-agent', [], {
     env: {
       ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY,
-      AGENT_MEMBERS: join(dir, 'members.json'), AGENT_TOOLS: join(dir, 'tools.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu',
+      AGENT_MEMBERS: join(dir, 'members.json'), AGENT_TOOLS: join(dir, 'tools.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu', AGENT_TEAM: 'atelier', AGENT_AUTH_URL: 'https://auth.desk.example/', AGENT_SUPERADMINS: 'boss@x.example, Max@Atelier.example',
       LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1`, LLM_PARAMS: JSON.stringify({ provider: { only: ['inceptron/fp4'] } }), LLM_VISION: '1',
       RUST_LOG: 'warn,wgd_agent=info',
       ...extra,
@@ -187,6 +187,9 @@ try {
   check(x.status === 403, `not a member: 403 (${x.status})`)
   x = await call('GET', '/api/v1/me')
   check(x.status === 200 && x.json.login === 'ana' && x.json.name === 'Ana Lopes' && x.json.role === 'admin' && x.json.assistant === 'Wagu' && x.json.images === true, 'me (images: LLM_VISION)', x.json)
+  check(x.json.team === 'atelier' && x.json.team_url === 'https://auth.desk.example/team/atelier' && x.json.admin_url === null, 'me (team admin): the team page link, not the superadmin one', x.json)
+  x = await call('GET', '/api/v1/me', 'max')
+  check(x.json.role === 'member' && x.json.team_url === 'https://auth.desk.example/team/atelier' && x.json.admin_url === 'https://auth.desk.example/admin?team=atelier', 'me (member, superadmin): both links', x.json)
   x = await call('GET', '/api/v1/threads')
   check(x.status === 200 && x.json.threads.length === 0, 'no threads yet', x.json)
 

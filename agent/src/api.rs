@@ -123,7 +123,13 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
     // Improvement notes: where to publish them (none: copy only).
     let issues_repo = app.tools.get().issues_repo.clone().filter(|r| valid_repo(r));
-    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
+    // Links to wgd-auth's pages: the team page for its admins (and the
+    // superadmins), the superadmin page for them (wgd-auth checks again).
+    let sup = app.superadmins.iter().any(|e| e.eq_ignore_ascii_case(&m.email));
+    let on = !app.auth_url.is_empty() && !app.team.is_empty();
+    let team_url = (on && (m.role == "admin" || sup)).then(|| format!("{}/team/{}", app.auth_url, app.team));
+    let admin_url = (on && sup).then(|| format!("{}/admin?team={}", app.auth_url, app.team));
+    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
 }
 
 /// "owner/repo" as GitHub names them.

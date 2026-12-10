@@ -106,6 +106,11 @@ pub struct App {
     pub name: String,
     /// The team's id (wgd: <id>), for the tab title.
     pub team: String,
+    /// wgd-auth's public URL (AGENT_AUTH_URL), and wagudesk's superadmins
+    /// (AGENT_SUPERADMINS, emails): the chat's links to the team page and
+    /// the superadmin page.
+    pub auth_url: String,
+    pub superadmins: Vec<String>,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
     /// Per thread: its live run (events, partial message, cancellation).
@@ -168,6 +173,8 @@ async fn main() -> Result<()> {
         fetcher: fetch::Fetcher::from_env().await,
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
         team: std::env::var("AGENT_TEAM").unwrap_or_default(),
+        auth_url: std::env::var("AGENT_AUTH_URL").unwrap_or_default().trim_end_matches('/').to_string(),
+        superadmins: std::env::var("AGENT_SUPERADMINS").unwrap_or_default().split(',').map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect(),
         provider,
         model,
         live: Mutex::new(HashMap::new()),

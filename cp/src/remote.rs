@@ -282,6 +282,11 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     for (k, v) in ctx.agent_env(id)?.into_iter().filter(|(k, _)| *k != "AGENT_DIR") {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // The chat's links to the team page and the superadmin page (wgd-auth).
+    if sso {
+        let supers: Vec<String> = ctx.cfg.auth.superadmins.iter().map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty() && !e.contains(',')).collect();
+        env.push_str(&format!("AGENT_AUTH_URL={}\nAGENT_SUPERADMINS={}\n", ctx.auth_url(), supers.join(",")));
+    }
     // The images to run (shipped, or built under these names on the server).
     for (k, v) in images::env(&refs) {
         env.push_str(&format!("{k}={v}\n"));
