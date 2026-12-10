@@ -25,6 +25,12 @@ use uuid::Uuid;
 
 type St = State<Arc<App>>;
 
+/// A message with its images (base64).
+const BODY_MAX: usize = 32 << 20;
+const IMAGES_MAX: usize = 4;
+const IMAGE_MAX: usize = 5 << 20;
+const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -34,6 +40,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/threads/{id}/messages", post(send))
         .route("/api/v1/threads/{id}/cancel", post(cancel))
         .route("/api/v1/threads/{id}/events", get(events))
+        .route("/api/v1/threads/{id}/gates/{call}", post(gate))
+        .route("/api/v1/threads/{id}/messages/{mid}/images/{n}", get(image))
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
         .with_state(app)
 }
 
@@ -130,8 +139,9 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         Err(e) => return internal(e),
     };
     let live = app.live(id);
-    let messages: Vec<Value> = conv.messages().iter().filter_map(crate::view::message).collect();
-    Json(json!({ "thread": t, "messages": messages, "running": live.running.load(Ordering::SeqCst), "partial": live.partial() })).into_response()
+    let messages = crate::view::messages(&conv);
+    let gates = crate::view::pending_gates(&conv);
+    Json(json!({ "thread": t, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial() })).into_response()
 }
 
 async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -150,9 +160,38 @@ async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
 }
 
 #[derive(Deserialize)]
+struct Image {
+    mime: String,
+    /// Base64 (standard alphabet).
+    data: String,
+}
+
+#[derive(Deserialize)]
 struct SendReq {
     id: String,
+    #[serde(default)]
     text: String,
+    #[serde(default)]
+    images: Vec<Image>,
+}
+
+/// The images, checked (type, size, base64).
+fn images(list: &[Image]) -> Result<(), Response> {
+    use base64::Engine;
+    if list.len() > IMAGES_MAX {
+        return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "4 images au plus par message"));
+    }
+    for i in list {
+        if !IMAGE_TYPES.contains(&i.mime.as_str()) {
+            return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "image : png, jpeg, webp ou gif"));
+        }
+        match base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes()) {
+            Ok(b) if b.len() <= IMAGE_MAX => {}
+            Ok(_) => return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "image trop grande (5 Mo au plus)")),
+            Err(_) => return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "image : base64 illisible")),
+        }
+    }
+    Ok(())
 }
 
 async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): Json<SendReq>) -> Response {
@@ -162,8 +201,11 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
         (Err(r), _) | (_, Err(r)) => return r,
     };
     let text = req.text.trim();
-    if text.is_empty() || text.len() > 100_000 {
+    if (text.is_empty() && req.images.is_empty()) || text.len() > 100_000 {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "message vide ou trop long");
+    }
+    if let Err(r) = images(&req.images) {
+        return r;
     }
     match app.db.thread(thread, &m.login).await {
         Ok(Some(_)) => {}
@@ -178,8 +220,24 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     }
     let live = app.live(thread);
     let Some(cancel) = live.start() else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
-    let message = Message::user().with_text(text).with_id(client.to_string());
-    match app.db.add_user_message(thread, client, &message, text).await {
+    // Writing instead of answering a gate: its calls are refused.
+    match close_gates(&app, thread).await {
+        Ok(()) => {}
+        Err(e) => {
+            live.running.store(false, Ordering::SeqCst);
+            return internal(e);
+        }
+    }
+    let mut message = Message::user();
+    if !text.is_empty() {
+        message = message.with_text(text);
+    }
+    for i in &req.images {
+        message = message.with_image(i.data.clone(), i.mime.clone());
+    }
+    let message = message.with_id(client.to_string());
+    let title = if text.is_empty() { "Image" } else { text };
+    match app.db.add_user_message(thread, client, &message, title).await {
         Ok(true) => {}
         Ok(false) => {
             live.running.store(false, Ordering::SeqCst);
@@ -196,6 +254,112 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     tracing::info!(thread = %thread, login = m.login, "run");
     tokio::spawn(run::run(app.clone(), thread, m.login, live, cancel));
     (StatusCode::ACCEPTED, Json(json!({ "run": true }))).into_response()
+}
+
+/// Refuses the calls of the gates still open (the user wrote instead).
+async fn close_gates(app: &App, thread: Uuid) -> anyhow::Result<()> {
+    use rmcp::model::{CallToolResult, ContentBlock};
+    let conv = app.db.conversation(thread).await?;
+    let open = crate::view::pending_gates(&conv);
+    if open.is_empty() {
+        return Ok(());
+    }
+    let mut m = Message::user();
+    for g in &open {
+        let id = g["id"].as_str().unwrap_or_default();
+        m = m.with_tool_response(id, Ok(CallToolResult::error(vec![ContentBlock::text("L'utilisateur n'a pas confirmé : il a écrit un nouveau message à la place.")])));
+    }
+    app.db.add_messages(thread, &[m.with_generated_id_if_missing()]).await
+}
+
+#[derive(Deserialize)]
+struct GateReq {
+    allow: bool,
+}
+
+/// The user's answer to a gate; the run goes on with it.
+async fn gate(State(app): St, h: HeaderMap, Path((id, call)): Path<(String, String)>, Json(req): Json<GateReq>) -> Response {
+    use oi_kit_agent::tool_approval::confirmation_response_message;
+    use oi_kit_provider_types::permission::Permission;
+    let m = member!(app, h);
+    let thread = match uuid(&id) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match app.db.thread(thread, &m.login).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
+        Err(e) => return internal(e),
+    }
+    let live = app.live(thread);
+    let Some(cancel) = live.start() else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
+    let conv = match app.db.conversation(thread).await {
+        Ok(c) => c,
+        Err(e) => {
+            live.running.store(false, Ordering::SeqCst);
+            return internal(e);
+        }
+    };
+    if !crate::view::pending_gates(&conv).iter().any(|g| g["id"] == call.as_str()) {
+        live.running.store(false, Ordering::SeqCst);
+        return err(StatusCode::NOT_FOUND, "aucune confirmation en attente pour cet appel");
+    }
+    let permission = if req.allow { Permission::AllowOnce } else { Permission::DenyOnce };
+    if let Err(e) = app.db.add_messages(thread, &[confirmation_response_message(&call, permission)]).await {
+        live.running.store(false, Ordering::SeqCst);
+        return internal(e);
+    }
+    let answer = if req.allow { "allow" } else { "deny" };
+    live.send("gate", json!({ "id": call, "answer": answer }));
+    tracing::info!(thread = %thread, login = m.login, call, answer, "gate");
+    tokio::spawn(run::run(app.clone(), thread, m.login, live, cancel));
+    (StatusCode::ACCEPTED, Json(json!({ "run": true }))).into_response()
+}
+
+/// An image of a message, by its rank among the message's images.
+async fn image(State(app): St, h: HeaderMap, Path((id, mid, n)): Path<(String, String, usize)>) -> Response {
+    use base64::Engine;
+    use oi_kit_provider_types::conversation::message::MessageContentBlock;
+    let m = member!(app, h);
+    let thread = match uuid(&id) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match app.db.thread(thread, &m.login).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
+        Err(e) => return internal(e),
+    }
+    let conv = match app.db.conversation(thread).await {
+        Ok(c) => c,
+        Err(e) => return internal(e),
+    };
+    let found = conv
+        .messages()
+        .iter()
+        .filter(|msg| msg.id.as_deref() == Some(mid.as_str()) && msg.metadata.user_visible)
+        .flat_map(|msg| msg.content.iter())
+        .filter_map(|c| match c {
+            MessageContentBlock::Image(i) => Some((i.mime_type.clone(), i.data.clone())),
+            _ => None,
+        })
+        .nth(n);
+    let Some((mime, data)) = found else { return err(StatusCode::NOT_FOUND, "image inconnue") };
+    if !IMAGE_TYPES.contains(&mime.as_str()) {
+        return err(StatusCode::NOT_FOUND, "image inconnue");
+    }
+    match base64::engine::general_purpose::STANDARD.decode(data.as_bytes()) {
+        Ok(bytes) => (
+            [
+                (axum::http::header::CONTENT_TYPE, mime),
+                (axum::http::header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => err(StatusCode::NOT_FOUND, "image illisible"),
+    }
 }
 
 async fn cancel(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {

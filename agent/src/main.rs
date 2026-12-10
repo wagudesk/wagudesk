@@ -6,14 +6,17 @@
 //!
 //! env: AGENT_LISTEN (0.0.0.0:3000), DATABASE_URL, AGENT_GATEWAY_KEY (>= 32
 //! chars), AGENT_MEMBERS (JSON file written by wgd: [{login, email, name,
-//! role}]), AGENT_SYSTEM (the persona, SYSTEM.md; optional), AGENT_NAME
+//! role, bearer}]: bearer = their MCP bearer), AGENT_TOOLS (MCP servers and
+//! the gate, tools.rs), AGENT_SYSTEM (the persona, SYSTEM.md; optional), AGENT_NAME
 //! (the assistant's name, default Wagu), LLM_API_KEY, LLM_MODEL,
 //! LLM_BASE_URL (default https://openrouter.ai/api/v1), LLM_PARAMS (JSON
-//! object merged into every request, e.g. {"provider": {...}}; optional).
+//! object merged into every request, e.g. {"provider": {...}}; optional),
+//! LLM_VISION (1: the model sees images; unset: oi-kit guesses).
 
 mod api;
 mod run;
 mod store;
+mod tools;
 mod view;
 
 use anyhow::{Context, Result, bail};
@@ -38,6 +41,9 @@ pub struct Member {
     pub name: String,
     #[serde(default)]
     pub role: String,
+    /// Their bearer for the stack's MCP servers (none: no tools).
+    #[serde(default, skip_serializing)]
+    pub bearer: String,
 }
 
 /// A file re-read when it changes (members, persona).
@@ -71,6 +77,8 @@ pub struct App {
     pub gateway_key: String,
     pub members: Watched<Vec<Member>>,
     pub persona: Watched<String>,
+    pub tools: Watched<tools::ToolsFile>,
+    pub extensions: Arc<tools::Manager>,
     pub name: String,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
@@ -108,19 +116,26 @@ async fn main() -> Result<()> {
     let host = openrouter_host(&std::env::var("LLM_BASE_URL").unwrap_or_else(|_| "https://openrouter.ai/api/v1".into()));
     let client = ApiClient::new_with_tls(host.clone(), AuthMethod::BearerToken(env("LLM_API_KEY")?), Some(Default::default()))?;
     let provider: Arc<dyn Provider> = Arc::new(OpenRouterProvider::new(client, params, None));
-    let model = ModelConfig::new(env("LLM_MODEL")?);
+    let mut model = ModelConfig::new(env("LLM_MODEL")?);
+    // Images to the model: LLM_VISION=1|0 (a preset hides the model, so
+    // wgd says); unset, oi-kit guesses from the model's name.
+    if let Ok(v) = std::env::var("LLM_VISION") {
+        model = model.with_vision_support(matches!(v.trim(), "1" | "true" | "yes"));
+    }
     let db = store::Db::connect(&env("DATABASE_URL")?).await?;
     let app = Arc::new(App {
         db,
         gateway_key,
         members: Watched::new(std::env::var("AGENT_MEMBERS").ok().map(PathBuf::from), |s| Ok(serde_json::from_str(s)?)),
         persona: Watched::new(std::env::var("AGENT_SYSTEM").ok().filter(|s| !s.is_empty()).map(PathBuf::from), |s| Ok(s.to_string())),
+        tools: Watched::new(std::env::var("AGENT_TOOLS").ok().filter(|s| !s.is_empty()).map(PathBuf::from), |s| Ok(serde_json::from_str(s)?)),
+        extensions: tools::manager(),
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
         provider,
         model,
         live: Mutex::new(HashMap::new()),
     });
-    tracing::info!(members = app.members.get().len(), llm = host, model = app.model.model_name, "ready");
+    tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, "ready");
     let listen = std::env::var("AGENT_LISTEN").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

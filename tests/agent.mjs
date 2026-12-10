@@ -1,5 +1,6 @@
-// wgd-agent (agent/), lot 1, end to end: a throwaway Postgres, a fake
-// OpenRouter that streams (in this script), the agent binary.
+// wgd-agent (agent/), lots 1 and 2, end to end: a throwaway Postgres, a
+// fake OpenRouter that streams (in this script; a script of answers makes it
+// call tools), a fake MCP server, the agent binary.
 // Run: nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs
 // env: WGD_AGENT_BIN (default agent/target/release/wgd-agent).
 import http from 'node:http'
@@ -28,6 +29,8 @@ const stopPg = () => spawnSync('pg_ctl', ['-D', pgData, '-m', 'fast', 'stop'])
 // ---------- fake OpenRouter ----------
 const requests = []
 let mode = 'normal' // normal | slow | error
+// Next answers, in order: {tool, args} (a tool call) or {text}; empty: normal.
+const script = []
 const api = http.createServer((req, res) => {
   let body = ''
   req.on('data', (d) => { body += d })
@@ -42,7 +45,15 @@ const api = http.createServer((req, res) => {
       requests.push(b)
       if (mode === 'error') { res.writeHead(500, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'boom', code: 500 } })) }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      const words = mode === 'slow' ? ['Je ', 'réfléchis ', 'longuement ', 'à ', 'ta ', 'question ', 'très ', 'lentement.'] : ['Bonjour ', 'à ', 'toi !']
+      const next = script.shift()
+      if (next?.tool) {
+        const c = (delta, finish) => `data: ${JSON.stringify({ id: 'gen-t', object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+        res.write(c({ role: 'assistant', content: '', tool_calls: [{ index: 0, id: next.id ?? `call_${randomBytes(4).toString('hex')}`, type: 'function', function: { name: next.tool, arguments: JSON.stringify(next.args ?? {}) } }] }, null))
+        res.write(c({}, 'tool_calls'))
+        res.write('data: [DONE]\n\n')
+        return res.end()
+      }
+      const words = mode === 'slow' ? ['Je ', 'réfléchis ', 'longuement ', 'à ', 'ta ', 'question ', 'très ', 'lentement.'] : next?.text ? [next.text] : ['Bonjour ', 'à ', 'toi !']
       const chunk = (delta, finish) => `data: ${JSON.stringify({ id: 'gen-1', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'test/model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
       res.write(chunk({ role: 'assistant', content: '' }, null))
       for (const w of words) {
@@ -61,12 +72,47 @@ const api = http.createServer((req, res) => {
 await new Promise((ok) => api.listen(0, '127.0.0.1', ok))
 const apiUrl = `http://127.0.0.1:${api.address().port}`
 
+// ---------- fake MCP server (streamable HTTP, JSON answers) ----------
+const BEARERS = { 'wmcp_ana_0123456789': 'ana' }
+const mcpCalls = [] // {login, name, args}
+const mcp = http.createServer((req, res) => {
+  let body = ''
+  req.on('data', (d) => { body += d })
+  req.on('end', () => {
+    const login = BEARERS[(req.headers.authorization || '').replace(/^Bearer /, '')]
+    if (!login) { res.writeHead(401); return res.end('unknown bearer') }
+    if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+    const m = JSON.parse(body)
+    const reply = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 's1' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+    if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-site', version: '1' }, instructions: 'SITE-INSTRUCTIONS' })
+    if (m.id === undefined) { res.writeHead(202); return res.end() }
+    const obj = (props) => ({ type: 'object', properties: props })
+    if (m.method === 'tools/list') return reply({ tools: [
+      { name: 'echo', description: 'Echo a text.', inputSchema: obj({ text: { type: 'string' } }) },
+      { name: 'publish', description: 'Publish the site.', inputSchema: obj({}) },
+      { name: 'send', description: 'Send (two calls: without code, then with code).', inputSchema: obj({ to: { type: 'string' }, code: { type: 'string' } }) },
+    ] })
+    if (m.method === 'tools/call') {
+      mcpCalls.push({ login, name: m.params.name, args: m.params.arguments })
+      return reply({ content: [{ type: 'text', text: `${m.params.name}: ${JSON.stringify(m.params.arguments ?? {})} by ${login}` }] })
+    }
+    // Unknown (server/discover…): the client falls back to initialize.
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } }))
+  })
+})
+await new Promise((ok) => mcp.listen(0, '127.0.0.1', ok))
+
 // ---------- the agent ----------
 const KEY = randomBytes(24).toString('hex')
 writeFileSync(join(dir, 'members.json'), JSON.stringify([
-  { login: 'ana', email: 'ana@atelier.example', name: 'Ana Lopes', role: 'admin' },
+  { login: 'ana', email: 'ana@atelier.example', name: 'Ana Lopes', role: 'admin', bearer: 'wmcp_ana_0123456789' },
   { login: 'max', email: 'max@atelier.example', name: 'Max', role: 'member' },
 ]))
+writeFileSync(join(dir, 'tools.json'), JSON.stringify({
+  servers: [{ name: 'site', url: `http://127.0.0.1:${mcp.address().port}/mcp` }],
+  ask: ['publish', 'send+code'],
+}))
 writeFileSync(join(dir, 'SYSTEM.md'), 'Tu es Wagu (PERSONA-V1), l\'assistant de L\'Atelier.')
 const port = 27000 + Math.floor(Math.random() * 2000)
 const BASE = `http://127.0.0.1:${port}`
@@ -75,8 +121,8 @@ const startAgent = async () => {
   agent = spawn(process.env.WGD_AGENT_BIN ?? 'agent/target/release/wgd-agent', [], {
     env: {
       ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY,
-      AGENT_MEMBERS: join(dir, 'members.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu',
-      LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1`, LLM_PARAMS: JSON.stringify({ provider: { only: ['inceptron/fp4'] } }),
+      AGENT_MEMBERS: join(dir, 'members.json'), AGENT_TOOLS: join(dir, 'tools.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu',
+      LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1`, LLM_PARAMS: JSON.stringify({ provider: { only: ['inceptron/fp4'] } }), LLM_VISION: '1',
       RUST_LOG: 'warn,wgd_agent=info',
     },
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -236,10 +282,110 @@ try {
   check(x.status === 404, 'someone else cannot delete')
   x = await call('DELETE', `/api/v1/threads/${T}`)
   check(x.status === 200 && (await call('GET', `/api/v1/threads/${T}`)).status === 404, 'deleted')
+
+  // ---------- lot 2: tools, gate, images ----------
+  // One message, its run to the end (or to a gate); the events.
+  const turn = async (thread, body, login = 'ana') => {
+    const s = listen(thread, login)
+    await sleep(150)
+    const r = body.gate
+      ? await call('POST', `/api/v1/threads/${thread}/gates/${body.gate}`, login, { allow: body.allow })
+      : await call('POST', `/api/v1/threads/${thread}/messages`, login, { id: randomUUID(), ...body })
+    await s.until((e) => e.event === 'run' && e.data.status !== 'running', 15000)
+    await s.stop()
+    return { r, events: s.events, end: s.events.find((e) => e.event === 'run' && e.data.status !== 'running')?.data, parts: s.events.filter((e) => e.event === 'message').flatMap((e) => e.data.parts) }
+  }
+  const T2 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T2}`)
+
+  // A tool call, run with the member's bearer.
+  script.push({ tool: 'site__echo', args: { text: 'coucou' } }, { text: 'Fini.' })
+  let reqs0 = requests.length
+  let t = await turn(T2, { text: 'Fais écho' })
+  const tools = (requests[reqs0]?.tools || []).map((x) => x.function?.name).sort()
+  check(tools.join(',') === 'site__echo,site__publish,site__send', 'tools advertised with their server prefix', tools)
+  check(/SITE-INSTRUCTIONS/.test(JSON.stringify(requests[reqs0]?.messages?.[0])), 'server instructions in the system prompt')
+  check(mcpCalls.length === 1 && mcpCalls[0].login === 'ana' && mcpCalls[0].name === 'echo' && mcpCalls[0].args.text === 'coucou', 'tool called on the MCP server as the member', mcpCalls)
+  const callPart = t.parts.find((p) => p.type === 'tool_call'), resPart = t.parts.find((p) => p.type === 'tool_result')
+  check(callPart?.name === 'site__echo' && resPart?.id === callPart?.id && resPart.ok === true && /echo: \{"text":"coucou"\} by ana/.test(resPart.text), 'tool_call then tool_result on the stream', t.parts)
+  check(t.end?.status === 'done' && t.parts.some((p) => p.type === 'text' && p.text === 'Fini.'), 'answer after the tool, run done', t.end)
+  check((requests.at(-1)?.messages || []).some((m) => m.role === 'tool' && /by ana/.test(JSON.stringify(m.content))), 'tool result sent back to the model')
+
+  // Without a bearer: no tools.
+  const T3 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T3}`, 'max')
+  reqs0 = requests.length
+  await turn(T3, { text: 'Salut' }, 'max')
+  check(!(requests[reqs0]?.tools || []).length, 'member without a bearer: no tools', requests[reqs0]?.tools)
+
+  // The gate: held back, survives a restart, then allowed.
+  const calls0 = mcpCalls.length
+  script.push({ tool: 'site__publish', id: 'call_pub1' })
+  t = await turn(T2, { text: 'Publie' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_pub1' && t.end.gates[0].name === 'site__publish', 'gated call: run waiting, with the gate', t.end)
+  check(mcpCalls.length === calls0, 'gated call not run before the answer')
+  check(t.parts.some((p) => p.type === 'gate' && p.id === 'call_pub1' && p.answer === null), 'gate part on the stream')
+  x = await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: randomUUID(), text: '' })
+  check(x.status === 422, `empty message: 422 (${x.status})`)
+  agent.kill(); await sleep(400); await startAgent()
+  x = await call('GET', `/api/v1/threads/${T2}`)
+  check(x.json.gates?.length === 1 && x.json.gates[0].id === 'call_pub1' && x.json.running === false, 'after a restart: still waiting for the answer', x.json.gates)
+  x = await call('POST', `/api/v1/threads/${T2}/gates/nope`, 'ana', { allow: true })
+  check(x.status === 404, `unknown gate: 404 (${x.status})`)
+  x = await call('POST', `/api/v1/threads/${T2}/gates/call_pub1`, 'max', { allow: true })
+  check(x.status === 404, `someone else's gate: 404 (${x.status})`)
+  script.push({ text: 'Publié.' })
+  t = await turn(T2, { gate: 'call_pub1', allow: true })
+  check(t.r.status === 202 && t.events.some((e) => e.event === 'gate' && e.data.id === 'call_pub1' && e.data.answer === 'allow'), 'answer accepted, gate event', t.r)
+  check(mcpCalls.length === calls0 + 1 && mcpCalls.at(-1).name === 'publish', 'allowed: the call runs', mcpCalls.at(-1))
+  check(t.end?.status === 'done' && t.parts.some((p) => p.text === 'Publié.'), 'allowed: run goes on to the answer', t.end)
+  x = await call('POST', `/api/v1/threads/${T2}/gates/call_pub1`, 'ana', { allow: true })
+  check(x.status === 404, `answered twice: 404 (${x.status})`)
+
+  // Refused.
+  script.push({ tool: 'site__publish', id: 'call_pub2' })
+  await turn(T2, { text: 'Republie' })
+  script.push({ text: 'Bien, je ne publie pas.' })
+  t = await turn(T2, { gate: 'call_pub2', allow: false })
+  check(mcpCalls.length === calls0 + 1, 'refused: the call does not run')
+  check(t.parts.some((p) => p.type === 'tool_result' && p.id === 'call_pub2' && p.ok === false && /refusé/.test(p.text)) && t.end?.status === 'done', 'refused: the model is told, run done', t.parts)
+
+  // "+code": only the confirming call asks.
+  script.push({ tool: 'site__send', args: { to: 'x@y.z' } }, { text: 'Voici le code.' })
+  t = await turn(T2, { text: 'Envoie' })
+  check(t.end?.status === 'done' && mcpCalls.at(-1).name === 'send', 'two-call tool, first call (no code): runs at once', t.end)
+  script.push({ tool: 'site__send', args: { to: 'x@y.z', code: '1234' }, id: 'call_send' })
+  t = await turn(T2, { text: 'Oui envoie' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_send', 'two-call tool, with the code: asks', t.end)
+
+  // Writing instead of answering: the call is refused, the thread goes on.
+  reqs0 = requests.length
+  t = await turn(T2, { text: 'Non attends, autre chose' })
+  x = await call('GET', `/api/v1/threads/${T2}`)
+  const gateParts = x.json.messages.flatMap((m) => m.parts).filter((p) => p.type === 'gate')
+  check(t.end?.status === 'done' && x.json.gates.length === 0, 'writing instead: no gate left, run done', t.end)
+  check(gateParts.map((p) => `${p.id}=${p.answer}`).join(' ') === 'call_pub1=allow call_pub2=deny call_send=deny', 'gates with their answers in the thread', gateParts)
+  check((requests[reqs0]?.messages || []).some((m) => m.role === 'tool' && m.tool_call_id === 'call_send'), 'the model sees the closed call (no dangling call)', requests[reqs0]?.messages?.slice(-3))
+
+  // Images.
+  const img = { mime: 'image/png', data: Buffer.from('\x89PNG\r\n\x1a\n-fake-png-bytes-', 'latin1').toString('base64') }
+  reqs0 = requests.length
+  t = await turn(T2, { text: 'Regarde', images: [img] })
+  const userMsg = t.events.find((e) => e.event === 'message' && e.data.role === 'user')?.data
+  check(t.r.status === 202 && userMsg?.parts.some((p) => p.type === 'image' && p.mime === 'image/png' && p.n === 0), 'image accepted, image part', userMsg)
+  check(JSON.stringify(requests[reqs0]?.messages || []).includes(`data:image/png;base64,${img.data}`), 'image sent to the model', JSON.stringify(requests[reqs0]?.messages?.slice(-2)))
+  const ir = await fetch(`${BASE}/api/v1/threads/${T2}/messages/${userMsg?.id}/images/0`, { headers: H('ana') })
+  const bytes = Buffer.from(await ir.arrayBuffer())
+  check(ir.status === 200 && ir.headers.get('content-type') === 'image/png' && bytes.equals(Buffer.from(img.data, 'base64')), 'image served back', ir.status)
+  check((await fetch(`${BASE}/api/v1/threads/${T2}/messages/${userMsg?.id}/images/0`, { headers: H('max') })).status === 404, 'someone else\'s image: 404')
+  x = await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: randomUUID(), text: 'x', images: [{ mime: 'image/svg+xml', data: 'PHN2Zz4=' }] })
+  check(x.status === 422, `svg refused: 422 (${x.status})`)
+  x = await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: randomUUID(), text: 'x', images: Array(5).fill(img) })
+  check(x.status === 422, `5 images: 422 (${x.status})`)
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {
-  agent?.kill(); api.close(); stopPg()
+  agent?.kill(); api.close(); mcp.close(); stopPg()
 }
 log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

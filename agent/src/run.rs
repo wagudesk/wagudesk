@@ -11,6 +11,9 @@ use oi_kit_agent::{
     inference::{InferenceEffect, InferenceRequestPreparer, InferenceRunner, PreparedInferenceRequest},
     machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
     operation::{Emitter, InferenceInput, MachineEffect},
+    max_turns::MaxTurnsOperation,
+    mcp::ExtensionOperation,
+    tool_approval::ToolApprovalOperation,
     unhandled_tool_calls::UnhandledToolCallsOperation,
 };
 use oi_kit_provider_types::conversation::{Conversation, message::Message, token_usage::ProviderUsage};
@@ -60,6 +63,8 @@ impl Live {
 #[derive(Clone)]
 pub struct Session {
     id: String,
+    /// The member running it (their tools, their bearer).
+    pub owner: String,
     conversation: Conversation,
 }
 
@@ -109,7 +114,7 @@ impl SessionLoader<Session> for Runtime {
         if id != self.thread.to_string() {
             bail!("unknown session {id}");
         }
-        Ok(Session { id: id.to_string(), conversation: self.app.db.conversation(self.thread).await? })
+        Ok(Session { id: id.to_string(), owner: self.owner.clone(), conversation: self.app.db.conversation(self.thread).await? })
     }
 }
 
@@ -155,10 +160,18 @@ impl InferenceRequestPreparer<Session> for Prompt {
     }
 }
 
+/// Model turns in a row without the user (tool rounds).
+const MAX_TURNS: u32 = 40;
+
 fn machine(app: &Arc<App>, cancel: CancellationToken) -> StateMachine<'static, Session, Effect> {
     StateMachine::new(
         vec![
+            // The gate first (it holds back the calls waiting for a yes), then
+            // the MCP calls, then whatever no one runs (answered with an error).
+            Step::Operation(Arc::new(ToolApprovalOperation::new(Arc::new(crate::tools::Gate(app.clone()))).with_declined_message("L'utilisateur a refusé cette action."))),
+            Step::Operation(Arc::new(ExtensionOperation::new(Arc::new(crate::tools::Source(app.clone()))))),
             Step::Operation(Arc::new(UnhandledToolCallsOperation::new())),
+            Step::Operation(Arc::new(MaxTurnsOperation::new(MAX_TURNS))),
             Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(app.provider.clone(), app.model.clone()).with_request_preparer(Arc::new(Prompt(app.clone()))))),
         ],
         cancel,
@@ -191,10 +204,15 @@ pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, ca
     *live.partial.lock().unwrap() = Conversation::empty();
     let end = match result {
         _ if cancel.is_cancelled() => json!({ "status": "cancelled" }),
-        Ok(s) => match s.conversation.messages().last().and_then(|m| m.error_kind().map(|_| crate::view::parts(m))) {
-            Some(parts) => json!({ "status": "failed", "error": parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ") }),
-            None => json!({ "status": "done" }),
-        },
+        Ok(s) => {
+            let gates = crate::view::pending_gates(&s.conversation);
+            match s.conversation.messages().last().and_then(|m| m.error_kind().map(|_| crate::view::parts(m))) {
+                Some(parts) => json!({ "status": "failed", "error": parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ") }),
+                // Held back by the gate: the run goes on with the answer.
+                None if !gates.is_empty() => json!({ "status": "waiting", "gates": gates }),
+                None => json!({ "status": "done" }),
+            }
+        }
         Err(e) => {
             tracing::error!(%thread, "run: {e:#}");
             json!({ "status": "failed", "error": "erreur interne" })

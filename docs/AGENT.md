@@ -73,8 +73,22 @@ le recopier.
   viennent d'un fichier écrit par `wgd` (`login, email, name, role`).
   **Plus de jetons par utilisateur.**
 - **Persona** : le `SYSTEM.md` rendu par `wgd persona`, relu s'il change.
-- **Outils** (lot 2) : `rmcp` vers les mcp-* de la stack, en direct sur
-  le réseau interne.
+- **Outils** (lot 2, `tools.rs`) : les mcp-* de la stack, en direct sur le
+  réseau interne (`http://mcp-site:8000/mcp`…), par le client MCP
+  d'oi-kit (`ExtensionManager`, un jeu de connexions par membre). Chaque
+  appel porte le bearer du membre qui parle : les serveurs savent qui
+  appelle, comme aujourd'hui, sans rien changer chez eux. Les outils
+  sont nommés `<serveur>__<outil>`.
+  - Fichiers écrits par `wgd` : `AGENT_MEMBERS` gagne `bearer` ;
+    `AGENT_TOOLS` liste les serveurs et les règles de confirmation.
+  - **Confirmation (`gate`)** : la règle `proposal_publish` fait attendre
+    l'appel ; `mail_send+code` seulement l'appel qui porte un `code`
+    (le second des outils en deux temps). Liste par défaut : publier, la
+    compta qui ne se défait pas, et la confirmation de mail, DNS et LLM.
+    La demande est un message de la conversation : elle survit à un
+    redémarrage. Les serveurs gardent l'autorité (rôles, codes).
+  - **Images** : envoyées au modèle si `LLM_VISION=1` (un preset cache le
+    modèle : `wgd` le sait, pas oi-kit).
 - **Télémétrie** : `tracing` ; oi-kit ouvre déjà des spans `gen_ai.*`
   (OpenTelemetry au lot 3).
 
@@ -86,9 +100,11 @@ le recopier.
 | GET | `/api/v1/me` | `{login, name, email, role, assistant}` |
 | GET | `/api/v1/threads` | mes fils, du plus récent : `[{id, title, updated_at, running}]` |
 | PUT | `/api/v1/threads/{id}` | crée le fil `{id}` (UUID choisi par le client) ; idempotent |
-| GET | `/api/v1/threads/{id}` | `{thread, messages, running, partial}` |
+| GET | `/api/v1/threads/{id}` | `{thread, messages, gates, running, partial}` (`gates` : les confirmations en attente) |
 | DELETE | `/api/v1/threads/{id}` | supprime le fil |
-| POST | `/api/v1/threads/{id}/messages` | `{id, text}` (UUID du client) → 202 `{run: true}` ; idempotent sur `id` ; 409 si un run tourne déjà |
+| POST | `/api/v1/threads/{id}/messages` | `{id, text, images?: [{mime, data}]}` (UUID du client ; images en base64, png/jpeg/webp/gif, 4 au plus, 5 Mo chacune) → 202 `{run: true}` ; idempotent sur `id` ; 409 si un run tourne déjà. Écrire pendant qu'une confirmation attend la refuse (le modèle le sait) |
+| POST | `/api/v1/threads/{id}/gates/{call}` | `{allow: true\|false}` : la réponse à une confirmation → 202, le run reprend ; 404 si rien n'attend pour cet appel |
+| GET | `/api/v1/threads/{id}/messages/{mid}/images/{n}` | la `n`-ième image du message |
 | POST | `/api/v1/threads/{id}/cancel` | arrête le run en cours |
 | GET | `/api/v1/threads/{id}/events` | flux SSE du fil (ci-dessous) |
 
@@ -97,10 +113,19 @@ Un **message** :
 ```json
 {"id":"…","role":"user|assistant","created":1765338970,
  "parts":[{"type":"text","text":"…"},{"type":"thinking","text":"…"},
-          {"type":"tool_call","id":"…","name":"…","args":{}},
+          {"type":"image","mime":"image/png","n":0},
+          {"type":"tool_call","id":"…","name":"site__site_read","args":{}},
           {"type":"tool_result","id":"…","ok":true,"text":"…"},
+          {"type":"gate","id":"<call>","name":"site__proposal_publish","args":{},"answer":null},
           {"type":"error","text":"…"}]}
 ```
+
+Un outil se lit en trois temps, tous dans des messages :
+
+1. le `tool_call` dans le message de l'assistant ;
+2. le `gate` éventuel, avec `answer` à `null`, puis `"allow"` ou `"deny"` ;
+3. le `tool_result` avec le même `id`, dans un message `user` : c'est le
+   format d'oi-kit, à afficher sous l'appel.
 
 Le **flux** est fait pour être simple à reprendre :
 
@@ -113,16 +138,16 @@ Les événements :
 
 | Événement | Données | Quand |
 |---|---|---|
-| `run` | `{status: "running"\|"done"\|"failed"\|"cancelled", error?}` | début et fin d'un run |
+| `run` | `{status: "running"\|"done"\|"waiting"\|"failed"\|"cancelled", error?, gates?}` | début et fin d'un run ; `waiting` : une confirmation attend (`gates`) |
 | `delta` | `{message_id, parts}` | morceaux du message en cours, mot à mot |
 | `message` | un message complet | quand il est enregistré |
+| `gate` | `{id, answer}` | une confirmation vient d'être répondue |
 | `partial` | un message en cours | à l'ouverture du flux |
 | `ping` | — | toutes les 15 s |
 
 Plus tard :
 
-- `gate` (validation demandée) et `POST /threads/{id}/gates/{gate}`, au lot 2 ;
-- pièces jointes et images ;
+- pièces jointes autres que les images (lot 3) ;
 - `PUT /api/v1/admin/members` si on préfère que `wgd` pousse les membres
   plutôt que d'écrire le fichier.
 
@@ -133,10 +158,19 @@ Plus tard :
    - un message, et sa réponse streamée en SSE depuis OpenRouter ;
    - persona, stockage Postgres ;
    - aucun outil.
-2. **Les outils** :
-   - `rmcp` vers mcp-site, git, vm, compta, mail, dns, llm ;
-   - événements des outils ;
-   - `gate` persisté (reprise après redémarrage) et images.
+2. **Les outils** (fait, `tests/agent.mjs` 64/64 avec un faux serveur MCP ;
+   essayé en local sur les vrais mcp-* de wagulu) :
+   - les mcp-* en direct, avec le bearer du membre ;
+   - appels et résultats dans les messages ;
+   - `gate` persisté (reprise après redémarrage), refus, ou refus en
+     écrivant autre chose ;
+   - images envoyées par l'utilisateur.
+
+   Reste pour la bascule : `wgd` écrit `AGENT_TOOLS` et les bearers,
+   l'image Docker et le service compose ; le persona ne doit plus
+   demander « tu confirmes ? » dans le texte pour ce que le `gate`
+   demande déjà ; l'onglet code (mcp-vm) a besoin du pont de la page de
+   chat, à refaire dans `ui/`.
 3. **Le confort** : OpenTelemetry, pièces jointes, mémoire, et la bascule
    (`chat2-<id>` à côté, puis équipe par équipe).
 
