@@ -1,0 +1,163 @@
+# Tâches en fond, sous-agents, tâches planifiées (conception)
+
+État : **conception validée le 2026-12-10** (D1 à D6, §8), rien n'est codé. Regroupe six entrées de TODO.md :
+« laisser tourner en fond », « background agents », « exécuter un agent via
+bun run (schedules, VM dispo) », « Workspace : mémoire complète, tâches
+passées et récurrentes, scripts, scheduler », « Lot 3 : mémoire » (la part
+qui reste), « interface pour inspecter la config ». Les **Décisions** sont
+prises (§8).
+
+## 1. Ce qui existe déjà
+
+- **Un run tourne déjà côté serveur.** `api.rs` lance `run::run` avec
+  `tokio::spawn` : fermer l'onglet n'arrête rien, la conversation est
+  enregistrée message par message (`wgd_agent.messages`) et se relit au
+  retour. « Laisser tourner en fond » est donc à moitié fait ; ce qui
+  manque :
+  1. **Survivre à un redémarrage** : l'état vivant (`run::Live` : en cours,
+     annulation, message partiel) n'est qu'en mémoire. Un redéploiement en
+     plein run laisse un fil à moitié fini, sans le dire.
+  2. **Prévenir** : rien ne signale « fini » ou « attend ta confirmation »
+     (un gate en attente bloque le run jusqu'au retour de la personne).
+  3. **La VM** : les outils `vm_*` passent par l'onglet (`vm/hub.rs`,
+     `NO_TAB`). Sans onglet ouvert, pas de VM.
+- **Un seul run par fil**, lancé par un message de la personne. Pas de
+  sous-tâche, rien de planifié.
+- **Mémoire** (`agent/src/memory.rs`) : celle de l'équipe (dépôt
+  `workspace` : `assistant/`, `skills/`) et celle de chaque membre
+  (`user-<login>` : `context.md`, `skills/`, notes), dans mcp-git.
+- **unkernel tourne aussi dans Node/Bun** (`unkernel/node` : disque
+  fichier `FileDisk`, réseau WISP, `attachPty`) avec la même image Alpine
+  que le navigateur. C'est ce qui rend possible une VM sans onglet.
+
+## 2. Le modèle : tout est une tâche
+
+Une **tâche** = un fil (thread) avec un genre et un état. Le chat actuel
+devient le cas particulier « tâche interactive ».
+
+| Champ | Valeurs |
+|---|---|
+| `kind` | `chat` (aujourd'hui), `background` (lancée puis laissée), `sub` (lancée par l'agent), `scheduled` (lancée par le planificateur) |
+| `parent` | le fil qui l'a lancée (`sub`), la définition planifiée (`scheduled`) |
+| `status` | `queued`, `running`, `waiting` (un gate attend), `done`, `failed`, `cancelled`, `interrupted` |
+| `summary` | le résultat en quelques lignes (fin du run), ce que le parent ou la liste affiche |
+| `max_turns` | tours de modèle max pour cette tâche (pas de plafond en prix pour l'instant, D4) |
+
+Stockage : colonnes sur `wgd_agent.threads` (+ une table `wgd_agent.runs` :
+début, fin, état, raison, usage cumulé). Postgres reste la source ; les
+définitions planifiées vivent en mémoire git (§5).
+
+## 3. Lot 1 : des runs durables et visibles (« laisser tourner en fond »)
+
+- **Runs durables** : chaque run a sa ligne dans `wgd_agent.runs`. Au
+  démarrage de l'agent, les runs `running` deviennent `interrupted` ;
+  l'agent les **relance** depuis la conversation enregistrée (oi-kit
+  recharge la session : `SessionLoader`), une fois, et le dit dans le fil.
+  Un appel d'outil coupé en plein vol n'est pas rejoué à l'aveugle : il
+  reçoit une réponse d'erreur « interrompu », le modèle décide.
+- **Prévenir** : un flux d'événements par membre (`/api/v1/events`, SSE)
+  en plus de celui du fil : `task` (état, résumé), `gate` (attend une
+  confirmation). L'interface montre une pastille et une liste « Tâches ».
+  Hors de l'interface : D1 (§8).
+- **Gates sans personne** : le run passe `waiting`, la personne est
+  prévenue, la confirmation se donne depuis la liste des tâches comme
+  depuis le fil. Rien ne se confirme tout seul (D2).
+- **Limites** : au plus 2 runs de fond en même temps par équipe (file
+  `queued` au-delà), un nombre de tours max par tâche ; pas de plafond en
+  prix par tâche (D4). Plus de crédit d'équipe = arrêt propre (`failed`,
+  raison « crédit épuisé »).
+- **Interface « Tâches »** : en cours / en attente / finies, pour chacune
+  l'étape courante (outil en cours, nombre d'appels, crédit consommé),
+  ouvrir le fil, annuler. Se branche sur le panneau latéral (fait par
+  ailleurs, TODO « ergonomie du chat »).
+
+## 4. Lot 2 : sous-agents
+
+- Outils de l'agent : `task_start(title, instructions, tools?, max_turns?)`
+  crée une tâche `sub` du même membre (ses droits, son bearer : jamais
+  plus), lancée tout de suite (ou `queued`) ; `task_status(id)` ;
+  `task_wait(ids, timeout)` rend les résumés ; `task_cancel(id)`.
+- Le sous-agent part d'un fil neuf : la persona, la mémoire, ses
+  instructions, pas l'historique du parent (contexte court, coût
+  maîtrisé). Les outils peuvent être restreints (`tools`), jamais élargis.
+- Ses gates remontent à la personne comme les autres (§3).
+- Profondeur 1 (un sous-agent n'en lance pas) et N enfants max par run :
+  assez pour paralléliser, pas d'explosion de coût.
+- L'interface montre les enfants sous le message qui les a lancés, avec
+  leur avancement, et le lien vers leur fil.
+
+## 5. Lot 3 : tâches planifiées et mémoire complète
+
+- **Définitions en mémoire git**, à côté des skills :
+  `tasks/<nom>.md` dans `workspace` (tâches de l'équipe) ou dans
+  `user-<login>` (les siennes). En-tête TOML/YAML : `schedule` (cron),
+  `owner` (au nom de qui elle tourne : ses droits), `enabled`, `max_turns`,
+  `notify` ; le corps = les instructions. L'agent les lit et les écrit
+  avec les outils mémoire (une tâche d'équipe passe par le gate, comme le
+  reste de la mémoire d'équipe). Historique, revue et retour arrière :
+  git (D5).
+- **Planificateur** dans wgd-agent : une boucle par minute (crate `cron`),
+  relit les définitions (instantanés par commit, déjà en place pour la
+  mémoire), crée une tâche `scheduled`, note le dernier passage en base
+  (pas de double lancement au redémarrage : clé `(définition, échéance)`
+  unique).
+- **Scripts** : `scripts/` dans les mêmes dépôts, exécutés dans la VM
+  serveur (§6). Une tâche planifiée peut n'être qu'un script (pas
+  d'inférence, pas de crédit) ou des instructions pour l'agent.
+- **Tâches passées** : la base (fils `scheduled`/`background` et leurs
+  résumés) ; la mémoire ne garde que les définitions et ce que l'agent
+  choisit d'en retenir (notes). Pas de journal automatique dans git.
+- **Interface** : la liste des tâches planifiées (prochain passage, dernier
+  résultat, activer/couper, lancer maintenant), et une vue « Configuration »
+  en lecture de `assistant.toml`, `context.md`, skills, tâches (équipe et
+  perso) ; modifier = passer par l'agent ou par une proposition (comme la
+  mémoire), pas un deuxième éditeur.
+
+## 6. Lot 4 : une VM sans onglet (« bun run »)
+
+Un service **`vm-runner`** par stack (Bun ou Node + `unkernel/node`, même
+image Alpine) qui démarre une VM à la demande par membre, pour les tâches
+sans onglet (et les scripts planifiés).
+
+- **Même interface d'outils** : `vm/hub.rs` devient un choix d'hôte :
+  l'onglet s'il est connecté (interactif), sinon le runner (fond). Les
+  outils `vm_*` ne changent pas.
+- **Disque** : un fichier ext4 par membre dans un volume (`FileDisk`),
+  distinct du disque OPFS du navigateur. Les deux se rejoignent par git
+  (`git.internal`, déjà là) et par `vm_put`/`vm_get` (en cours, TODO
+  « VM ») (D3).
+- **Réseau** : le même WISP et la même politique de sortie
+  (`vm/policy.rs`) : le runner se connecte au WISP de l'agent ; il n'a
+  aucun accès direct au réseau de la stack.
+- **Isolation** : c'est exécuter du code arbitraire sur le serveur. Le
+  runner tourne sans privilège, sans capability, en lecture seule sauf
+  son volume, avec des limites cgroup (CPU, mémoire, pids), une VM par
+  membre au plus, arrêtée après X minutes sans activité. La VM ajoute une
+  couche (Linux émulé en WebAssembly), pas une frontière de sécurité
+  éprouvée : la limite réelle est le conteneur.
+- **Coût** : CPU et RAM du serveur, le contraire de la VM « gratuite » du
+  navigateur : réservé aux tâches qui en ont besoin, plafonné par équipe.
+
+## 7. Ordre et dépendances
+
+1. **Lot 1** (runs durables, état, prévenir, UI Tâches) : utile tout de
+   suite, prérequis de tout le reste.
+2. **Lot 2** (sous-agents).
+3. **Lot 3** (planificateur, définitions en mémoire, UI config) : peut
+   démarrer sans VM serveur (tâches d'agent sans `vm_*`).
+4. **Lot 4** (VM runner) : le plus coûteux et le plus sensible.
+
+Dépendances avec le travail en cours : « envoyer maintenant » et le
+panneau latéral (ergonomie du chat), `vm_exec_background`, `vm_put`,
+`vm_get` (VM), OpenTelemetry (lot 3 d'AGENT.md : une trace par tâche).
+
+## 8. Décisions (prises le 2026-12-10)
+
+| | Question | Choix |
+|---|---|---|
+| D1 | prévenir hors de l'interface | in-app d'abord ; puis Web Push (PWA, déjà un manifest) ; mail via mcp-mail en option par tâche |
+| D2 | un gate dans une tâche sans personne | toujours attendre et prévenir ; plus tard, une liste d'actions pré-approuvées par tâche planifiée (écrite par une admin) |
+| D3 | VM des tâches de fond | VM serveur à part, disque à part, échange par git et vm_put/get ; pas de VM serveur pour l'interactif (coût) |
+| D4 | limites | 2 runs de fond en même temps par équipe, 5 sous-agents par run, tours max par tâche, réglables par équipe ; **pas de plafond en prix par tâche pour l'instant** (seul le crédit de l'équipe arrête) |
+| D5 | où vivent les tâches planifiées | en mémoire git (`tasks/*.md`), pas en base : historique, revue, l'agent peut les écrire |
+| D6 | qui crée une tâche d'équipe | les admins (gate, comme la mémoire d'équipe) ; un membre propose, une admin accepte |

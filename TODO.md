@@ -34,6 +34,7 @@
 - [ ] docker build une fois local et deploye en poussant les images sur le disque distant
 - interface de gestion des pemrission des outils agents
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
+- [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lots 1 à 4)
 - [ ] Workspace: la memoire de l'agent complet, ses skills, ses taches passees, ses taches recurrentes, ses scripts, un scheduler pour executer des taches predefinies, bref sa memoire globale.
 - [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`
