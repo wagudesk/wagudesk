@@ -217,6 +217,7 @@ services:
       AGENT_TOOLS: /etc/wgd-agent/tools.json
       AGENT_SYSTEM: /etc/wgd/persona/AGENT.md
       AGENT_NAME: ${BRAND_NAME:-Wagu}
+      AGENT_TEAM: ${CUSTOMER:-demo}
       AGENT_ATTACH_DIR: /attach
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:?set by wgd}

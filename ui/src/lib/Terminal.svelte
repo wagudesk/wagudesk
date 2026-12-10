@@ -143,7 +143,7 @@
     background: var(--wg-code-head); color: var(--wg-text); font-size: 13px; font-weight: 500; border-bottom: 1px solid var(--wg-code-line); }
   .state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--wg-code-note); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--wg-faint); flex: none; }
-  .state[data-state='booting'] .dot { background: #e5a823; animation: pulse 1s infinite alternate; }
+  .state[data-state='booting'] .dot { background: var(--wg-warn); animation: pulse 1s infinite alternate; }
   .state[data-state='ready'] .dot { background: var(--wg-ok); }
   .state[data-state='error'] .dot { background: var(--wg-error); }
   @keyframes pulse { to { opacity: .35; } }

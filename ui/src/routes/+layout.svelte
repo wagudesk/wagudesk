@@ -57,12 +57,23 @@
   const badge = $derived(count())
   const waitingIds = $derived(new Set(tasks.list.filter((t) => t.status === 'waiting').map((t) => t.id)))
   $effect(() => viewing(current))
+
+  // The bar above the page: the conversation on screen (or the page's name).
+  const heading = $derived.by(() => {
+    if (current) return app.threads.find((t) => t.id === current)?.title || 'Sans titre'
+    const p = page.url.pathname
+    if (p.endsWith('/tasks')) return 'Tâches'
+    if (p.endsWith('/confirmations')) return 'Confirmations'
+    return 'Nouvelle conversation'
+  })
 </script>
+
+<svelte:head><title>{app.me?.team ? `${app.me.team} - WaguDesk` : 'WaguDesk'}</title></svelte:head>
 
 {#if app.error}
   <div class="fatal">
     <img src="{base}/brand/icon.svg" alt="" width="48" height="48" />
-    <h1>{app.error.status === 403 ? 'Accès réservé à l\'équipe' : app.error.status === 401 ? 'Connexion requise' : 'Wagu est injoignable'}</h1>
+    <h1>{app.error.status === 403 ? 'Accès réservé à l\'équipe' : app.error.status === 401 ? 'Connexion requise' : 'WaguDesk est injoignable'}</h1>
     <p>{app.error.status === 403 ? 'Votre compte ne fait pas partie de cette équipe.' : app.error.status === 401 ? 'Reconnectez-vous pour continuer.' : 'Réessayez dans un instant.'}</p>
     <button class="btn" onclick={() => location.reload()}>Réessayer</button>
   </div>
@@ -70,7 +81,7 @@
   <div class="shell" class:side-open={app.side}>
     <aside class="side">
       <div class="brand">
-        <a href="{base}/" class="logo"><img src="{base}/brand/logo.svg" alt="" width="28" height="28" /><span>{app.me?.assistant ?? 'Wagu'}</span></a>
+        <a href="{base}/" class="logo"><img src="{base}/brand/logo.svg" alt="" width="28" height="28" /><span>WaguDesk</span></a>
         <button class="icon only-mobile" aria-label="Fermer" onclick={() => (app.side = false)}><Icon name="close" /></button>
       </div>
       <a class="btn new" href="{base}/"><Icon name="plus" size={16} /> Nouvelle conversation</a>
@@ -116,12 +127,12 @@
     </aside>
     <button class="scrim" aria-label="Fermer le menu" onclick={() => (app.side = false)}></button>
     <main class="main">
-      <header class="top only-mobile">
-        <button class="icon menu" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" />{#if badge.waiting + badge.unseen}<span class="dot-badge"></span>{/if}</button>
-        <span class="t">{app.threads.find((t) => t.id === current)?.title || app.me?.assistant || 'Wagu'}</span>
-        {#if app.me?.code}<button class="icon" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
-        {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}
-        <a class="icon" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
+      <header class="top">
+        <button class="icon menu only-mobile" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" />{#if badge.waiting + badge.unseen}<span class="dot-badge"></span>{/if}</button>
+        <h2 class="t" title={heading}>{heading}</h2>
+        {#if app.me?.code}<button class="icon only-mobile" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
+        {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" title="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}
+        <a class="icon only-mobile" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
       </header>
       {@render children()}
       {#if app.me?.code}<Terminal />{/if}
@@ -131,7 +142,7 @@
 
 <style>
   .shell { display: grid; grid-template-columns: 276px 1fr; height: 100dvh; }
-  .side { display: flex; flex-direction: column; min-height: 0; background: var(--wg-bg); border-right: 1px solid var(--wg-rule); padding: 20px 15px 12px; gap: 10px; }
+  .side { display: flex; flex-direction: column; min-height: 0; background: var(--wg-side); border-right: 1px solid var(--wg-rule); padding: 20px 15px 12px; gap: 10px; }
   .brand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
   .logo { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; color: var(--ink); font: 600 19px var(--title); letter-spacing: -.01em; }
   .logo img { border-radius: var(--wg-radius-sm); }
@@ -153,7 +164,7 @@
   .credit:hover { background: var(--sand-2); }
   .gauge { width: 44px; height: 6px; border-radius: 3px; background: var(--sand-2); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
   .gauge span { display: block; height: 100%; background: var(--accent); }
-  .credit[data-level='low'] .gauge span { background: #e5a823; } .credit[data-level='low'] .amt { color: var(--warn); }
+  .credit[data-level='low'] .gauge span { background: var(--wg-warn); } .credit[data-level='low'] .amt { color: var(--warn); }
   .credit[data-level='out'] .gauge span { background: var(--wg-error); } .credit[data-level='out'] .amt { color: var(--danger); }
   .amt { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 550; }
   .who { display: flex; align-items: center; gap: 9px; padding: 2px 4px; }
@@ -165,7 +176,7 @@
   a.term { text-decoration: none; }
   .term.on { background: var(--accent-soft); color: var(--accent-text); }
   .term .dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; display: none; }
-  .term .dot[data-state='booting'] { display: block; background: #e5a823; animation: pulse 1s infinite alternate; }
+  .term .dot[data-state='booting'] { display: block; background: var(--wg-warn); animation: pulse 1s infinite alternate; }
   .term .dot[data-state='ready'] { display: block; background: var(--wg-ok); }
   .term .dot[data-state='error'] { display: block; background: var(--wg-error); }
   .top .on { color: var(--accent-text); }
@@ -176,10 +187,11 @@
   .badge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--sand-2); color: var(--ink); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
   .tasks-link .live + .badge { margin-left: 0; }
   .badge.waits { background: var(--accent); color: var(--on-accent); }
-  .wait { width: 7px; height: 7px; border-radius: 50%; background: #e5a823; flex: none; }
+  .wait { width: 7px; height: 7px; border-radius: 50%; background: var(--wg-warn); flex: none; }
   .menu { position: relative; }
   .dot-badge { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-  .top { display: none; }
+  .top { display: flex; align-items: center; gap: 6px; flex: none; height: 56px; padding: 0 16px 0 26px; border-bottom: 1px solid var(--wg-rule); background: var(--paper); }
+  .top .t { flex: 1; min-width: 0; margin: 0; font: 600 15px var(--title); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .only-mobile { display: none; }
   .scrim { display: none; }
 
@@ -187,10 +199,10 @@
     .shell { grid-template-columns: 1fr; }
     .side { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 20; transform: translateX(-102%); transition: transform .2s ease; border-right: 1px solid var(--wg-line); }
     .side-open .side { transform: none; }
-    .side-open .scrim { display: block; position: fixed; inset: 0; z-index: 10; border: 0; background: rgba(5, 6, 10, .6); }
+    .side-open .scrim { display: block; position: fixed; inset: 0; z-index: 10; border: 0; background: rgba(20, 23, 29, .6); }
     .only-mobile { display: inline-flex; }
-    .top { display: flex; align-items: center; gap: 6px; height: 56px; padding: 0 10px; border-bottom: 1px solid var(--wg-rule); background: var(--paper); }
-    .top .t { flex: 1; min-width: 0; text-align: center; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .top { padding: 0 10px; }
+    .top .t { text-align: center; font-size: 14px; }
     .del { opacity: 1; background: transparent; position: static; }
   }
 

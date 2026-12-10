@@ -350,8 +350,6 @@
     </div>
     {#if prefs.panel}
       <Panel {id} messages={partial ? [...messages, partial] : messages} {running} {gates} {queued} {failure} {files} />
-    {:else}
-      <button class="icon open-panel" aria-label="Ouvrir le panneau d'infos" title="Infos de la conversation" onclick={() => setPref('panel', true)}><Icon name="panel" /></button>
     {/if}
   {/if}
 </div>
@@ -409,7 +407,6 @@
   .with-panel > .scroll { grid-column: 1; grid-row: 1; }
   .with-panel > .foot { grid-column: 1; grid-row: 2; }
   .with-panel > .down { left: calc(50% - 150px); }
-  .open-panel { position: absolute; top: 10px; right: 12px; z-index: 2; background: var(--paper); }
 
   .user.queued .bubble { background: transparent; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line)); }
   .later { font-size: 12px; color: var(--accent-text); }
@@ -442,7 +439,7 @@
   .imgs img { max-width: 220px; max-height: 220px; border-radius: 12px; border: 1px solid var(--line); display: block; object-fit: cover; }
 
   .assistant { display: flex; gap: 11px; align-items: flex-start; }
-  .avatar { flex: none; width: 25px; height: 25px; border-radius: 50%; background: var(--wg-avatar); color: #fff; font-weight: 700; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+  .avatar { flex: none; width: 25px; height: 25px; border-radius: 50%; background: var(--wg-avatar); color: var(--wg-bg); font-weight: 700; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
   .body { flex: 1; min-width: 0; }
   .body :global(.md) { margin: 2px 0 6px; font-size: 13.5px; line-height: 1.62; color: var(--wg-text-2); }
 
@@ -468,6 +465,6 @@
   .sugg { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 640px; margin-top: 6px; }
   .sugg button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 7px 14px; cursor: pointer; font-size: 14px; color: var(--muted); }
   .sugg button:hover { border-color: var(--accent); color: var(--ink); }
-  @media (max-width: 860px) { .chat.with-panel { display: flex; } .open-panel { display: none; } }
+  @media (max-width: 860px) { .chat.with-panel { display: flex; } }
   @media (max-width: 640px) { .col, .foot { padding-left: 14px; padding-right: 14px; } .empty h1 { font-size: 21px; } }
 </style>

@@ -49,7 +49,6 @@
   }
 </script>
 
-<svelte:head><title>Confirmations - WaguDesk</title></svelte:head>
 
 <div class="page">
   <div class="col">

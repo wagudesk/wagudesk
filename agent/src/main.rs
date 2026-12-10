@@ -104,6 +104,8 @@ pub struct App {
     /// The team's and the members' memory (mcp-git), when it is reachable.
     pub memory: Option<Arc<memory::Memory>>,
     pub name: String,
+    /// The team's id (wgd: <id>), for the tab title.
+    pub team: String,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
     /// Per thread: its live run (events, partial message, cancellation).
@@ -165,6 +167,7 @@ async fn main() -> Result<()> {
         builtin_url: format!("http://127.0.0.1:{}/mcp/agent", listen.rsplit_once(':').map_or("3000", |(_, p)| p)),
         fetcher: fetch::Fetcher::from_env().await,
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
+        team: std::env::var("AGENT_TEAM").unwrap_or_default(),
         provider,
         model,
         live: Mutex::new(HashMap::new()),

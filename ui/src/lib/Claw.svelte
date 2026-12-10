@@ -78,14 +78,14 @@
   .crab.snap .claw.r { transform: rotate(28deg); }
   .word {
     position: fixed; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 14px;
-    color: var(--wg-text, #e6eaf4); background: var(--wg-surface-2, #2b3552); border: 1px solid var(--wg-line-2, #3b476e);
+    color: var(--wg-text, #eceff4); background: var(--wg-surface-2, #434c5e); border: 1px solid var(--wg-line-2, #4c566a);
     opacity: 0; transition: opacity .2s; white-space: nowrap;
   }
   .word:global(.held) { opacity: 1; }
   .bye {
     position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); max-width: calc(100vw - 32px);
     padding: 8px 14px; border-radius: 10px; font-size: 13px; text-align: center;
-    color: var(--wg-text, #e6eaf4); background: var(--wg-surface, #151b29); border: 1px solid var(--wg-line, #202942);
+    color: var(--wg-text, #eceff4); background: var(--wg-surface, #3b4252); border: 1px solid var(--wg-line, #3b4252);
     animation: fade 2.4s ease forwards;
   }
   @keyframes bob { from { transform: translateY(0); } to { transform: translateY(-2px); } }

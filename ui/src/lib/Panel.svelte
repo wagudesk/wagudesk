@@ -168,6 +168,6 @@
   /* A phone: a drawer from the right, over the chat. */
   @media (max-width: 860px) {
     .panel { position: fixed; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 30; border-left: 1px solid var(--line); border-left: 1px solid var(--wg-line-2); padding-bottom: env(safe-area-inset-bottom); }
-    .scrim { display: block; position: fixed; inset: 0; z-index: 25; border: 0; background: rgba(5, 6, 10, .6); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 25; border: 0; background: rgba(20, 23, 29, .6); }
   }
 </style>

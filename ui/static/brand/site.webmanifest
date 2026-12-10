@@ -1,10 +1,10 @@
 {
-  "name": "Wagu",
-  "short_name": "Wagu",
+  "name": "WaguDesk",
+  "short_name": "WaguDesk",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FBFAF7",
-  "theme_color": "#1A1D3A",
+  "background_color": "#2E3440",
+  "theme_color": "#2E3440",
   "icons": [
     { "src": "/brand/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
     { "src": "/brand/favicon-96x96.png", "sizes": "96x96", "type": "image/png" },

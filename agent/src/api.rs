@@ -123,7 +123,7 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
     // Improvement notes: where to publish them (none: copy only).
     let issues_repo = app.tools.get().issues_repo.clone().filter(|r| valid_repo(r));
-    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
+    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
 }
 
 /// "owner/repo" as GitHub names them.

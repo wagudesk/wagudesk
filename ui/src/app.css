@@ -1,7 +1,7 @@
-/* The app's look (ui/ui-respecs.md): dark only, blue-violet background,
- * one accent. The violet is for actions and the assistant only (--wg-accent
- * as a fill; --wg-accent-3 for text: links, labels); green for "done /
- * ready" only. No shadows in the panels: surface and border make the
+/* The app's look (ui/ui-respecs.md, colours since then Nord): dark only,
+ * one accent. The frost blue is for actions and the assistant only
+ * (--wg-accent as a fill; --wg-accent-3 for text: links, labels); green for
+ * "done / ready" only. No shadows in the panels: surface and border make the
  * hierarchy. The --wg-* tokens are the spec's; the short names below
  * (--paper, --ink, --sand…) map the components onto them. Inter for text,
  * Space Grotesk for titles (self-hosted, OFL). */
@@ -10,34 +10,38 @@
 @font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap; src: url("./assets/fonts/space-grotesk-latin.woff2") format("woff2"); }
 
 :root {
-  --wg-bg: #0b0d14;
-  --wg-surface: #151b29;
-  --wg-surface-2: #2b3552;
-  --wg-line: #202942;
-  --wg-line-2: #3b476e;
-  --wg-rule: #1a2030;
-  --wg-text: #e6eaf4;
-  --wg-text-2: #d5deee;
-  --wg-muted: #a7b3ca;
-  --wg-faint: #8b97af;
-  --wg-placeholder: #8793ac;
-  --wg-accent: #4f46e5;
-  --wg-accent-2: #8b5cf6;
-  --wg-accent-3: #6366f1;
-  --wg-ok: #34d399;
-  --wg-value: #8be9c4;
-  --wg-error: #f87171;
-  --wg-code-head: #10151f;
-  --wg-code-bg: #0d1219;
-  --wg-code-line: #2c3760;
-  --wg-code-text: #cfd9ec;
-  --wg-code-note: #a9b6ce;
+  /* Nord (nordtheme.com): Polar Night for the surfaces, Snow Storm for the
+   * text, Frost for the accent, Aurora for the states. */
+  --wg-bg: #2e3440;
+  --wg-side: #292e39;
+  --wg-surface: #3b4252;
+  --wg-surface-2: #434c5e;
+  --wg-line: #3b4252;
+  --wg-line-2: #4c566a;
+  --wg-rule: #3b4252;
+  --wg-text: #eceff4;
+  --wg-text-2: #e5e9f0;
+  --wg-muted: #b8c1d1;
+  --wg-faint: #97a2b6;
+  --wg-placeholder: #8f9ab0;
+  --wg-accent: #5e81ac;
+  --wg-accent-2: #81a1c1;
+  --wg-accent-3: #88c0d0;
+  --wg-ok: #a3be8c;
+  --wg-value: #a3be8c;
+  --wg-warn: #ebcb8b;
+  --wg-error: #d57780;
+  --wg-code-head: #2b303b;
+  --wg-code-bg: #262b35;
+  --wg-code-line: #434c5e;
+  --wg-code-text: #d8dee9;
+  --wg-code-note: #a3adbf;
   --wg-radius-sm: 8px;
   --wg-radius-md: 11px;
   --wg-radius-lg: 15px;
   --wg-font: "Inter", system-ui, sans-serif;
   --wg-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-  --wg-avatar: linear-gradient(140deg, #6366f1, #8b5cf6);
+  --wg-avatar: linear-gradient(140deg, #88c0d0, #5e81ac);
 
   /* The components' names, on the tokens. */
   --sans: var(--wg-font);
@@ -52,14 +56,14 @@
   --muted: var(--wg-muted);
   --faint: var(--wg-faint);
   --accent: var(--wg-accent);
-  --accent-strong: #4338ca;
+  --accent-strong: #4c6e96;
   --accent-text: var(--wg-accent-3);
   --accent-soft: color-mix(in srgb, var(--wg-accent) 16%, var(--wg-bg));
-  --on-accent: #ffffff;
+  --on-accent: #eceff4;
   --ok: var(--wg-ok);
   --ok-soft: color-mix(in srgb, var(--wg-ok) 12%, var(--wg-bg));
-  --warn: #f0c060;
-  --warn-soft: color-mix(in srgb, #f0c060 12%, var(--wg-bg));
+  --warn: var(--wg-warn);
+  --warn-soft: color-mix(in srgb, var(--wg-warn) 12%, var(--wg-bg));
   --danger: var(--wg-error);
   --danger-soft: color-mix(in srgb, var(--wg-error) 10%, var(--wg-bg));
   --shadow: none;
