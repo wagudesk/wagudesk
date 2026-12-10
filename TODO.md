@@ -28,10 +28,10 @@
   - mode compact (ne montre qu'une ligne, avec actions et reflexions faites d'affilee jusquau prochain message)
   - panneau lateral montrant des info utiles comme des etats, des liens clickable (par ex. assets)
   - ajout de fichier binaire dans le chat (en plus de fichier image)
-  - vm_put(binaryfile, path)
-  - vm_get(path, name)
-  - vm_exec_background(description ,command, outpath, ?timeout=300s, ?filter: regex)
-- [ ] vm config, petit interface ui pour configurer cpu ram et disk de la vm inbrowser
+  - [x] vm_put(binaryfile, path) (pièce jointe du chat ou base64, 16 Mo)
+  - [x] vm_get(path, name) (lien de téléchargement, le propriétaire du fil seulement)
+  - [x] vm_exec_background(description ,command, outpath, ?timeout=300s, ?filter: regex) (+ vm_job : état, sortie filtrée, arrêt)
+- [x] vm config, petit interface ui pour configurer cpu ram et disk de la vm inbrowser (« Réglages » du terminal, par utilisateur dans ce navigateur, au prochain démarrage)
 - [x] docker build une fois local et deploye en poussant les images sur le disque distant (`cp/src/images.rs`, `stack/images.yml` : tags = hash des sources, `docker save | zstd | ssh docker load` des seules images absentes, `wgd deploy --dry-run`, `--remote-build` en secours ; premier vrai deploy a faire)
 - [x] interface de gestion des pemrission des outils agents (fait : page « Confirmations », règles de l'équipe dans `assistant/permissions.toml`, admins seulement)
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
@@ -42,7 +42,7 @@
 - [ ] Premier vrai achat d'un pack (12 CHF) de bout en bout
 - [ ] Lien depuis le chat (pastille de crédit) vers la page d'équipe pour les admins
 - [ ] Traces OpenTelemetry dans wgd-agent
-- [ ] ajouter un vscode (web version) dans la meme idee que le terminal qui permet d'editer les fichiers de la vm.
+- [x] ajouter un vscode (web version) dans la meme idee que le terminal qui permet d'editer les fichiers de la vm. (CodeMirror 6, onglet « Fichiers » : VS Code ne tient pas dans la VM du navigateur, docs/PROJECT.md §11c)
 - [ ] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (peut-etre rester simple ici, vu que l'agent a deja la main mise dessus)
 
 ### Libre-service (attend le control plane complet, voir docs/CONTROL-PLANE.md ; décisions D1–D6 à prendre)
@@ -65,7 +65,8 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [x] Interface `ui/` sur `/api/v1` (fils, flux, outils, gates, images ; markdown repris de chat-ui)
 - [x] Terminal (espace de code) dans `ui/`
 - [x] mcp-vm intégré à wgd-agent (`agent/src/vm/`, toujours en MCP, plus de conteneur)
-- [ ] Retester sur la nouvelle page : fichiers gardés après rechargement, règles de push git (anciens tests vm-persist, vm-git supprimés)
+- [x] Retester sur la nouvelle page : fichiers gardés après rechargement, règles de push git — automatisé ce qui peut l'être : tests/agent.mjs (outils, git.internal par WISP), tests/vm-ops.mjs (ce que la VM exécute) ; les règles de push : tests/git-mcp.mjs
+- [ ] À vérifier à la main dans un vrai navigateur : fichiers gardés après rechargement et « Réinitialiser », réglages appliqués au démarrage, l'éditeur, un vrai `git push` depuis la VM (`wagu/<id>` accepté, `main` et site cassé refusés)
 - [ ] Mémoire de l'agent (workspace) : à concevoir
 - [x] Côte à côte sous `/v2/` (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
 - [ ] Déployer wgd-agent en prod (wagulu ; `wgd deploy` retire aussi la route publique `mcp-<id>`)

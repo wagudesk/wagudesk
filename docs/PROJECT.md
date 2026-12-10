@@ -933,8 +933,69 @@ code = false`.
 - **Tools**: `vm_use(packages?, repo?)` (starts the machine or reuses the
   running one, extra apk packages, public https repo cloned into `~/work`,
   or `~/work/<name>` when `~/work` is not empty), `vm_exec`, `vm_read`,
-  `vm_write`, `vm_replace`, `vm_stop`, `vm_status`. Paths and arguments are
-  passed as bash positional parameters, file contents on stdin.
+  `vm_write`, `vm_replace`, `vm_put`, `vm_get`, `vm_exec_background`,
+  `vm_job`, `vm_stop`, `vm_status`. Paths and arguments are passed as bash
+  positional parameters, file contents on stdin (the scripts:
+  `agent/vm-web/ops.js`, shared by the frame and `tests/vm-ops.mjs`).
+- **Files in and out** (design, 2026-12-10):
+  - Binary over the bridge: base64 in its JSON frames, 16 MiB per file
+    (`FILE_MAX`; the bridge accepts frames up to its base64 size + 1 MiB).
+    In the VM, bytes on stdin / stdout (`encoding: 'buffer'`), size checked
+    with `stat` before reading.
+  - `vm_put(path, attachment? | base64?)`: a chat attachment by the path the
+    model was given (`/workspace/attachments/<thread>/<file>`), read from
+    `AGENT_ATTACH_DIR/tenants/wgd/users/<caller>/attachments/…` (the caller's
+    own only: login from the bearer, thread a UUID, file name without `/`),
+    or bytes in base64.
+  - `vm_get(path, name?)`: the file out of the VM, kept in Postgres
+    (`wgd_agent.files`: thread, owner, name, bytes; deleted with the
+    thread, in the database backups), returned as a Markdown link
+    `[name](/api/v1/threads/<thread>/files/<id>)`. `GET` on it: the
+    thread's owner only (gateway-signed, `files.thread_id` and
+    `threads.owner` both checked; anyone else 404), always a download
+    (`application/octet-stream`, `Content-Disposition: attachment`,
+    `nosniff`, `CSP: sandbox`): nothing from the VM runs as a page of the
+    site. The chat renders that link (md.js, under the page's prefix) and
+    a "Télécharger" chip under the tool call. Postgres rather than a
+    volume: access control by a join, nothing to clean up, backed up.
+  - Which thread a call comes from: the MCP call carries no thread, so
+    `tools.rs` (`Source::decorate`, before the lazy call future runs)
+    records the model's tool call id with the run's thread (`vm::Calls`,
+    keyed by owner), and oi-kit's client tags the call with that id
+    (`_meta` `agent-tool-call-request-id`); the vm server looks it up, for
+    the bearer's login only. A direct call on `/mcp/vm` (even with a
+    made-up id) has no thread: `vm_get` refuses it.
+- **Background jobs**: `vm_exec_background(description, command, outpath?,
+  timeout_s=300 (≤ 3600), filter?, cwd?)` starts `setsid timeout bash -c`
+  with every fd redirected (returns at once), state in
+  `~/.wgd/jobs/<id>/` (command, output path, filter, start, pid; exit code
+  and end once done). `vm_job(id?, lines=40, filter?, stop?)`: running /
+  finished (exit code) / timed out / stopped / gone (the machine
+  restarted), the last lines, only those matching the filter (`grep -E`,
+  checked at start) when there is one; no id: the list. Jobs live in the
+  page's machine: a reload ends them (said in the tool's description).
+- **Machine size** (drawer, "Réglages"): CPUs (1..4, at most the
+  browser's cores; 1 without cross-origin isolation), memory (512 MiB..4
+  GiB, at most half of `navigator.deviceMemory`, 2 GiB when unknown),
+  disk (base size, 2/4/8/16 GiB: unkernel grows a data disk, never shrinks
+  it). Kept per user **in this browser** (`localStorage`
+  `wgd-vm-config:<login>`): the right size depends on the device (a phone
+  cannot give what a desktop can) and the disk itself is this browser's;
+  nothing to store or check server-side. `frame.js` clamps it again and
+  applies it at the next start ("Enregistrer et redémarrer": files kept).
+- **Editor** (drawer, tab "Fichiers"): CodeMirror 6 (`Editor.svelte`,
+  loaded on first use; languages by file name, `@codemirror/language-data`,
+  lazy), a folder list, open/save through the frame (ops `ls`, `open` (text
+  up to 2 MiB), `write`), Ctrl+S; saving re-reads the file first and asks
+  before overwriting a change made meanwhile (the assistant). The frame
+  stays loaded under it (the machine runs there). Why not VS Code:
+  code-server inside the VM needs Node and ~300 MB on an emulated aarch64
+  CPU with 1-2 GiB of memory, and the page cannot reach a server inside the
+  VM (no inbound path, only WISP out); VS Code for the web (static build,
+  ~40 MB) would need a FileSystemProvider extension over the bridge and a
+  host page of its own under COEP. Monaco (VS Code's editor core) would
+  work, but it is ~4 MB plus workers and poor on phones; CodeMirror is
+  ~0.5 MB for the same job here (edit files beside the terminal).
 - **The team's repositories in the VM** (§11a): `vm_git_clone(repo,
   branch?, folder?)` asks mcp-git for a token (this user, this repository,
   8 h; `/internal/token` with `INTERNAL_KEY`), then in the VM: `/etc/hosts`
@@ -959,11 +1020,25 @@ code = false`.
   refusing requests without the gateway and from another site, the tools
   advertised as `code__vm_*`, "not connected" without a page, then a fake
   page on the bridge: the call reaches it, its answer (or error) is the
-  tool result, the status. Tried on the local stack in headless Chromium:
-  the machine booted in the page, `vm_exec`, and `vm_git_clone` of the
-  workspace repository through `git.internal`. Persistence across a
-  reload and the git push rules are to be covered again on this page (the
-  former browser suites `vm-persist`, `vm-git` were removed with mcp-vm).
+  tool result, the status; `vm_put` (attachment bytes intact, paths
+  outside the caller's attachments refused), `vm_get` (link, download by
+  the owner only, other member / other thread / no gateway refused, 16 MiB
+  limit, files gone with their thread, refused outside a conversation),
+  background jobs (arguments, caps), `vm_git_clone` (token asked for the
+  user and repository, `git.internal` clone command, token masked), and
+  the VM's network (a WISP client: `git.internal:80` reaches mcp-git with
+  the token as given; other ports, loopback, private addresses blocked).
+  `tests/vm-ops.mjs` runs `ops.js` (what the VM runs) on a local bash:
+  binary round trip, size limits, odd paths, the editor's listing, jobs
+  (exit code, filter, timeout, stop). The push rules themselves are
+  mcp-git's (`tests/git-mcp.mjs`, git over HTTP as the VM does it). Tried
+  on the local stack in headless Chromium (before 2026-12-10): the machine
+  booted in the page, `vm_exec`, and `vm_git_clone` of the workspace
+  repository through `git.internal`. Still manual, in a real browser (the
+  OPFS disk and unkernel only run there): files kept across a reload and
+  "Réinitialiser", the size settings applied at boot, the editor, a real
+  `git push` from the VM (accepted on `wagu/<id>`, refused on `main` and
+  for a broken site).
 - **Limits**: the chat page must be open (JSPI browsers: Chrome/Edge 137+,
   Firefox 153+, Safari 27+); emulated CPU (git, Hugo fine, no big builds);
   besides the team's repositories (`vm_git_clone`), public https
@@ -1241,7 +1316,8 @@ Kept for the decisions it explains:
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
-| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, busy (409), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status) | 82/82 |
+| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, busy (409), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory, built-in tools (list_tools, http_fetch, improvement notes), confirmation rules | 145/145 |
+| Code workspace ops | `nix shell nixpkgs#nodejs -c node tests/vm-ops.mjs` (`agent/vm-web/ops.js` on a local bash in place of the VM) | §11c: text read/write/replace, 256 KiB read limit, paths as arguments, binary put/get round trip, 16 MiB limits, editor listing and text check, background jobs (start, running, exit code, last lines, filter at start or at check, bad filter, timeout, stop, list, bad id), long output cut | 27/27 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
@@ -1439,3 +1515,4 @@ Known issues:
 | 2026-12-10 | The code workspace moves into wgd-agent (`agent/src/vm/`): still MCP (`/mcp/vm` on loopback, the member's bearer), no separate mcp-vm process; its bridge, WISP and frame under the new page (`/v2/vm/`); IronClaw's WebUI loses its Terminal | user choice: one server fewer, the workspace a first-class part of the agent and its page |
 | 2026-12-10 | IronClaw replaced by wgd-agent: the chat at the root of `chat-<id>` (`/v2/` 308 there), the gateway only signs in and passes the login with the stack's key (no IronClaw tokens, gateway keys, boot script or theme injection); persona from `stack/persona/` as `AGENT.md`; agent memory in mcp-git (workspace + `user-<login>`); the public `mcp-<id>.<domain>` route removed, MCP servers reachable only inside the stack. Postgres database and role keep the name `ironclaw` | IronClaw unlikely to be maintained; the private-IP MCP restriction was IronClaw's alone; renaming the database means a new volume and new dumps |
 | 2026-12-10 | Images built on the operator's machine, content-tagged (hash of their sources and the platform), shipped with `docker save \| zstd \| ssh docker load` only when the server lacks the tag; `--remote-build` kept as a fallback | user ("docker build une fois local"); the small server took minutes per build; no registry to run or secure, unchanged images never resent |
+| 2026-12-10 | Code workspace: files handed to the user (`vm_get`) kept in Postgres with their thread, downloaded by its owner only (always as an attachment); the call's thread found through the tool call id (`Source::decorate` + oi-kit's `_meta`); background jobs in the VM (`vm_exec_background`, `vm_job`); machine size per user in the browser's localStorage; a CodeMirror 6 editor beside the terminal rather than VS Code | access control by a join, deleted with the thread, backed up; the size depends on the device; code-server cannot run usefully in an emulated in-browser VM nor be reached from the page, VS Code web needs its own host page and a bridge filesystem |

@@ -110,6 +110,7 @@ le recopier.
 | POST | `/api/v1/threads/{id}/messages` | `{id, text, images?: [{mime, data}]}` (UUID du client ; images en base64, png/jpeg/webp/gif, 4 au plus, 5 Mo chacune) → 202 `{run: true}` ; idempotent sur `id` ; 409 si un run tourne déjà. Écrire pendant qu'une confirmation attend la refuse (le modèle le sait) |
 | POST | `/api/v1/threads/{id}/gates/{call}` | `{allow: true\|false}` : la réponse à une confirmation → 202, le run reprend ; 404 si rien n'attend pour cet appel |
 | GET | `/api/v1/threads/{id}/messages/{mid}/images/{n}` | la `n`-ième image du message |
+| GET | `/api/v1/threads/{id}/files/{file}` | un fichier que l'assistant a remis (`vm_get`), en téléchargement ; le propriétaire du fil seulement (docs/PROJECT.md §11c) |
 | POST | `/api/v1/threads/{id}/cancel` | arrête le run en cours |
 | GET | `/api/v1/threads/{id}/events` | flux SSE du fil (ci-dessous) |
 

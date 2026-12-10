@@ -2,11 +2,13 @@
 // chat-ui (Apache-2.0, src/lib/utils/marked.ts and parseIncompleteMarkdown.ts):
 // remend closes what a stream leaves open (**bold, [links](…), fences) so it
 // does not flash as raw text, marked renders (GFM), highlight.js colours
-// code. Stricter than theirs: raw HTML is shown as text, links only http(s)
-// and mailto, no remote images (privacy; the page's CSP), and DOMPurify
+// code. Stricter than theirs: raw HTML is shown as text, links only http(s),
+// mailto and this site's file downloads (vm_get), no remote images
+// (privacy; the page's CSP), and DOMPurify
 // goes over the result last.
 
 import { Marked } from 'marked'
+import { base } from './base.js'
 import remend from 'remend'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/core'
@@ -29,6 +31,10 @@ for (const [alias, name] of [['sh', 'bash'], ['js', 'javascript'], ['ts', 'types
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 const safeHref = (h) => (h && /^(https?:\/\/|mailto:)/i.test(h.trim()) ? h.trim() : null)
+// A file the assistant hands over (vm_get): this site's download route, under the page's prefix.
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const FILE = new RegExp(`^/api/v1/threads/${UUID}/files/${UUID}$`)
+const fileHref = (h) => (h && FILE.test(h.trim()) ? base + h.trim() : null)
 
 /** Large blocks are not coloured (the event loop), nor guessed when long. */
 function highlight(text, lang) {
@@ -47,6 +53,8 @@ const marked = new Marked({
     // marked 12: positional arguments.
     link(href, title, text) {
       if (href === 'streamdown:incomplete-link') return `<a data-incomplete>${text}</a>`
+      const f = fileHref(href)
+      if (f) return `<a href="${esc(f)}" download class="file-link">${text}</a>`
       const h = safeHref(href)
       return h ? `<a href="${esc(h)}"${title ? ` title="${esc(title)}"` : ''} target="_blank" rel="noopener noreferrer">${text}</a>` : `<span>${text}</span>`
     },
@@ -71,5 +79,5 @@ const marked = new Marked({
 export function markdown(src, streaming = false) {
   const text = streaming ? remend(src ?? '') : src ?? ''
   const html = marked.parse(text, { async: false })
-  return DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'data-copy', 'data-incomplete'], FORBID_TAGS: ['style', 'img', 'form', 'input'] })
+  return DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'data-copy', 'data-incomplete', 'download'], FORBID_TAGS: ['style', 'img', 'form', 'input'] })
 }

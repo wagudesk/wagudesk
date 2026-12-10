@@ -14,22 +14,33 @@
 // - the terminal's screen: in sessionStorage across a reload of the tab.
 // Running programs do not survive a reload: the machine boots again from
 // its disk.
+//
+// The machine's size (CPUs, memory, disk): the user's choice in the drawer
+// (Terminal.svelte, localStorage wgd-vm-config:<login>, this browser only:
+// it depends on this device), checked again here (vmConfig), used at boot.
 import * as unkernel from './unkernel/web.mjs'
 import { Terminal } from './xterm/xterm.mjs'
+import { createOps, cut } from './ops.js'
 
 const BASE = new URL('.', import.meta.url)
 const IMAGE_PATH = new URL('alpine-dev.erofs', BASE).href
 const IMAGE_CACHE = 'wgd-vm-image'
 const WISP = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${BASE.pathname}wisp/`
 const BASH = '/bin/bash'
-const HOME = '/home/user'
-const WORK = `${HOME}/work`
-const PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
-const AS_USER = { user: 'user', env: { PATH, HOME, TERM: 'xterm-256color', LANG: 'C.UTF-8' } }
-const AS_ROOT = { user: 'root', env: { PATH, HOME: '/root' } }
-const MAX_READ = 256 * 1024
-const MAX_OUTPUT = 30_000
+const { ops: fileOps, run, WORK, AS_USER, AS_ROOT } = createOps()
 const SCREEN_MAX = 200_000 // characters of terminal output kept across a reload
+
+/** The user's machine size, within what this browser can give (same bounds as Terminal.svelte). */
+function vmConfig(login) {
+  let c = {}
+  try { c = JSON.parse(localStorage.getItem(`wgd-vm-config:${login}`) || '{}') || {} } catch {}
+  const maxCpus = crossOriginIsolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)) : 1
+  const maxMem = navigator.deviceMemory ? Math.min(4096, Math.max(1024, navigator.deviceMemory * 512)) : 2048
+  const cpus = Math.min(maxCpus, Math.max(1, Math.round(Number(c.cpus) || Math.min(2, maxCpus))))
+  const memoryMiB = Math.min(maxMem, Math.max(512, Math.round(Number(c.memoryMiB) || 1024)))
+  const diskGiB = [2, 4, 8, 16].includes(Number(c.diskGiB)) ? Number(c.diskGiB) : 0 // 0: the template's size
+  return { cpus, memoryMiB, diskGiB }
+}
 
 if (window.top !== window) document.body.classList.add('framed')
 const statusEl = document.getElementById('status')
@@ -107,11 +118,13 @@ async function boot(login, reset) {
   const disk = `wgd-${login}`
   if (reset) await wipe(disk)
   const distro = await imageUrl()
+  const size = vmConfig(login)
+  const disk0 = size.diskGiB ? { size: size.diskGiB * 1024 ** 3 } : {}
   const options = (data) => ({
     worker: true,
-    cpus: crossOriginIsolated ? 2 : 1,
-    memoryMiB: 1024,
-    memoryFallbackMiB: [768, 512],
+    cpus: size.cpus,
+    memoryMiB: size.memoryMiB,
+    memoryFallbackMiB: [1024, 768, 512].filter((m) => m < size.memoryMiB),
     distro,
     disks: [data],
     net: { kind: 'net', backend: { kind: 'wisp', servers: WISP } },
@@ -119,7 +132,7 @@ async function boot(login, reset) {
   })
   let kernel, kept = true, why = ''
   try {
-    kernel = await unkernel.createKernel(options({ kind: 'data', template: 'bundled', backend: 'opfs', name: disk }))
+    kernel = await unkernel.createKernel(options({ kind: 'data', template: 'bundled', backend: 'opfs', name: disk, ...disk0 }))
   } catch (e) {
     if (!isBusy(e) && !isNoOpfs(e)) throw e
     // Another tab has this disk, or no OPFS (private window): a temporary machine.
@@ -141,45 +154,9 @@ async function boot(login, reset) {
     "printf '%s\\n' 'shopt -s histappend; PROMPT_COMMAND=\"history -a${PROMPT_COMMAND:+; $PROMPT_COMMAND}\"' > /etc/profile.d/wgd-history.sh"
   ], AS_ROOT)
   await kernel.exec(BASH, ['-c', `mkdir -p ${WORK}`], AS_USER)
-  return { kernel, seconds: (performance.now() - t0) / 1000, kept, why, distro }
-}
-
-/** A bash script with positional arguments (never pasted into the script). */
-async function run(kernel, script, args = [], { as = AS_USER, cwd, input, timeoutMs = 120_000, merge = false } = {}) {
-  const abort = new AbortController()
-  const timer = setTimeout(() => abort.abort(), timeoutMs)
-  try {
-    const r = await kernel.exec(BASH, ['-c', (merge ? 'exec 2>&1\n' : '') + script, 'bash', ...args],
-      { ...as, cwd: cwd ?? WORK, signal: abort.signal, ...(input != null ? { input: new TextEncoder().encode(input) } : {}) })
-    return { code: r.exitCode ?? 128 + (r.signal ?? 0), out: r.stdout ?? '', err: r.stderr ?? '' }
-  } catch (e) {
-    if (abort.signal.aborted) throw new Error(`stopped after ${timeoutMs / 1000} s (timeout)`)
-    throw e
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-const cut = (s) => s.length <= MAX_OUTPUT ? s : s.slice(0, MAX_OUTPUT / 2) + `\n[... ${s.length - MAX_OUTPUT} characters cut ...]\n` + s.slice(-MAX_OUTPUT / 2)
-
-const READ = `f=$1
-[ -e "$f" ] || { echo "no such file: $f" >&2; exit 2; }
-[ -f "$f" ] || { echo "not a regular file: $f" >&2; exit 2; }
-s=$(stat -c %s -- "$f")
-[ "$s" -le ${MAX_READ} ] || { echo "too big: $s bytes (max ${MAX_READ}): read parts with vm_exec (sed -n, head, rg)" >&2; exit 3; }
-cat -- "$f"`
-const WRITE = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1" && wc -c < "$1"'
-
-async function readText(kernel, path) {
-  const r = await run(kernel, READ, [path])
-  if (r.code !== 0) throw new Error(r.err.trim() || `read failed (${r.code})`)
-  return r.out
-}
-
-async function writeText(kernel, path, content) {
-  const r = await run(kernel, WRITE, [path], { input: content })
-  if (r.code !== 0) throw new Error(r.err.trim() || `write failed (${r.code})`)
-  return `written: ${path} (${r.out.trim()} bytes)`
+  const df = await run(kernel, 'df -m / | tail -n 1', [], { as: AS_ROOT, cwd: '/' }).catch(() => null)
+  const diskMiB = Number(df?.out?.trim().split(/\s+/)[1]) || 0
+  return { kernel, seconds: (performance.now() - t0) / 1000, kept, why, distro, size: { ...size, diskMiB } }
 }
 
 const ops = {
@@ -187,7 +164,8 @@ const ops = {
     const keep = info.kept
       ? `Files are kept in the user's browser (until they press "Réinitialiser"): ${WORK} may hold earlier work, look before you start.`
       : `TEMPORARY machine (${info.why}): nothing is kept, commit and push before finishing.`
-    const lines = [`Machine ready (booted in ${info.seconds.toFixed(1)} s): Alpine Linux (aarch64), user \`user\` (sudo), working directory ${WORK}. ${keep} Running programs do not survive a reload of the page.`]
+    const { cpus, memoryMiB, diskMiB } = info.size
+    const lines = [`Machine ready (booted in ${info.seconds.toFixed(1)} s): Alpine Linux (aarch64), ${cpus} CPU, ${memoryMiB} MiB of memory${diskMiB ? `, ${diskMiB} MiB disk` : ''} (the user sets these in the drawer), user \`user\` (sudo), working directory ${WORK}. ${keep} Running programs do not survive a reload of the page.`]
     if (packages.length) {
       status('booting', `Installation : ${packages.join(' ')}…`)
       const r = await run(kernel, 'apk add --no-progress -q "$@"', packages, { as: AS_ROOT, cwd: '/', merge: true, timeoutMs: 400_000 })
@@ -207,31 +185,12 @@ const ops = {
     ready(info)
     return lines.join('\n')
   },
-  async exec(kernel, { command, cwd, timeoutMs }) {
-    const r = await run(kernel, command, [], { cwd: cwd || WORK, timeoutMs: timeoutMs ?? 120_000, merge: true })
-    return `exit ${r.code}\n${cut(r.out)}`
-  },
-  async read(kernel, { path }) {
-    return readText(kernel, path)
-  },
-  async write(kernel, { path, content }) {
-    return writeText(kernel, path, content)
-  },
-  async replace(kernel, { path, old, new: next }) {
-    if (!old) throw new Error('`old` is empty')
-    const body = await readText(kernel, path)
-    const n = body.split(old).length - 1
-    if (n === 0) throw new Error(`passage not found in ${path}: copy it exactly from vm_read`)
-    if (n > 1) throw new Error(`passage found ${n} times in ${path}: include more surrounding text so it appears once`)
-    const at = body.indexOf(old)
-    await writeText(kernel, path, body.slice(0, at) + next + body.slice(at + old.length))
-    return `replaced in ${path}`
-  }
+  ...fileOps,
 }
 
 function ready(info) {
   status('ready', info.kept
-    ? `Machine prête (${info.seconds.toFixed(1)} s) · fichiers gardés dans ce navigateur`
+    ? `Machine prête (${info.seconds.toFixed(1)} s, ${info.size.cpus} CPU, ${info.size.memoryMiB >= 1024 ? `${info.size.memoryMiB / 1024} Go` : `${info.size.memoryMiB} Mo`}) · fichiers gardés dans ce navigateur`
     : `Machine temporaire (${info.why}) · rien n'est gardé`)
 }
 

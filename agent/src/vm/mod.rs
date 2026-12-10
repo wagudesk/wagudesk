@@ -12,9 +12,15 @@
 //!                 there and come back. `/vm/wisp/` the VM's network (WISP,
 //!                 under an egress policy; `git.internal` is mcp-git:
 //!                 gitlink.rs). Both signed in by the gateway, like the API.
-//! - `/vm/*`       the frame's files (AGENT_VM_DIR: frame.html, unkernel,
-//!                 xterm, the image), with the frame's own CSP.
+//! - `/vm/*`       the frame's files (AGENT_VM_DIR: frame.html, ops.js,
+//!                 unkernel, xterm, the image), with the frame's own CSP.
+//! - `/api/v1/threads/{id}/files/{file}` the files the assistant hands the
+//!                 user (vm_get, files.rs): their thread's owner only.
+//!
+//! Binary files cross the bridge as base64 in its JSON frames, at most
+//! FILE_MAX each way (vm_put, vm_get).
 
+mod files;
 mod gitlink;
 mod hub;
 pub(crate) mod policy;
@@ -31,6 +37,7 @@ use axum::{
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Extension, wrapper::Parameters},
     model::{ServerCapabilities, ServerConfig},
+    model::RequestMetaObject,
     tool, tool_handler, tool_router,
     transport::streamable_http_server::{session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService},
     ServerHandler,
@@ -38,9 +45,45 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use uuid::Uuid;
+
+/// vm_put and vm_get: at most this many bytes per file.
+pub const FILE_MAX: usize = 16 << 20;
+
+/// The tag oi-kit's MCP client puts on each call (`_meta`): the model's tool call id.
+const CALL_ID: &str = "agent-tool-call-request-id";
+
+/// Which thread a vm_* call comes from (vm_get files the result there).
+/// Just before a call runs, tools.rs (`Source::decorate`) records its tool
+/// call id with the run's thread, until the call ends; the call arrives
+/// here tagged with that id. Keyed by owner too: a call is only ever found
+/// for the member whose bearer made it.
+#[derive(Default)]
+pub struct Calls(Mutex<HashMap<(String, String), Uuid>>);
+
+pub struct CallGuard(Arc<Calls>, (String, String));
+
+impl Calls {
+    pub fn enter(self: &Arc<Self>, owner: &str, call: &str, thread: Uuid) -> CallGuard {
+        let key = (owner.to_string(), call.to_string());
+        self.0.lock().unwrap().insert(key.clone(), thread);
+        CallGuard(self.clone(), key)
+    }
+
+    fn thread(&self, owner: &str, call: &str) -> Option<Uuid> {
+        self.0.lock().unwrap().get(&(owner.to_string(), call.to_string())).copied()
+    }
+}
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().remove(&self.1);
+    }
+}
 
 /// The workspace's parts, when it is on (AGENT_VM=on).
 pub struct Workspace {
@@ -52,6 +95,8 @@ pub struct Workspace {
     root: PathBuf,
     /// This server's own MCP endpoint, for its client (tools.rs).
     pub mcp_url: String,
+    /// The calls in flight, with their thread.
+    pub calls: Arc<Calls>,
 }
 
 impl Workspace {
@@ -75,6 +120,7 @@ impl Workspace {
             git,
             root: std::env::var("AGENT_VM_DIR").ok().filter(|s| !s.is_empty()).map_or_else(|| PathBuf::from("/srv/vm"), PathBuf::from),
             mcp_url: format!("http://127.0.0.1:{port}/mcp/vm"),
+            calls: Arc::default(),
         }))
     }
 }
@@ -116,10 +162,11 @@ pub fn router(app: Arc<App>) -> Router {
     let mut config = StreamableHttpServerConfig::default();
     config.allowed_hosts = vec!["127.0.0.1".into(), "localhost".into()];
     let service = {
-        let hub = ws.hub.clone();
-        StreamableHttpService::new(move || Ok(Tools::new(hub.clone())), Arc::new(LocalSessionManager::default()), config)
+        let (app, ws) = (app.clone(), ws.clone());
+        StreamableHttpService::new(move || Ok(Tools::new(app.clone(), ws.clone())), Arc::new(LocalSessionManager::default()), config)
     };
     let mcp = Router::new().route_service("/mcp/vm", service).layer(middleware::from_fn_with_state(app.clone(), auth));
+    let downloads = Router::new().route("/api/v1/threads/{id}/files/{file}", axum::routing::get(files::download)).with_state(app.clone());
     let page = Router::new()
         .route("/vm/bridge", axum::routing::get(bridge))
         .route("/vm/wisp/", axum::routing::get(wisp_upgrade))
@@ -134,7 +181,7 @@ pub fn router(app: Arc<App>) -> Router {
         // The frame's policy: everything from here; WebAssembly (unkernel's
         // JIT) and its blob: workers; embedded by the chat page only.
         .layer(header("content-security-policy", FRAME_CSP));
-    mcp.merge(page)
+    mcp.merge(page).merge(downloads)
 }
 
 /// The bearer of a member (the one wgd gives them for the MCP servers): the
@@ -182,8 +229,9 @@ async fn bridge(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUp
         Err(r) => return r,
     };
     let hub = app.vm.as_ref().expect("routes only when on").hub.clone();
-    // Files the assistant writes come through here: room for them.
-    ws.max_message_size(8 << 20).on_upgrade(move |socket| hub.serve(m.login, socket))
+    // Files come back through here (vm_get, base64): room for them.
+    let max = FILE_MAX / 3 * 4 + (1 << 20);
+    ws.max_message_size(max).max_frame_size(max).on_upgrade(move |socket| hub.serve(m.login, socket))
 }
 
 /// The VM's network: its TCP connections, under the egress policy.
@@ -199,7 +247,9 @@ async fn wisp_upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSo
 
 #[derive(Clone)]
 struct Tools {
+    app: Arc<App>,
     hub: Arc<hub::Hub>,
+    calls: Arc<Calls>,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -260,6 +310,72 @@ struct ReplaceArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct PutArgs {
+    /// Where it goes in the machine: absolute, or relative to ~/work. Parent directories are created; an existing file is replaced.
+    path: String,
+    /// A file the user attached in the chat: its path as given in the conversation, /workspace/attachments/<thread>/<file>.
+    #[serde(default)]
+    attachment: Option<String>,
+    /// Or the file's bytes, base64 (standard alphabet).
+    #[serde(default)]
+    base64: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GetArgs {
+    /// The file in the machine: absolute, or relative to ~/work.
+    path: String,
+    /// The name the user downloads it as (default: the file's own name).
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct BgArgs {
+    /// What it does, in a few words (vm_job lists the jobs with it).
+    description: String,
+    /// The command, run with `bash -c` as `user`.
+    command: String,
+    /// The output file (default ~/.wgd/jobs/<id>/out.log); relative: to ~/work. Replaced if it exists.
+    #[serde(default)]
+    outpath: Option<String>,
+    /// Seconds before it is stopped (default 300, at most 3600).
+    #[serde(default)]
+    timeout_s: Option<u64>,
+    /// A regular expression (grep -E): vm_job then returns only the matching lines, e.g. "error|warning|FAIL".
+    #[serde(default)]
+    filter: Option<String>,
+    /// Working directory (default ~/work).
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct JobArgs {
+    /// The job's id (vm_exec_background's answer). None: the list of jobs.
+    #[serde(default)]
+    id: Option<String>,
+    /// How many of the last lines of output (default 40, at most 500).
+    #[serde(default)]
+    lines: Option<u32>,
+    /// Another filter for this look (grep -E); default: the job's own.
+    #[serde(default)]
+    filter: Option<String>,
+    /// Stop the job if it still runs.
+    #[serde(default)]
+    stop: bool,
+}
+
+/// The name a downloaded file gets: `name`, else the path's last part; no
+/// separators, quotes or control characters, 120 characters at most.
+fn file_name(name: &str, path: &str) -> String {
+    let n = if name.trim().is_empty() { path.trim_end_matches('/').rsplit('/').next().unwrap_or("") } else { name };
+    let n: String = n.chars().map(|c| if c.is_control() || "/\\\"".contains(c) { '_' } else { c }).take(120).collect();
+    let n = n.trim().trim_start_matches('.').trim();
+    if n.is_empty() { "fichier".into() } else { n.to_string() }
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct CloneArgs {
     /// A repository of the team (server Git: repo_list), e.g. "workspace" (the website).
     repo: String,
@@ -285,8 +401,30 @@ type Parts = axum::http::request::Parts;
 
 #[tool_router]
 impl Tools {
-    fn new(hub: Arc<hub::Hub>) -> Self {
-        Self { hub, tool_router: Self::tool_router() }
+    fn new(app: Arc<App>, ws: Arc<Workspace>) -> Self {
+        Self { app, hub: ws.hub.clone(), calls: ws.calls.clone(), tool_router: Self::tool_router() }
+    }
+
+    /// The caller and the thread this call comes from (Calls).
+    fn thread(&self, parts: &Parts, meta: &RequestMetaObject) -> Result<(Member, Uuid), String> {
+        let c = caller(parts)?;
+        let thread = meta.0 .0.get(CALL_ID).and_then(Value::as_str).and_then(|id| self.calls.thread(&c.login, id));
+        thread.map(|t| (c, t)).ok_or_else(|| "this call is not part of a conversation: vm_get works from the chat only".to_string())
+    }
+
+    /// A chat attachment of the caller, by the path the model was given.
+    fn attachment(&self, login: &str, path: &str) -> Result<PathBuf, String> {
+        let bad = || format!("attachment: a path /workspace/attachments/<thread>/<file>, as given in the conversation (got {path:?})");
+        let root = self.app.attach_dir.as_ref().ok_or("chat attachments are not available here (AGENT_ATTACH_DIR not set)")?;
+        let (thread, name) = path.strip_prefix("/workspace/attachments/").and_then(|r| r.split_once('/')).ok_or_else(bad)?;
+        let name_ok = !name.is_empty() && name.len() <= 255 && !name.starts_with('.') && !name.contains(['/', '\\', '\0']);
+        if Uuid::parse_str(thread).is_err() || !name_ok {
+            return Err(bad());
+        }
+        if login.is_empty() || login.starts_with('.') || !login.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c)) {
+            return Err("login unfit for a path".into());
+        }
+        Ok(root.join("tenants/wgd/users").join(login).join("attachments").join(thread).join(name))
     }
 
     async fn call(&self, parts: &Parts, op: &str, args: Value, timeout: Duration) -> Result<String, String> {
@@ -369,6 +507,78 @@ impl Tools {
         }
     }
 
+    #[tool(description = "Put a binary file into the code workspace: a file the user attached in the chat (`attachment`: its /workspace/attachments/<thread>/<file> path, as given in the conversation) or bytes in base64 (`base64`). At most 16 MiB. For text you write yourself: vm_write.")]
+    async fn vm_put(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PutArgs>) -> Result<String, String> {
+        use base64::Engine;
+        let c = caller(&parts)?;
+        let data = match (&a.attachment, &a.base64) {
+            (Some(p), None) => {
+                let file = self.attachment(&c.login, p)?;
+                let size = tokio::fs::metadata(&file).await.map_err(|_| format!("no such attachment: {p}"))?.len();
+                if size > FILE_MAX as u64 {
+                    return Err(format!("too big: {size} bytes (max {FILE_MAX})"));
+                }
+                base64::engine::general_purpose::STANDARD.encode(tokio::fs::read(&file).await.map_err(|e| format!("attachment unreadable: {e}"))?)
+            }
+            (None, Some(b)) => {
+                let b: String = b.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                match base64::engine::general_purpose::STANDARD.decode(b.as_bytes()) {
+                    Ok(bytes) if bytes.len() <= FILE_MAX => b,
+                    Ok(bytes) => return Err(format!("too big: {} bytes (max {FILE_MAX})", bytes.len())),
+                    Err(e) => return Err(format!("base64: {e}")),
+                }
+            }
+            _ => return Err("give either `attachment` or `base64`".into()),
+        };
+        self.call(&parts, "put", json!({ "path": a.path, "data": data }), Duration::from_secs(180)).await
+    }
+
+    #[tool(description = "Hand a file of the code workspace to the user: it is copied out of the machine (at most 16 MiB) and kept with this conversation, and you get a download link that only this user can open. Put that link in your answer as given (a Markdown link). For anything the user should get: a build, an export, an archive (zip a folder first).")]
+    async fn vm_get(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<GetArgs>) -> Result<String, String> {
+        use base64::Engine;
+        let (c, thread) = self.thread(&parts, &meta)?;
+        let name = file_name(a.name.as_deref().unwrap_or(""), &a.path);
+        tracing::info!(login = c.login, %thread, op = "get", "vm call");
+        let got = self.hub.call(&c.login, "get", json!({ "path": a.path }), Duration::from_secs(320)).await?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(got["data"].as_str().unwrap_or("").as_bytes())
+            .map_err(|_| "the workspace sent an unreadable file".to_string())?;
+        if bytes.len() > FILE_MAX {
+            return Err(format!("too big: {} bytes (max {FILE_MAX})", bytes.len()));
+        }
+        let id = Uuid::new_v4();
+        self.app.db.add_file(id, thread, &c.login, &name, &bytes).await.map_err(|e| {
+            tracing::error!("vm_get: {e:#}");
+            "could not keep the file (server error)".to_string()
+        })?;
+        Ok(format!(
+            "Ready for the user ({} bytes): [{}](/api/v1/threads/{thread}/files/{id})\nGive them this link as is, in your answer. Only they can open it; it is kept with this conversation.",
+            bytes.len(),
+            name.replace(['[', ']'], "")
+        ))
+    }
+
+    #[tool(description = "Start a long command in the code workspace without waiting for it (builds, test suites): it runs in the background (bash -c, as `user`), its output (stdout and stderr) goes to a file, and you get a job id at once. Check it later with vm_job (state, exit code, the last lines; with `filter`, only the lines that match). Stopped after `timeout_s`. Background jobs end if the user reloads the chat page.")]
+    async fn vm_exec_background(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<BgArgs>) -> Result<String, String> {
+        let t = a.timeout_s.unwrap_or(300).clamp(1, 3600);
+        if a.description.chars().count() > 200 || a.filter.as_deref().is_some_and(|f| f.len() > 500) {
+            return Err("description: 200 characters at most; filter: 500".into());
+        }
+        let id = format!("j{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let args = json!({ "id": id, "description": a.description, "command": a.command, "outpath": a.outpath, "timeoutS": t, "filter": a.filter, "cwd": a.cwd });
+        let out = self.call(&parts, "bg", args, Duration::from_secs(45)).await?;
+        Ok(format!("{out}\nCheck it with vm_job(id: \"{id}\")."))
+    }
+
+    #[tool(description = "A background job of the code workspace (vm_exec_background): its state (running, finished with its exit code, timed out) and the last lines of its output (only those matching its filter, or `filter` here). `stop: true` stops it. Without `id`: the list of jobs.")]
+    async fn vm_job(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<JobArgs>) -> Result<String, String> {
+        if a.id.as_deref().is_some_and(|i| i.is_empty() || i.len() > 40 || !i.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')) {
+            return Err("id: a job id from vm_exec_background (e.g. j1a2b3c4d)".into());
+        }
+        let args = json!({ "id": a.id, "lines": a.lines.unwrap_or(40).clamp(1, 500), "filter": a.filter, "stop": a.stop });
+        self.call(&parts, "job", args, Duration::from_secs(45)).await
+    }
+
     #[tool(description = "Stop the code workspace machine. Its files stay in the user's browser: the next vm_use starts it again with them.")]
     async fn vm_stop(&self, Extension(parts): Extension<Parts>, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         self.call(&parts, "stop", json!({}), Duration::from_secs(30)).await
@@ -388,5 +598,19 @@ impl Tools {
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn file_name() {
+        use super::file_name;
+        assert_eq!(file_name("", "build/rapport final.pdf"), "rapport final.pdf");
+        assert_eq!(file_name("  ", "/a/b/"), "b");
+        assert_eq!(file_name("../évil\"x.txt", "z"), "_évil_x.txt");
+        assert_eq!(file_name("", "/"), "fichier");
+        assert_eq!(file_name("a\nb", "z"), "a_b");
+        assert_eq!(file_name(&"x".repeat(300), "z").len(), 120);
     }
 }

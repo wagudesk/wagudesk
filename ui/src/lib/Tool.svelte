@@ -4,6 +4,7 @@
   // the two buttons.
   import Icon from './Icon.svelte'
   import { toolLabel, argLines } from './tools.js'
+  import { base } from './base.js'
 
   let { call, result = null, gate = null, live = false, onanswer } = $props()
 
@@ -18,6 +19,8 @@
   let open = $state(false)
   let busy = $state(false)
   const args = $derived(argLines(call.args))
+  // A file handed to the user (vm_get): its download, even if the answer forgets the link.
+  const file = $derived(result?.ok ? /\[([^\]]*)\]\((\/api\/v1\/threads\/[0-9a-f-]{36}\/files\/[0-9a-f-]{36})\)/.exec(result.text || '') : null)
 
   async function answer(allow) {
     busy = true
@@ -51,6 +54,7 @@
       <span class="st">{STATE[state]}</span>
       <span class="chev" class:open><Icon name="chevron" size={14} /></span>
     </button>
+    {#if file}<a class="dl" href="{base}{file[2]}" download><Icon name="down" size={14} /> Télécharger {file[1]}</a>{/if}
     {#if open}
       <div class="detail">
         <div class="raw">{t.raw}</div>
@@ -89,4 +93,6 @@
   .gate p { margin: 6px 0 8px; color: var(--muted); }
   .gate dl { background: var(--surface); border-radius: 8px; padding: 8px 10px; }
   .gate-actions { display: flex; gap: 8px; }
+  .dl { display: inline-flex; align-items: center; gap: 6px; margin: 0 10px 8px 38px; padding: 4px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 550; text-decoration: none; }
+  .dl:hover { text-decoration: underline; }
 </style>

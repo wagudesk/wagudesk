@@ -17,6 +17,7 @@ const TOOLS = {
   skill_read: 'Lecture d\'un skill',
   vm_use: 'Démarrage de l\'espace de code', vm_exec: 'Commande', vm_read: 'Lecture d\'un fichier', vm_write: 'Écriture d\'un fichier',
   vm_replace: 'Modification d\'un fichier', vm_git_clone: 'Clonage d\'un dépôt', vm_stop: 'Arrêt de l\'espace de code', vm_status: 'État de l\'espace de code',
+  vm_put: 'Fichier mis dans la machine', vm_get: 'Fichier pour vous', vm_exec_background: 'Commande en arrière-plan', vm_job: 'Suivi d\'une commande',
   compta_thirdparties: 'Clients et fournisseurs', compta_thirdparty: 'Fiche client', compta_products: 'Catalogue',
   compta_proposals: 'Devis', compta_proposal: 'Devis', compta_invoices: 'Factures', compta_invoice: 'Facture',
   compta_payment_setup: 'Moyens de paiement', compta_create_thirdparty: 'Nouveau client', compta_create_proposal: 'Nouveau devis',

@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use oi_kit_agent::{
     action_required_manager::ActionRequiredManager,
     extension::ExtensionConfig,
-    mcp::{ClientContext, ExtensionHost, ExtensionLease, ExtensionManager, ExtensionSet, ExtensionSource},
+    mcp::{ClientContext, ExtensionHost, ExtensionLease, ExtensionManager, ExtensionSet, ExtensionSource, ToolCallResult},
     tool_approval::{ApprovalDecision, ToolApproval},
 };
 use oi_kit_provider_types::conversation::{Conversation, message::ToolRequest};
@@ -189,6 +189,21 @@ impl Source {
 impl ExtensionSource<Session, ExtensionConfig> for Source {
     async fn advertise(&self, session: &Session) -> Result<ExtensionLease<ExtensionConfig>> {
         Ok(self.0.extensions.resolve(&self.set(&session.owner)?).await)
+    }
+
+    /// The call has not started yet (its future is lazy): the code
+    /// workspace learns its thread for as long as it runs (vm::Calls).
+    fn decorate(&self, session: &Session, request: &ToolRequest, mut result: ToolCallResult) -> ToolCallResult {
+        use oi_kit_agent::machine::MachineSession;
+        let (Some(vm), Ok(thread)) = (&self.0.vm, uuid::Uuid::parse_str(session.id())) else { return result };
+        let guard = vm.calls.enter(&session.owner, &request.id, thread);
+        let call = result.result;
+        result.result = Box::new(Box::pin(async move {
+            let r = call.await;
+            drop(guard);
+            r
+        }));
+        result
     }
 }
 

@@ -1,5 +1,6 @@
 //! Postgres (the stack's, schema wgd_agent): threads, messages as oi-kit
-//! produced them (JSON, in order; a conversation is their replay), usage.
+//! produced them (JSON, in order; a conversation is their replay), usage,
+//! files the assistant hands the user (vm_get: deleted with their thread).
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -44,6 +45,16 @@ create table if not exists wgd_agent.usage (
   body jsonb not null,
   created_at timestamptz not null default now()
 );
+create table if not exists wgd_agent.files (
+  id uuid primary key,
+  thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
+  owner text not null,
+  name text not null,
+  size bigint not null,
+  data bytea not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists files_thread on wgd_agent.files (thread_id);
 "#;
 
 fn thread(r: &sqlx::postgres::PgRow) -> Thread {
@@ -152,5 +163,30 @@ impl Db {
             .execute(&self.0)
             .await?;
         Ok(())
+    }
+
+    /// A file for the user to download, in their thread.
+    pub async fn add_file(&self, id: Uuid, thread: Uuid, owner: &str, name: &str, data: &[u8]) -> Result<()> {
+        sqlx::query("insert into wgd_agent.files (id, thread_id, owner, name, size, data) values ($1, $2, $3, $4, $5, $6)")
+            .bind(id)
+            .bind(thread)
+            .bind(owner)
+            .bind(name)
+            .bind(data.len() as i64)
+            .bind(data)
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// A file of `thread`, if `owner` owns that thread (else None, like an unknown one).
+    pub async fn file(&self, id: Uuid, thread: Uuid, owner: &str) -> Result<Option<(String, Vec<u8>)>> {
+        let r = sqlx::query("select f.name, f.data from wgd_agent.files f join wgd_agent.threads t on t.id = f.thread_id where f.id = $1 and f.thread_id = $2 and t.owner = $3")
+            .bind(id)
+            .bind(thread)
+            .bind(owner)
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(r.map(|r| (r.get("name"), r.get("data"))))
     }
 }

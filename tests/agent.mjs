@@ -438,7 +438,28 @@ try {
   const vmDir = join(dir, 'vm')
   mkdirSync(vmDir)
   writeFileSync(join(vmDir, 'frame.html'), '<!doctype html>FRAME')
-  await startAgent({ AGENT_VM: 'on', AGENT_VM_DIR: vmDir })
+  // A fake mcp-git for the workspace: its token endpoint (vm_git_clone) and
+  // what git.internal reaches through the VM's network (WISP).
+  const VKEY = 'v'.repeat(40)
+  const vmGit = { tokens: [], http: [] }
+  const vmGitSrv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      if (req.method === 'POST' && req.url === '/internal/token') {
+        if (req.headers['x-wgd-internal-key'] !== VKEY) { res.writeHead(401); return res.end('bad key') }
+        vmGit.tokens.push(JSON.parse(body))
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ token: 'gtok_SECRET_123' }))
+      }
+      if (!req.url.startsWith('/r/')) { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end('{"error":"not here"}') }
+      vmGit.http.push({ method: req.method, url: req.url, auth: req.headers.authorization })
+      res.writeHead(200, { 'Content-Type': 'text/plain', Connection: 'close' })
+      res.end('GIT-HELLO')
+    })
+  })
+  await new Promise((ok) => vmGitSrv.listen(0, '127.0.0.1', ok))
+  await startAgent({ AGENT_VM: 'on', AGENT_VM_DIR: vmDir, AGENT_ATTACH_DIR: join(dir, 'attach'), GIT_URL: `http://127.0.0.1:${vmGitSrv.address().port}`, INTERNAL_KEY: VKEY })
   x = await call('GET', '/api/v1/me')
   check(x.json.code === true, 'me: code workspace on', x.json)
   let r = await fetch(`${BASE}/vm/frame.html`)
@@ -484,7 +505,129 @@ try {
   script.push({ tool: 'code__vm_status', args: {} }, { text: 'Prête.' })
   t = await turn(T4, { text: 'Et maintenant ?' })
   check(/page connected; machine: ready/.test(result(t)?.text || ''), 'status: page connected, machine ready', result(t))
+
+  // vm_put: a chat attachment (by the path the model was given) or base64,
+  // to the page as base64; only the caller's own attachments.
+  const blob = randomBytes(5000); blob[0] = 0; blob[1] = 0xff
+  const attDir = join(dir, 'attach/tenants/wgd/users/ana/attachments', T4)
+  mkdirSync(attDir, { recursive: true })
+  writeFileSync(join(attDir, 'plan.pdf'), blob)
+  ops.length = 0
+  answer = (m) => ({ id: m.id, ok: true, result: m.op === 'put' ? `written: ${m.args.path} (${Buffer.from(m.args.data, 'base64').length} bytes)` : 'ok' })
+  script.push({ tool: 'code__vm_put', args: { path: 'docs/plan.pdf', attachment: `/workspace/attachments/${T4}/plan.pdf` } }, { text: 'Mis.' })
+  t = await turn(T4, { text: 'Mets le plan dans la machine' })
+  check(ops[0]?.op === 'put' && ops[0].args.path === 'docs/plan.pdf' && Buffer.from(ops[0].args.data, 'base64').equals(blob) && /5000 bytes/.test(result(t)?.text || ''), 'vm_put: the attachment\'s bytes reach the page intact', [ops[0]?.op, result(t)])
+  script.push({ tool: 'code__vm_put', args: { path: 'x', attachment: `/workspace/attachments/${T4}/../../../max/x` } }, { text: 'Non.' })
+  t = await turn(T4, { text: 'Et ça ?' })
+  check(result(t)?.ok === false && /attachment: a path/.test(result(t)?.text || '') && ops.length === 1, 'vm_put: a path that leaves the attachments refused', result(t))
+  script.push({ tool: 'code__vm_put', args: { path: 'x', attachment: `/workspace/attachments/${T2}/nope.png` } }, { text: 'Non.' })
+  t = await turn(T4, { text: 'Et ça ?' })
+  check(result(t)?.ok === false && /no such attachment/.test(result(t)?.text || ''), 'vm_put: unknown attachment', result(t))
+  script.push({ tool: 'code__vm_put', args: { path: 'b.bin', base64: Buffer.from('salut\0').toString('base64') } }, { text: 'Mis.' })
+  t = await turn(T4, { text: 'Et en base64' })
+  check(ops[1]?.op === 'put' && Buffer.from(ops[1].args.data, 'base64').toString() === 'salut\0', 'vm_put: base64 content', ops[1])
+  script.push({ tool: 'code__vm_put', args: { path: 'b.bin' } }, { text: 'Non.' })
+  t = await turn(T4, { text: 'Sans rien' })
+  check(result(t)?.ok === false && /either `attachment` or `base64`/.test(result(t)?.text || ''), 'vm_put: a source is required', result(t))
+
+  // vm_get: the file out of the VM, kept with the thread, a link only its owner opens.
+  const out = Buffer.concat([Buffer.from('%PDF-1.7\n'), randomBytes(70_000)])
+  answer = (m) => ({ id: m.id, ok: true, result: m.op === 'get' ? { size: out.length, data: out.toString('base64') } : 'ok' })
+  script.push({ tool: 'code__vm_get', args: { path: 'build/rapport final.pdf' } }, { text: 'Voilà.' })
+  t = await turn(T4, { text: 'Donne-moi le rapport' })
+  const link = /\[rapport final\.pdf\]\((\/api\/v1\/threads\/[0-9a-f-]{36}\/files\/[0-9a-f-]{36})\)/.exec(result(t)?.text || '')?.[1]
+  check(ops.at(-1)?.op === 'get' && ops.at(-1).args.path === 'build/rapport final.pdf' && link?.startsWith(`/api/v1/threads/${T4}/files/`), 'vm_get: the page reads it, the result is a link in this thread', result(t))
+  let dl = await fetch(BASE + link, { headers: H('ana') })
+  const got = Buffer.from(await dl.arrayBuffer())
+  check(dl.status === 200 && got.equals(out) && dl.headers.get('content-type') === 'application/octet-stream' && /^attachment; filename="rapport final.pdf"; filename\*=UTF-8''rapport%20final.pdf$/.test(dl.headers.get('content-disposition') || '') && /sandbox/.test(dl.headers.get('content-security-policy') || '') && dl.headers.get('x-content-type-options') === 'nosniff',
+    'download: the owner gets the same bytes, as an attachment, sandboxed', [dl.status, got.length, [...dl.headers]])
+  dl = await fetch(BASE + link, { headers: H('max') })
+  check(dl.status === 404, `download: another member: 404 (${dl.status})`)
+  dl = await fetch(BASE + link.replace(T4, T2), { headers: H('ana') })
+  check(dl.status === 404, `download: through another thread of hers: 404 (${dl.status})`)
+  dl = await fetch(BASE + link)
+  check(dl.status === 401, `download: without the gateway: 401 (${dl.status})`)
+  answer = (m) => ({ id: m.id, ok: true, result: { size: 1, data: Buffer.alloc((16 << 20) + 1).toString('base64') } })
+  script.push({ tool: 'code__vm_get', args: { path: 'huge.bin' } }, { text: 'Trop gros.' })
+  t = await turn(T4, { text: 'Et le gros ?' })
+  check(result(t)?.ok === false && /too big: 16777217 bytes/.test(result(t)?.text || ''), 'vm_get: over 16 MiB refused by the server too', result(t))
+  // A thread deleted: its files go with it.
+  const T7 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T7}`)
+  answer = (m) => ({ id: m.id, ok: true, result: { size: 3, data: Buffer.from('abc').toString('base64') } })
+  script.push({ tool: 'code__vm_get', args: { path: 'a.txt', name: '../évil"name.txt' } }, { text: 'Voilà.' })
+  t = await turn(T7, { text: 'Donne' })
+  const link7 = /\((\/api\/v1\/threads\/[^)]+)\)/.exec(result(t)?.text || '')?.[1]
+  dl = await fetch(BASE + link7, { headers: H('ana') })
+  check(dl.status === 200 && (await dl.text()) === 'abc' && /filename="_évil_name.txt"|filename="__vil_name.txt"/.test(dl.headers.get('content-disposition') || ''), 'vm_get: the name given, without separators or quotes', [dl.status, dl.headers.get('content-disposition')])
+  await call('DELETE', `/api/v1/threads/${T7}`)
+  check((await fetch(BASE + link7, { headers: H('ana') })).status === 404, 'thread deleted: its files are gone')
+
+  // vm_get outside a conversation (the MCP endpoint called directly, even
+  // with a made-up call id): no thread, refused.
+  const mcpPost = async (body, sid) => {
+    const r = await fetch(`${BASE}/mcp/vm`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer wmcp_ana_0123456789', 'MCP-Protocol-Version': '2025-06-18', ...(sid ? { 'Mcp-Session-Id': sid } : {}) }, body: JSON.stringify(body) })
+    const text = await r.text()
+    const data = text.split('\n').filter((l) => l.startsWith('data:')).map((l) => { try { return JSON.parse(l.slice(5)) } catch { return null } }).find((m) => m?.id === body.id)
+    return { sid: r.headers.get('mcp-session-id'), msg: data ?? (() => { try { return JSON.parse(text) } catch { return null } })() }
+  }
+  const init = await mcpPost({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
+  await fetch(`${BASE}/mcp/vm`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer wmcp_ana_0123456789', 'Mcp-Session-Id': init.sid, 'MCP-Protocol-Version': '2025-06-18' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })
+  const direct = await mcpPost({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'vm_get', arguments: { path: 'a.txt' }, _meta: { 'agent-tool-call-request-id': 'call_forged' } } }, init.sid)
+  check(direct.msg?.result?.isError === true && /not part of a conversation/.test(JSON.stringify(direct.msg)), 'vm_get outside a conversation (forged call id): refused', direct.msg)
+
+  // Background jobs: started at once, checked later; arguments checked here.
+  answer = (m) => ({ id: m.id, ok: true, result: m.op === 'bg' ? `job ${m.args.id} started (timeout ${m.args.timeoutS} s), output in /x` : `job ${m.args.id}: state: running` })
+  script.push({ tool: 'code__vm_exec_background', args: { description: 'tests', command: 'npm test', filter: 'FAIL|ok', timeout_s: 99999 } }, { text: 'Lancé.' })
+  t = await turn(T4, { text: 'Lance les tests en fond' })
+  const bg = ops.at(-1)
+  check(bg?.op === 'bg' && /^j[0-9a-f]{8}$/.test(bg.args.id) && bg.args.command === 'npm test' && bg.args.filter === 'FAIL|ok' && bg.args.timeoutS === 3600 && new RegExp(`vm_job\\(id: "${bg.args.id}"\\)`).test(result(t)?.text || ''), 'vm_exec_background: a job id, timeout capped at 3600 s, the filter passed on', [bg, result(t)])
+  script.push({ tool: 'code__vm_job', args: { id: bg.args.id, lines: 9999 } }, { text: 'En cours.' })
+  t = await turn(T4, { text: 'Où en est-il ?' })
+  check(ops.at(-1)?.op === 'job' && ops.at(-1).args.lines === 500 && /state: running/.test(result(t)?.text || ''), 'vm_job: lines capped at 500, the page\'s answer', [ops.at(-1), result(t)])
+  script.push({ tool: 'code__vm_job', args: { id: '../etc' } }, { text: 'Non.' })
+  t = await turn(T4, { text: 'Et celui-là ?' })
+  check(result(t)?.ok === false && ops.at(-1)?.op === 'job' && ops.at(-1).args.id === bg.args.id, 'vm_job: a bad id refused before the page', result(t))
+
+  // vm_git_clone: a token from mcp-git for this user and repository, the
+  // clone through git.internal in the page's machine, the token never shown.
+  answer = (m) => ({ id: m.id, ok: true, result: `exit 0\ncloned into ~/work/site (header ${/Bearer (\S+)'/.exec(m.args.command)?.[1]})` })
+  script.push({ tool: 'code__vm_git_clone', args: { repo: 'workspace', branch: 'wagu/demo', folder: 'site' } }, { text: 'Cloné.' })
+  t = await turn(T4, { text: 'Clone le site' })
+  const gc = ops.at(-1)?.args?.command || ''
+  check(vmGit.tokens.at(-1)?.who?.login === 'ana' && vmGit.tokens.at(-1)?.repos?.[0] === 'workspace', 'vm_git_clone: token asked for ana and this repository', vmGit.tokens)
+  check(/192\.0\.2\.81 git\.internal/.test(gc) && /clone -q 'http:\/\/git\.internal\/r\/workspace' 'site'/.test(gc) && /git switch -q 'wagu\/demo'/.test(gc) && /user.email 'ana@atelier.example'/.test(gc), 'vm_git_clone: git.internal, the branch, the user as author', gc)
+  check(result(t)?.ok === true && /<token>/.test(result(t)?.text || '') && !(result(t)?.text || '').includes('gtok_SECRET_123'), 'vm_git_clone: the token is masked in the result', result(t))
+  script.push({ tool: 'code__vm_git_clone', args: { repo: '../etc' } }, { text: 'Non.' })
+  t = await turn(T4, { text: 'Et ça' })
+  check(result(t)?.ok === false && /not a repository name/.test(result(t)?.text || ''), 'vm_git_clone: a bad repository name refused', result(t))
   page.close()
+
+  // The VM's network (WISP, /vm/wisp/): git.internal port 80 reaches mcp-git
+  // (where the push rules are, tests/git-mcp.mjs); its other ports, private
+  // and loopback addresses are blocked.
+  const wisp = new WebSocket(`ws://127.0.0.1:${port}/vm/wisp/`, { headers: H('ana') })
+  wisp.binaryType = 'arraybuffer'
+  const frames = []
+  wisp.onmessage = (e) => frames.push(Buffer.from(e.data))
+  check(await opened(wisp), 'wisp: the page\'s machine connects (signed in)')
+  const wframe = (type, stream, payload) => { const b = Buffer.alloc(5); b[0] = type; b.writeUInt32LE(stream, 1); return Buffer.concat([b, payload]) }
+  const connect = (stream, host, p) => { const h = Buffer.alloc(3); h[0] = 1; h.writeUInt16LE(p, 1); wisp.send(wframe(1, stream, Buffer.concat([h, Buffer.from(host)]))) }
+  const closeOf = async (stream) => { for (let i = 0; i < 100; i++) { const f = frames.find((f) => f[0] === 4 && f.readUInt32LE(1) === stream); if (f) return f[5]; await sleep(30) } return null }
+  connect(1, '192.0.2.81', 80)
+  wisp.send(wframe(2, 1, Buffer.from('GET /r/workspace/info/refs?service=git-receive-pack HTTP/1.1\r\nHost: git.internal\r\nAuthorization: Bearer gtok_SECRET_123\r\nConnection: close\r\n\r\n')))
+  let reply = ''
+  for (let i = 0; i < 100 && !reply.includes('GIT-HELLO'); i++) { reply = frames.filter((f) => f[0] === 2 && f.readUInt32LE(1) === 1).map((f) => f.subarray(5).toString()).join(''); await sleep(30) }
+  check(/GIT-HELLO/.test(reply) && vmGit.http.at(-1)?.url === '/r/workspace/info/refs?service=git-receive-pack' && vmGit.http.at(-1)?.auth === 'Bearer gtok_SECRET_123', 'wisp: git.internal:80 reaches mcp-git, the token passed as is', [reply.slice(0, 200), vmGit.http])
+  connect(2, 'git.internal', 22)
+  check(await closeOf(2) === 0x48, 'wisp: git.internal on another port: blocked')
+  connect(3, '127.0.0.1', port)
+  check(await closeOf(3) === 0x48, 'wisp: loopback (the agent itself): blocked')
+  connect(4, '10.0.0.1', 80)
+  check(await closeOf(4) === 0x48, 'wisp: a private address: blocked')
+  wisp.close()
+  check(!(await opened(new WebSocket(`ws://127.0.0.1:${port}/vm/wisp/`))), 'wisp without the gateway: refused')
+  vmGitSrv.close()
 
   // Memory (agent/src/memory.rs): the team's in the workspace repository,
   // each member's in user-<login>, through mcp-git's internal API (a fake

@@ -1,9 +1,34 @@
 <script>
   // The code workspace's drawer, under the chat in its column (vm.svelte.js).
   // Always in the layout: hiding it keeps the machine running; the iframe is
-  // only made again when the machine (re)starts.
-  import { vm, STATES, start, show, setFrame } from './vm.svelte.js'
+  // only made again when the machine (re)starts. Two tabs: the terminal (the
+  // frame) and the files (Editor.svelte, over the frame, loaded on first
+  // use); the machine's size (Réglages: next start).
+  import { vm, STATES, start, show, setFrame, vmLimits, loadVmConfig, saveVmConfig } from './vm.svelte.js'
+  import { app } from './state.svelte.js'
   import Icon from './Icon.svelte'
+
+  let tab = $state('term')
+  let editor = $state(null) // Editor.svelte, imported when first shown
+  function showTab(t) {
+    tab = t
+    if (t === 'files' && !editor) import('./Editor.svelte').then((m) => (editor = m.default))
+  }
+
+  // The machine's size (frame.js applies it at boot).
+  const login = $derived(app.me?.login ?? 'user')
+  let settings = $state(null) // the form while open
+  const limits = vmLimits()
+  const CPUS = [1, 2, 3, 4].filter((n) => n <= limits.cpus)
+  const MEMS = [512, 1024, 1536, 2048, 3072, 4096].filter((m) => m <= limits.memoryMiB)
+  const DISKS = [[0, 'Taille de base'], [2, '2 Go'], [4, '4 Go'], [8, '8 Go'], [16, '16 Go']]
+  const mem = (m) => (m >= 1024 ? `${m / 1024} Go` : `${m} Mo`)
+  function openSettings() { settings = settings ? null : loadVmConfig(login) }
+  function saveSettings(restart) {
+    saveVmConfig(login, settings)
+    settings = null
+    if (restart && vm.src) start()
+  }
 
   const HEIGHT_KEY = 'wgd-vm-height'
   const clamp = (h) => Math.round(Math.min(Math.max(h, 120), Math.max(160, innerHeight - 80)))
@@ -57,18 +82,45 @@
     title="Glisser pour changer la hauteur" tabindex="0"
     onpointerdown={drag} ondblclick={() => set(innerHeight * 0.45)} onkeydown={keys}></div>
   <div class="bar">
-    <Icon name="terminal" size={16} />
-    <span class="name">Terminal</span>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected={tab === 'term'} class:on={tab === 'term'} onclick={() => showTab('term')}><Icon name="terminal" size={15} /> <span>Terminal</span></button>
+      <button role="tab" aria-selected={tab === 'files'} class:on={tab === 'files'} onclick={() => showTab('files')}><Icon name="file" size={15} /> <span>Fichiers</span></button>
+    </div>
     <span class="state" data-state={vm.state}><span class="dot"></span>{vm.text || STATES[vm.state] || ''}</span>
-    <button class="reset" title="Effacer la machine (fichiers, paquets installés) et repartir de l'image de base" onclick={reset}>
+    <button class="reset" title="Taille de la machine : processeurs, mémoire, disque" aria-expanded={!!settings} onclick={openSettings}>
+      <Icon name="sliders" size={14} /> <span>Réglages</span>
+    </button>
+    <button class="ghost" title="Effacer la machine (fichiers, paquets installés) et repartir de l'image de base" onclick={reset}>
       <Icon name="reset" size={14} /> <span>Réinitialiser</span>
     </button>
     <button class="close" aria-label="Fermer le terminal" title="Fermer (la machine continue)" onclick={() => show(false)}><Icon name="close" size={16} /></button>
   </div>
+  {#if settings}
+    <form class="settings" onsubmit={(e) => { e.preventDefault(); saveSettings(false) }}>
+      <label>Processeurs
+        <select bind:value={settings.cpus}>{#each CPUS as n}<option value={n}>{n}</option>{/each}</select>
+      </label>
+      <label>Mémoire
+        <select bind:value={settings.memoryMiB}>{#each MEMS as m}<option value={m}>{mem(m)}</option>{/each}</select>
+      </label>
+      <label>Disque
+        <select bind:value={settings.diskGiB}>{#each DISKS as [v, t]}<option value={v}>{t}</option>{/each}</select>
+      </label>
+      <p>Pris en compte au prochain démarrage de la machine, dans ce navigateur seulement (selon cet appareil : {limits.cpus} processeur{limits.cpus > 1 ? 's' : ''}, {mem(limits.memoryMiB)} au plus). Le disque ne rétrécit jamais : pour le réduire, « Réinitialiser ».</p>
+      <div class="actions">
+        <button type="submit" class="btn">Enregistrer</button>
+        {#if vm.src}<button type="button" class="btn ghost" onclick={() => saveSettings(true)} title="Les fichiers sont gardés ; les programmes en cours s'arrêtent">Enregistrer et redémarrer</button>{/if}
+        <button type="button" class="btn ghost" onclick={() => (settings = null)}>Annuler</button>
+      </div>
+    </form>
+  {/if}
   {#if vm.src}
-    {#key vm.gen}
-      <iframe src={vm.src} title="Espace de code" {@attach frame}></iframe>
-    {/key}
+    <div class="body">
+      {#key vm.gen}
+        <iframe src={vm.src} title="Espace de code" {@attach frame} class:under={tab === 'files'}></iframe>
+      {/key}
+      {#if tab === 'files' && editor}{@const Editor = editor}<Editor />{/if}
+    </div>
   {:else}
     <div class="off">
       <p>La machine est éteinte. Ses fichiers sont gardés dans ce navigateur.</p>
@@ -101,9 +153,23 @@
   .bar button:hover { background: #262a4d; color: #fff; }
   .bar button:focus-visible { outline: 2px solid #8f73ff; outline-offset: 1px; }
   .reset { margin-left: auto; padding: 0 8px; }
+  .ghost { padding: 0 8px; }
   .close { width: 28px; }
+  .tabs { display: flex; gap: 2px; margin-left: -8px; }
+  .tabs button { padding: 0 9px; font-size: 13px; font-weight: 500; }
+  .tabs button.on { background: #262a4d; color: #fff; }
+  .settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; padding: 10px 14px; background: #1a1d3a; border-bottom: 1px solid #33375c; color: #d6d8e6; font-size: 13px; flex: none; }
+  .settings label { display: grid; gap: 4px; color: #a9adc4; font-size: 12px; }
+  .settings select { height: 30px; min-width: 110px; border: 1px solid #33375c; border-radius: 7px; background: #12142a; color: #f3f1ec; font: inherit; font-size: 13px; padding: 0 6px; }
+  .settings p { flex-basis: 100%; margin: 0; color: #a9adc4; font-size: 12px; }
+  .settings .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .settings .btn { height: 30px; font-size: 13px; }
+  .settings .btn.ghost { background: transparent; color: #d6d8e6; box-shadow: inset 0 0 0 1px #33375c; }
+  .body { position: relative; flex: 1; min-height: 0; display: flex; }
   iframe { flex: 1; width: 100%; min-height: 0; border: 0; display: block; }
+  /* Under the editor: still there (the machine runs in it), not in the way. */
+  iframe.under { visibility: hidden; }
   .off { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #a9adc4; font-size: 14px; padding: 16px; text-align: center; }
   .off p { margin: 0; }
-  @media (max-width: 640px) { .reset span { display: none; } }
+  @media (max-width: 640px) { .reset span, .ghost span, .tabs span { display: none; } }
 </style>

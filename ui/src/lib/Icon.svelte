@@ -21,6 +21,10 @@
     brain: 'M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1',
     terminal: 'M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14',
     reset: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
+    sliders: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4',
+    file: 'M6 3h8l4 4v14H6zM14 3v4h4',
+    folder: 'M3 6h6l2 2h10v11H3z',
+    save: 'M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7',
   }
 </script>
 

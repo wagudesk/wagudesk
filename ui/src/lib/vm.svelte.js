@@ -76,6 +76,39 @@ export function show(on) {
   saveUi()
 }
 
+/** The page's own operations on the machine (Editor.svelte: ls, open, write). */
+export function vmCall(op, args) {
+  if (!vm.src) return Promise.reject(new Error('La machine est éteinte.'))
+  return frameCall(op, args)
+}
+
+// The machine's size: per user, in this browser (it depends on this
+// device: a phone cannot give what a desktop can; the disk is this
+// browser's too). frame.js reads it at boot and checks the same bounds.
+const CONFIG_KEY = (login) => `wgd-vm-config:${login}`
+
+/** What this browser can give: CPUs need cross-origin isolation (shared memory). */
+export function vmLimits() {
+  const cpus = crossOriginIsolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)) : 1
+  const memoryMiB = navigator.deviceMemory ? Math.min(4096, Math.max(1024, navigator.deviceMemory * 512)) : 2048
+  return { cpus, memoryMiB }
+}
+
+export function loadVmConfig(login) {
+  let c = {}
+  try { c = JSON.parse(localStorage.getItem(CONFIG_KEY(login)) || '{}') || {} } catch {}
+  const max = vmLimits()
+  return {
+    cpus: Math.min(max.cpus, Math.max(1, Number(c.cpus) || Math.min(2, max.cpus))),
+    memoryMiB: Math.min(max.memoryMiB, Math.max(512, Number(c.memoryMiB) || 1024)),
+    diskGiB: [2, 4, 8, 16].includes(Number(c.diskGiB)) ? Number(c.diskGiB) : 0,
+  }
+}
+
+export function saveVmConfig(login, c) {
+  try { localStorage.setItem(CONFIG_KEY(login), JSON.stringify({ cpus: c.cpus, memoryMiB: c.memoryMiB, diskGiB: c.diskGiB })) } catch {}
+}
+
 async function frameCall(op, args) {
   const gen = vm.gen
   await alive

@@ -11,9 +11,12 @@
     "preview": "vite preview"
   },
   "devDependencies": {
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/theme-one-dark": "^6.1.3",
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "codemirror": "^6.0.2",
     "dompurify": "^3.5.1",
     "highlight.js": "^11.7.0",
     "marked": "^12.0.1",
