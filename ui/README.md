@@ -40,6 +40,23 @@ pastille de crédit ni de déconnexion, c'est normal.
   Seulement si `/api/v1/me` dit `images` : le modèle les voit
   (`LLM_VISION`), ou l'agent les passe à `image_read` de mcp-site
   (`AGENT_ATTACH_DIR`).
+- **Fichiers** (tout type, si `/me` dit `files`) : même bouton (trombone),
+  coller, glisser-déposer ; 8 au plus, 20 Mo chacun. Envoyés d'abord au
+  fil (`POST …/files`), puis nommés par le message ; affichés en puces
+  téléchargeables (docs/PROJECT.md §4, « Chat ergonomics »).
+- **Envoyer maintenant** : pendant une réponse, le bouton Envoyer reste à
+  côté de Stop ; le message part tout de suite et l'agent le lit à sa
+  prochaine étape (après le résultat d'un outil, ou à la fin de sa
+  réponse). En attendant, il est affiché à part, en pointillés.
+- **Affichage des actions** : ouvert (détails toujours ouverts), normal,
+  compact (une ligne pour une suite d'actions et de réflexions, qu'un clic
+  déplie). Choisi dans le panneau, gardé par login (`lib/prefs.svelte.js`,
+  localStorage).
+- **Panneau latéral** (`Panel.svelte`, bouton en haut à droite ; sur
+  mobile dans la barre du haut, en tiroir) : état de la réponse (outil en
+  cours, accords attendus avec un lien vers chacun, messages en attente),
+  crédit IA, liens de la conversation (aperçus marqués), fichiers du fil,
+  mode d'affichage.
 - **Reprise** : flux perdu → relecture du fil puis nouveau flux ; un run
   en cours se retrouve avec son texte partiel.
 - **Terminal** (espace de code, si `/api/v1/me` dit `code`) : la VM de
@@ -53,8 +70,10 @@ pastille de crédit ni de déconnexion, c'est normal.
 
 Fichiers : `src/lib/Chat.svelte` (un fil : chargement, événements,
 envoi, affichage), `Tool.svelte` (un appel d'outil et sa confirmation),
-`Composer.svelte` (la saisie), `md.js` (Markdown), `api.js`,
-`state.svelte.js` (moi, mes fils, le crédit), `tools.js` (libellés).
+`Composer.svelte` (la saisie), `Panel.svelte` (le panneau latéral),
+`md.js` (Markdown), `api.js`, `state.svelte.js` (moi, mes fils, le
+crédit), `prefs.svelte.js` (réglages par personne), `tools.js`
+(libellés).
 
 ## Markdown : repris de chat-ui
 

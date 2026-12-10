@@ -144,8 +144,11 @@ impl Db {
     pub async fn add_messages(&self, thread: Uuid, messages: &[Message]) -> Result<()> {
         let mut tx = self.0.begin().await?;
         for m in messages {
-            sqlx::query("insert into wgd_agent.messages (thread_id, body) values ($1, $2)")
+            // A user's message sent during a run (steer) keeps its client id.
+            let client = m.metadata.steer.then(|| m.id.as_deref().and_then(|i| Uuid::parse_str(i).ok())).flatten().filter(|_| m.metadata.user_visible);
+            sqlx::query("insert into wgd_agent.messages (thread_id, client_id, body) values ($1, $2, $3) on conflict do nothing")
                 .bind(thread)
+                .bind(client)
                 .bind(serde_json::to_value(m)?)
                 .execute(&mut *tx)
                 .await?;

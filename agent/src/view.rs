@@ -1,7 +1,8 @@
 //! oi-kit's messages as the API shows them: {id, role, created, parts}.
 //! Parts: text, thinking, error, tool_call, tool_result, image (its bytes
 //! at /api/v1/threads/{t}/messages/{id}/images/{n}), gate (a call waiting
-//! for the user's yes, with its answer once given).
+//! for the user's yes, with its answer once given), file (one the user
+//! attached: id, name, mime, size; its bytes at …/files/{id}).
 
 use oi_kit_provider_types::conversation::Conversation;
 use oi_kit_provider_types::conversation::message::{ActionRequiredData, Message, MessageContentBlock};
@@ -56,6 +57,12 @@ pub fn parts(m: &Message) -> Vec<Value> {
                 }
             }
             _ => {}
+        }
+    }
+    // Files the user attached (files.rs), noted on their message.
+    if let Some(Value::Array(files)) = m.metadata.operation_note("wgd", "files") {
+        for f in files {
+            out.push(json!({ "type": "file", "id": f["id"], "name": f["name"], "mime": f["mime"], "size": f["size"] }));
         }
     }
     out

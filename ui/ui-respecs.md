@@ -1,7 +1,7 @@
 # wagudesk — spec d'interface (issue du visuel produit)
 
 Ce document en extrait les jetons pour les appliquer à l'UI réelle
-(le chat `/v2/`).
+(le chat, à la racine `/` de `chat-<id>`).
 
 ## 1. Intention
 

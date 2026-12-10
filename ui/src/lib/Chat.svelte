@@ -8,18 +8,26 @@
   import { onDestroy, onMount, tick } from 'svelte'
   import { goto } from '$app/navigation'
   import { base } from './base.js'
-  import { api, listen } from './api.js'
+  import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
+  import { prefs, setPref, narrow } from './prefs.svelte.js'
+  import { toolLabel, isNote } from './tools.js'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
-  import { isNote } from './tools.js'
   import Composer from './Composer.svelte'
+  import Panel from './Panel.svelte'
   import Icon from './Icon.svelte'
 
   let { id = null } = $props()
 
   let messages = $state([])
+  // Sent while the assistant works: shown apart until its next step reads them.
+  let queued = $state([])
+  // The thread's files (side panel).
+  let files = $state([])
+  // Compact mode: the runs of actions opened by a click.
+  let unfolded = $state({})
   let gates = $state([])
   let partial = $state(null)
   let running = $state(false)
@@ -36,10 +44,12 @@
     try {
       const t = await api.thread(id)
       messages = t.messages
+      queued = t.queued ?? []
       gates = t.gates ?? []
       partial = t.partial
       running = t.running
       loading = false
+      refreshFiles()
       await tick()
       toBottom(true)
     } catch (e) {
@@ -77,6 +87,7 @@
       if (d.status === 'waiting') gates = d.gates ?? []
       refreshThreads()
       refreshCredit()
+      refreshFiles()
     } else if (name === 'delta') {
       if (!partial || partial.id !== d.message_id) partial = { id: d.message_id, role: 'assistant', parts: [] }
       merge(partial.parts, d.parts)
@@ -84,9 +95,7 @@
     } else if (name === 'partial') {
       partial = d
     } else if (name === 'message') {
-      const i = messages.findIndex((m) => m.id === d.id)
-      if (i >= 0) messages[i] = d
-      else messages.push(d)
+      place(d)
       if (partial?.id === d.id || d.role === 'assistant') partial = null
       for (const p of d.parts) if (p.type === 'gate' && p.answer === null && !gates.some((g) => g.id === p.id)) gates.push(p)
       follow()
@@ -96,39 +105,71 @@
     }
   }
 
+  // A user message where it belongs: queued (for the run's next step) or
+  // in the thread, in place if already shown.
+  function place(d) {
+    const q = queued.findIndex((m) => m.id === d.id)
+    if (d.queued) {
+      if (q >= 0) queued[q] = d
+      else { messages = messages.filter((m) => m.id !== d.id); queued.push(d) }
+      return
+    }
+    if (q >= 0) queued.splice(q, 1)
+    const i = messages.findIndex((m) => m.id === d.id)
+    if (i >= 0) messages[i] = d
+    else messages.push(d)
+  }
+
+  async function refreshFiles() {
+    if (!id || !app.me?.files) return
+    try { files = await api.files(id) } catch {}
+  }
+
   // ---------- writing ----------
-  async function send({ text, images }) {
+  async function send({ text, images, files = [] }) {
     failure = ''
     if (!id) {
       const tid = crypto.randomUUID()
       try { await api.create(tid) } catch (e) { failure = e.message; return }
-      outbox = { id: tid, text, images }
-      touchThread(tid, text.slice(0, 80) || 'Image')
+      outbox = { id: tid, text, images, files }
+      touchThread(tid, text.slice(0, 80) || (images.length ? 'Image' : `Fichier : ${files[0]?.name ?? ''}`))
       goto(`${base}/t/${tid}`)
       return
     }
-    await post(text, images)
+    await post(text, images, files)
   }
 
-  async function post(text, images) {
+  // While a run goes, the message is sent now and read at its next step.
+  async function post(text, images, attached = []) {
     const mid = crypto.randomUUID()
     const parts = []
     images.forEach((img, n) => parts.push({ type: 'image', mime: img.mime, n, url: img.url }))
     if (text) parts.push({ type: 'text', text })
-    messages.push({ id: mid, role: 'user', created: Date.now() / 1000, parts, sending: true })
-    // Writing instead of answering: the open gates are refused.
-    for (const g of gates) for (const m of messages) for (const p of m.parts) if (p.type === 'gate' && p.id === g.id) p.answer = 'deny'
-    gates = []
-    running = true
+    attached.forEach((f) => parts.push({ type: 'file', name: f.name, mime: f.mime, size: f.size }))
+    const now = running
+    place({ id: mid, role: 'user', created: Date.now() / 1000, parts, sending: true, queued: now })
+    if (!now) {
+      // Writing instead of answering: the open gates are refused.
+      for (const g of gates) for (const m of messages) for (const p of m.parts) if (p.type === 'gate' && p.id === g.id) p.answer = 'deny'
+      gates = []
+      running = true
+    }
     touchThread(id, text.slice(0, 80))
     await tick()
     toBottom(true)
     try {
-      await api.send(id, { id: mid, text, images: images.map(({ mime, data }) => ({ mime, data })) })
+      const refs = []
+      for (const f of attached) refs.push(await api.upload(id, f.file))
+      const r = await api.send(id, { id: mid, text, images: images.map(({ mime, data }) => ({ mime, data })), files: refs.map(({ id, name, mime }) => ({ id, name, mime })) })
+      const m = [...messages, ...queued].find((x) => x.id === mid)
+      if (m) m.sending = false
+      if (m && r?.queued && !queued.some((x) => x.id === mid)) place({ ...m, queued: true })
+      if (attached.length) refreshFiles()
     } catch (e) {
-      running = false
+      if (!now) running = false
       failure = e.status === 409 ? 'Une réponse est déjà en cours.' : e.message
       messages = messages.filter((m) => m.id !== mid)
+      queued = queued.filter((m) => m.id !== mid)
     }
   }
 
@@ -188,6 +229,38 @@
     return { turns, results, gateOf }
   })
 
+  // An assistant turn's parts as shown: one each, or in compact mode the
+  // actions and reflections in a row folded into one line (a call waiting
+  // for a yes and an improvement card stay out, in view).
+  function blocks(parts) {
+    const out = []
+    parts.forEach((p, i) => {
+      const key = p.mid + ':' + i
+      const folds = prefs.tools === 'compact' && (
+        (p.type === 'tool_call' && !isNote(p.name) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
+        (p.type === 'thinking' && p.text.trim()))
+      if (!folds) {
+        // An empty text between two actions does not split them.
+        if (!(prefs.tools === 'compact' && p.type === 'text' && !p.text.trim())) out.push({ key, p })
+        return
+      }
+      const last = out.at(-1)
+      if (last?.fold) last.items.push({ key, p })
+      else out.push({ key: 'fold:' + key, fold: true, items: [{ key, p }] })
+    })
+    return out
+  }
+
+  function foldSummary(items) {
+    const calls = items.filter((x) => x.p.type === 'tool_call').map((x) => x.p)
+    const thoughts = items.length - calls.length
+    const labels = [...new Set(calls.map((c) => toolLabel(c.name).label))]
+    const res = calls.map((c) => view.results.get(c.id))
+    const state = calls.some((c, i) => !res[i] && running) ? 'running' : res.some((r) => r && !r.ok) ? 'error' : 'ok'
+    const count = [calls.length && `${calls.length} action${calls.length > 1 ? 's' : ''}`, thoughts && `${thoughts > 1 ? `${thoughts} réflexions` : 'réflexion'}`].filter(Boolean).join(' · ')
+    return { count, labels: labels.join(', '), state }
+  }
+
   const thinkingNow = $derived(running && !(partial?.parts ?? []).some((p) => p.type === 'text' && p.text.trim()))
   const lastTurnIsUser = $derived(view.turns.at(-1)?.role !== 'assistant')
   const imgSrc = (m, p) => p.url ?? api.image(id, m.id, p.n)
@@ -200,6 +273,8 @@
 
   // ---------- life ---------- (a new id: a new component, see t/[id])
   onMount(() => {
+    // Another thread on a phone: the panel's drawer closes.
+    if (narrow()) setPref('panel', false)
     if (!id) return
     load().then(() => {
       if (closed || missing) return
@@ -208,14 +283,14 @@
         const o = outbox
         outbox = null
         // The listener opens first: then the message goes.
-        setTimeout(() => post(o.text, o.images), 150)
+        setTimeout(() => post(o.text, o.images, o.files), 150)
       }
     })
   })
   onDestroy(() => { closed = true; stop?.() })
 </script>
 
-<div class="chat">
+<div class="chat" class:with-panel={id && !missing && prefs.panel}>
   {#if missing}
     <div class="empty"><h1>Conversation introuvable</h1><p>Elle a peut-être été supprimée.</p><a class="btn" href="{base}/">Nouvelle conversation</a></div>
   {:else if !id}
@@ -226,40 +301,31 @@
         {#each SUGGESTIONS as s}<button onclick={() => send({ text: s, images: [] })}>{s}</button>{/each}
       </div>
     </div>
-    <div class="foot"><Composer images={app.me?.images} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
+    <div class="foot"><Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
   {:else}
     <div class="scroll" bind:this={scroller} {onscroll}>
       <div class="col">
         {#if loading}<div class="loading"><span class="dots"><i></i><i></i><i></i></span></div>{/if}
         {#each view.turns as turn (turn.key)}
           {#if turn.role === 'user'}
-            <div class="user" class:sending={turn.m.sending}>
-              {#if turn.m.parts.some((p) => p.type === 'image')}
-                <div class="imgs">
-                  {#each turn.m.parts.filter((p) => p.type === 'image') as p}
-                    <a href={imgSrc(turn.m, p)} target="_blank" rel="noopener"><img src={imgSrc(turn.m, p)} alt="Envoyée" /></a>
-                  {/each}
-                </div>
-              {/if}
-              {#each turn.m.parts.filter((p) => p.type === 'text') as p}<div class="bubble">{p.text}</div>{/each}
-            </div>
+            {@render user(turn.m)}
           {:else}
             <div class="assistant">
               <div class="avatar"><img src="{base}/brand/icon.svg" alt="" width="28" height="28" /></div>
               <div class="body">
-                {#each turn.parts as p, i (p.mid + ':' + i)}
-                  {#if p.type === 'text'}
-                    <Markdown text={p.text} streaming={p.streaming} />
-                  {:else if p.type === 'thinking' && p.text.trim()}
-                    <details class="think"><summary><Icon name="spark" size={14} /> Réflexion</summary><div>{p.text}</div></details>
-                  {:else if p.type === 'tool_call' && isNote(p.name)}
-                    <Improvement call={p} result={view.results.get(p.id)} live={running} />
-                  {:else if p.type === 'tool_call'}
-                    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} onanswer={answer} />
-                  {:else if p.type === 'gate'}
-                    <Tool call={p} gate={p} live={running} onanswer={answer} />
-                  {:else if p.type === 'error'}
-                    <div class="fail"><Icon name="alert" size={15} /> {p.text}</div>
+                {#each blocks(turn.parts) as b (b.key)}
+                  {#if b.fold}
+                    {@const s = foldSummary(b.items)}
+                    <div class="fold" data-state={s.state}>
+                      <button class="fold-row" aria-expanded={!!unfolded[b.key]} onclick={() => (unfolded[b.key] = !unfolded[b.key])}>
+                        <span class="dot">{#if s.state === 'running'}<span class="spin"></span>{:else if s.state === 'error'}<Icon name="x" size={14} />{:else}<Icon name="layers" size={14} />{/if}</span>
+                        <span class="count">{s.count}</span><span class="labels">{s.labels}</span>
+                        <span class="chev" class:open={unfolded[b.key]}><Icon name="chevron" size={14} /></span>
+                      </button>
+                      {#if unfolded[b.key]}<div class="fold-items">{#each b.items as x (x.key)}{@render part(x.p)}{/each}</div>{/if}
+                    </div>
+                  {:else}
+                    {@render part(b.p)}
                   {/if}
                 {/each}
                 {#if thinkingNow && view.turns.at(-1) === turn}<span class="dots"><i></i><i></i><i></i></span>{/if}
@@ -270,6 +336,7 @@
         {#if thinkingNow && lastTurnIsUser}
           <div class="assistant"><div class="avatar"><img src="{base}/brand/icon.svg" alt="" width="28" height="28" /></div><div class="body"><span class="dots"><i></i><i></i><i></i></span></div></div>
         {/if}
+        {#each queued as m (m.id)}{@render user(m, true)}{/each}
         {#if failure}<div class="fail"><Icon name="alert" size={15} /> {failure}</div>{/if}
       </div>
     </div>
@@ -277,10 +344,56 @@
       <button class="down" aria-label="Aller en bas" onclick={() => toBottom(true)}><Icon name="down" size={16} /></button>
     {/if}
     <div class="foot">
-      <Composer images={app.me?.images} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
+      <Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
     </div>
+    {#if prefs.panel}
+      <Panel {id} messages={partial ? [...messages, partial] : messages} {running} {gates} {queued} {failure} {files} />
+    {:else}
+      <button class="icon open-panel" aria-label="Ouvrir le panneau d'infos" title="Infos de la conversation" onclick={() => setPref('panel', true)}><Icon name="panel" /></button>
+    {/if}
   {/if}
 </div>
+
+{#snippet user(m, waiting = false)}
+  <div class="user" class:sending={m.sending} class:queued={waiting}>
+    {#if m.parts.some((p) => p.type === 'image')}
+      <div class="imgs">
+        {#each m.parts.filter((p) => p.type === 'image') as p}
+          <a href={imgSrc(m, p)} target="_blank" rel="noopener"><img src={imgSrc(m, p)} alt="Envoyée" /></a>
+        {/each}
+      </div>
+    {/if}
+    {#each m.parts.filter((p) => p.type === 'text') as p}<div class="bubble">{p.text}</div>{/each}
+    {#if m.parts.some((p) => p.type === 'file')}
+      <div class="files">
+        {#each m.parts.filter((p) => p.type === 'file') as p}
+          {#if p.id}
+            <a class="file" href={api.file(id, p.id)} target="_blank" rel="noopener" title={p.name}><Icon name="file" size={15} /><span class="fname">{p.name}</span><span class="fsize">{size(p.size)}</span></a>
+          {:else}
+            <span class="file" title={p.name}><Icon name="file" size={15} /><span class="fname">{p.name}</span><span class="fsize">{size(p.size)}</span></span>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+    {#if waiting}<div class="later">Sera lu à la prochaine étape</div>{/if}
+  </div>
+{/snippet}
+
+{#snippet part(p)}
+  {#if p.type === 'text'}
+    <Markdown text={p.text} streaming={p.streaming} />
+  {:else if p.type === 'thinking' && p.text.trim()}
+    <details class="think" open={prefs.tools === 'open'}><summary><Icon name="spark" size={14} /> Réflexion</summary><div>{p.text}</div></details>
+  {:else if p.type === 'tool_call' && isNote(p.name)}
+    <Improvement call={p} result={view.results.get(p.id)} live={running} />
+  {:else if p.type === 'tool_call'}
+    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={answer} />
+  {:else if p.type === 'gate'}
+    <Tool call={p} gate={p} live={running} onanswer={answer} />
+  {:else if p.type === 'error'}
+    <div class="fail"><Icon name="alert" size={15} /> {p.text}</div>
+  {/if}
+{/snippet}
 
 <style>
   .chat { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -288,6 +401,37 @@
   .col, .foot { width: 100%; max-width: 780px; margin: 0 auto; padding: 0 20px; }
   .col { padding-top: 24px; padding-bottom: 24px; display: flex; flex-direction: column; gap: 22px; }
   .foot { padding-bottom: max(16px, env(safe-area-inset-bottom)); padding-top: 4px; }
+
+  /* The side panel: a column on a wide screen (Panel.svelte places itself). */
+  .chat.with-panel { display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: minmax(0, 1fr) auto; }
+  .with-panel > .scroll { grid-column: 1; grid-row: 1; }
+  .with-panel > .foot { grid-column: 1; grid-row: 2; }
+  .with-panel > .down { left: calc(50% - 150px); }
+  .open-panel { position: absolute; top: 10px; right: 12px; z-index: 2; background: var(--paper); }
+
+  .user.queued .bubble { background: transparent; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  .later { font-size: 12px; color: var(--accent); }
+  .files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  .file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 13px; }
+  a.file:hover { border-color: var(--accent); }
+  .file :global(svg) { flex: none; color: var(--muted); }
+  .fname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fsize { flex: none; font-size: 12px; color: var(--faint); }
+
+  /* Compact mode: a run of actions in one line. */
+  .fold { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); margin: 6px 0; font-size: 13.5px; }
+  .fold-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 7px 10px; border: 0; background: none; cursor: pointer; text-align: left; }
+  .fold-row:hover { background: var(--sand); border-radius: 10px; }
+  .fold .dot { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 6px; background: var(--ok-soft); color: var(--ok); flex: none; }
+  .fold[data-state='running'] .dot { background: var(--sand-2); color: var(--muted); }
+  .fold[data-state='error'] .dot { background: var(--danger-soft); color: var(--danger); }
+  .count { flex: none; font-weight: 550; }
+  .labels { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12.5px; }
+  .fold .chev { display: inline-flex; color: var(--faint); transition: transform .15s; flex: none; }
+  .fold .chev.open { transform: rotate(90deg); }
+  .fold-items { padding: 0 8px 4px; }
+  .spin { width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
   .user { align-self: flex-end; max-width: 85%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
   .user.sending { opacity: .7; }
@@ -323,5 +467,6 @@
   .sugg { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 640px; margin-top: 6px; }
   .sugg button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 7px 14px; cursor: pointer; font-size: 14px; color: var(--muted); }
   .sugg button:hover { border-color: var(--accent); color: var(--ink); }
+  @media (max-width: 860px) { .chat.with-panel { display: flex; } .open-panel { display: none; } }
   @media (max-width: 640px) { .col, .foot { padding-left: 12px; padding-right: 12px; } .empty h1 { font-size: 21px; } }
 </style>

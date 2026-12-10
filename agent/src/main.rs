@@ -12,8 +12,9 @@
 //! LLM_BASE_URL (default https://openrouter.ai/api/v1), LLM_PARAMS (JSON
 //! object merged into every request, e.g. {"provider": {...}}; optional),
 //! LLM_VISION (1: the model sees images; unset: oi-kit guesses),
-//! AGENT_ATTACH_DIR (else, images are saved there for mcp-site's image_read:
-//! the volume it reads chat attachments from),
+//! AGENT_ATTACH_DIR (images are saved there for mcp-site's image_read when
+//! the model has no vision, and the files users attach, files.rs: the
+//! volume it reads chat attachments from; unset: no files in the chat),
 //! AGENT_UI_DIR (the chat page, ui/build: served for any other path),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs).
@@ -21,6 +22,7 @@
 mod api;
 mod builtin;
 mod fetch;
+mod files;
 mod run;
 mod store;
 mod tools;

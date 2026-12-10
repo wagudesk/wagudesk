@@ -155,7 +155,7 @@ unless-stopped`.
 | `gateway` | `caddy:2-alpine` + `stack/gateway/Caddyfile` | sign-in, then everything to the agent with the user's login (§6) | `.10:80` |
 | `edge` | `caddy:2-alpine`, host network | local entry `127.0.0.1:$PORT` | host |
 
-Volumes: `pg`, `attach` (chat images the agent saves for `image_read`;
+Volumes: `pg`, `attach` (chat images the agent saves for `image_read`, and the files users attach, §4;
 read-only in mcp-site), `pki`. Bind mounts: the repositories (`REPOS_DIR`
 -> `/repos` in mcp-git; the former workspace clone `WORKSPACE_DIR`
 read-only as its seed), gateway dir (`/etc/caddy/customer`), MCP users dir
@@ -186,8 +186,9 @@ before the switch; the code is the reference).
 - **Storage**: the stack's Postgres (`DATABASE_URL`, `sslmode=require`),
   schema `wgd_agent`: threads and messages as oi-kit produces them.
 - **API** (`/api/v1`): `me` (with `issues_repo`), threads, messages
-  (idempotent client ids), the run's SSE stream, gates, cancel, images,
-  `permissions` (GET for all, PUT for admins); `/health`. Unknown paths
+  (idempotent client ids), the run's SSE stream (a message sent during a
+  run waits for its next step), gates, cancel, images, files (vm_get's
+  downloads too), `permissions` (GET for all, PUT for admins); `/health`. Unknown paths
   serve the chat page.
 - **Tools** (`tools.rs`, `AGENT_TOOLS` = `tools.json` from wgd): the
   stack's MCP servers by name (`http://mcp-<name>:8000/mcp`: site, git,
@@ -243,6 +244,67 @@ before the switch; the code is the reference).
 - **Images**: sent to the model with `LLM_VISION=1`; otherwise saved in
   `attach` (`AGENT_ATTACH_DIR`) with a note only the model sees, to call
   `image_read` (§11).
+- **Files** (any type, `files.rs`; on when `AGENT_ATTACH_DIR` is set, `/me`
+  says `files`): see "Chat ergonomics" below.
+
+### Chat ergonomics (2026-12-10)
+
+Design notes for what the chat page does beyond messages.
+
+- **"Envoyer maintenant"** (steer). A message sent while a run goes is
+  no longer refused (409): the agent queues it (`Live::steer`) and oi-kit's
+  `SteerOperation`, a step just before the model's turn, puts it in the
+  conversation at the next step boundary: after a tool call's result, or
+  after an answer that would have ended the run (then the model answers
+  it). One sent as the last step ends starts another round of the same run
+  (open gates are first refused, as when writing). Answer `202 {queued:
+  true}`; the SSE `message` event carries `queued: true` until the message
+  is in the thread (then the same id again, without it); `GET` a thread
+  lists the ones still waiting in `queued`. Stop (cancel): the waiting
+  messages are saved in the thread, unanswered. A steered message keeps its
+  client id (retries are duplicates). Why not cancel + resend: it would cut
+  a tool call in flight (a half-done publication, mail, DNS change) and
+  throw away the text being written; steering waits at most one step, and
+  Stop is still there for "stop now".
+- **Display of actions** (page only): `ouvert` (each call's details and
+  the reflections open), `normal` (one line per call), `compact` (one line
+  per run of calls and reflections between two texts, with the count, the
+  tools' names and a state; a click unfolds it; a call waiting for a yes
+  stays out, in view). Chosen in the side panel, kept per login in
+  localStorage (`wgd:<login>:prefs`, read and written in try/catch:
+  defaults without storage).
+- **Side panel** (page only, `Panel.svelte`): the run's state (in progress
+  with the current action, waiting for a yes with a link to each gate,
+  messages waiting for the next step, failure), the team's credit, the
+  thread's links (from the answers and the tools' results, newest first;
+  "Aperçu" for preview links), the thread's files, the display mode. A
+  300 px column on a wide screen (open or closed is remembered); a drawer
+  over the chat under 860 px (top bar button; not remembered).
+- **Files in the chat**: the page uploads each file to the thread first
+  (`POST /api/v1/threads/{id}/files?name=…`, the raw bytes, 20 MB at most;
+  answer `{file: {id, name, mime, size}}`), then sends the message with
+  `files: [{id, name, mime}]` (8 at most; text optional). Kept in the
+  `attach` volume at
+  `<AGENT_ATTACH_DIR>/tenants/wgd/users/<login>/attachments/<thread>/<id>`,
+  `<id>` = 8 random hex chars, `-`, the name made safe (`[A-Za-z0-9._-]`,
+  accents folded, path dropped, 100 chars). The user's message carries
+  them as an operation note (`wgd.files`, never sent to the model; the API
+  shows `file` parts); a note only the model sees gives each file's name,
+  type, size and path `/workspace/attachments/<thread>/<id>`, and the
+  content of a small text file (UTF-8, 64 KB at most). `GET …/files` lists
+  everything in the thread's directory (the images kept for `image_read`
+  too, and what a tool writes there), `GET …/files/{id}` serves one to its
+  owner (images, PDF, plain text shown; anything else downloaded as
+  `application/octet-stream`, `nosniff`, CSP `sandbox`). Deleting the
+  thread deletes its directory.
+- **Path convention for tools** (vm_put, vm_get…): a tool receives the
+  model's path `/workspace/attachments/<thread>/<id>` and turns it into
+  the file with `files::resolve(app, login, path)`: only the speaking
+  member's own attachments (`Session::owner`), plain names only. A tool
+  that produces a file for the user writes it into
+  `files::thread_dir(app, login, thread)` under a name of the same form
+  (`<8 hex>-<safe name>`): it then shows in the side panel and is served
+  back. mcp-site's `image_read` reads the same volume (read-only).
 - **Persona**: `AGENT_SYSTEM` (§11b); name `AGENT_NAME` = `$BRAND_NAME`
   (default `Wagu`).
 
@@ -1316,7 +1378,7 @@ Kept for the decisions it explains:
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
-| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, busy (409), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory, built-in tools (list_tools, http_fetch, improvement notes), confirmation rules | 145/145 |
+| Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, a message during a run queued (shown apart, duplicate, kept on cancel), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, "envoyer maintenant" (read right after a slow tool's result, or after the final answer, in the same run; thread order; client id kept), gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); files (upload: safe id, size and owner limits; message with file parts; the model gets paths and a small text's content, not binaries; files only; listed, served back, HTML downloaded with a sandbox CSP; deleted with the thread); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory, built-in tools (list_tools, http_fetch, improvement notes), confirmation rules | 174/174 |
 | Code workspace ops | `nix shell nixpkgs#nodejs -c node tests/vm-ops.mjs` (`agent/vm-web/ops.js` on a local bash in place of the VM) | §11c: text read/write/replace, 256 KiB read limit, paths as arguments, binary put/get round trip, 16 MiB limits, editor listing and text check, background jobs (start, running, exit code, last lines, filter at start or at check, bad filter, timeout, stop, list, bad id), long output cut | 27/27 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
@@ -1451,7 +1513,7 @@ Tried only partly:
 Next:
 
 1. **Deploy wgd-agent** to both teams; then the agent's lot 3
-   (OpenTelemetry, attachments other than images), the code workspace's
+   (OpenTelemetry; files in the chat are done, §4), the code workspace's
    persistence and git push rules tested again on the new page
    (TODO.md).
 2. **Self-service** (members, BYOK, team secrets, sites, personal GitHub,
@@ -1516,3 +1578,5 @@ Known issues:
 | 2026-12-10 | IronClaw replaced by wgd-agent: the chat at the root of `chat-<id>` (`/v2/` 308 there), the gateway only signs in and passes the login with the stack's key (no IronClaw tokens, gateway keys, boot script or theme injection); persona from `stack/persona/` as `AGENT.md`; agent memory in mcp-git (workspace + `user-<login>`); the public `mcp-<id>.<domain>` route removed, MCP servers reachable only inside the stack. Postgres database and role keep the name `ironclaw` | IronClaw unlikely to be maintained; the private-IP MCP restriction was IronClaw's alone; renaming the database means a new volume and new dumps |
 | 2026-12-10 | Images built on the operator's machine, content-tagged (hash of their sources and the platform), shipped with `docker save \| zstd \| ssh docker load` only when the server lacks the tag; `--remote-build` kept as a fallback | user ("docker build une fois local"); the small server took minutes per build; no registry to run or secure, unchanged images never resent |
 | 2026-12-10 | Code workspace: files handed to the user (`vm_get`) kept in Postgres with their thread, downloaded by its owner only (always as an attachment); the call's thread found through the tool call id (`Source::decorate` + oi-kit's `_meta`); background jobs in the VM (`vm_exec_background`, `vm_job`); machine size per user in the browser's localStorage; a CodeMirror 6 editor beside the terminal rather than VS Code | access control by a join, deleted with the thread, backed up; the size depends on the device; code-server cannot run usefully in an emulated in-browser VM nor be reached from the page, VS Code web needs its own host page and a bridge filesystem |
+| 2026-12-10 | "Envoyer maintenant" = steering (oi-kit `SteerOperation`: the message joins at the next step boundary, same run), not cancel + resend | cancelling cuts a tool call in flight and loses the text being written; a step is short, and Stop stays for "stop now" |
+| 2026-12-10 | Chat files: uploaded raw to the thread, then named by the message; kept in the `attach` volume beside image_read's images, path `/workspace/attachments/<thread>/<id>` for the model and the tools | no base64 in the JSON body (20 MB files), one place for every chat attachment, the same path for image_read and the coming vm_put/vm_get |

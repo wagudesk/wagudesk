@@ -2,6 +2,13 @@
 //! from lot 2) over the thread's saved conversation. Chunks stream to the
 //! thread's listeners as they come (`delta`); finished messages are saved
 //! and sent whole (`message`); `run` says when it starts and ends.
+//!
+//! "Envoyer maintenant": a message sent while the run goes is queued
+//! (`Live::steer`) and oi-kit's SteerOperation puts it in the conversation
+//! at the next step boundary (after a tool result, or after an answer that
+//! would end the run): nothing in flight is cut, no tool call is left
+//! without its result. One sent too late for the last step starts another
+//! round of the same run (open gates closed first, as when writing).
 
 use crate::App;
 use anyhow::{Result, bail};
@@ -13,6 +20,7 @@ use oi_kit_agent::{
     operation::{Emitter, InferenceInput, MachineEffect},
     max_turns::MaxTurnsOperation,
     mcp::ExtensionOperation,
+    steer::{SteerOperation, SteerQueue},
     tool_approval::ToolApprovalOperation,
     unhandled_tool_calls::UnhandledToolCallsOperation,
 };
@@ -33,11 +41,14 @@ pub struct Live {
     pub partial: Mutex<Conversation>,
     pub cancel: Mutex<CancellationToken>,
     pub running: AtomicBool,
+    /// Messages sent while the run goes, for its next step. Its lock also
+    /// guards `running` against a message arriving as the run ends.
+    pub steer: SteerQueue,
 }
 
 impl Live {
     pub fn new() -> Self {
-        Self { tx: broadcast::channel(1024).0, partial: Mutex::new(Conversation::empty()), cancel: Mutex::new(CancellationToken::new()), running: AtomicBool::new(false) }
+        Self { tx: broadcast::channel(1024).0, partial: Mutex::new(Conversation::empty()), cancel: Mutex::new(CancellationToken::new()), running: AtomicBool::new(false), steer: Default::default() }
     }
 
     pub fn send(&self, name: &'static str, data: Value) {
@@ -57,6 +68,18 @@ impl Live {
         let c = CancellationToken::new();
         *self.cancel.lock().unwrap() = c.clone();
         Some(c)
+    }
+
+    /// The messages waiting for the next step, as the API shows them.
+    pub fn queued(&self) -> Vec<Value> {
+        let Ok(q) = self.steer.try_lock() else { return vec![] };
+        q.iter()
+            .filter_map(crate::view::message)
+            .map(|mut v| {
+                v["queued"] = json!(true);
+                v
+            })
+            .collect()
     }
 }
 
@@ -169,7 +192,7 @@ impl InferenceRequestPreparer<Session> for Prompt {
 /// Model turns in a row without the user (tool rounds).
 const MAX_TURNS: u32 = 40;
 
-fn machine(app: &Arc<App>, cancel: CancellationToken) -> StateMachine<'static, Session, Effect> {
+fn machine(app: &Arc<App>, steer: SteerQueue, cancel: CancellationToken) -> StateMachine<'static, Session, Effect> {
     StateMachine::new(
         vec![
             // The gate first (it holds back the calls waiting for a yes), then
@@ -178,6 +201,8 @@ fn machine(app: &Arc<App>, cancel: CancellationToken) -> StateMachine<'static, S
             Step::Operation(Arc::new(ExtensionOperation::new(Arc::new(crate::tools::Source(app.clone()))))),
             Step::Operation(Arc::new(UnhandledToolCallsOperation::new())),
             Step::Operation(Arc::new(MaxTurnsOperation::new(MAX_TURNS))),
+            // What the user sent meanwhile, just before the model's next turn.
+            Step::Operation(Arc::new(SteerOperation::new(steer))),
             Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(app.provider.clone(), app.model.clone()).with_request_preparer(Arc::new(Prompt(app.clone()))))),
         ],
         cancel,
@@ -188,12 +213,51 @@ fn machine(app: &Arc<App>, cancel: CancellationToken) -> StateMachine<'static, S
 /// claimed with `Live::start`).
 pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, cancel: CancellationToken) {
     live.send("run", json!({ "status": "running" }));
+    let end = loop {
+        let end = round(&app, thread, &owner, &live, &cancel).await;
+        let mut q = live.steer.lock().await;
+        if q.is_empty() || cancel.is_cancelled() || end["status"] == "failed" {
+            // Stopped with messages still queued: kept in the thread, unanswered.
+            let left: Vec<Message> = q.drain(..).map(Message::with_steer).collect();
+            if !left.is_empty() {
+                match app.db.add_messages(thread, &left).await {
+                    Ok(()) => left.iter().filter_map(crate::view::message).for_each(|v| live.send("message", v)),
+                    Err(e) => tracing::warn!(%thread, "queued messages: {e:#}"),
+                }
+            }
+            live.running.store(false, Ordering::SeqCst);
+            break end;
+        }
+        drop(q);
+        // Sent as the last step ended: another round. Writing instead of
+        // answering a gate refuses its calls, as for a new message.
+        if end["status"] == "waiting" {
+            match crate::api::close_gates(&app, thread).await {
+                Ok(ids) => ids.into_iter().for_each(|id| live.send("gate", json!({ "id": id, "answer": "deny" }))),
+                Err(e) => {
+                    tracing::error!(%thread, "closing gates: {e:#}");
+                    live.running.store(false, Ordering::SeqCst);
+                    break json!({ "status": "failed", "error": "erreur interne" });
+                }
+            }
+        }
+    };
+    tracing::info!(%thread, status = %end["status"], "run ended");
+    live.send("run", end);
+}
+
+/// One pass of the machine, to its end (done, waiting, failed, cancelled).
+async fn round(app: &Arc<App>, thread: Uuid, owner: &str, live: &Arc<Live>, cancel: &CancellationToken) -> Value {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let emitter = Emitter::new(tx, cancel.clone());
     let fwd_live = live.clone();
     let forward = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             if let AgentEvent::Message(m) = ev {
+                // The user's queued messages: sent whole once saved.
+                if m.metadata.steer {
+                    continue;
+                }
                 let parts = crate::view::parts(&m);
                 let id = m.id.clone();
                 fwd_live.partial.lock().unwrap().push(m);
@@ -203,12 +267,12 @@ pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, ca
             }
         }
     });
-    let rt = Runtime { app: app.clone(), thread, owner, live: live.clone() };
-    let result = machine(&app, cancel.clone()).run(&rt, &thread.to_string(), &emitter).await;
+    let rt = Runtime { app: app.clone(), thread, owner: owner.to_string(), live: live.clone() };
+    let result = machine(app, live.steer.clone(), cancel.clone()).run(&rt, &thread.to_string(), &emitter).await;
     drop(emitter);
     let _ = forward.await;
     *live.partial.lock().unwrap() = Conversation::empty();
-    let end = match result {
+    match result {
         _ if cancel.is_cancelled() => json!({ "status": "cancelled" }),
         Ok(s) => {
             let gates = crate::view::pending_gates(&s.conversation);
@@ -223,8 +287,5 @@ pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, ca
             tracing::error!(%thread, "run: {e:#}");
             json!({ "status": "failed", "error": "erreur interne" })
         }
-    };
-    tracing::info!(%thread, status = %end["status"], "run ended");
-    live.running.store(false, Ordering::SeqCst);
-    live.send("run", end);
+    }
 }

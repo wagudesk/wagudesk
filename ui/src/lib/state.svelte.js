@@ -1,6 +1,7 @@
 // What the whole page shares: who I am, my threads, the team's credit.
 import { api, credit as getCredit, sso as getSso } from './api.js'
 import { initVm } from './vm.svelte.js'
+import { loadPrefs } from './prefs.svelte.js'
 
 export const app = $state({
   me: null,
@@ -18,6 +19,7 @@ export async function boot() {
     app.error = e
     return
   }
+  loadPrefs(app.me.login)
   if (app.me.code) initVm()
   refreshThreads()
   refreshCredit()

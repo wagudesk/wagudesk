@@ -35,6 +35,31 @@ export const api = {
   permissions: () => call('GET', '/permissions'),
   setPermissions: (ask) => call('PUT', '/permissions', { ask }),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
+  files: (id) => call('GET', `/threads/${id}/files`).then((r) => r.files),
+  file: (thread, file) => `${base}/api/v1/threads/${thread}/files/${encodeURIComponent(file)}`,
+  /** A file for the thread, before the message that names it: {id, name, mime, size}. */
+  upload: async (id, file) => {
+    const res = await fetch(`${base}/api/v1/threads/${id}/files?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+      cache: 'no-store',
+    })
+    let json = null
+    try { json = await res.json() } catch {}
+    if (!res.ok) throw new ApiError(res.status, res.status === 413 ? `${file.name} : trop grand` : json?.error || `erreur ${res.status}`)
+    return json.file
+  },
+}
+
+export const FILES_MAX = 8
+
+/** A size as people read it: 820 o, 12 Ko, 3,4 Mo. */
+export function size(n) {
+  if (typeof n !== 'number') return ''
+  if (n < 1024) return `${n} o`
+  if (n < 1 << 20) return `${Math.ceil(n / 1024)} Ko`
+  return `${(n / (1 << 20)).toFixed(1).replace('.', ',')} Mo`
 }
 
 /** The thread's events (run, delta, message, gate, partial). On a lost

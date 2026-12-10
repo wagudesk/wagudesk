@@ -22,12 +22,12 @@
 - [ ] ajouter les fonctions d'ergonomie du chat:
   - [x] reqwest wrappe pour l'agent direct (fait : `http_fetch`, adresses publiques seulement, GET libre, le reste confirmé)
   - laisser tourner en fond
-  - envoyer le texte maintenat
-  - mode ouvert tout le temps (details de tools toujours ouvert)
-  - mode normal (comme actuel)
-  - mode compact (ne montre qu'une ligne, avec actions et reflexions faites d'affilee jusquau prochain message)
-  - panneau lateral montrant des info utiles comme des etats, des liens clickable (par ex. assets)
-  - ajout de fichier binaire dans le chat (en plus de fichier image)
+  - [x] envoyer le texte maintenant (steer : lu à la prochaine étape du run, docs/PROJECT.md §4)
+  - [x] mode ouvert tout le temps (details de tools toujours ouvert)
+  - [x] mode normal (comme actuel)
+  - [x] mode compact (ne montre qu'une ligne, avec actions et reflexions faites d'affilee jusquau prochain message) ; modes choisis dans le panneau, gardés par login
+  - [x] panneau lateral montrant des info utiles comme des etats, des liens clickable (par ex. assets)
+  - [x] ajout de fichier binaire dans le chat (en plus de fichier image) ; chemin pour vm_put/vm_get : docs/PROJECT.md §4
   - [x] vm_put(binaryfile, path) (pièce jointe du chat ou base64, 16 Mo)
   - [x] vm_get(path, name) (lien de téléchargement, le propriétaire du fil seulement)
   - [x] vm_exec_background(description ,command, outpath, ?timeout=300s, ?filter: regex) (+ vm_job : état, sortie filtrée, arrêt)

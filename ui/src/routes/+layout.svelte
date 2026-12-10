@@ -10,6 +10,7 @@
   import Icon from '#lib/Icon.svelte'
   import Terminal from '#lib/Terminal.svelte'
   import { vm, show } from '#lib/vm.svelte.js'
+  import { prefs, setPref } from '#lib/prefs.svelte.js'
 
   let { children } = $props()
   onMount(boot)
@@ -108,6 +109,7 @@
         <button class="icon" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" /></button>
         <span class="t">{app.threads.find((t) => t.id === current)?.title || app.me?.assistant || 'Wagu'}</span>
         {#if app.me?.code}<button class="icon" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
+        {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}
         <a class="icon" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
       </header>
       {@render children()}

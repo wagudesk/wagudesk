@@ -78,7 +78,7 @@ const mcpCalls = [] // {login, name, args}
 const mcp = http.createServer((req, res) => {
   let body = ''
   req.on('data', (d) => { body += d })
-  req.on('end', () => {
+  req.on('end', async () => {
     const login = BEARERS[(req.headers.authorization || '').replace(/^Bearer /, '')]
     if (!login) { res.writeHead(401); return res.end('unknown bearer') }
     if (req.method !== 'POST') { res.writeHead(405); return res.end() }
@@ -94,6 +94,7 @@ const mcp = http.createServer((req, res) => {
     ] })
     if (m.method === 'tools/call') {
       mcpCalls.push({ login, name: m.params.name, args: m.params.arguments })
+      if (m.params.arguments?.text === 'lent') await sleep(1500)
       return reply({ content: [{ type: 'text', text: `${m.params.name}: ${JSON.stringify(m.params.arguments ?? {})} by ${login}` }] })
     }
     // Unknown (server/discover…): the client falls back to initialize.
@@ -233,15 +234,21 @@ try {
   x = await call('POST', `/api/v1/threads/${T}/messages`, 'max', { id: randomUUID(), text: 'coucou' })
   check(x.status === 404, `posting in someone else's thread: 404 (${x.status})`)
 
-  // A slow answer: busy, partial on reconnect, cancel.
+  // A slow answer: a message sent meanwhile waits for the next step, partial
+  // on reconnect, cancel (the waiting message is kept, unanswered).
   mode = 'slow'
   x = await call('POST', `/api/v1/threads/${T}/messages`, 'ana', { id: randomUUID(), text: 'Une question longue' })
   check(x.status === 202, 'slow run started')
   await sleep(1300)
-  x = await call('POST', `/api/v1/threads/${T}/messages`, 'ana', { id: randomUUID(), text: 'Et encore' })
-  check(x.status === 409, `second message while running: 409 (${x.status})`)
+  const MQ = randomUUID()
+  x = await call('POST', `/api/v1/threads/${T}/messages`, 'ana', { id: MQ, text: 'Et encore' })
+  check(x.status === 202 && x.json.queued === true, `second message while running: queued for the next step (${x.status})`, x.json)
+  x = await call('POST', `/api/v1/threads/${T}/messages`, 'ana', { id: MQ, text: 'Et encore' })
+  check(x.status === 200 && x.json.duplicate === true, 'the queued message again: nothing new', x.json)
   x = await call('GET', '/api/v1/threads')
   check(x.json.threads[0]?.running === true, 'thread list: running')
+  x = await call('GET', `/api/v1/threads/${T}`)
+  check(x.json.queued?.length === 1 && x.json.queued[0].id === MQ && x.json.queued[0].queued === true, 'thread: the queued message apart', x.json.queued)
   sse = listen(T)
   await sse.until((e) => e.event === 'partial')
   const partial = sse.events.find((e) => e.event === 'partial')
@@ -250,7 +257,10 @@ try {
   check(x.status === 200 && x.json.cancelled === true, 'cancel accepted')
   await sse.until((e) => e.event === 'run' && e.data.status !== 'running')
   check(sse.events.some((e) => e.event === 'run' && e.data.status === 'cancelled'), 'run cancelled', sse.events.map((e) => e.event + ':' + JSON.stringify(e.data).slice(0, 60)))
+  check(sse.events.some((e) => e.event === 'message' && e.data.id === MQ && !e.data.queued), 'cancelled: the queued message saved in the thread', sse.events.map((e) => e.event))
   await sse.stop()
+  x = await call('GET', `/api/v1/threads/${T}`)
+  check(textOf(x.json.messages.at(-1)) === 'Et encore' && !x.json.queued.length, 'thread: the queued message last, nothing queued left', x.json.messages.at(-1))
   mode = 'normal'
 
   // The model fails.
@@ -312,6 +322,44 @@ try {
   check(callPart?.name === 'site__echo' && resPart?.id === callPart?.id && resPart.ok === true && /echo: \{"text":"coucou"\} by ana/.test(resPart.text), 'tool_call then tool_result on the stream', t.parts)
   check(t.end?.status === 'done' && t.parts.some((p) => p.type === 'text' && p.text === 'Fini.'), 'answer after the tool, run done', t.end)
   check((requests.at(-1)?.messages || []).some((m) => m.role === 'tool' && /by ana/.test(JSON.stringify(m.content))), 'tool result sent back to the model')
+
+  // "Envoyer maintenant": sent during a slow tool call, read right after its
+  // result, in the same run (no extra request, the call not cut).
+  script.push({ tool: 'site__echo', args: { text: 'lent' } }, { text: 'Compris, je change.' })
+  reqs0 = requests.length
+  let s1 = listen(T2)
+  await sleep(150)
+  await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: randomUUID(), text: 'Fais un écho lent' })
+  await sleep(600)
+  const MS = randomUUID()
+  x = await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: MS, text: 'Plutôt en majuscules' })
+  check(x.status === 202 && x.json.queued === true, 'message during the tool call: queued', x.json)
+  await s1.until((e) => e.event === 'run' && e.data.status !== 'running', 15000)
+  await s1.stop()
+  const runs = s1.events.filter((e) => e.event === 'run').map((e) => e.data.status)
+  const after = requests[reqs0 + 1]?.messages || []
+  const iTool = after.findIndex((m) => m.role === 'tool'), iSteer = after.findIndex((m) => m.role === 'user' && JSON.stringify(m.content).includes('Plutôt en majuscules'))
+  check(requests.length === reqs0 + 2 && iTool >= 0 && iSteer > iTool, 'the model reads it right after the tool result (2 requests)', after.slice(-3))
+  check(runs.join(',') === 'running,done' && s1.events.some((e) => e.event === 'message' && e.data.id === MS && e.data.queued) && s1.events.some((e) => e.event === 'message' && e.data.id === MS && !e.data.queued), 'one run; the message shown queued, then in place', runs)
+  x = await call('GET', `/api/v1/threads/${T2}`)
+  const order = x.json.messages.slice(-4).map((m) => m.parts.map((p) => p.type === 'text' ? p.text : p.type).filter(Boolean).join('+'))
+  check(order.join(' | ') === 'tool_call | tool_result | Plutôt en majuscules | Compris, je change.', 'thread order: call, result, the message, the answer', order)
+  x = await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: MS, text: 'Plutôt en majuscules' })
+  check(x.json?.duplicate === true, 'the steered message again (saved with its client id): duplicate', x.json)
+
+  // Sent while the last answer streams: read when it ends, one more turn.
+  mode = 'slow'
+  reqs0 = requests.length
+  s1 = listen(T2)
+  await sleep(150)
+  await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: randomUUID(), text: 'Une longue réponse' })
+  await sleep(800)
+  mode = 'normal'
+  x = await call('POST', `/api/v1/threads/${T2}/messages`, 'ana', { id: randomUUID(), text: 'Et en bref ?' })
+  await s1.until((e) => e.event === 'run' && e.data.status !== 'running', 15000)
+  await s1.stop()
+  const last = requests.at(-1)?.messages || []
+  check(x.json?.queued === true && requests.length === reqs0 + 2 && last.at(-1)?.role === 'user' && JSON.stringify(last.at(-1).content).includes('Et en bref') && last.at(-2)?.role === 'assistant', 'during the final answer: one more turn after it, same run', last.slice(-2))
 
   // Without a bearer: no tools.
   const T3 = randomUUID()
@@ -431,6 +479,54 @@ try {
   x = await call('GET', `/api/v1/threads/${T2}`)
   check(!JSON.stringify(x.json.messages).includes('image_read'), 'the note is not shown to the user')
 
+  // Files (any type): uploaded to the thread, then named by the message.
+  x = await call('GET', '/api/v1/me')
+  check(x.json.files === true && x.json.file_max === 20 << 20, 'me: files (attach volume)', x.json)
+  const T7 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T7}`)
+  const up = async (name, bytes, type = 'application/octet-stream', login = 'ana', thread = T7) => {
+    const r = await fetch(`${BASE}/api/v1/threads/${thread}/files?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { ...H(login), 'Content-Type': type }, body: bytes })
+    let json = null
+    try { json = await r.json() } catch {}
+    return { status: r.status, json }
+  }
+  const txt = await up('Notes été.txt', Buffer.from('Liste : pain, FICHIER-TEXTE\n'), 'text/plain')
+  const pdfBytes = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.from([0, 1, 2, 255]), Buffer.from('PDF-BINAIRE')])
+  const pdf = await up('rapport.pdf', pdfBytes, 'application/pdf')
+  const bin = await up('../../evil.html', Buffer.from('<script>alert(1)</script>'), 'text/html')
+  check(txt.status === 200 && /^[0-9a-f]{8}-Notes_ete\.txt$/.test(txt.json.file.id) && txt.json.file.name === 'Notes été.txt' && txt.json.file.size === 28, 'upload: a safe id, the name kept', txt.json)
+  check(pdf.status === 200 && /^[0-9a-f]{8}-evil\.html$/.test(bin.json?.file.id), 'upload: path in the name dropped', bin.json)
+  check((await up('x.txt', Buffer.from('x'), 'text/plain', 'max')).status === 404, 'upload to someone else\'s thread: 404')
+  check((await up('big.bin', Buffer.alloc((20 << 20) + 1))).status === 413, 'upload over 20 MB: 413')
+  check((await up('vide.txt', Buffer.alloc(0))).status === 422, 'empty upload: 422')
+  const fdir = join(dir, 'attach', 'tenants/wgd/users/ana/attachments', T7)
+  check(readFileSync(join(fdir, pdf.json.file.id)).equals(pdfBytes), 'stored in the attach volume, thread directory', fdir)
+  reqs0 = requests.length
+  t = await turn(T7, { text: 'Voici mes fichiers', files: [txt.json.file, pdf.json.file] })
+  const fm = t.events.find((e) => e.event === 'message' && e.data.role === 'user')?.data
+  check(t.r.status === 202 && fm?.parts.filter((p) => p.type === 'file').map((p) => p.name).join(',') === 'Notes été.txt,rapport.pdf', 'message with its files (file parts)', fm)
+  const sentF = JSON.stringify(requests[reqs0]?.messages || [])
+  check(sentF.includes(`/workspace/attachments/${T7}/${pdf.json.file.id}`) && sentF.includes(`/workspace/attachments/${T7}/${txt.json.file.id}`) && sentF.includes('FICHIER-TEXTE') && !sentF.includes('PDF-BINAIRE'), 'model: the paths, a small text file\'s content, not the binary', sentF.slice(-900))
+  x = await call('GET', `/api/v1/threads/${T7}`)
+  check(x.json.messages[0].parts.some((p) => p.type === 'file' && p.id === pdf.json.file.id && p.size === pdfBytes.length) && !JSON.stringify(x.json.messages).includes('FICHIER-TEXTE'), 'thread: file parts, the note hidden', x.json.messages[0])
+  x = await call('POST', `/api/v1/threads/${T7}/messages`, 'ana', { id: randomUUID(), text: 'x', files: [{ id: '0000aaaa-absent.txt' }] })
+  check(x.status === 422, `unknown file: 422 (${x.status})`)
+  x = await call('POST', `/api/v1/threads/${T7}/messages`, 'ana', { id: randomUUID(), text: 'x', files: [{ id: '../../../members.json' }] })
+  check(x.status === 422, `path as a file id: 422 (${x.status})`)
+  reqs0 = requests.length
+  t = await turn(T7, { files: [bin.json.file] })
+  check(t.r.status === 202 && JSON.stringify(requests[reqs0]?.messages || []).includes(bin.json.file.id), 'a message of files only: the model gets the note', t.r.json)
+  x = await call('GET', `/api/v1/threads/${T7}/files`)
+  check(x.status === 200 && [txt, pdf, bin].every((f) => x.json.files.some((g) => g.id === f.json.file.id && g.size === f.json.file.size)), 'the thread\'s files listed', x.json)
+  let fr = await fetch(`${BASE}/api/v1/threads/${T7}/files/${pdf.json.file.id}`, { headers: H('ana') })
+  check(fr.status === 200 && fr.headers.get('content-type') === 'application/pdf' && Buffer.from(await fr.arrayBuffer()).equals(pdfBytes), 'pdf served back, inline', fr.status)
+  fr = await fetch(`${BASE}/api/v1/threads/${T7}/files/${bin.json.file.id}`, { headers: H('ana') })
+  check(fr.headers.get('content-type') === 'application/octet-stream' && /^attachment/.test(fr.headers.get('content-disposition')) && /sandbox/.test(fr.headers.get('content-security-policy')) && fr.headers.get('x-content-type-options') === 'nosniff', 'html: downloaded, never shown on the origin', [...fr.headers])
+  check((await fetch(`${BASE}/api/v1/threads/${T7}/files/${pdf.json.file.id}`, { headers: H('max') })).status === 404, 'someone else\'s file: 404')
+  check((await fetch(`${BASE}/api/v1/threads/${T7}/files/..%2F..%2Fx`, { headers: H('ana') })).status === 404, 'a path as a file: 404')
+  await call('DELETE', `/api/v1/threads/${T7}`)
+  check(!existsSync(fdir), 'thread deleted: its files too')
+
   // The code workspace (module `code`, agent/src/vm): the agent's own MCP
   // server for the vm_* tools, the bridge to the user's page (a fake page
   // here, answering as frame.js does), the frame's files.
@@ -519,7 +615,7 @@ try {
   check(ops[0]?.op === 'put' && ops[0].args.path === 'docs/plan.pdf' && Buffer.from(ops[0].args.data, 'base64').equals(blob) && /5000 bytes/.test(result(t)?.text || ''), 'vm_put: the attachment\'s bytes reach the page intact', [ops[0]?.op, result(t)])
   script.push({ tool: 'code__vm_put', args: { path: 'x', attachment: `/workspace/attachments/${T4}/../../../max/x` } }, { text: 'Non.' })
   t = await turn(T4, { text: 'Et ça ?' })
-  check(result(t)?.ok === false && /attachment: a path/.test(result(t)?.text || '') && ops.length === 1, 'vm_put: a path that leaves the attachments refused', result(t))
+  check(result(t)?.ok === false && /no such attachment/.test(result(t)?.text || '') && ops.length === 1, 'vm_put: a path that leaves the attachments refused', result(t))
   script.push({ tool: 'code__vm_put', args: { path: 'x', attachment: `/workspace/attachments/${T2}/nope.png` } }, { text: 'Non.' })
   t = await turn(T4, { text: 'Et ça ?' })
   check(result(t)?.ok === false && /no such attachment/.test(result(t)?.text || ''), 'vm_put: unknown attachment', result(t))
@@ -552,15 +648,15 @@ try {
   t = await turn(T4, { text: 'Et le gros ?' })
   check(result(t)?.ok === false && /too big: 16777217 bytes/.test(result(t)?.text || ''), 'vm_get: over 16 MiB refused by the server too', result(t))
   // A thread deleted: its files go with it.
-  const T7 = randomUUID()
-  await call('PUT', `/api/v1/threads/${T7}`)
+  const T8 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T8}`)
   answer = (m) => ({ id: m.id, ok: true, result: { size: 3, data: Buffer.from('abc').toString('base64') } })
   script.push({ tool: 'code__vm_get', args: { path: 'a.txt', name: '../évil"name.txt' } }, { text: 'Voilà.' })
-  t = await turn(T7, { text: 'Donne' })
+  t = await turn(T8, { text: 'Donne' })
   const link7 = /\((\/api\/v1\/threads\/[^)]+)\)/.exec(result(t)?.text || '')?.[1]
   dl = await fetch(BASE + link7, { headers: H('ana') })
   check(dl.status === 200 && (await dl.text()) === 'abc' && /filename="_évil_name.txt"|filename="__vil_name.txt"/.test(dl.headers.get('content-disposition') || ''), 'vm_get: the name given, without separators or quotes', [dl.status, dl.headers.get('content-disposition')])
-  await call('DELETE', `/api/v1/threads/${T7}`)
+  await call('DELETE', `/api/v1/threads/${T8}`)
   check((await fetch(BASE + link7, { headers: H('ana') })).status === 404, 'thread deleted: its files are gone')
 
   // vm_get outside a conversation (the MCP endpoint called directly, even

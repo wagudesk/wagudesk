@@ -47,6 +47,7 @@ pub fn router(app: Arc<App>) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
         .with_state(app.clone())
         .merge(crate::builtin::router(app.clone()))
+        .merge(crate::files::router(app.clone()))
         .merge(crate::vm::router(app.clone()))
         .merge(crate::memory::router(app));
     match ui {
@@ -121,7 +122,7 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
     // Improvement notes: where to publish them (none: copy only).
     let issues_repo = app.tools.get().issues_repo.clone().filter(|r| valid_repo(r));
-    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
+    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
 }
 
 /// "owner/repo" as GitHub names them.
@@ -261,7 +262,7 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     let live = app.live(id);
     let messages = crate::view::messages(&conv);
     let gates = crate::view::pending_gates(&conv);
-    Json(json!({ "thread": t, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial() })).into_response()
+    Json(json!({ "thread": t, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued() })).into_response()
 }
 
 async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -273,7 +274,10 @@ async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     let live = app.live(id);
     live.cancel.lock().unwrap().cancel();
     match app.db.delete_thread(id, &m.login).await {
-        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(true) => {
+            crate::files::remove_thread(&app, &m.login, id).await;
+            Json(json!({ "deleted": true })).into_response()
+        }
         Ok(false) => err(StatusCode::NOT_FOUND, "fil inconnu"),
         Err(e) => internal(e),
     }
@@ -293,6 +297,9 @@ struct SendReq {
     text: String,
     #[serde(default)]
     images: Vec<Image>,
+    /// Files uploaded to the thread first (files.rs).
+    #[serde(default)]
+    files: Vec<crate::files::FileRef>,
 }
 
 /// The images, checked (type, size, base64).
@@ -321,7 +328,7 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
         (Err(r), _) | (_, Err(r)) => return r,
     };
     let text = req.text.trim();
-    if (text.is_empty() && req.images.is_empty()) || text.len() > 100_000 {
+    if (text.is_empty() && req.images.is_empty() && req.files.is_empty()) || text.len() > 100_000 {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "message vide ou trop long");
     }
     if let Err(r) = images(&req.images) {
@@ -338,16 +345,6 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
         Ok(false) => {}
         Err(e) => return internal(e),
     }
-    let live = app.live(thread);
-    let Some(cancel) = live.start() else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
-    // Writing instead of answering a gate: its calls are refused.
-    match close_gates(&app, thread).await {
-        Ok(()) => {}
-        Err(e) => {
-            live.running.store(false, Ordering::SeqCst);
-            return internal(e);
-        }
-    }
     let mut message = Message::user();
     if !text.is_empty() {
         message = message.with_text(text);
@@ -355,9 +352,66 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     for i in &req.images {
         message = message.with_image(i.data.clone(), i.mime.clone());
     }
+    // Only files: the model reads them in the note.
+    if text.is_empty() && req.images.is_empty() {
+        message = message.user_only();
+    }
+    // Notes only the model reads: where the images and files are.
+    let mut notes = Vec::new();
+    if !req.files.is_empty() {
+        match crate::files::prepare(&app, &m.login, thread, &req.files).await {
+            Ok((shown, note)) => {
+                message.metadata.set_operation_note("wgd", "files", shown);
+                notes.push(note);
+            }
+            Err((code, msg)) => return err(code, msg),
+        }
+    }
     let message = message.with_id(client.to_string());
-    let title = if text.is_empty() { "Image" } else { text };
-    match app.db.add_user_message(thread, client, &message, title).await {
+    // A model that does not see images reads them with mcp-site's image_read.
+    if !req.images.is_empty() && app.model.supports_vision != Some(true) {
+        match attach(&app, &m.login, thread, client, &req.images).await {
+            Ok(note) => notes.push(note),
+            Err(e) => tracing::warn!(thread = %thread, "images for image_read: {e:#}"),
+        }
+    }
+    let live = app.live(thread);
+    // A run going: "envoyer maintenant", the message waits for its next step.
+    let queue = live.steer.lock().await;
+    let cancel = if live.running.load(Ordering::SeqCst) {
+        let mut queue = queue;
+        if queue.iter().any(|q| q.id == message.id) {
+            return (StatusCode::OK, Json(json!({ "run": false, "duplicate": true }))).into_response();
+        }
+        let shown = crate::view::message(&message);
+        queue.push_back(message);
+        queue.extend(notes);
+        drop(queue);
+        if let Some(mut v) = shown {
+            v["queued"] = json!(true);
+            live.send("message", v);
+        }
+        tracing::info!(thread = %thread, login = m.login, "message for the next step");
+        return (StatusCode::ACCEPTED, Json(json!({ "run": true, "queued": true }))).into_response();
+    } else {
+        let Some(c) = live.start() else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
+        drop(queue);
+        c
+    };
+    // Writing instead of answering a gate: its calls are refused.
+    if let Err(e) = close_gates(&app, thread).await {
+        live.running.store(false, Ordering::SeqCst);
+        return internal(e);
+    }
+    let title = if !text.is_empty() {
+        text.to_string()
+    } else if !req.images.is_empty() {
+        "Image".into()
+    } else {
+        let f = &req.files[0];
+        format!("Fichier : {}", if f.name.trim().is_empty() { crate::files::display_name(&f.id) } else { f.name.trim() })
+    };
+    match app.db.add_user_message(thread, client, &message, &title).await {
         Ok(true) => {}
         Ok(false) => {
             live.running.store(false, Ordering::SeqCst);
@@ -371,10 +425,10 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     if let Some(v) = crate::view::message(&message) {
         live.send("message", v);
     }
-    // A model that does not see images reads them with mcp-site's image_read.
-    if !req.images.is_empty() && app.model.supports_vision != Some(true) {
-        if let Err(e) = attach(&app, &m.login, thread, client, &req.images).await {
-            tracing::warn!(thread = %thread, "images for image_read: {e:#}");
+    if !notes.is_empty() {
+        if let Err(e) = app.db.add_messages(thread, &notes).await {
+            live.running.store(false, Ordering::SeqCst);
+            return internal(e);
         }
     }
     tracing::info!(thread = %thread, login = m.login, "run");
@@ -384,13 +438,11 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
 
 /// The images of a message, saved where mcp-site's image_read finds chat
 /// attachments (AGENT_ATTACH_DIR, shared with it: tenants/wgd/users/<login>/
-/// attachments/<thread>/…, the layout it knows), and a note only the model
-/// sees with their paths.
-async fn attach(app: &App, login: &str, thread: Uuid, client: Uuid, list: &[Image]) -> anyhow::Result<()> {
+/// attachments/<thread>/…, the layout it knows, files.rs), and the note
+/// only the model sees with their paths.
+async fn attach(app: &App, login: &str, thread: Uuid, client: Uuid, list: &[Image]) -> anyhow::Result<Message> {
     use base64::Engine;
-    let Some(root) = &app.attach_dir else { anyhow::bail!("AGENT_ATTACH_DIR not set") };
-    anyhow::ensure!(!login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c)) && !login.starts_with('.'), "login unfit for a path");
-    let dir = root.join("tenants/wgd/users").join(login).join("attachments").join(thread.to_string());
+    let Some(dir) = crate::files::thread_dir(app, login, thread) else { anyhow::bail!("AGENT_ATTACH_DIR not set, or login unfit for a path") };
     tokio::fs::create_dir_all(&dir).await?;
     let mut paths = Vec::new();
     for (n, i) in list.iter().enumerate() {
@@ -402,31 +454,34 @@ async fn attach(app: &App, login: &str, thread: Uuid, client: Uuid, list: &[Imag
         };
         let name = format!("{client}-{n}.{ext}");
         tokio::fs::write(dir.join(&name), base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes())?).await?;
-        paths.push(format!("/workspace/attachments/{thread}/{name}"));
+        paths.push(crate::files::model_path(thread, &name));
     }
     let note = format!(
         "[L'utilisateur a joint {} image(s) à ce message ; tu ne les vois pas directement. Pour savoir ce qu'elles montrent, appelle image_read avec path = {}.]",
         paths.len(),
         paths.join(", ")
     );
-    let m = Message::user().with_text(note).agent_only().with_generated_id_if_missing();
-    app.db.add_messages(thread, &[m]).await
+    Ok(Message::user().with_text(note).agent_only().with_generated_id_if_missing())
 }
 
-/// Refuses the calls of the gates still open (the user wrote instead).
-async fn close_gates(app: &App, thread: Uuid) -> anyhow::Result<()> {
+/// Refuses the calls of the gates still open (the user wrote instead);
+/// their ids.
+pub(crate) async fn close_gates(app: &App, thread: Uuid) -> anyhow::Result<Vec<String>> {
     use rmcp::model::{CallToolResult, ContentBlock};
     let conv = app.db.conversation(thread).await?;
     let open = crate::view::pending_gates(&conv);
     if open.is_empty() {
-        return Ok(());
+        return Ok(vec![]);
     }
     let mut m = Message::user();
+    let mut ids = Vec::new();
     for g in &open {
         let id = g["id"].as_str().unwrap_or_default();
         m = m.with_tool_response(id, Ok(CallToolResult::error(vec![ContentBlock::text("L'utilisateur n'a pas confirmé : il a écrit un nouveau message à la place.")])));
+        ids.push(id.to_string());
     }
-    app.db.add_messages(thread, &[m.with_generated_id_if_missing()]).await
+    app.db.add_messages(thread, &[m.with_generated_id_if_missing()]).await?;
+    Ok(ids)
 }
 
 #[derive(Deserialize)]

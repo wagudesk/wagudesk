@@ -14,13 +14,14 @@
 //!                 gitlink.rs). Both signed in by the gateway, like the API.
 //! - `/vm/*`       the frame's files (AGENT_VM_DIR: frame.html, ops.js,
 //!                 unkernel, xterm, the image), with the frame's own CSP.
-//! - `/api/v1/threads/{id}/files/{file}` the files the assistant hands the
-//!                 user (vm_get, files.rs): their thread's owner only.
+//! - `/api/v1/threads/{id}/files/<uuid>` the files the assistant hands the
+//!                 user (vm_get, vm/files.rs): their thread's owner only;
+//!                 served through the chat's files route (crate::files).
 //!
 //! Binary files cross the bridge as base64 in its JSON frames, at most
 //! FILE_MAX each way (vm_put, vm_get).
 
-mod files;
+pub(crate) mod files;
 mod gitlink;
 mod hub;
 pub(crate) mod policy;
@@ -166,7 +167,6 @@ pub fn router(app: Arc<App>) -> Router {
         StreamableHttpService::new(move || Ok(Tools::new(app.clone(), ws.clone())), Arc::new(LocalSessionManager::default()), config)
     };
     let mcp = Router::new().route_service("/mcp/vm", service).layer(middleware::from_fn_with_state(app.clone(), auth));
-    let downloads = Router::new().route("/api/v1/threads/{id}/files/{file}", axum::routing::get(files::download)).with_state(app.clone());
     let page = Router::new()
         .route("/vm/bridge", axum::routing::get(bridge))
         .route("/vm/wisp/", axum::routing::get(wisp_upgrade))
@@ -181,7 +181,7 @@ pub fn router(app: Arc<App>) -> Router {
         // The frame's policy: everything from here; WebAssembly (unkernel's
         // JIT) and its blob: workers; embedded by the chat page only.
         .layer(header("content-security-policy", FRAME_CSP));
-    mcp.merge(page).merge(downloads)
+    mcp.merge(page)
 }
 
 /// The bearer of a member (the one wgd gives them for the MCP servers): the
@@ -412,21 +412,6 @@ impl Tools {
         thread.map(|t| (c, t)).ok_or_else(|| "this call is not part of a conversation: vm_get works from the chat only".to_string())
     }
 
-    /// A chat attachment of the caller, by the path the model was given.
-    fn attachment(&self, login: &str, path: &str) -> Result<PathBuf, String> {
-        let bad = || format!("attachment: a path /workspace/attachments/<thread>/<file>, as given in the conversation (got {path:?})");
-        let root = self.app.attach_dir.as_ref().ok_or("chat attachments are not available here (AGENT_ATTACH_DIR not set)")?;
-        let (thread, name) = path.strip_prefix("/workspace/attachments/").and_then(|r| r.split_once('/')).ok_or_else(bad)?;
-        let name_ok = !name.is_empty() && name.len() <= 255 && !name.starts_with('.') && !name.contains(['/', '\\', '\0']);
-        if Uuid::parse_str(thread).is_err() || !name_ok {
-            return Err(bad());
-        }
-        if login.is_empty() || login.starts_with('.') || !login.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c)) {
-            return Err("login unfit for a path".into());
-        }
-        Ok(root.join("tenants/wgd/users").join(login).join("attachments").join(thread).join(name))
-    }
-
     async fn call(&self, parts: &Parts, op: &str, args: Value, timeout: Duration) -> Result<String, String> {
         let c = caller(parts)?;
         tracing::info!(login = c.login, op, "vm call");
@@ -513,7 +498,12 @@ impl Tools {
         let c = caller(&parts)?;
         let data = match (&a.attachment, &a.base64) {
             (Some(p), None) => {
-                let file = self.attachment(&c.login, p)?;
+                if self.app.attach_dir.is_none() {
+                    return Err("chat attachments are not available here (AGENT_ATTACH_DIR not set)".into());
+                }
+                // Among the caller's own attachments only (files.rs).
+                let file = crate::files::resolve(&self.app, &c.login, p)
+                    .ok_or_else(|| format!("no such attachment: {p} (a path /workspace/attachments/<thread>/<file>, as given in the conversation)"))?;
                 let size = tokio::fs::metadata(&file).await.map_err(|_| format!("no such attachment: {p}"))?.len();
                 if size > FILE_MAX as u64 {
                     return Err(format!("too big: {size} bytes (max {FILE_MAX})"));

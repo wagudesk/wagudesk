@@ -6,7 +6,7 @@
   import { toolLabel, argLines } from './tools.js'
   import { base } from './base.js'
 
-  let { call, result = null, gate = null, live = false, onanswer } = $props()
+  let { call, result = null, gate = null, live = false, expanded = false, onanswer } = $props()
 
   const t = $derived(toolLabel(call.name))
   const state = $derived(
@@ -17,6 +17,8 @@
   )
   const STATE = { ok: 'Fait', error: 'Erreur', denied: 'Refusé', gate: 'À confirmer', running: 'En cours', stopped: 'Interrompu' }
   let open = $state(false)
+  // The display mode ("ouvert": details open) sets it; a click still toggles.
+  $effect(() => { open = expanded })
   let busy = $state(false)
   const args = $derived(argLines(call.args))
   // A file handed to the user (vm_get): its download, even if the answer forgets the link.
@@ -28,7 +30,7 @@
   }
 </script>
 
-<div class="tool" data-state={state}>
+<div class="tool" id="call-{call.id}" data-state={state}>
   {#if state === 'gate'}
     <div class="gate">
       <div class="gate-head"><Icon name="shield" size={16} /> <strong>{t.label}</strong>{#if t.server}<span class="srv">{t.server}</span>{/if}</div>
