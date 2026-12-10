@@ -23,6 +23,7 @@ mod mail;
 mod otel;
 mod remote;
 mod secrets;
+mod release;
 mod server;
 mod serve;
 mod team;
@@ -238,6 +239,18 @@ enum Command {
     },
     /// On the server: wgd-cp's API for wgd-auth's pages (cp/src/serve.rs).
     Serve,
+    /// Everything changed here, on the server, in order: wgd-cp (when its
+    /// binary, config or unit changed: installed, restarted), wgd-auth (auth
+    /// up), then the deployed teams one at a time, each checked; stops at
+    /// the first failure, then a summary (cp/src/release.rs).
+    Release {
+        /// Only these teams (comma-separated; deployed already).
+        #[arg(long, value_delimiter = ',')]
+        teams: Vec<String>,
+        /// Change nothing on the server: build wgd here, compare, print the plan.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// wgd-cp on the server, one step at a time from here: binary, config,
     /// service (cp/src/server.rs, docs/CONTROL-PLANE.md §10).
     Server {
@@ -1201,6 +1214,7 @@ fn main() -> Result<()> {
         },
         Command::Serve => serve::serve(ctx),
         Command::Server { cmd: ServerCommand::Install { step } } => server::install(&ctx, &step),
+        Command::Release { teams, dry_run } => release::release(&ctx, &teams, dry_run),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }

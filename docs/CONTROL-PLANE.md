@@ -372,6 +372,12 @@ Chaque étape, depuis le laptop, avec accord :
 6. Vérifier : un membre de test ajouté puis retiré depuis la page d'équipe,
    un `wgd deploy <id>` passé par wgd-cp.
 
+Ensuite, à chaque mise à jour : `wgd --debug release` (`docs/deploy.md`,
+`cp/src/release.rs`) fait les étapes 1, 2 et 4 si le binaire, la config
+ou l'unité ont changé, puis 5, puis redéploie les équipes une à une, avec
+leurs vérifications. `wgd server install binary` redémarre aussi wgd-cp
+s'il tourne.
+
 Retour arrière : `[deploy] cp = false` sur le laptop (gopass reste à jour
 par `wgd secrets export`), `systemctl disable --now wgd-cp`.
 
@@ -430,9 +436,8 @@ key_gopass = "wagudesk/github-app/key"
 client_secret_gopass = "wagudesk/github-app/client-secret"
 ```
 
-Ensuite `wgd secrets migrate`, `wgd server install binary` puis `config`,
-redémarrer wgd-cp, `wgd --debug auth up --remote`, et redéployer les
-équipes (l'image mcp-git sait le HTTPS à jeton).
+Ensuite `wgd secrets migrate`, puis `wgd --debug release` (wgd-cp avec sa
+config, wgd-auth, les équipes : l'image mcp-git sait le HTTPS à jeton).
 
 ## 12. À concevoir : ce qui reste ouvert (2026-12-10, branche `wip/self-service`)
 

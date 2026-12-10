@@ -209,7 +209,9 @@ case "$1" in
   rm) rm -f "$S/$3";;
   *) echo "gopass shim: $*" >&2; exit 2;;
 esac`)
-shim('docker', `echo "$*" >> "${p('docker.log')}"; [ "$1" = version ] && echo linux/amd64; [ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
+shim('docker', `echo "$*" >> "${p('docker.log')}"; [ "$1" = version ] && echo linux/amd64;
+# docker build --output type=local,dest=<dir> (wgd for the server): a stand-in binary there.
+if [ "$1" = build ]; then for a in "$@"; do case "$a" in type=local,dest=*) d=$(echo "$a" | sed 's/^type=local,dest=//'); mkdir -p "$d"; echo fake-wgd > "$d/wgd";; esac; done; fi; [ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
 writeFileSync(join(p('srvbin'), 'wgd'), `#!/bin/sh\nexec "${WGD}" --root "${SERVER}" "$@"\n`); chmodSync(join(p('srvbin'), 'wgd'), 0o755)
 const PATHV = `${SHIMS}:${process.env.PATH}`
 const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, WGD_GITHUB_WEB: OR, WGD_GITHUB_GIT: GITBASE, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -512,6 +514,11 @@ try {
     stdio: ['ignore', 'inherit', 'inherit'],
   })
   for (let i = 0; i < 100; i++) { try { if ((await fetch(AUTH + '/health')).ok) break } catch {} await sleep(100) }
+  // wgd-auth reaches wgd-cp (checked by `wgd release`): /v1/ping, behind the key.
+  let hc = await fetch(AUTH + '/health/cp')
+  check(hc.status === 200 && (await hc.text()) === 'ok', 'wgd-auth /health/cp: wgd-cp answers it')
+  hc = await fetch(CP + '/v1/ping')
+  check(hc.status === 401, 'wgd-cp /v1/ping: not without the key', hc.status)
   const sso = (e, n) => {
     const payload = b64u(JSON.stringify({ e, n, exp: Math.floor(Date.now() / 1000) + 3600 }))
     return `wgd_sso=${payload}.${createHmac('sha256', AUTH_KEY).update(`sso.${payload}`).digest('base64url')}`
@@ -713,6 +720,16 @@ try {
   gt = await done()
   check(gt?.state === 'done' && !/installation/.test(ctoml()) && appCalls.includes('DELETE /app/installations/77') && d.cp.github_app.installation == null, 'App: disconnected, the App removed from acme-gh', JSON.stringify({ gt, calls: appCalls }))
   check(d.cp.history.some((h) => h.action === 'github.add' && h.by === 'ana@acme.test'), "App: in the team's history")
+
+  // ---------- wgd release (dry run: only what can be done here) ----------
+  r = await laptopAsync(['release', '--teams', 'nope', '--dry-run'])
+  check(!r.ok && /nope: not deployed on the server/.test(r.out), 'release: an unknown team refused before anything', r.out)
+  const relBefore = readFileSync(p('docker.log'), 'utf8')
+  r = await laptopAsync(['release', '--dry-run'])
+  const relLog = readFileSync(p('docker.log'), 'utf8').slice(relBefore.length)
+  check(r.ok && /would install binary, wagudesk\.toml, unit and restart/.test(r.out) && /would run auth up/.test(r.out) && /acme\s+\S+\s+would deploy/.test(r.out) && /total/.test(r.out),
+    'release --dry-run: the plan (wgd-cp to install, auth up, each deployed team) and the summary', r.out)
+  check(/^build /m.test(relLog) && !/compose|exec|network/.test(relLog), 'release --dry-run: wgd built here, nothing run on the server', relLog)
 } catch (e) {
   check(false, 'no exception', e.stack)
 } finally {

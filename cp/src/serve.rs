@@ -10,6 +10,7 @@
 //! time per team (409 otherwise).
 //!
 //!   GET  /health
+//!   GET  /v1/ping                           wgd-auth reaches wgd-cp (address, key)
 //!   GET  /v1/teams/<id>?by=<email>          members, BYOK, history, last task
 //!   POST /v1/teams/<id>/members             {by, email, name, role}
 //!   POST /v1/teams/<id>/members/remove      {by, email}
@@ -168,6 +169,9 @@ fn route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, url: &str, body: 
     let path = url.split('?').next().unwrap_or("");
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (method, parts.as_slice()) {
+        // wgd-auth reaches wgd-cp, from the right address, with the right key
+        // (its /health/cp, checked by `wgd release`).
+        ("GET", ["v1", "ping"]) => Reply(200, json!({ "ok": true })),
         ("GET", ["v1", "tasks", n]) => {
             let by = query(url, "by");
             let Ok(n) = n.parse::<u64>() else { return err(404, "no such task") };

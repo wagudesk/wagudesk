@@ -246,6 +246,7 @@ async fn main() -> Result<()> {
         .route("/api/admin", get(api::admin))
         .route("/api/admin/{action}", post(api::admin_act))
         .route("/health", get(|| async { "ok" }))
+        .route("/health/cp", get(api::health_cp))
         .route("/verify", get(verify))
         .route("/__wgd/auth/callback", get(host_callback))
         .route("/__wgd/auth/logout", get(host_logout))

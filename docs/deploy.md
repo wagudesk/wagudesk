@@ -88,6 +88,36 @@ others). `wgd auth up --remote` and `wgd backup install` / `restore
 Each phase prints its time, and a summary line ends the deploy
 (`timings: server 1.2s, build 0.4s, ship 18.3s, ... | total 61.0s`).
 
+## A release: everything, in one command
+
+With wgd-cp (`[deploy] cp = true`), what changed here goes to the server
+with one command, in order, stopping at the first failure:
+
+```sh
+wgd --debug release --dry-run         # nothing changes on the server: wgd built here, compared, the plan
+wgd --debug release                   # wgd-cp, wgd-auth, every deployed team
+wgd --debug release --teams wagulu    # wgd-cp, wgd-auth, then only these teams
+```
+
+1. **wgd-cp**: wgd built here for the server; when the binary, the
+   server's `wagudesk.toml` or the systemd unit differ from the server's,
+   they are installed and wgd-cp restarted (refused while it runs a task:
+   a deploy or a change from the pages), then its `/health` awaited.
+   `stack/` is always sent.
+2. **wgd-auth**: `auth up --remote`, then `https://auth.<domain>/login`
+   answers 200 and `/health/cp` too (wgd-auth reaches wgd-cp: address,
+   `allow_from`, key).
+3. **The teams** deployed on the server (or `--teams`), one at a time:
+   `deploy <id>` (images built and shipped by the first, found by the
+   next), then the containers run, the agent logged `ready`, the site and
+   the chat answer without a 5xx.
+4. A summary: each step, what it changed, what was checked, its time.
+
+A first deploy of a team stays `wgd deploy <id>` (`--teams` only takes
+deployed teams).
+
+## One team, the images
+
 ```sh
 wgd deploy <id> --dry-run        # nothing remote: build here, size of what would be sent, server commands
 wgd images ship --dry-run        # same for every image (auth, llm, backup too)

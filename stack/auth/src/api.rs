@@ -227,6 +227,16 @@ async fn cp(app: &App, method: reqwest::Method, path: &str, body: Option<Value>)
     Ok((code, v))
 }
 
+/// `/health/cp`: wgd-cp answers wgd-auth (its address, allow_from, the key):
+/// 200 "ok", else 502 with the reason. Checked by `wgd release`.
+pub async fn health_cp(State(app): St) -> Response {
+    match cp(&app, reqwest::Method::GET, "/v1/ping", None).await {
+        Ok((200, _)) => "ok".into_response(),
+        Ok((code, _)) => (StatusCode::BAD_GATEWAY, format!("wgd-cp: {code}")).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
 /// The team as wgd-cp has it (members, BYOK, history, last task), or None.
 async fn cp_team(app: &App, id: &str, email: &str) -> Option<Value> {
     match cp(app, reqwest::Method::GET, &format!("/v1/teams/{}?by={}", enc(id), enc(email)), None).await {
