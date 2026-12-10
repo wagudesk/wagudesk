@@ -988,7 +988,9 @@ code = false`.
   was (sessionStorage), and the terminal's screen comes back from
   sessionStorage, with a separator (new shell). Another tab already using
   the disk, or no OPFS (private window): a temporary machine, said in the
-  bar and in `vm_use`'s answer. The base image (`alpine-dev.erofs`, 59 MB) is
+  bar and in `vm_use`'s answer (unkernel 0.3 boots it on a fresh disk in
+  memory instead of failing: frame.js reads the disk's state,
+  `kernel.disks[0].persistent`). The base image (`alpine-dev.erofs`, 59 MB) is
   read as `?v=<ETag>`; once the machine runs, the frame puts it whole in
   Cache Storage and `sw.js` (scope `<page>/vm/`) answers the VM's Range
   requests from it: no download after the first boot, a new image (new
@@ -1109,14 +1111,18 @@ code = false`.
   `tests/vm-ops.mjs` runs `ops.js` (what the VM runs) on a local bash:
   binary round trip, size limits, odd paths, the editor's listing, jobs
   (exit code, filter, timeout, stop). The push rules themselves are
-  mcp-git's (`tests/git-mcp.mjs`, git over HTTP as the VM does it). Tried
-  on the local stack in headless Chromium (before 2026-12-10): the machine
-  booted in the page, `vm_exec`, and `vm_git_clone` of the workspace
-  repository through `git.internal`. Still manual, in a real browser (the
-  OPFS disk and unkernel only run there): files kept across a reload and
-  "Réinitialiser", the size settings applied at boot, the editor, a real
-  `git push` from the VM (accepted on `wagu/<id>`, refused on `main` and
-  for a broken site).
+  mcp-git's (`tests/git-mcp.mjs`, git over HTTP as the VM does it).
+  `tests/workspace-browser.sh` (headless Chromium on a local stack, the
+  real page, unkernel and its OPFS disk): boot, the size settings applied
+  at boot (nproc, MemTotal, df), files and root changes kept across a
+  reload with the terminal's screen back, the editor (list, open, edit,
+  Ctrl+S, the question when the file changed meanwhile), a real
+  `git push` from the VM through `git.internal` on a proposal's branch
+  (accepted; `main`, a new branch and a broken site refused with their
+  reasons), a second tab on a temporary machine, "Réinitialiser" (files
+  gone, settings kept). With `LLM_CONTROL` (a fake model,
+  `tests/fake-llm.mjs`), the clone goes through the chat and
+  `vm_git_clone`.
 - **Limits**: the chat page must be open (JSPI browsers: Chrome/Edge 137+,
   Firefox 153+, Safari 27+); emulated CPU (git, Hugo fine, no big builds);
   besides the team's repositories (`vm_git_clone`), public https
@@ -1381,7 +1387,7 @@ Kept for the decisions it explains:
 
 | Test | Command | Checks | Last result |
 |---|---|---|---|
-| Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, `/v2/` redirects, one chat turn with the real model | rewritten for wgd-agent; TODO(verify) not run since |
+| Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, `/v2/` redirects, one chat turn with the model | 15/15 (2026-12-10, wgd-agent, a fake model: `tests/fake-llm.mjs`; passwords from P1/P2 when the stack's secrets are not in gopass) |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
@@ -1395,6 +1401,7 @@ Kept for the decisions it explains:
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
 | Agent (lots 1, 2, code workspace) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, a message during a run queued (shown apart, duplicate, kept on cancel), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, "envoyer maintenant" (read right after a slow tool's result, or after the final answer, in the same run; thread order; client id kept), gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); files (upload: safe id, size and owner limits; message with file parts; the model gets paths and a small text's content, not binaries; files only; listed, served back, HTML downloaded with a sandbox CSP; deleted with the thread); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory, built-in tools (list_tools, http_fetch, improvement notes), confirmation rules; tasks (list, owner only, the member's event stream with task and gate, a run cut by a restart resumed once) | 186/186 |
+| Code workspace in a browser | `CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh <customer> <login>` (local stack, basic auth; `LLM_CONTROL` with `tests/fake-llm.mjs`: the clone through the chat) | §11c: boot in the page, size settings applied at boot, files and root changes across a reload, terminal screen back, editor (open, Ctrl+S, changed meanwhile), git push from the VM (proposal branch accepted; main, new branch, broken site refused; mcp-git's refs), second tab temporary, "Réinitialiser" (files gone, settings kept, kept again after) | 30/30 (both ways) |
 | Code workspace ops | `nix shell nixpkgs#nodejs -c node tests/vm-ops.mjs` (`agent/vm-web/ops.js` on a local bash in place of the VM) | §11c: text read/write/replace, 256 KiB read limit, paths as arguments, binary put/get round trip, 16 MiB limits, editor listing and text check, background jobs (start, running, exit code, last lines, filter at start or at check, bad filter, timeout, stop, list, bad id), long output cut | 27/27 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
@@ -1422,9 +1429,15 @@ wgd new-customer <id> --name "<Name>" --domain <email-domain>
 wgd set-password <id> <login> --generate      # per user
 wgd up <id> && wgd sync-users <id> && wgd connect-mcp <id>
 # edit ws/assistant/assistant.toml and context.md, commit, push: the agent
-# reads them live from mcp-git's workspace (main), §11b. TODO(verify): a
-# local mcp-git has no deploy key, so only its first start (the seed) or
-# the assistant's own memory tools bring them in locally.
+# reads them live from mcp-git's workspace (main), §11b. Locally mcp-git
+# has no deploy key: it is seeded from ws/ at its first start only, then
+# ws/ and its repository live apart (checked 2026-12-10: a commit in ws/
+# is not seen, even after `wgd up` and a restart; "sync: local only").
+# To bring a local commit of ws/ in (fast-forward only, no site check):
+#   docker exec wagudesk-<id>-mcp-git-1 git -c safe.directory=/seed/workspace \
+#     -C /repos/workspace.git fetch /seed/workspace main:main
+# or remove .data/customers/<id>/repos/workspace.git (seeded again at the
+# next start; the local proposals and publications are lost).
 # `wgd persona <id>`: after a change in stack/persona/ or the team (also run by up)
 ```
 

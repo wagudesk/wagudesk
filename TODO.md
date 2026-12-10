@@ -71,7 +71,7 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [x] Terminal (espace de code) dans `ui/`
 - [x] mcp-vm intégré à wgd-agent (`agent/src/vm/`, toujours en MCP, plus de conteneur)
 - [x] Retester sur la nouvelle page : fichiers gardés après rechargement, règles de push git — automatisé ce qui peut l'être : tests/agent.mjs (outils, git.internal par WISP), tests/vm-ops.mjs (ce que la VM exécute) ; les règles de push : tests/git-mcp.mjs
-- [ ] À vérifier à la main dans un vrai navigateur : fichiers gardés après rechargement et « Réinitialiser », réglages appliqués au démarrage, l'éditeur, un vrai `git push` depuis la VM (`wagu/<id>` accepté, `main` et site cassé refusés)
+- [x] Vérifié dans un vrai navigateur (Chromium sans tête, tests/workspace-browser.sh, 30/30) : fichiers gardés après rechargement et « Réinitialiser », réglages appliqués au démarrage, l'éditeur, un vrai `git push` depuis la VM (`wagu/<id>` accepté, `main`, nouvelle branche et site cassé refusés) ; corrigé : un deuxième onglet se croyait sur le disque gardé (unkernel 0.3 ne lève plus DiskInUseError)
 - [ ] Mémoire de l'agent (workspace) : à concevoir
 - [x] Côte à côte sous `/v2/` (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
 - [x] Déployer wgd-agent en prod (wagulu, 2026-12-10 ; route publique `mcp-<id>` retirée, images IronClaw supprimées du serveur)

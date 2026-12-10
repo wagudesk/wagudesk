@@ -141,6 +141,14 @@ async function boot(login, reset) {
     console.warn('[wgd-vm] temporary machine:', e)
     kernel = await unkernel.createKernel(options({ kind: 'data', template: 'bundled', mode: 'snapshot', snapshotLimit: -1 }))
   }
+  // unkernel 0.3 no longer throws when the disk is busy (or OPFS refused):
+  // it boots on a fresh disk in memory and says why in the disk's state.
+  const d0 = kernel.disks?.[0]
+  if (kept && d0 && !d0.persistent) {
+    kept = false
+    why = /in use|another tab/i.test(d0.notice ?? '') ? 'ouverte dans un autre onglet' : 'navigateur sans stockage (fenêtre privée ?)'
+    console.warn('[wgd-vm] temporary machine:', d0.notice)
+  }
   addEventListener('pagehide', () => void kernel.stop?.())
   // Up once kwtty answers.
   for (;;) {
