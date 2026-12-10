@@ -239,6 +239,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         // This customer's gateway among the collector's scrape targets.
         crate::otel::push(ctx, false)?;
     }
+    if ctx.cfg.backup.enabled {
+        // This customer's public key among the backups' (and the timer).
+        crate::backup::install(ctx)?;
+    }
     println!(
         "deployed {id}: {} (site), {} (WebUI), {} (MCP)",
         ctx.site_url(id),

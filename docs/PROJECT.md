@@ -394,6 +394,10 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
 | `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
+| `backup install` | backups on the server (below): timer, S3 keys and each deployed team's public key in `/etc/wagudesk-backup`, tools image; checks the bucket (run by `deploy` when `[backup] enabled`) |
+| `backup run [<id>] [--remote]` | back up now (every team, or `<id>`): on the server as the timer does, else the local stacks |
+| `backup list <id>` / `backup status` | a team's backups in the bucket / the server's timer and its last runs |
+| `backup restore <id> <latest\|name> [--to <dir>] [--apply [--remote]] [--identity <file>]` | download and decrypt here (the team's key from gopass), extract and/or put in place (below) |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
 the token in a URL.
@@ -425,6 +429,75 @@ validates the overlay before it is applied.
   (`host_caddy_metrics`, "" for none). The host's Caddy needs a global
   `metrics { per_host }` for its HTTP metrics.
 - **Traces:** not yet (IronClaw and the MCP servers would need OTLP).
+
+### Backups (`cp/src/backup.rs`, `stack/backup/`, `[backup]`)
+
+Every team (customer) is backed up once a day on the server, as one
+archive encrypted for **that team's own age key**: the workspace key made
+by `new-customer` (private part only in the operator's gopass
+`<prefix>/<id>/age`, the one that also opens `secrets.sops.yaml`). The
+server only has the public keys, so neither the server nor the bucket can
+read a backup, and one team's key opens nothing of another's. Optional
+`[backup] recipients`: more age recipients added to every archive (e.g.
+an offline recovery key of the operator).
+
+- **Contents** (a tar, then zstd, then age):
+  - `MANIFEST`: the team, the time, the host, the Postgres version.
+  - `postgres.dump`: `pg_dump -Fc` of IronClaw's database, consistent, taken while it runs.
+  - `home.tar`: the `ironclaw` home volume, with numeric owners.
+  - `files.tar`: `customers/<id>/` (repos, work, www, ws, mcp, git, persona, gateway, customer.env, secrets.env).
+  
+  The `pki` volume is not in it (it is made again at start).
+- **Where:** one bucket on Infomaniak Object Storage (the S3 service on
+  Ceph, `https://s3.gva1.infomaniak.cloud` or `s3.gva2`; the older
+  `s3.pub1` S3-over-Swift is deprecated). Objects are named
+  `<bucket>/<prefix>/<id>/<UTC YYYYMMDDTHHMMSSZ>.tar.zst.age`, path-style,
+  signed for region `us-east-1`. The S3 keys are in gopass
+  `<prefix>/backup/s3` (fields `access_key`, `secret_key`), or in
+  `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+- **Server:** `wgd backup install` (deploy runs it again when
+  `[backup] enabled`) sets up:
+  - `/etc/wagudesk-backup/` (root, 0700): `backup.conf`, `s3.env` (rclone's
+    settings and the S3 keys) and `keys/<id>` (recipients) for each deployed
+    team. Keys of teams no longer deployed are removed.
+  - `/usr/local/lib/wagudesk-backup/{backup,restore}.sh`.
+  - `wagudesk-backup.service` and `wagudesk-backup.timer`: daily at `time`,
+    up to 20 min later at random, and a missed run happens at boot.
+  - The `wagudesk-backup` image (alpine with age, zstd, rclone), so
+    nothing is installed on the host.
+
+  It checks that the bucket answers with these keys.
+- **A run** (`backup.sh`, as root):
+  - Per team: dump, volume and files go into a 0700 staging directory in
+    `/var/tmp`, removed afterwards. Then a streamed upload (zstd, age,
+    `rclone rcat`), and a check that the object is in the bucket.
+  - Then pruning: it keeps the newest of each of the last `keep_daily`
+    days (default 14), `keep_weekly` ISO weeks (8) and `keep_monthly`
+    months (12), and always the newest backup. Only names of this form
+    are ever deleted.
+  - One line per team in the journal, which the telemetry ships:
+    `backup <id>: ok <object> <size> in <s>s, <n> kept, <m> pruned`, or
+    `backup <id>: FAILED (<step>)` at priority err. One team's failure
+    does not stop the others, and the unit fails.
+- **Restore** (`wgd backup restore <id> <latest|name|start of a name>`):
+  - Download and decryption happen on the operator's machine. The key
+    comes from gopass (or `--identity <file>`) and goes into a 0700 temp
+    directory, removed afterwards.
+  - `--to <dir>` extracts it: MANIFEST, postgres.dump, home.tar, files/.
+  - `--apply` (`--remote`: on the server, over SSH as root, so the key
+    never goes there) streams the plain archive to `restore.sh`, which:
+    - checks the archive is this team's;
+    - stops the team's containers except Postgres;
+    - restores the database into a new one and swaps the names; the
+      current one is kept as `ironclaw_pre_restore_<time>`;
+    - empties and refills the home volume;
+    - moves the current `customers/<id>/` entries that the backup holds
+      to `customers/<id>/.pre-restore-<time>/`, then extracts the
+      backup's; other files are left alone;
+    - starts the containers again.
+
+  The kept database and directory are for comparing or undoing; drop them
+  by hand.
 
 ## 9. The customer workspace
 
@@ -930,6 +1003,7 @@ bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
 | DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
+| Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
 from gopass/customer.env through the environment. Headless Chrome checks:
@@ -972,6 +1046,23 @@ git clone https://github.com/wagudesk/wagudesk && cd wagudesk
 nix develop; cargo build --release --manifest-path cp/Cargo.toml
 cp/target/release/wgd restore lagouttedor
 ```
+
+### Restore a team from a backup
+
+```sh
+wgd backup list lagouttedor                       # what there is
+# look first: decrypted here, nothing changed on the server
+wgd backup restore lagouttedor latest --to /tmp/lagouttedor-check
+# put it back on the server (stops the team's chat for a minute)
+wgd backup restore lagouttedor 20261210 --apply --remote
+```
+
+After `--apply`, the previous state stays on the server until removed by
+hand: the database `ironclaw_pre_restore_<time>` (`DROP DATABASE`) and
+`customers/<id>/.pre-restore-<time>/`. If the server itself is lost:
+`wgd restore <id>` and `wgd deploy <id>` on a new one, then the restore
+above. Without gopass: `--identity <age key file>`, using the team's key
+or a key of `[backup] recipients`.
 
 ### gopass incident recovery
 
@@ -1085,3 +1176,4 @@ Known issues:
 | 2026-12-10 | Code workspace kept in the user's browser (OPFS disk per login, base image in Cache Storage), reset by a button; nothing on the server | user choice ("survivent un reload … sans stocker le contenu sur le serveur") |
 | 2026-12-10 | Sign-in: a central wgd-auth (OpenID Connect: Infomaniak first, Google second) at auth.<domain>, gateways ask it on every request (forward_auth); a one-time ticket hands off to a host-only cookie per chat; basic auth only for local stacks | user choice (basic auth "fonctionne deux minutes"; central service, one OAuth app per provider; base of the self-service and superadmin pages); no shared cookie on sibling hosts running customers' scripts |
 | 2026-12-10 | Telemetry through the server's existing OpenTelemetry collector: wgd adds an overlay config file (logs from journald named per compose service, Caddy metrics of each gateway on an internal :2020) rather than its own collector or Loki/Prometheus | user choice (the collector already exports to Grafana Cloud); the operator's config untouched; nothing new published |
+| 2026-12-10 | Backups: one archive per team per day, encrypted with age for the team's existing workspace key (public keys only on the server), to Infomaniak Object Storage (S3 on Ceph), by a systemd timer; restore decrypts on the operator's machine | user choice ("encrypter par organisation et mettre ça sur un s3 infomaniak"); a server or bucket leak reveals nothing; tools in an image, nothing installed on the host |

@@ -79,3 +79,23 @@ superadmins = ["esteban@sotil.io"]
 # to Grafana Cloud): containers log to journald, and `wgd otel` (also run by
 # deploy) adds wagudesk's part to its config (cp/src/otel.rs).
 enabled = true
+
+[backup]
+# Daily encrypted backups of every team to S3 (cp/src/backup.rs): each
+# archive for the team's own age key (gopass <prefix>/<id>/age; the
+# server has public keys only). Before enabling: a bucket on Infomaniak
+# Object Storage, its S3 keys in gopass wagudesk/backup/s3 (fields
+# access_key, secret_key), then `wgd backup install` (deploy runs it again
+# while enabled), `wgd backup run --remote`, `wgd backup list <id>`.
+enabled = false
+endpoint = "https://s3.gva1.infomaniak.cloud"
+bucket = "wagudesk-backups"
+prefix = "wagudesk"
+# Keeps the newest backup of each of the last 14 days, 8 weeks, 12 months.
+keep_daily = 14
+keep_weekly = 8
+keep_monthly = 12
+# Server time (+ up to 20 min).
+time = "03:30"
+# More age recipients for every archive (e.g. an offline recovery key).
+recipients = []
