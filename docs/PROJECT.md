@@ -104,7 +104,7 @@ servers, bearers). The MCP servers are reachable only inside the stack.
 |---|---|
 | `wagudesk.toml` | control plane config (GitHub org, LLM, ports, gopass prefix, public domain, deploy target). No secrets: gopass paths only |
 | `flake.nix` | devShell: Rust, Hugo, sops, age, gh, git, jq, curl, psql, rsync, openssh, docker-compose |
-| `cp/` | `wgd`, the control plane CLI (Rust): `main.rs` commands, `remote.rs` server/SSH/edge, `agent.rs` wgd-agent's files, `auth.rs` wgd-auth, `llm.rs` OpenRouter/wgd-llm, `backup.rs`, `otel.rs`, `mail.rs`, `dns.rs`, `gh.rs` GitHub API, `util.rs` processes/gopass/files |
+| `cp/` | `wgd`, the control plane CLI (Rust): `main.rs` commands, `remote.rs` server/SSH/edge, `agent.rs` wgd-agent's files, `auth.rs` wgd-auth, `llm.rs` OpenRouter/wgd-llm, `backup.rs`, `otel.rs`, `mail.rs`, `dns.rs`, `gh.rs` GitHub API, `team.rs` members and BYOK, `gh_sync.rs` members' access to the team repo, `serve.rs` wgd-cp API, `server.rs` server install, `util.rs` processes/gopass/files |
 | `agent/` | `wgd-agent`, the team's agent server (Rust, axum, oi-kit, rmcp): API, runs, MCP client and gate (`tools.rs`), memory (`memory.rs`), code workspace (`src/vm/`, `vm-web/`) + Dockerfile (builds `ui/` too) |
 | `ui/` | the chat page (SvelteKit, Svelte 5, static), served by the agent; `static/brand/` icons and manifest |
 | `mcp/site/` | `mcp-site` MCP server (Rust, rmcp): proposals, previews, publication, the check of every workspace commit, `image_read` + Dockerfile (musl build; runtime alpine + Hugo 0.170) |

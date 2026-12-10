@@ -38,13 +38,33 @@ const sh = (cmd, opts = {}) => execFileSync('sh', ['-c', cmd], { encoding: 'utf8
 
 // ---------- fake OpenRouter ----------
 const GOOD = 'sk-or-v1-' + 'a'.repeat(40), BAD = 'sk-or-v1-' + 'b'.repeat(40), MK = 'mk-' + randomBytes(6).toString('hex')
-const orCalls = []
+const orCalls = [], ghCalls = []
+const gh = { collabs: new Set(["org-bot"]), invites: new Map(), next: 0 }
+const accept = (login) => { for (const [id, l] of gh.invites) if (l === login) { gh.invites.delete(id); gh.collabs.add(l) } }
 const or = http.createServer((req, res) => {
   let body = ''
   req.on('data', (d) => { body += d })
   req.on('end', () => {
     const send = (c, v) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
     orCalls.push(`${req.method} ${req.url}`)
+    // A fake GitHub (WGD_GITHUB_API): users, a repo's collaborators and
+    // invitations. "org-bot" was added by hand: wgd must leave it alone.
+    let m = req.url.match(/^\/users\/([^/?]+)$/)
+    if (m) return m[1] === 'ghost-nobody' ? send(404, { message: 'Not Found' }) : send(200, { login: m[1] })
+    m = req.url.match(/^\/repos\/wagudesk\/ws-acme\/(collaborators|invitations)(?:\/([^/?]+))?/)
+    if (m) {
+      ghCalls.push(`${req.method} ${m[1]}${m[2] ? '/' + m[2] : ''}`)
+      const [, kind, who] = m
+      if (kind === 'collaborators' && req.method === 'GET') return send(200, [...gh.collabs].map((login) => ({ login })))
+      if (kind === 'invitations' && req.method === 'GET') return send(200, [...gh.invites].map(([id, login]) => ({ id, invitee: { login } })))
+      if (kind === 'collaborators' && req.method === 'PUT') {
+        if (JSON.parse(body || '{}').permission !== 'push') return send(422, { message: 'permission' })
+        if (gh.collabs.has(who.toLowerCase())) return send(204, {})
+        gh.invites.set(++gh.next, who.toLowerCase()); return send(201, {})
+      }
+      if (kind === 'collaborators' && req.method === 'DELETE') { gh.collabs.delete(who); return send(204, {}) }
+      if (kind === 'invitations' && req.method === 'DELETE') { gh.invites.delete(Number(who)); return send(204, {}) }
+    }
     if (req.method === 'GET' && req.url === '/key') {
       return req.headers.authorization === `Bearer ${GOOD}` ? send(200, { data: { label: 'sk-or-v1-aaa...aaa', limit: null, usage: 0 } }) : send(401, { error: { message: 'No auth credentials found' } })
     }
@@ -128,7 +148,7 @@ esac`)
 shim('docker', `echo "$*" >> "${p('docker.log')}"; [ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
 writeFileSync(join(p('srvbin'), 'wgd'), `#!/bin/sh\nexec "${WGD}" --root "${SERVER}" "$@"\n`); chmodSync(join(p('srvbin'), 'wgd'), 0o755)
 const PATHV = `${SHIMS}:${process.env.PATH}`
-const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const laptop = (args, input) => execFileSync(WGD, ['--root', LAPTOP, ...args], { env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 const server = (args, input) => execFileSync(WGD, ['--root', SERVER, ...args], { env: { ...env, WGD_VAULT_IDENTITY: SKEY }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 // Async: the fake OpenRouter lives in this process.
@@ -363,6 +383,34 @@ try {
   check(res.v?.error === 'expired', "superadmin: the admin token is not a team's")
   res = await act('/api/team/acme/members/role', BOSS, d.team.token, { email: 'dan@acme.test', role: 'admin' })
   check(res.status === 202 && res.v?.task > 0, 'superadmin: role change, a task', JSON.stringify(res))
+  // Members' GitHub accounts: collaborators of the team's repo.
+  const done = async () => { for (let i = 0; i < 80; i++) { d = (await getJ('/api/team/acme', ANA)).v; if (d.cp.task?.state !== 'running') return d.cp.task; await sleep(150) } }
+  await done()
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: 'ghost-nobody' })
+  check(res.status === 422 && res.v?.error === 'ghuser', 'GitHub: an account that does not exist, refused at once', JSON.stringify(res))
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: '-bad-' })
+  check(res.v?.error === 'ghlogin', 'GitHub: an invalid login, refused at once')
+  res = await act('/api/team/acme/members/github', ZOE, t, { email: 'zoe@acme.test', github: 'zoe-gh' })
+  check(res.status === 403, `GitHub: a member cannot (${res.status})`)
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: 'Zoe-GH' })
+  let gt = await done()
+  let zoe = d.cp.members.find((m) => m.email === 'zoe@acme.test')
+  check(res.status === 202 && gt?.state === 'done' && gt.action === 'member.github' && [...gh.invites.values()].includes('zoe-gh') && zoe?.github === 'Zoe-GH' && zoe.github_state === 'invited', 'GitHub: zoe invited (write), shown as invited', JSON.stringify({ gt, zoe, inv: [...gh.invites.values()] }))
+  check(d.cp.github?.repo === 'wagudesk/ws-acme' && !d.cp.github.error, 'GitHub: the repo named on the page')
+  accept('zoe-gh')
+  res = await act('/api/team/acme/members', ANA, t, { email: 'eve@acme.test', name: 'Eve', role: 'member', github: 'eve-gh' })
+  gt = await done()
+  zoe = d.cp.members.find((m) => m.email === 'zoe@acme.test')
+  const eve = d.cp.members.find((m) => m.email === 'eve@acme.test')
+  check(gt?.state === 'done' && eve?.github === 'eve-gh' && eve.github_state === 'invited' && zoe.github_state === 'member', 'GitHub: a new member with an account invited; zoe accepted: member', JSON.stringify({ gt, eve, zoe }))
+  res = await act('/api/team/acme/members/remove', ANA, t, { email: 'eve@acme.test' })
+  gt = await done()
+  check(gt?.state === 'done' && ![...gh.invites.values()].includes('eve-gh'), "GitHub: eve removed from the team: her invitation cancelled")
+  res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: '' })
+  gt = await done()
+  check(gt?.state === 'done' && !gh.collabs.has('zoe-gh') && gh.collabs.has('org-bot') && !d.cp.members.find((m) => m.email === 'zoe@acme.test').github, 'GitHub: zoe without an account: access taken away; org-bot (added by hand) kept', JSON.stringify([...gh.collabs]))
+  const ws = readFileSync(join(SERVER, '.data/customers/acme/ws/customer.toml'), 'utf8')
+  check(!/github/.test(ws) && /members: zoe@acme\.test: no GitHub account/.test(sh(`git -C ${join(SERVER, '.data/customers/acme/ws')} log -1 --format=%s`)), 'GitHub: customer.toml and its commit follow')
 } catch (e) {
   check(false, 'no exception', e.stack)
 } finally {

@@ -11,7 +11,8 @@
 //! - `GET /api/login?rd=`: the sign-in's providers, the team of `rd` and, if
 //!   it has passwords, the form's token; `POST /api/password`.
 //! - `GET /api/team/<id>`, `POST /api/team/<id>/<action>` (buy, model,
-//!   members, members/remove, members/role, byok, byok/remove): the team's
+//!   members, members/remove, members/role, members/github, byok,
+//!   byok/remove): the team's
 //!   admins and the superadmins.
 //! - `GET /api/admin?team=`, `POST /api/admin/{credit,model}`: superadmins.
 
@@ -239,6 +240,9 @@ fn code_of(status: u16, v: &Value) -> &'static str {
     match status {
         409 => "busy",
         403 => "denied",
+        422 if m.contains("GitHub account") && m.contains("not found") => "ghuser",
+        422 if m.contains("hyphens") => "ghlogin",
+        422 if m.contains("no GitHub account") => "noghaccount",
         422 if m.contains("already a member") => "exists",
         422 if m.contains("signs in with") => "domain",
         422 if m.contains("last admin") => "lastadmin",
@@ -369,7 +373,7 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
         }
         "members" => {
             tracing::info!(email, team = id, member = s(&b, "email"), role = s(&b, "role"), "manage: add member");
-            cp_act(&app, &id, "/members", json!({ "by": email, "email": s(&b, "email"), "name": s(&b, "name"), "role": s(&b, "role") })).await
+            cp_act(&app, &id, "/members", json!({ "by": email, "email": s(&b, "email"), "name": s(&b, "name"), "role": s(&b, "role"), "github": s(&b, "github") })).await
         }
         "members/remove" => {
             tracing::info!(email, team = id, member = s(&b, "email"), "manage: remove member");
@@ -378,6 +382,10 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
         "members/role" => {
             tracing::info!(email, team = id, member = s(&b, "email"), role = s(&b, "role"), "manage: change role");
             cp_act(&app, &id, "/members/role", json!({ "by": email, "email": s(&b, "email"), "role": s(&b, "role") })).await
+        }
+        "members/github" => {
+            tracing::info!(email, team = id, member = s(&b, "email"), github = s(&b, "github"), "manage: GitHub account");
+            cp_act(&app, &id, "/members/github", json!({ "by": email, "email": s(&b, "email"), "github": s(&b, "github") })).await
         }
         "byok" => {
             // The key itself is never logged.

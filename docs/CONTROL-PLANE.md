@@ -225,12 +225,21 @@ CLI et en service.
   connect-mcp ; le bearer MCP d'un membre retiré est supprimé),
   `wgd byok <id> set|remove` (clé vérifiée chez OpenRouter, `secrets.env` et
   le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si
-  l'application échoue). Historique : `.data/customers/<id>/history.jsonl`
+  l'application échoue). `wgd member <id> github <email> [login]` et
+  `add --github` : le compte GitHub du membre (`github = "<login>"` dans
+  `customer.toml`). `cp/src/gh_sync.rs` invite ce compte comme
+  collaborateur (écriture) du dépôt `ws-<id>` avec le PAT de l'org, et
+  retire l'accès quand le membre part ou que le compte change. Seuls les
+  comptes que wgd a invités sont retirés (`github.json` de l'équipe : ce
+  qui a été ajouté à la main reste). L'état (invité, accès) est relu chez
+  GitHub toutes les 5 min au plus. Un compte inconnu de GitHub est refusé
+  tout de suite (422). Historique : `.data/customers/<id>/history.jsonl`
   et une ligne `audit {…}` sur stderr.
 - **API** (`wgd serve`, `cp/src/serve.rs`) : clé + adresse source, droits
   revérifiés, une tâche à la fois par équipe (409), log de la tâche.
 - **Pages** (`ui/auth`, l'API de wgd-auth `api.rs`, `CP_URL`/`CP_KEY`) :
-  membres modifiables et clé de l'équipe sur la page d'équipe et la page
+  membres modifiables (avec leur compte GitHub et son état) et clé de
+  l'équipe sur la page d'équipe et la page
   superadmin, bandeau de tâche redemandé toutes les 2 s.
 - **wgd-llm** : une équipe `byok` n'a ni limite, ni crédit, ni packs, ni
   preset ; le chat cache la jauge.

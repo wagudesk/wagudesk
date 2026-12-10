@@ -51,9 +51,11 @@ pub fn valid_email(e: &str) -> bool {
 }
 
 pub enum Change<'a> {
-    Add { email: &'a str, name: &'a str, role: &'a str, login: Option<&'a str> },
+    Add { email: &'a str, name: &'a str, role: &'a str, login: Option<&'a str>, github: Option<&'a str> },
     Remove { email: &'a str },
     Role { email: &'a str, role: &'a str },
+    /// Their GitHub account ("": none).
+    Github { email: &'a str, github: &'a str },
 }
 
 impl Change<'_> {
@@ -62,6 +64,8 @@ impl Change<'_> {
             Change::Add { email, role, .. } => format!("add {email} ({role})"),
             Change::Remove { email } => format!("remove {email}"),
             Change::Role { email, role } => format!("{email} becomes {role}"),
+            Change::Github { email, github } if github.is_empty() => format!("{email}: no GitHub account"),
+            Change::Github { email, github } => format!("{email}: GitHub {github}"),
         }
     }
     fn action(&self) -> &'static str {
@@ -69,6 +73,7 @@ impl Change<'_> {
             Change::Add { .. } => "member.add",
             Change::Remove { .. } => "member.remove",
             Change::Role { .. } => "member.role",
+            Change::Github { .. } => "member.github",
         }
     }
 }
@@ -93,7 +98,7 @@ pub fn edit_members(text: &str, change: &Change) -> Result<String> {
     };
     let admins = |users: &toml_edit::ArrayOfTables| users.iter().filter(|t| role_of(t) == "admin" && domains.allows(&s(t, "email"))).count();
     match change {
-        Change::Add { email, name, role, login } => {
+        Change::Add { email, name, role, login, github } => {
             let email = email.trim().to_lowercase();
             if !valid_email(&email) {
                 bail!("invalid email {email:?}");
@@ -127,6 +132,12 @@ pub fn edit_members(text: &str, change: &Change) -> Result<String> {
             t["email"] = toml_edit::value(email.clone());
             t["name"] = toml_edit::value(name);
             t["role"] = toml_edit::value(*role);
+            if let Some(g) = github.map(str::trim).filter(|g| !g.is_empty()) {
+                if !crate::gh_sync::valid_login(g) {
+                    bail!("GitHub account {g:?}: letters, digits and hyphens, 39 at most");
+                }
+                t["github"] = toml_edit::value(g);
+            }
             if login != email.split('@').next().unwrap_or_default() {
                 t["login"] = toml_edit::value(login);
             }
@@ -152,6 +163,24 @@ pub fn edit_members(text: &str, change: &Change) -> Result<String> {
                 bail!("{email} is the team's last admin: name another admin first");
             }
             users.get_mut(i).unwrap()["role"] = toml_edit::value(*role);
+        }
+        Change::Github { email, github } => {
+            let i = find(users, email).with_context(|| format!("{email} is not a member"))?;
+            let g = github.trim();
+            let t = users.get_mut(i).unwrap();
+            if g.is_empty() {
+                if t.remove("github").is_none() {
+                    bail!("{email} has no GitHub account");
+                }
+            } else {
+                if !crate::gh_sync::valid_login(g) {
+                    bail!("GitHub account {g:?}: letters, digits and hyphens, 39 at most");
+                }
+                if s(t, "github").eq_ignore_ascii_case(g) {
+                    bail!("{email} is already GitHub {g}");
+                }
+                t["github"] = toml_edit::value(g);
+            }
         }
     }
     Ok(doc.to_string())
@@ -203,6 +232,11 @@ pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool)
     }
     crate::sync_users(ctx, id, remote_stack)?;
     crate::connect_mcp(ctx, id, remote_stack)?;
+    // The team's repo follows (a GitHub failure does not undo the rest:
+    // it is kept and shown on the pages).
+    if let Err(e) = crate::gh_sync::sync(ctx, id) {
+        println!("  GitHub: {e:#} (the repo's access not changed)");
+    }
     Ok(())
 }
 
@@ -467,7 +501,7 @@ site = true
 
     #[test]
     fn add_keeps_the_file() {
-        let out = edit_members(CT, &Change::Add { email: "Cy@Acme.test", name: "Cy", role: "member", login: None }).unwrap();
+        let out = edit_members(CT, &Change::Add { email: "Cy@Acme.test", name: "Cy", role: "member", login: None, github: None }).unwrap();
         assert!(out.starts_with("# The team\n"));
         assert!(out.contains("name = \"Bob\" # Bob from sales"));
         assert!(out.contains("email = \"cy@acme.test\""));
@@ -479,15 +513,33 @@ site = true
     #[test]
     fn add_refuses() {
         let e = |c| edit_members(CT, &c).unwrap_err().to_string();
-        assert!(e(Change::Add { email: "x@other.test", name: "X", role: "member", login: None }).contains("@acme.test only"));
-        assert!(e(Change::Add { email: "bob@acme.test", name: "B", role: "member", login: None }).contains("already a member"));
-        assert!(e(Change::Add { email: "zed@acme.test", name: "Z", role: "owner", login: None }).contains("role"));
-        assert!(e(Change::Add { email: "ana@sub.acme.test", name: "A", role: "member", login: None }).contains("only"));
-        assert!(e(Change::Add { email: "zed@acme.test", name: "", role: "member", login: None }).contains("name"));
-        assert!(e(Change::Add { email: "bob2@acme.test", name: "B", role: "member", login: Some("bob") }).contains("taken"));
-        assert!(e(Change::Add { email: "a b@acme.test", name: "B", role: "member", login: None }).contains("invalid"));
+        assert!(e(Change::Add { email: "x@other.test", name: "X", role: "member", login: None, github: None }).contains("@acme.test only"));
+        assert!(e(Change::Add { email: "bob@acme.test", name: "B", role: "member", login: None, github: None }).contains("already a member"));
+        assert!(e(Change::Add { email: "zed@acme.test", name: "Z", role: "owner", login: None, github: None }).contains("role"));
+        assert!(e(Change::Add { email: "ana@sub.acme.test", name: "A", role: "member", login: None, github: None }).contains("only"));
+        assert!(e(Change::Add { email: "zed@acme.test", name: "", role: "member", login: None, github: None }).contains("name"));
+        assert!(e(Change::Add { email: "bob2@acme.test", name: "B", role: "member", login: Some("bob"), github: None }).contains("taken"));
+        assert!(e(Change::Add { email: "a b@acme.test", name: "B", role: "member", login: None, github: None }).contains("invalid"));
     }
 
+
+    #[test]
+    fn github_account() {
+        let out = edit_members(CT, &Change::Github { email: "bob@acme.test", github: "Bob-Dev" }).unwrap();
+        let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
+        assert_eq!(cf.users.iter().find(|u| u.email == "bob@acme.test").unwrap().github.as_deref(), Some("Bob-Dev"));
+        assert!(out.contains("name = \"Bob\" # Bob from sales"));
+        let e = |t: &str, c| edit_members(t, &c).unwrap_err().to_string();
+        assert!(e(&out, Change::Github { email: "bob@acme.test", github: "bob-dev" }).contains("already"));
+        assert!(e(CT, Change::Github { email: "bob@acme.test", github: "-bad" }).contains("hyphens"));
+        assert!(e(CT, Change::Github { email: "bob@acme.test", github: "" }).contains("no GitHub"));
+        assert!(e(CT, Change::Github { email: "nobody@acme.test", github: "x" }).contains("not a member"));
+        let gone = edit_members(&out, &Change::Github { email: "bob@acme.test", github: "" }).unwrap();
+        assert!(!gone.contains("github"));
+        let added = edit_members(CT, &Change::Add { email: "cy@acme.test", name: "Cy", role: "member", login: None, github: Some("cy-gh") }).unwrap();
+        assert!(added.contains("github = \"cy-gh\""));
+        assert!(e(CT, Change::Add { email: "cy@acme.test", name: "Cy", role: "member", login: None, github: Some("a b") }).contains("hyphens"));
+    }
     #[test]
     fn last_admin_stays() {
         let e = |c| edit_members(CT, &c).unwrap_err().to_string();

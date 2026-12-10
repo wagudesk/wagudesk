@@ -1,7 +1,9 @@
 <script>
-  // Self-service through wgd-cp: members (add, remove, role), the team's
-  // own OpenRouter key (BYOK) and the changes' history. While a change
-  // runs, the buttons wait.
+  // Self-service through wgd-cp: members (add, remove, role, their GitHub
+  // account: a collaborator of the team's repo), the team's own OpenRouter
+  // key (BYOK) and the changes' history. While a change runs, the buttons
+  // wait.
+  import Icon from '#lib/Icon.svelte'
   import { when } from './fmt.js'
   import { actionLabel } from './messages.js'
 
@@ -13,12 +15,23 @@
   const admins = $derived(members.filter((m) => m.role === 'admin').length)
   const domains = $derived(cp.domains ?? '')
   const domain = $derived((domains.split(',')[0] ?? '').trim().replace(/^@/, ''))
+  const repo = $derived(cp.github?.repo ?? '')
 
-  let email = $state(''), name = $state(''), role = $state('member'), key = $state('')
+  let email = $state(''), name = $state(''), role = $state('member'), github = $state(''), key = $state('')
+  // The member whose GitHub account is being edited, and the field.
+  let editing = $state(''), gh = $state('')
 
   async function add(e) {
     e.preventDefault()
-    if (await act('members', { email, name, role })) { email = ''; name = ''; role = 'member' }
+    if (await act('members', { email, name, role, github: github.trim() })) { email = ''; name = ''; role = 'member'; github = '' }
+  }
+  function edit(m) {
+    editing = m.email
+    gh = m.github ?? ''
+  }
+  async function saveGh(e, m) {
+    e.preventDefault()
+    if (await act('members/github', { email: m.email, github: gh.trim() })) editing = ''
   }
   async function setKey(e) {
     e.preventDefault()
@@ -31,7 +44,7 @@
 <section class="panel full" id="membres">
   <h2>Membres <span class="n">{members.length} · {admins} admin{admins > 1 ? 's' : ''}</span></h2>
   <div class="tbl"><table>
-    <thead><tr><th>Membre</th><th class="hide-sm">Login</th><th>Rôle</th><th></th></tr></thead>
+    <thead><tr><th>Membre</th><th class="hide-sm">Login</th><th>Rôle</th><th>GitHub</th><th></th></tr></thead>
     <tbody>
       {#each members as m (m.email)}
         {@const last = m.role === 'admin' && admins <= 1}
@@ -39,6 +52,22 @@
           <td class="who">{#if m.name}{m.name}<span>{m.email}</span>{:else}{m.email}{/if}</td>
           <td class="hide-sm"><code>{m.login}</code></td>
           <td>{#if m.role === 'admin'}<span class="pill">admin</span>{:else}membre{/if}</td>
+          <td class="gh">
+            {#if editing === m.email}
+              <form class="ghedit" onsubmit={(e) => saveGh(e, m)}>
+                <input name="github" aria-label="Compte GitHub" placeholder="identifiant" maxlength="39" autocomplete="off" spellcheck="false" bind:value={gh} />
+                <button class="link" type="submit" disabled={off}>OK</button>
+                <button class="link" type="button" onclick={() => (editing = '')}>Annuler</button>
+              </form>
+            {:else if m.github}
+              <a href="https://github.com/{m.github}" class="ghl">{m.github}</a>
+              {#if m.github_state === 'member'}<span class="pill pos" title="Collaborateur de {repo}">accès</span>
+              {:else if m.github_state === 'invited'}<span class="pill grey" title="GitHub a envoyé l'invitation par e-mail ; elle attend d'être acceptée">invité</span>{/if}
+              <button class="link" type="button" disabled={off} title="Changer de compte GitHub" onclick={() => edit(m)}><Icon name="sliders" size={14} /></button>
+            {:else}
+              <button class="link" type="button" disabled={off} onclick={() => edit(m)}>Ajouter</button>
+            {/if}
+          </td>
           <td class="acts">
             <button class="link" type="button" disabled={last || off} title={last ? "Le dernier administrateur reste administrateur" : undefined}
               onclick={() => act('members/role', { email: m.email, role: m.role === 'admin' ? 'member' : 'admin' })}>{m.role === 'admin' ? 'Retirer admin' : 'Rendre admin'}</button>
@@ -52,10 +81,12 @@
   <form class="inline add" onsubmit={add}>
     <label class="grow">E-mail<input type="email" name="email" required maxlength="254" placeholder="prenom@{domain}" autocomplete="off" bind:value={email} /></label>
     <label class="grow">Nom<input type="text" name="name" required maxlength="80" placeholder="Prénom Nom" autocomplete="off" bind:value={name} /></label>
+    <label>GitHub <small>(facultatif)</small><input type="text" name="github" maxlength="39" placeholder="identifiant" autocomplete="off" spellcheck="false" bind:value={github} /></label>
     <label>Rôle<select name="role" bind:value={role}><option value="member">membre</option><option value="admin">admin</option></select></label>
     <button class="btn sm primary" type="submit" disabled={off}>Ajouter</button>
   </form>
-  <p class="hint">Adresses {domains} seulement. La personne se connecte ensuite avec ce compte ; le chat la reconnaît dans la minute.</p>
+  <p class="hint">Adresses {domains} seulement. La personne se connecte ensuite avec ce compte ; le chat la reconnaît dans la minute.{#if repo} Avec un compte GitHub, elle est invitée sur <a href="https://github.com/{repo}">{repo}</a> (écriture) ; retirée de l'équipe, elle perd cet accès.{/if}</p>
+  {#if cp.github?.error}<p class="hint warn">GitHub : la dernière mise à jour des accès n'a pas abouti ({cp.github.error}).</p>{/if}
 </section>
 
 {#if cp.byok_possible}

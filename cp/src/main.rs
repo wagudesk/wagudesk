@@ -14,6 +14,7 @@ mod agent;
 mod auth;
 mod backup;
 mod gh;
+mod gh_sync;
 mod images;
 mod llm;
 mod dns;
@@ -217,9 +218,15 @@ enum MemberCommand {
         /// Gateway login (default: the email's local part).
         #[arg(long)]
         login: Option<String>,
+        /// Their GitHub account: invited to the team's repo.
+        #[arg(long)]
+        github: Option<String>,
     },
     Remove { email: String },
     Role { email: String, role: String },
+    /// Their GitHub account (invited to the team's repo, with write
+    /// access); none: no access any more.
+    Github { email: String, login: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -585,6 +592,9 @@ pub struct UserEntry {
     pub role: String,
     /// Gateway login (default: the email's local part).
     pub login: Option<String>,
+    /// Their GitHub account: a collaborator of the team's repo (gh_sync).
+    #[serde(default)]
+    pub github: Option<String>,
 }
 impl UserEntry {
     pub fn login(&self) -> String {
@@ -916,9 +926,10 @@ fn main() -> Result<()> {
         Command::Member { id, cmd, by, remote } => {
             let by = by.unwrap_or_else(operator);
             let change = match &cmd {
-                MemberCommand::Add { email, name, role, login } => team::Change::Add { email, name, role, login: login.as_deref() },
+                MemberCommand::Add { email, name, role, login, github } => team::Change::Add { email, name, role, login: login.as_deref(), github: github.as_deref() },
                 MemberCommand::Remove { email } => team::Change::Remove { email },
                 MemberCommand::Role { email, role } => team::Change::Role { email, role },
+                MemberCommand::Github { email, login } => team::Change::Github { email, github: login.as_deref().unwrap_or("") },
             };
             team::member_cmd(&ctx, &id, change, &by, remote)
         }

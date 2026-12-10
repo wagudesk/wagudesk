@@ -14,6 +14,7 @@
 //!   POST /v1/teams/<id>/members             {by, email, name, role}
 //!   POST /v1/teams/<id>/members/remove      {by, email}
 //!   POST /v1/teams/<id>/members/role        {by, email, role}
+//!   POST /v1/teams/<id>/members/github      {by, email, github} ("": none)
 //!   POST /v1/teams/<id>/byok                {by, key}
 //!   POST /v1/teams/<id>/byok/remove         {by}
 //!   GET  /v1/tasks/<n>?by=<email>
@@ -178,25 +179,53 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 Ok(c) => c,
                 Err(e) => return err(500, format!("{e:#}")),
             };
+            let gh = crate::gh_sync::status(ctx, id);
             let members: Vec<Value> = cf
                 .users
                 .iter()
-                .map(|u| json!({ "email": u.email.to_lowercase(), "name": u.name, "role": u.role, "login": u.login(), "allowed": cf.customer.sso_domain.allows(&u.email) }))
+                .map(|u| {
+                    let g = u.github.clone().unwrap_or_default();
+                    json!({ "email": u.email.to_lowercase(), "name": u.name, "role": u.role, "login": u.login(), "allowed": cf.customer.sso_domain.allows(&u.email),
+                            "github": g, "github_state": if g.is_empty() { "" } else { gh.of(&g) } })
+                })
                 .collect();
             let last = st.lock().unwrap().tasks.values().rev().find(|t| t.team == id).map(Task::json);
             Reply(
                 200,
                 json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
-                        "history": team::history(ctx, id, 30), "task": last }),
+                        "history": team::history(ctx, id, 30), "task": last,
+                        "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error } }),
             )
         }
         ("POST", ["members"]) => {
             let (email, name, role) = (s(b, "email").to_lowercase(), s(b, "name"), if s(b, "role").is_empty() { "member" } else { s(b, "role") });
-            if let Err(r) = check(Change::Add { email: &email, name, role, login: None }) {
+            let github = s(b, "github").trim().to_string();
+            if let Err(r) = check(Change::Add { email: &email, name, role, login: None, github: Some(github.as_str()) }) {
                 return r;
             }
-            start(ctx, st, id, "member.add", by, vec!["member".into(), id.into(), "add".into(), email, "--name".into(), name.into(), "--role".into(), role.into()], None)
+            if let Err(r) = github_exists(ctx, &github) {
+                return r;
+            }
+            let mut args = vec!["member".into(), id.into(), "add".into(), email, "--name".into(), name.into(), "--role".into(), role.into()];
+            if !github.is_empty() {
+                args.extend(["--github".to_string(), github]);
+            }
+            start(ctx, st, id, "member.add", by, args, None)
+        }
+        ("POST", ["members", "github"]) => {
+            let (email, github) = (s(b, "email").to_lowercase(), s(b, "github").trim().to_string());
+            if let Err(r) = check(Change::Github { email: &email, github: &github }) {
+                return r;
+            }
+            if let Err(r) = github_exists(ctx, &github) {
+                return r;
+            }
+            let mut args = vec!["member".to_string(), id.into(), "github".into(), email];
+            if !github.is_empty() {
+                args.push(github);
+            }
+            start(ctx, st, id, "member.github", by, args, None)
         }
         ("POST", ["members", "remove"]) => {
             let email = s(b, "email").to_lowercase();
@@ -307,4 +336,16 @@ fn run_task(ctx: &Ctx, st: &Arc<Mutex<State>>, n: u64, args: &[String], input: O
         anyhow::bail!("{}", last.unwrap_or_else(|| format!("exit {status}")).trim_start_matches("Error: "));
     }
     Ok(())
+}
+
+/// A GitHub account given on a page: it must exist ("" passes). GitHub not
+/// answering: let it through (the task will say).
+fn github_exists(ctx: &Ctx, login: &str) -> Result<(), Reply> {
+    if login.is_empty() {
+        return Ok(());
+    }
+    match ctx.gh().and_then(|gh| gh.user_exists(login)) {
+        Ok(false) => Err(err(422, format!("GitHub account {login:?} not found"))),
+        _ => Ok(()),
+    }
 }

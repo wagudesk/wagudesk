@@ -11,6 +11,11 @@ pub struct Github {
 
 const API: &str = "https://api.github.com";
 
+/// The API's base: WGD_GITHUB_API for tests (a fake GitHub), else GitHub's.
+fn api() -> String {
+    std::env::var("WGD_GITHUB_API").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| API.to_string())
+}
+
 impl Github {
     pub fn new(org: &str, token: String) -> Result<Self> {
         Ok(Github { org: org.to_string(), token })
@@ -22,7 +27,8 @@ impl Github {
         format!("https://github.com/{}/{repo}.git", self.org)
     }
     fn req(&self, method: &str, path: &str) -> ureq::Request {
-        ureq::request(method, &format!("{API}{path}"))
+        ureq::request(method, &format!("{}{path}", api()))
+            .timeout(Duration::from_secs(20))
             .set("Authorization", &format!("Bearer {}", self.token))
             .set("Accept", "application/vnd.github+json")
             .set("X-GitHub-Api-Version", "2022-11-28")
@@ -104,4 +110,43 @@ impl Github {
         )?;
         Ok(())
     }
+
+    // ---- a repo's collaborators (members' GitHub accounts, gh_sync.rs) ----
+
+    /// Logins of the repo's direct collaborators (not the org's owners).
+    pub fn collaborators(&self, repo: &str) -> Result<Vec<String>> {
+        let v = self.expect("GET", &format!("/repos/{}/{repo}/collaborators?affiliation=direct&per_page=100", self.org), None, &[200])?;
+        Ok(logins(&v, "/login"))
+    }
+    /// Pending invitations: (id, login).
+    pub fn invitations(&self, repo: &str) -> Result<Vec<(u64, String)>> {
+        let v = self.expect("GET", &format!("/repos/{}/{repo}/invitations?per_page=100", self.org), None, &[200])?;
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| Some((i.get("id")?.as_u64()?, i.pointer("/invitee/login")?.as_str()?.to_lowercase())))
+            .collect())
+    }
+    /// Invite `login` with write access (push); nothing if already there.
+    pub fn invite(&self, repo: &str, login: &str) -> Result<()> {
+        self.expect("PUT", &format!("/repos/{}/{repo}/collaborators/{login}", self.org), Some(json!({ "permission": "push" })), &[201, 204])?;
+        Ok(())
+    }
+    pub fn remove_collaborator(&self, repo: &str, login: &str) -> Result<()> {
+        self.expect("DELETE", &format!("/repos/{}/{repo}/collaborators/{login}", self.org), None, &[204, 404])?;
+        Ok(())
+    }
+    pub fn cancel_invitation(&self, repo: &str, id: u64) -> Result<()> {
+        self.expect("DELETE", &format!("/repos/{}/{repo}/invitations/{id}", self.org), None, &[204, 404])?;
+        Ok(())
+    }
+    /// Does this GitHub account exist?
+    pub fn user_exists(&self, login: &str) -> Result<bool> {
+        let (code, _) = self.send("GET", &format!("/users/{login}"), None)?;
+        Ok(code == 200)
+    }
+}
+
+fn logins(v: &Value, ptr: &str) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|x| x.pointer(ptr)?.as_str().map(str::to_lowercase)).collect()
 }

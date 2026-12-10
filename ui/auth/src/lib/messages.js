@@ -13,6 +13,9 @@ export function errorText(code, domains = '', max = 50) {
     case 'same': return 'Ce membre a déjà ce rôle.'
     case 'key': return "Ce n'est pas une clé OpenRouter (elle commence par sk-or-)."
     case 'nokey': return "L'équipe n'a pas de clé à elle."
+    case 'ghuser': return "Ce compte GitHub n'existe pas : vérifiez l'identifiant (celui de github.com/<identifiant>)."
+    case 'ghlogin': return 'Identifiant GitHub invalide : lettres, chiffres et tirets, 39 au plus.'
+    case 'noghaccount': return "Ce membre n'a pas de compte GitHub enregistré."
     case 'cp': return "Le changement n'a pas pu être lancé : réessayez dans un instant."
     case 'expired': return 'La page a expiré : rechargez-la et recommencez.'
     case 'payoff': return "Le paiement en ligne n'est pas encore ouvert. Réessayez plus tard ou écrivez à wagudesk."
@@ -27,6 +30,7 @@ export const ACTIONS = {
   'member.add': "Ajout d'un membre",
   'member.remove': "Retrait d'un membre",
   'member.role': 'Changement de rôle',
+  'member.github': "Compte GitHub d'un membre",
   'byok.set': "Clé OpenRouter de l'équipe",
   'byok.remove': 'Retour au crédit wagudesk',
 }
