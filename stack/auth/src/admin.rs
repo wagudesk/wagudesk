@@ -47,7 +47,7 @@ fn superadmin(app: &App, h: &HeaderMap) -> Result<String, Response> {
     Ok(s.e)
 }
 
-async fn llm(app: &App, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn llm(app: &App, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let Some((url, key)) = &app.llm else { return Err("wgd-llm n'est pas configuré".into()) };
     let mut r = app.http.request(method, format!("{url}{path}")).header("x-wgd-admin-key", key);
     if let Some(b) = body {
@@ -207,7 +207,7 @@ pub async fn page(State(app): St, h: HeaderMap, Query(q): Query<Flash>) -> Respo
         None => main.push_str("<h1>Administration</h1><p class=\"lede\" style=\"margin:0\">Aucune équipe déployée.</p>"),
         Some((id, c)) => {
             let t = teams.get(id).cloned().unwrap_or(Value::Null);
-            team_view(&mut main, id, c, &t, &models, max, &token);
+            team_view(&mut main, id, c, &t, &models, max, &token, Mode::Super);
         }
     }
     main.push_str("</div>");
@@ -217,12 +217,27 @@ pub async fn page(State(app): St, h: HeaderMap, Query(q): Query<Flash>) -> Respo
     ui::page_wide(StatusCode::OK, "Administration", &card, &foot)
 }
 
-fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Value, models: &[Value], max: f64, token: &str) {
+/// Who looks at a team: wagudesk's superadmin (/admin) or one of the
+/// team's admins (/team/<id>, team.rs).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Mode {
+    Super,
+    Team,
+}
+
+pub(crate) fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Value, models: &[Value], max: f64, token: &str, mode: Mode) {
+    let base = match mode {
+        Mode::Super => "/admin".to_string(),
+        Mode::Team => format!("/team/{}", esc(id)),
+    };
     let f = |k: &str| t.get(k).and_then(Value::as_f64);
     let o = c.origin.trim_end_matches('/');
     let mut chips = format!("<a class=\"chip\" href=\"{}/\">Chat {}</a>", esc(o), ui::ICON_EXT);
     if let Some(site) = sibling(o, "") {
         chips.push_str(&format!("<a class=\"chip\" href=\"{}/\">Site {}</a>", esc(&site), ui::ICON_EXT));
+    }
+    if mode == Mode::Super {
+        chips.push_str(&format!("<a class=\"chip\" href=\"/team/{}\">Page d'équipe</a>", esc(id)));
     }
     // "décembre" (this month's name; the year goes without saying).
     let month = t.get("month").and_then(Value::as_str).map(month_fr).and_then(|m| m.split(' ').next().map(str::to_string)).unwrap_or_else(|| "ce mois".into());
@@ -257,16 +272,41 @@ fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Value, models:
             lv = level(t),
         ));
 
-        // Give credit.
-        let quick: String = QUICK
-            .iter()
-            .map(|n| format!("<form method=\"post\" action=\"/admin/credit\" class=\"inline\">{hidden}<input type=\"hidden\" name=\"usd\" value=\"{n}\"><button class=\"btn sm\" type=\"submit\">+{n} $</button></form>"))
-            .collect();
-        panels.push_str(&format!(
-            "<section class=\"panel\"><h2>Offrir du crédit</h2><p class=\"hint\">Gratuit pour l'équipe : ajouté au crédit en plus, gardé jusqu'à épuisement (de 1 à {max:.0} $).</p>\
-             <div class=\"row quick\">{quick}</div>\
-             <form method=\"post\" action=\"/admin/credit\" class=\"inline\">{hidden}<label>Autre montant ($)<input type=\"number\" name=\"usd\" min=\"1\" max=\"{max:.0}\" step=\"1\" placeholder=\"15\" required></label><button class=\"btn sm primary\" type=\"submit\">Offrir</button></form></section>"
-        ));
+        // Credit: given (superadmin) or bought (team admin).
+        match mode {
+            Mode::Super => {
+                let quick: String = QUICK
+                    .iter()
+                    .map(|n| format!("<form method=\"post\" action=\"/admin/credit\" class=\"inline\">{hidden}<input type=\"hidden\" name=\"usd\" value=\"{n}\"><button class=\"btn sm\" type=\"submit\">+{n} $</button></form>"))
+                    .collect();
+                panels.push_str(&format!(
+                    "<section class=\"panel\"><h2>Offrir du crédit</h2><p class=\"hint\">Gratuit pour l'équipe : ajouté au crédit en plus, gardé jusqu'à épuisement (de 1 à {max:.0} $).</p>\
+                     <div class=\"row quick\">{quick}</div>\
+                     <form method=\"post\" action=\"/admin/credit\" class=\"inline\">{hidden}<label>Autre montant ($)<input type=\"number\" name=\"usd\" min=\"1\" max=\"{max:.0}\" step=\"1\" placeholder=\"15\" required></label><button class=\"btn sm primary\" type=\"submit\">Offrir</button></form></section>"
+                ));
+            }
+            Mode::Team => {
+                let packs = t.get("packs").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut p = String::from("<section class=\"panel\"><h2>Acheter du crédit</h2><p class=\"hint\">Paiement par carte (Stripe). Le crédit s'ajoute au crédit en plus dès que le paiement est confirmé, et reste jusqu'à épuisement.</p>");
+                if packs.is_empty() {
+                    p.push_str("<p class=\"empty\">Aucun pack en vente pour l'instant.</p>");
+                } else {
+                    p.push_str("<div class=\"packs\">");
+                    for k in &packs {
+                        let name = k.get("name").and_then(Value::as_str).unwrap_or("");
+                        p.push_str(&format!(
+                            "<form method=\"post\" action=\"/team/{ide}/buy\">{hidden}<input type=\"hidden\" name=\"pack\" value=\"{}\"><button class=\"pack\" type=\"submit\"><b>{}</b><span>{:.2} CHF</span></button></form>",
+                            esc(name),
+                            usd(k.get("credit_usd").and_then(Value::as_f64).unwrap_or(0.0)),
+                            k.get("price_chf").and_then(Value::as_f64).unwrap_or(0.0),
+                        ));
+                    }
+                    p.push_str("</div>");
+                }
+                p.push_str("</section>");
+                panels.push_str(&p);
+            }
+        }
 
         // Model.
         let current = t.pointer("/model/name").and_then(Value::as_str).unwrap_or("");
@@ -288,20 +328,28 @@ fn team_view(out: &mut String, id: &str, c: &crate::Customer, t: &Value, models:
             .collect();
         panels.push_str(&format!(
             "<section class=\"panel\"><h2>Modèle</h2><p class=\"mname\">{label}</p><p class=\"mnote\">{note}</p><div class=\"tags\">{tags}</div>\
-             <form method=\"post\" action=\"/admin/model\" class=\"inline\">{hidden}<label class=\"grow\">Changer pour<select name=\"name\">{options}</select></label><button class=\"btn sm\" type=\"submit\">Changer</button></form></section>",
+             <form method=\"post\" action=\"{base}/model\" class=\"inline\">{hidden}<label class=\"grow\">Changer pour<select name=\"name\">{options}</select></label><button class=\"btn sm\" type=\"submit\">Changer</button></form></section>",
             label = esc(t.pointer("/model/label").and_then(Value::as_str).unwrap_or("?")),
             note = esc(&s(cur, "note")),
         ));
 
         // Payments.
         let pending = t.get("pending").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut pay = format!(
-            "<section class=\"panel full\"><h2>Paiements <span class=\"n\">{}</span></h2><div class=\"kv\"><div><span>Ventes</span><b>{:.2} CHF</b></div><div><span>Crédit acheté</span><b>{}</b></div><div><span>Crédit offert</span><b>{}</b></div></div>",
-            if t.get("stripe_account").and_then(Value::as_bool) == Some(true) { "client Stripe créé" } else { "pas encore de client Stripe" },
-            f("paid_chf_total").unwrap_or(0.0),
-            usd(f("bought_usd_total").unwrap_or(0.0)),
-            usd(f("given_usd_total").unwrap_or(0.0)),
-        );
+        let mut pay = match mode {
+            Mode::Super => format!(
+                "<section class=\"panel full\"><h2>Paiements <span class=\"n\">{}</span></h2><div class=\"kv\"><div><span>Ventes</span><b>{:.2} CHF</b></div><div><span>Crédit acheté</span><b>{}</b></div><div><span>Crédit offert</span><b>{}</b></div></div>",
+                if t.get("stripe_account").and_then(Value::as_bool) == Some(true) { "client Stripe créé" } else { "pas encore de client Stripe" },
+                f("paid_chf_total").unwrap_or(0.0),
+                usd(f("bought_usd_total").unwrap_or(0.0)),
+                usd(f("given_usd_total").unwrap_or(0.0)),
+            ),
+            Mode::Team => format!(
+                "<section class=\"panel full\"><h2>Achats</h2><div class=\"kv\"><div><span>Payé</span><b>{:.2} CHF</b></div><div><span>Crédit acheté</span><b>{}</b></div><div><span>Offert par wagudesk</span><b>{}</b></div></div>",
+                f("paid_chf_total").unwrap_or(0.0),
+                usd(f("bought_usd_total").unwrap_or(0.0)),
+                usd(f("given_usd_total").unwrap_or(0.0)),
+            ),
+        };
         if pending.is_empty() {
             pay.push_str(&format!("<p class=\"empty\">{} achat(s) réglé(s), aucun paiement en attente.</p>", t.get("paid_count").and_then(Value::as_u64).unwrap_or(0)));
         } else {

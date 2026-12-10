@@ -544,6 +544,13 @@ async fn checkout(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<Sock
         Ok(id) => id,
         Err(r) => return r,
     };
+    open_checkout(&app, &mut inner, &id, &req, None).await
+}
+
+/// A Checkout Session for team `id`; back to its chat, or to `back` (the
+/// team page of wgd-auth) when given.
+async fn open_checkout(app: &App, inner: &mut Inner, id: &str, req: &CheckoutReq, back: Option<&str>) -> Response {
+    let id = id.to_string();
     if !app.stripe.configured() {
         return err(StatusCode::SERVICE_UNAVAILABLE, "payments are not set up yet (the wagudesk operator sets up Stripe)");
     }
@@ -572,7 +579,11 @@ async fn checkout(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<Sock
             tracing::warn!("state: {e:#}");
         }
     }
-    let back = if team.chat_url.is_empty() { "https://wagu.lu/".to_string() } else { team.chat_url.clone() };
+    let back = match back {
+        Some(b) => b.to_string(),
+        None if team.chat_url.is_empty() => "https://wagu.lu/".to_string(),
+        None => team.chat_url.clone(),
+    };
     let expires = now_secs() + 3600;
     let cents = ((pack.price_chf * 100.0).round() as i64).to_string();
     let label = format!("Crédit IA {} USD — {name}", pack.credit_usd);
@@ -668,13 +679,20 @@ fn admin_ok(headers: &HeaderMap, peer: &SocketAddr) -> Result<(), Response> {
 }
 
 /// Every team: its figures (OpenRouter now), model, payments, history.
-async fn admin_teams(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct TeamsQuery {
+    /// One team only (the team page); all when empty.
+    #[serde(default)]
+    team: String,
+}
+
+async fn admin_teams(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<TeamsQuery>) -> Response {
     if let Err(r) = admin_ok(&headers, &peer) {
         return r;
     }
     let mut inner = app.inner.lock().await;
     app.reload(&mut inner);
-    let ids: Vec<String> = inner.cfg.customers.keys().cloned().collect();
+    let ids: Vec<String> = inner.cfg.customers.keys().filter(|k| q.team.is_empty() || **k == q.team).cloned().collect();
     let mut teams = serde_json::Map::new();
     for id in ids {
         let v = match app.reconcile(&mut inner, &id).await {
@@ -741,6 +759,35 @@ async fn admin_credit(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<
             err(StatusCode::BAD_GATEWAY, "credit recorded; OpenRouter unreachable, the limit follows within 15 minutes")
         }
     }
+}
+
+#[derive(Deserialize)]
+struct AdminCheckout {
+    team: String,
+    pack: String,
+    by: String,
+    #[serde(default)]
+    email: String,
+    /// Where Stripe sends the payer back (wgd-auth's team page).
+    back: String,
+}
+
+/// A pack bought from the team page (wgd-auth checked that `by` is one of
+/// the team's admins): as /v1/checkout, back to that page.
+async fn admin_checkout(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(req): Json<AdminCheckout>) -> Response {
+    if let Err(r) = admin_ok(&headers, &peer) {
+        return r;
+    }
+    if !(req.back.starts_with("https://") || req.back.starts_with("http://127.0.0.1:")) || req.back.len() > 300 {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "back: an https URL");
+    }
+    let mut inner = app.inner.lock().await;
+    app.reload(&mut inner);
+    if !inner.cfg.customers.contains_key(&req.team) {
+        return err(StatusCode::NOT_FOUND, "unknown team");
+    }
+    let c = CheckoutReq { pack: req.pack, by: req.by, email: req.email };
+    open_checkout(&app, &mut inner, &req.team, &c, Some(&req.back)).await
 }
 
 #[derive(Deserialize)]
@@ -833,6 +880,7 @@ async fn main() -> Result<()> {
         .route("/v1/admin/teams", get(admin_teams))
         .route("/v1/admin/credit", post(admin_credit))
         .route("/v1/admin/model", post(admin_model))
+        .route("/v1/admin/checkout", post(admin_checkout))
         .route("/health", get(|| async { "ok" }))
         .with_state(app);
     let listen = env("LLM_LISTEN", "0.0.0.0:8000");

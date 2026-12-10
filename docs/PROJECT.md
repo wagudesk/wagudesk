@@ -1030,6 +1030,20 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   `<prefix>/auth/llm-admin-key`, in both env files) and only from
   wgd-auth's address (`LLM_ADMIN_FROM`, 172.30.250.10). Test:
   `tests/admin-page.mjs`.
+- **Team page** (`auth.<domain>/team/<id>`, wgd-auth `team.rs`): for the
+  team's admins (and superadmins); members get a 403 page saying to ask an
+  admin, other accounts a plain 403. Same view as the superadmin page for
+  one team, but: buy a pack (a card per pack, credit and CHF price) instead
+  of free credit, "Achats" (paid, bought, given by wagudesk, pending)
+  instead of the Stripe details, no left panel. Buying: wgd-auth asks
+  wgd-llm's `POST /v1/admin/checkout` ({team, pack, by, email, back}) and
+  redirects to Stripe Checkout (`https://checkout.stripe.com/…` only; the
+  page's form-action allows that origin); Stripe sends the payer back to
+  `/team/<id>?ok=back` (paid or not), the credit follows Stripe's event.
+  Forms carry a token of kind `team` bound to the email and the team. The
+  home page shows each admin a "Gérer <team>" row; the superadmin page links
+  each team's page. Members are read only (adding or removing people stays
+  with `wgd`, step 3). Test: `tests/team-page.mjs`.
 - **Test**: `tests/llm-mcp.mjs` (a fake OpenRouter and a fake Stripe in the
   script, both binaries started by it).
 
@@ -1107,6 +1121,7 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
 | DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
 | LLM | `node tests/llm-mcp.mjs` (fake OpenRouter and Stripe, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot buy, packs only, free credit 402, purchase shown then link, Stripe account once, session (CHF, account, team, 1 h), bad signature, unpaid, paid once, other amount, expired, lost event, internal/credit, superadmin free, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 41/41 |
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
+| Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
@@ -1284,3 +1299,4 @@ Known issues:
 | 2026-12-10 | Backups: one archive per team per day, encrypted with age for the team's existing workspace key (public keys only on the server), to Infomaniak Object Storage (S3 on Ceph), by a systemd timer; restore decrypts on the operator's machine | user choice ("encrypter par organisation et mettre ça sur un s3 infomaniak"); a server or bucket leak reveals nothing; tools in an image, nothing installed on the host |
 | 2026-12-10 | Extra AI credit is paid with Stripe (superadmins free): fixed packs in CHF with a margin, no invoice, live keys; Stripe API v2 where it exists (customer accounts, event destination with thin events), Checkout Sessions v1 for the payment; the session read back from Stripe before crediting, pending ones re-checked | user choices (packs, CHF + margin, no invoice, live); v2 has no payment API; an event is only a pointer, a lost one still credits |
 | 2026-12-10 | Superadmin page in wgd-auth (sessions and superadmins already there), LLM actions through a separate admin API of wgd-llm (own key, wgd-auth's address only) rather than giving wgd-auth the management key | roadmap step 1 (user); the management key stays in one place |
+| 2026-12-10 | Team page in wgd-auth for team admins: buy packs (Stripe Checkout through wgd-llm, back to the page), model, purchases, members read only; BYOK and member changes wait for the server control plane | roadmap step 2 (user); a team's OpenRouter key lives in its stack env, written by `wgd` from the laptop: switching to the team's own key needs the stack restarted with it |

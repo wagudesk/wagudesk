@@ -194,6 +194,15 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
 .pill.pos{background:var(--positive-soft);color:var(--positive-text)}
 .pill.grey{background:var(--muted-bg);color:var(--muted)}
 .tbl{overflow-x:auto}
+.shell.wide:has(.solo){max-width:1040px}
+.packs{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.packs form{display:block}
+.pack{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:14px 16px;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);font:inherit;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s,transform .06s}
+.pack:hover{border-color:var(--accent);background:var(--accent-soft)}
+.pack:active{transform:translateY(1px)}
+.pack:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pack b{font:600 20px/1.3 var(--display)}
+.pack span{color:var(--muted);font-size:13px;font-weight:600}
 @media (max-width:1060px){.stats{grid-template-columns:repeat(2,1fr)}.kv{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:860px){.adm{grid-template-columns:1fr;min-height:0}.side{border-right:0;border-bottom:1px solid var(--border);flex-direction:row;overflow-x:auto;padding:12px;gap:6px}.side h2,.tot{display:none}.si{flex:none}.si .txt b{max-width:150px}.panels{grid-template-columns:1fr}.main{padding:22px 18px 24px}.chips{margin-left:0;width:100%}}
 @media (max-width:480px){body.wide{padding:16px 10px 24px}.stats b{font-size:20px}.hide-sm{display:none}}
@@ -208,6 +217,11 @@ pub fn page(status: StatusCode, title: &str, card: &str, foot: &str) -> Response
 /// A wider page (the superadmin page).
 pub fn page_wide(status: StatusCode, title: &str, card: &str, foot: &str) -> Response {
     render(status, title, card, foot, "", true)
+}
+
+/// A wider page whose forms may end on `form_to` (the team page: Stripe).
+pub fn page_wide_to(status: StatusCode, title: &str, card: &str, foot: &str, form_to: &str) -> Response {
+    render(status, title, card, foot, form_to, true)
 }
 
 /// A page whose form ends on another origin (`form_to`: the team's chat):
@@ -274,6 +288,15 @@ pub fn admin_link(teams: usize) -> String {
     format!(
         r#"<a class="tl sa" href="/admin"><span class="ini" aria-hidden="true">{ICON_PANEL}</span><span class="txt"><b>Administration</b><span>{teams} équipe{s} · crédit IA, modèles, membres</span></span><svg class="go" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>"#,
         s = if teams > 1 { "s" } else { "" }
+    )
+}
+
+/// A team's page, for its admins (home page).
+pub fn manage_link(id: &str, name: &str) -> String {
+    format!(
+        r#"<a class="tl sa" href="/team/{}"><span class="ini" aria-hidden="true">{ICON_PANEL}</span><span class="txt"><b>Gérer {}</b><span>crédit IA, modèle, achats, membres</span></span><svg class="go" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>"#,
+        esc(id),
+        esc(name)
     )
 }
 

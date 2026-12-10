@@ -27,6 +27,7 @@
 //! (wgd-llm's admin API, for the superadmin page `/admin`: admin.rs).
 
 mod admin;
+mod team;
 mod oidc;
 mod token;
 mod ui;
@@ -228,6 +229,9 @@ async fn main() -> Result<()> {
         .route("/admin", get(admin::page))
         .route("/admin/credit", post(admin::credit))
         .route("/admin/model", post(admin::model))
+        .route("/team/{id}", get(team::page))
+        .route("/team/{id}/buy", post(team::buy))
+        .route("/team/{id}/model", post(team::model))
         .route("/health", get(|| async { "ok" }))
         .route("/verify", get(verify))
         .route("/__wgd/auth/callback", get(host_callback))
@@ -318,11 +322,24 @@ async fn home(State(app): St, h: HeaderMap) -> Response {
         card.push_str("<p class=\"lede\" style=\"margin:0\">Demandez à l'administrateur de votre équipe de vous ajouter avec cette adresse e-mail.</p>");
     } else {
         card.push_str(&format!("<p class=\"lede\">Où voulez-vous retrouver {} ?</p><div class=\"teams\">", esc(&app.brand)));
-        for c in teams {
+        for c in &teams {
             let o = c.origin.trim_end_matches('/');
             card.push_str(&ui::team_link(&format!("{o}/"), &c.name, &host_of(o), false));
         }
         card.push_str("</div>");
+        // The teams this account manages: their team page.
+        let managed: Vec<_> = users
+            .customers
+            .iter()
+            .filter(|(_, c)| c.users.iter().any(|m| m.role == "admin" && m.email.eq_ignore_ascii_case(&s.e)))
+            .collect();
+        if !managed.is_empty() {
+            card.push_str("<div class=\"section\">Administration de l'équipe</div><div class=\"teams\">");
+            for (id, c) in managed {
+                card.push_str(&ui::manage_link(id, &c.name));
+            }
+            card.push_str("</div>");
+        }
     }
     // Superadmin: every team (a team's chat still needs an account there).
     if superadmin {
