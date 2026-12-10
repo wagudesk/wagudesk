@@ -73,3 +73,9 @@ password = true
 # wagudesk's operators: every team on the sign-in's home page (and the
 # superadmin page to come). A team's chat still needs an account there.
 superadmins = ["esteban@sotil.io"]
+
+[otel]
+# The server's OpenTelemetry collector (otelcol-contrib, systemd, exporting
+# to Grafana Cloud): containers log to journald, and `wgd otel` (also run by
+# deploy) adds wagudesk's part to its config (cp/src/otel.rs).
+enabled = true

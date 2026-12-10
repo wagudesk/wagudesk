@@ -15,6 +15,17 @@
 {
 	admin localhost:2019
 	order replace after encode
+	# HTTP metrics (requests, durations, sizes, per host), read by the
+	# server's OpenTelemetry collector on :2020 (cp/src/otel.rs).
+	metrics {
+		per_host
+	}
+}
+
+# Prometheus metrics, on the customer's network only (the host's collector
+# reads <gateway IP>:2020; never published, the edge does not route it).
+:2020 {
+	metrics
 }
 
 import /etc/caddy/customer/users.caddy

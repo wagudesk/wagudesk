@@ -11,6 +11,12 @@ services:
       context: ..
       dockerfile: auth/Dockerfile
     restart: unless-stopped
+    # Logs: as the customer stacks (stack/compose.yml x-restart).
+    logging:
+      driver: ${LOG_DRIVER:-json-file}
+      options:
+        tag: "{{.Name}}"
+        labels: com.docker.compose.project,com.docker.compose.service
     # AUTH_PUBLIC_URL, AUTH_KEY, AUTH_PROVIDERS, AUTH_BRAND (0600, from wgd).
     env_file: ${AUTH_ENV:?}
     environment:

@@ -220,7 +220,7 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
         remote::put_private(ctx, "auth/users.json", &render_users(ctx, true)?)?;
         run(remote::ssh(
             ctx,
-            &format!("cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' docker compose up -d --build --quiet-pull"),
+            &format!("cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' LOG_DRIVER={} docker compose up -d --build --quiet-pull", if ctx.cfg.otel.enabled { "journald" } else { "json-file" }),
         ))?;
         for id in deployed(ctx)? {
             connect(ctx, &id, true)?;

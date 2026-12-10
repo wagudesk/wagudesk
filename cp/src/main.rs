@@ -15,6 +15,7 @@ mod ironclaw;
 mod llm;
 mod dns;
 mod mail;
+mod otel;
 mod remote;
 mod util;
 
@@ -110,6 +111,13 @@ enum Command {
     DnsToken { id: String },
     /// Pull the customer's workspace clone.
     Pull { id: String },
+    /// Telemetry: wagudesk's part of the server's OpenTelemetry collector
+    /// (cp/src/otel.rs; also run by deploy).
+    Otel {
+        /// Only validate it against the running collector's config.
+        #[arg(long)]
+        check: bool,
+    },
     /// The sign-in service (wgd-auth, cp/src/auth.rs).
     Auth {
         #[command(subcommand)]
@@ -141,6 +149,8 @@ pub struct Config {
     pub deploy: DeployCfg,
     #[serde(default)]
     pub auth: auth::AuthCfg,
+    #[serde(default)]
+    pub otel: otel::OtelCfg,
 }
 #[derive(Deserialize)]
 pub struct GithubCfg {
@@ -629,6 +639,7 @@ fn main() -> Result<()> {
         Command::DnsToken { id } => dns::set_token(&ctx, &id),
         Command::Auth { cmd: AuthCommand::Provider { name } } => auth::set_provider(&ctx, &name),
         Command::Auth { cmd: AuthCommand::Up { remote } } => auth::up(&ctx, remote),
+        Command::Otel { check } => otel::push(&ctx, check),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }
 }

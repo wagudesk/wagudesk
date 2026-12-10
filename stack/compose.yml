@@ -7,6 +7,15 @@ name: wagudesk-${CUSTOMER:-demo}
 
 x-restart: &restart
   restart: unless-stopped
+  # Logs: json-file locally; journald on the server (LOG_DRIVER, set by wgd
+  # with wagudesk.toml [otel]), where the OpenTelemetry collector reads them
+  # with the compose project and service as fields (`docker logs` works
+  # with both).
+  logging:
+    driver: ${LOG_DRIVER:-json-file}
+    options:
+      tag: "{{.Name}}"
+      labels: com.docker.compose.project,com.docker.compose.service
 
 services:
   # Once: private CA + server certs in the `pki` volume (pki/init.sh).

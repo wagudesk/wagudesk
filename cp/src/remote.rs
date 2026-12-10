@@ -183,6 +183,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in dns {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // Logs to journald when the server's collector reads them ([otel]).
+    if ctx.cfg.otel.enabled {
+        env.push_str("LOG_DRIVER=journald\n");
+    }
     // Sign-in (wgd-auth's address on this network, or basic auth).
     for (k, v) in ctx.auth_env(id, true)? {
         env.push_str(&format!("{k}={v}\n"));
@@ -231,6 +235,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
 
     println!("[6/6] public edge");
     push_edge(ctx)?;
+    if ctx.cfg.otel.enabled {
+        // This customer's gateway among the collector's scrape targets.
+        crate::otel::push(ctx, false)?;
+    }
     println!(
         "deployed {id}: {} (site), {} (WebUI), {} (MCP)",
         ctx.site_url(id),

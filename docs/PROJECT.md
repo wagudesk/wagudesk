@@ -393,9 +393,38 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
+| `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
 the token in a URL.
+
+### Telemetry (`cp/src/otel.rs`, `[otel]`)
+
+The server runs its own OpenTelemetry collector (otelcol-contrib, systemd,
+installed by the operator, exporting to Grafana Cloud; its config
+`/etc/otelcol-contrib/config.yaml` stays the operator's). wgd adds a
+second config file, `<dir>/otel/wagudesk.yaml`, as another `--config` in
+`OTELCOL_OPTIONS` (`/etc/otelcol-contrib/otelcol-contrib.conf`): the
+collector merges them (maps merge, lists are replaced). The collector
+validates the overlay before it is applied.
+
+- **Logs.** With `[otel] enabled`, every container of a stack (and
+  wgd-auth) logs to journald (`LOG_DRIVER=journald`, the `x-restart`
+  anchor of `stack/compose.yml`), with fields `CONTAINER_TAG`,
+  `COM_DOCKER_COMPOSE_PROJECT` and `COM_DOCKER_COMPOSE_SERVICE`. The
+  collector's `logs/journald` pipeline gets a transform (body = MESSAGE;
+  `service.name` = the compose service, else the systemd unit;
+  `service.namespace` = the compose project, e.g. `wagudesk-wagulu`) and
+  `groupbyattrs` (one resource per service). The collector's user is in
+  the `systemd-journal` group. `docker logs` still works (dual logging).
+- **Metrics.** Each gateway's Caddy serves Prometheus metrics
+  (`metrics { per_host }`) on `:2020`, on the customer's network only (not
+  published, not routed by the edge). Every 30 s the collector scrapes
+  `<gateway IP>:2020` of each deployed customer (label
+  `wagudesk_customer`) and the host's Caddy admin `127.0.0.1:2019/metrics`
+  (`host_caddy_metrics`, "" for none). The host's Caddy needs a global
+  `metrics { per_host }` for its HTTP metrics.
+- **Traces:** not yet (IronClaw and the MCP servers would need OTLP).
 
 ## 9. The customer workspace
 
@@ -1055,3 +1084,4 @@ Known issues:
 | 2026-12-09 | The VM reaches mcp-git as `git.internal`, served by mcp-vm's WISP relay (TCP pipe), with an 8 h token per user and repository in the clone's config | no hole in the egress policy; no GitHub credentials in the VM; the token is the user's own rights, short-lived |
 | 2026-12-10 | Code workspace kept in the user's browser (OPFS disk per login, base image in Cache Storage), reset by a button; nothing on the server | user choice ("survivent un reload … sans stocker le contenu sur le serveur") |
 | 2026-12-10 | Sign-in: a central wgd-auth (OpenID Connect: Infomaniak first, Google second) at auth.<domain>, gateways ask it on every request (forward_auth); a one-time ticket hands off to a host-only cookie per chat; basic auth only for local stacks | user choice (basic auth "fonctionne deux minutes"; central service, one OAuth app per provider; base of the self-service and superadmin pages); no shared cookie on sibling hosts running customers' scripts |
+| 2026-12-10 | Telemetry through the server's existing OpenTelemetry collector: wgd adds an overlay config file (logs from journald named per compose service, Caddy metrics of each gateway on an internal :2020) rather than its own collector or Loki/Prometheus | user choice (the collector already exports to Grafana Cloud); the operator's config untouched; nothing new published |
