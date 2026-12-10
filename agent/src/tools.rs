@@ -7,10 +7,16 @@
 //! AGENT_TOOLS (JSON file written by wgd, re-read when it changes):
 //! {"servers": [{"name": "site", "url": "http://mcp-site:8000/mcp",
 //!   "headers": {…optional}, "timeout": 300}], "ask": ["proposal_publish",
-//!   "mail_send+code", …]}. A rule names a tool (with or without its
-//! server's prefix, "site__proposal_publish"); "+arg" asks only when that
-//! argument is given (the confirming call of the two-call tools). Without
-//! "ask", the defaults below.
+//!   "mail_send+code", …], "issues_repo": "owner/repo"}. A rule names a tool
+//! (with or without its server's prefix, "site__proposal_publish"); "+arg"
+//! asks only when that argument is given (the confirming call of the
+//! two-call tools), "+arg=value" when it has that value, "+arg!=value" when
+//! it is given with another value.
+//!
+//! The rules in force (`rules`): the team's (workspace
+//! `assistant/permissions.toml`, edited by an admin on the page
+//! « Confirmations », memory.rs), else the operator's ("ask" here), else
+//! DEFAULT_ASK; ALWAYS_ASK on top of any of them.
 
 use crate::App;
 use crate::run::Session;
@@ -48,15 +54,20 @@ pub const DEFAULT_ASK: &[&str] = &[
     "llm_add_credit+code",
 ];
 
-/// Always asked, whatever AGENT_TOOLS says: a change to the team's memory
-/// (the whole team reads it).
-pub const ALWAYS_ASK: &[&str] = &["memory_write+scope=team", "memory_delete+scope=team", "memory_accept", "memory_reject"];
+/// Always asked, whatever the team or AGENT_TOOLS say: a change to the
+/// team's memory (the whole team reads it), an HTTP request that is not a
+/// plain read (it may change something somewhere, or send data away).
+pub const ALWAYS_ASK: &[&str] = &["memory_write+scope=team", "memory_delete+scope=team", "memory_accept", "memory_reject", "http_fetch+method!=GET"];
 
 #[derive(Deserialize, Default, Debug)]
 pub struct ToolsFile {
     #[serde(default)]
     pub servers: Vec<Server>,
     pub ask: Option<Vec<String>>,
+    /// The GitHub repository ("owner/repo") the improvement notes go to (a
+    /// prefilled new-issue link in the page; none: copy only).
+    #[serde(default)]
+    pub issues_repo: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -68,6 +79,61 @@ pub struct Server {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     pub timeout: Option<u64>,
+}
+
+/// Where the rules in force come from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RulesFrom {
+    Team,
+    Operator,
+    Default,
+}
+
+impl RulesFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Team => "team",
+            Self::Operator => "operator",
+            Self::Default => "default",
+        }
+    }
+}
+
+/// The rules that can be removed (ALWAYS_ASK apart) and where they come
+/// from: the team's (from the last memory snapshot: what the model saw
+/// when it made the call), else the operator's, else the defaults.
+pub fn rules(app: &App) -> (Vec<String>, RulesFrom) {
+    if let Some(r) = app.memory.as_ref().and_then(|m| m.team_ask()) {
+        return (r, RulesFrom::Team);
+    }
+    match &app.tools.get().ask {
+        Some(r) => (r.clone(), RulesFrom::Operator),
+        None => (DEFAULT_ASK.iter().map(|s| s.to_string()).collect(), RulesFrom::Default),
+    }
+}
+
+/// The operator's rules (what "back to the defaults" gives a team).
+pub fn base_rules(app: &App) -> Vec<String> {
+    app.tools.get().ask.clone().unwrap_or_else(|| DEFAULT_ASK.iter().map(|s| s.to_string()).collect())
+}
+
+/// A rule as written: `tool` or `server__tool`, then optionally `+arg`,
+/// `+arg=value` or `+arg!=value` (names: a-z, 0-9, _ and -).
+pub fn valid_rule(rule: &str) -> bool {
+    let name = |s: &str| !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    let (tool, cond) = rule.split_once('+').map_or((rule, None), |(t, c)| (t, Some(c)));
+    let tool_ok = match tool.split_once("__") {
+        Some((srv, t)) => name(srv) && name(t),
+        None => name(tool),
+    };
+    tool_ok
+        && match cond {
+            None => true,
+            Some(c) => {
+                let (arg, value) = c.split_once("!=").or_else(|| c.split_once('=')).map_or((c, None), |(a, v)| (a, Some(v)));
+                name(arg) && value.is_none_or(|v| !v.is_empty() && v.len() <= 100 && !v.chars().any(char::is_control))
+            }
+        }
 }
 
 struct Host;
@@ -83,13 +149,14 @@ pub fn manager() -> Arc<Manager> {
 pub struct Source(pub Arc<App>);
 
 impl Source {
-    fn set(&self, owner: &str) -> Result<ExtensionSet<ExtensionConfig>> {
+    pub(crate) fn set(&self, owner: &str) -> Result<ExtensionSet<ExtensionConfig>> {
         let file = self.0.tools.get();
         let members = self.0.members.get();
         let bearer = members.iter().find(|m| m.login == owner).map(|m| m.bearer.clone()).unwrap_or_default();
-        // This server's own MCP endpoints: the code workspace (vm/mod.rs),
-        // the memory (memory.rs).
+        // This server's own MCP endpoints: the built-in tools (builtin.rs),
+        // the code workspace (vm/mod.rs), the memory (memory.rs).
         let own: Vec<Server> = [
+            Some(("agent", self.0.builtin_url.clone(), 120)),
             self.0.vm.as_ref().map(|w| ("code", w.mcp_url.clone(), 660)),
             self.0.memory.as_ref().map(|m| ("memory", m.mcp_url.clone(), 180)),
         ]
@@ -125,15 +192,23 @@ impl ExtensionSource<Session, ExtensionConfig> for Source {
     }
 }
 
+/// Whether `rule` names this tool (whatever its condition).
+pub fn names(rule: &str, name: &str) -> bool {
+    let tool = rule.split_once('+').map_or(rule, |(t, _)| t);
+    let short = name.split_once("__").map_or(name, |(_, t)| t);
+    tool == name || tool == short
+}
+
 /// Whether `rule` asks for this call.
 pub fn asks(rule: &str, name: &str, args: Option<&Map<String, Value>>) -> bool {
-    let (tool, arg) = match rule.split_once('+') {
-        Some((t, a)) => (t, Some(a)),
-        None => (rule, None),
-    };
-    let short = name.split_once("__").map_or(name, |(_, t)| t);
-    if tool != name && tool != short {
+    if !names(rule, name) {
         return false;
+    }
+    let arg = rule.split_once('+').map(|(_, a)| a);
+    if let Some((a, other)) = arg.and_then(|a| a.split_once("!=")) {
+        // `tool+arg!=value`: when that argument is given with another value
+        // (absent: the tool's default, e.g. http_fetch's GET).
+        return args.and_then(|m| m.get(a)).is_some_and(|v| !v.is_null() && v.as_str().map_or_else(|| v.to_string() != other, |s| s != other));
     }
     match arg.map(|a| a.split_once('=').map_or((a, None), |(k, v)| (k, Some(v)))) {
         None => true,
@@ -150,11 +225,8 @@ pub struct Gate(pub Arc<App>);
 #[async_trait]
 impl ToolApproval<Session> for Gate {
     async fn check(&self, _: &Session, _: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
-        let file = self.0.tools.get();
-        let mut rules: Vec<&str> = match &file.ask {
-            Some(r) => r.iter().map(String::as_str).collect(),
-            None => DEFAULT_ASK.to_vec(),
-        };
+        let (team, _) = rules(&self.0);
+        let mut rules: Vec<&str> = team.iter().map(String::as_str).collect();
         rules.extend(ALWAYS_ASK);
         Ok(requests
             .iter()
@@ -168,7 +240,7 @@ impl ToolApproval<Session> for Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::asks;
+    use super::{asks, valid_rule, ALWAYS_ASK, DEFAULT_ASK};
     use serde_json::{json, Map, Value};
 
     fn args(v: Value) -> Map<String, Value> {
@@ -188,5 +260,27 @@ mod tests {
         assert!(!asks("mail_send+code", "mail_send", Some(&no)));
         assert!(asks("memory_write+scope=team", "memory_write", Some(&yes)));
         assert!(!asks("memory_write+scope=team", "memory_write", Some(&no)));
+        let get = args(json!({"method": "GET", "url": "https://x"}));
+        let post = args(json!({"method": "POST", "url": "https://x"}));
+        let none = args(json!({"url": "https://x"}));
+        assert!(!asks("http_fetch+method!=GET", "agent__http_fetch", Some(&get)));
+        assert!(!asks("http_fetch+method!=GET", "agent__http_fetch", Some(&none)));
+        assert!(!asks("http_fetch+method!=GET", "agent__http_fetch", None));
+        assert!(asks("http_fetch+method!=GET", "agent__http_fetch", Some(&post)));
+        // Another spelling of GET asks too (the safe side).
+        assert!(asks("http_fetch+method!=GET", "http_fetch", Some(&args(json!({"method": "get"})))));
+    }
+
+    #[test]
+    fn rule_syntax() {
+        for r in DEFAULT_ASK.iter().chain(ALWAYS_ASK) {
+            assert!(valid_rule(r), "{r}");
+        }
+        for r in ["site__proposal_publish", "mail_send+code", "x+a=b c"] {
+            assert!(valid_rule(r), "{r}");
+        }
+        for r in ["", "Proposal", "a b", "x+", "x+a=", "__x", "x+a=b\n", "x+=b"] {
+            assert!(!valid_rule(r), "{r:?}");
+        }
     }
 }

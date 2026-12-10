@@ -5,7 +5,8 @@
 //!   with their MCP bearer (gopass <id>/mcp/<login>, `wgd connect-mcp`);
 //! - tools.json: the stack's MCP servers by their names on its network,
 //!   per module (the code workspace and the memory: the agent's own,
-//!   agent/src/vm, agent/src/memory.rs).
+//!   agent/src/vm, agent/src/memory.rs), and `issues_repo` (wagudesk.toml
+//!   [github] issues_repo: where improvement notes are published).
 //!
 //! Its env: AGENT_GATEWAY_KEY (gopass <id>/agent-gateway-key, made once:
 //! the gateway adds it, the agent checks it), AGENT_DIR.
@@ -60,8 +61,13 @@ impl Ctx {
         if self.cfg.llm.openrouter.is_some() {
             servers.push(server("llm", "mcp-llm"));
         }
-        // No "ask": the agent's default gate rules (agent/src/tools.rs).
-        Ok((serde_json::to_string_pretty(&members)? + "\n", serde_json::to_string_pretty(&json!({ "servers": servers }))? + "\n"))
+        // No "ask": the agent's default gate rules (agent/src/tools.rs); a
+        // team's admins change theirs on the page « Confirmations ».
+        let mut tools = json!({ "servers": servers });
+        if let Some(r) = self.cfg.github.issues_repo.as_deref().filter(|r| !r.trim().is_empty()) {
+            tools["issues_repo"] = json!(r.trim());
+        }
+        Ok((serde_json::to_string_pretty(&members)? + "\n", serde_json::to_string_pretty(&tools)? + "\n"))
     }
 
     /// The files in AGENT_DIR, for a local stack.

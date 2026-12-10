@@ -12,6 +12,8 @@
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
+  import Improvement from './Improvement.svelte'
+  import { isNote } from './tools.js'
   import Composer from './Composer.svelte'
   import Icon from './Icon.svelte'
 
@@ -250,6 +252,8 @@
                     <Markdown text={p.text} streaming={p.streaming} />
                   {:else if p.type === 'thinking' && p.text.trim()}
                     <details class="think"><summary><Icon name="spark" size={14} /> Réflexion</summary><div>{p.text}</div></details>
+                  {:else if p.type === 'tool_call' && isNote(p.name)}
+                    <Improvement call={p} result={view.results.get(p.id)} live={running} />
                   {:else if p.type === 'tool_call'}
                     <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} onanswer={answer} />
                   {:else if p.type === 'gate'}

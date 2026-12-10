@@ -1,6 +1,6 @@
 // Tools as people read them: "<server>__<tool>" → a label in French.
 
-const SERVERS = { site: 'Site', git: 'Code', code: 'Espace de code', memory: 'Mémoire', compta: 'Compta', mail: 'Mail', dns: 'DNS', llm: 'IA' }
+const SERVERS = { agent: 'Assistant', site: 'Site', git: 'Code', code: 'Espace de code', memory: 'Mémoire', compta: 'Compta', mail: 'Mail', dns: 'DNS', llm: 'IA' }
 
 const TOOLS = {
   site_overview: 'Plan du site', site_read: 'Lecture d\'une page', proposal_start: 'Nouvelle proposition',
@@ -26,6 +26,7 @@ const TOOLS = {
   mail_draft: 'Brouillon', mail_send: 'Envoi d\'un mail',
   dns_zones: 'Domaines', dns_records: 'Enregistrements DNS', dns_add: 'Ajout DNS', dns_update: 'Modification DNS', dns_delete: 'Suppression DNS',
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
+  list_tools: 'Liste des outils', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
 }
 
 export function toolLabel(name) {
@@ -45,4 +46,23 @@ export function argLines(args) {
     if (s.length > 400) s = s.slice(0, 400) + '…'
     return [k, s]
   })
+}
+
+/** The assistant's improvement note (agent/src/builtin.rs): shown as a card. */
+export const isNote = (name) => name === 'improvement_note' || !!name?.endsWith('__improvement_note')
+
+/** A gate rule (agent/src/tools.rs) in words: {tool, when, rule}. */
+export function ruleText(rule) {
+  const [tool, cond] = rule.includes('+') ? [rule.slice(0, rule.indexOf('+')), rule.slice(rule.indexOf('+') + 1)] : [rule, null]
+  let when = 'à chaque appel'
+  if (cond?.includes('!=')) { const [a, v] = cond.split('!='); when = `quand ${a} n'est pas ${v}` }
+  else if (cond?.includes('=')) { const [a, v] = cond.split('='); when = `quand ${a} = ${v}` }
+  else if (cond) when = `quand « ${cond} » est donné (l'appel qui confirme)`
+  return { tool, when, rule, ...toolLabel(tool) }
+}
+
+/** Whether a rule names this tool ("server__tool" or "tool"). */
+export function ruleNames(rule, name) {
+  const tool = rule.split('+')[0]
+  return tool === name || tool === name.split('__').at(-1)
 }

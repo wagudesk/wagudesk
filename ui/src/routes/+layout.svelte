@@ -88,6 +88,7 @@
           <Icon name="terminal" size={16} /> <span>Terminal</span><span class="dot" data-state={vm.state}></span>
         </button>
       {/if}
+      <a class="term" class:on={page.url.pathname.endsWith('/confirmations')} href="{base}/confirmations"><Icon name="shield" size={16} /> <span>Confirmations</span></a>
       <div class="me">
         {#if credit}
           <button class="credit" data-level={credit.level} title={credit.title} onclick={refreshCredit}>
@@ -148,6 +149,7 @@
   .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .term { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
   .term:hover { background: var(--sand-2); color: var(--ink); }
+  a.term { text-decoration: none; }
   .term.on { background: var(--accent-soft); color: var(--accent); }
   .term .dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; display: none; }
   .term .dot[data-state='booting'] { display: block; background: #e5a823; animation: pulse 1s infinite alternate; }

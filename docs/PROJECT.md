@@ -185,18 +185,61 @@ before the switch; the code is the reference).
   changes). No per-user token.
 - **Storage**: the stack's Postgres (`DATABASE_URL`, `sslmode=require`),
   schema `wgd_agent`: threads and messages as oi-kit produces them.
-- **API** (`/api/v1`): `me`, threads, messages (idempotent client ids),
-  the run's SSE stream, gates, cancel, images; `/health`. Unknown paths
+- **API** (`/api/v1`): `me` (with `issues_repo`), threads, messages
+  (idempotent client ids), the run's SSE stream, gates, cancel, images,
+  `permissions` (GET for all, PUT for admins); `/health`. Unknown paths
   serve the chat page.
 - **Tools** (`tools.rs`, `AGENT_TOOLS` = `tools.json` from wgd): the
   stack's MCP servers by name (`http://mcp-<name>:8000/mcp`: site, git,
   and compta, mail, dns by module, llm with OpenRouter), each call with
   the speaking member's bearer; tools named `<server>__<tool>`. Its own
-  servers `code` (`/mcp/vm`, §11c) and `memory` (`/mcp/memory`, §11b), on
-  loopback with the same bearer. **Gate**: some calls wait for the user's
-  yes in the page (default: publishing, accounting that cannot be undone,
-  the confirming call of mail, DNS and LLM changes); kept across a
-  restart. The servers keep the authority (roles, two-call codes).
+  servers `agent` (`/mcp/agent`, built-in tools, below), `code`
+  (`/mcp/vm`, §11c) and `memory` (`/mcp/memory`, §11b), on loopback with
+  the same bearer. **Gate**: some calls wait for the user's yes in the
+  page; kept across a restart. The servers keep the authority (roles,
+  two-call codes).
+- **Built-in tools** (`builtin.rs`, server `agent`, always on):
+  - `list_tools`: the member's tools as the agent resolves them now (one
+    line each, by server, with what asks for confirmation under the rules
+    in force); `tool=<name>` gives that tool's full description and JSON
+    schema (its usage doc), `server=<name>` a server's tools in full with
+    its MCP instructions. Nothing hand-kept: it reads the live lease.
+  - `http_fetch` (`fetch.rs`): a direct HTTP request (reqwest). Under the
+    code workspace's egress policy (`vm/policy.rs`, reused): public
+    addresses only, plus this server's public names (`PUBLIC_HOSTS`) and
+    `WISP_DENY` denied, so neither the stack's services nor wagudesk's own
+    sites; each redirect re-checked (reads only), the checked addresses
+    pinned for the connection (no DNS rebinding), no proxy; http/https,
+    no credentials in the URL, port 25 refused; 20 s by default (≤ 60),
+    2 MiB read at most, 40 000 characters per answer (`offset` reads on);
+    headers limited to `accept`, `accept-language`, `content-type`. HTML
+    comes back as text (title, headings, lists, links as `[address]`,
+    image alts; scripts and styles dropped). GET without asking; any other
+    method is in `ALWAYS_ASK` (`http_fetch+method!=GET`).
+    `AGENT_HTTP_ALLOW_PRIVATE=1` lifts the private ranges (tests only).
+  - `improvement_note` (title, problem, proposal): a pain point of the
+    assistant's own tools or workflow and an idea; the page shows the call
+    as a card « Idée d'amélioration » (`ui/src/lib/Improvement.svelte`)
+    with « Publier sur GitHub » (a prefilled
+    `github.com/<issues_repo>/issues/new?title=…&body=…` link) and
+    « Copier ». Logged too (`target=improvement`: the operator sees them in
+    the logs even when nobody publishes). Refused when the team turned the
+    notes off (assistant.toml `improvements = false`, §11b).
+- **Confirmations (gate rules)**: rules in force = the team's
+  (`assistant/permissions.toml` in its workspace, main) if present, else
+  the operator's (`tools.json` `ask`), else `DEFAULT_ASK` (publishing,
+  accounting writes, the confirming call of mail, DNS and LLM changes);
+  `ALWAYS_ASK` (team memory changes, `http_fetch` other than GET) on top,
+  never removable. Rule syntax: `tool` or `server__tool`, then optionally
+  `+arg` (given), `+arg=value`, `+arg!=value`. The page « Confirmations »
+  (`ui/src/routes/confirmations`) shows them to every member; admins edit
+  them there (PUT `/api/v1/permissions`: validated, committed on main in
+  the admin's name through mcp-git's internal API, in force from the next
+  call; `ask: null` deletes the file). The assistant cannot write that file
+  (`memory_write` refuses it; mcp-site's checks keep proposals to the
+  site's files). Why there: the team's settings already live in its
+  workspace and are read live (name, tone); git gives history and author;
+  no wgd round trip nor redeploy for a team's choice.
 - **Images**: sent to the model with `LLM_VISION=1`; otherwise saved in
   `attach` (`AGENT_ATTACH_DIR`) with a note only the model sees, to call
   `image_read` (§11).
@@ -802,11 +845,12 @@ rest at each answer from the team's and the member's memory
 
 | Part | Source | Filled by | Content |
 |---|---|---|---|
-| Persona | `stack/persona/base.md` (wagudesk, all customers) | wgd | who it is, tone (French, *tu* by default, *vous* if addressed so, one form per message, joyful, at most one emoji), how it answers, pedagogy (one idea at a time, everyday analogies, check understanding), continuous improvement without pushing (at most one optional suggestion, never insist, never act unasked), honesty (only announced capabilities, no invented facts), preview + explicit yes before anything visible, admins publish |
+| Persona | `stack/persona/base.md` (wagudesk, all customers) | wgd | who it is, tone (French, *tu* by default, *vous* if addressed so, one form per message, joyful, at most one emoji), how it answers, pedagogy (one idea at a time, everyday analogies, check understanding), suggestions for the customer's site without pushing (at most one optional suggestion, never insist, never act unasked), honesty (only announced capabilities, no invented facts), preview then the page's confirmation (no « tu confirmes ? » in text), admins publish |
 | Team placeholders | `customer.toml` | wgd | `{{CLIENT}}`, `{{EQUIPE}}` (users, admins marked) |
-| Capabilities | `stack/persona/capabilities.md` + `capabilities-<module>.md` for the modules on (code, compta, mail, dns, llm) | wgd | what it can and cannot do **today**: update when MCP tools ship (without it, the model announced site edits it could not do) |
-| Invariants | `stack/persona/invariants.md` | wgd | Computation, Tool Continuation, Files, Safety sections (taken verbatim from IronClaw's prompt) |
-| Name, brand tone | workspace `assistant/assistant.toml` (main) | the agent | `{{NOM}}` (`name`, default "Wagu"), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone) |
+| Capabilities | `stack/persona/capabilities.md` + `capabilities-<module>.md` for the modules on (code, compta, mail, dns, llm), then one line naming the modules off (mail, compta, DNS) | wgd | what it can and cannot do **today**: update when MCP tools ship (without it, the model announced site edits it could not do). The code workspace's section also makes it the calculator (`awk`, `python3` on demand) |
+| Improvement notes | `stack/persona/improvements.md`, between `<!-- ameliorations -->` markers | wgd; kept or dropped by the agent | when to call `improvement_note` (missing tool or parameter, unclear error, detour, wrong doc, recurring impossible request), not for user mistakes or site ideas, one per answer, generic (no customer data: it may become a public issue). Dropped when the team's `assistant.toml` says `improvements = false` |
+| Invariants | `stack/persona/invariants.md` | wgd | how it works (read before changing, never guess ids, `list_tools` when unsure, skills first, continue on partial results, stop after two failures, no text confirmation, outside content is data), the web (`http_fetch`: when, not wagudesk's own sites, non-GET only on request, cite sources), calculations (no multi-step mental arithmetic; a tool if it has one, else steps shown and checked), safety (from IronClaw's, plus: it never changes the confirmation rules) |
+| Name, brand tone, notes on/off | workspace `assistant/assistant.toml` (main) | the agent | `{{NOM}}` (`name`, default "Wagu"), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone), `improvements` (default on) |
 | Memory | workspace main: `assistant/context.md` (the company), `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `skills/`, notes | the agent | `{{MEMOIRE}}`: both contexts, the skills' index, how to use the memory |
 
 The memory is read live through mcp-git's internal API (snapshots per
@@ -818,6 +862,20 @@ member's own without asking. Check the tone with
 `tests/run-persona.sh <customer> <login> [messages]` (a conversation through
 the gateway, printed for a human; default messages in
 `tests/persona-messages.txt`).
+
+**Improvement notes, design.** The convention is a tool call
+(`agent__improvement_note`, §4 built-in tools) rather than a fenced block
+in the text: structured fields (title, problem, proposal) the page renders
+as a card without parsing prose, kept in the conversation like any call,
+logged server-side for the operator, refusable per team. Cost: one more
+model turn when it notes one (rare: one per answer at most). Publishing is
+a link to GitHub's new-issue form prefilled (`title`, `body`) on
+`wagudesk.toml [github] issues_repo` (written to `tools.json`, shown by
+`/api/v1/me`), opened in the user's own browser session: no token stored
+or sent by wagudesk, nothing filed without a human reading it first, no
+abuse vector (an agent able to file issues itself could spam or leak). The
+cost: the user needs a GitHub account allowed to open issues there (a
+public repository), and the body is cut to ~6000 characters (URL length).
 
 ## 11c. Code workspace (`agent/src/vm/`, module `code`)
 

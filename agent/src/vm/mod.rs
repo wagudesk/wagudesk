@@ -17,7 +17,7 @@
 
 mod gitlink;
 mod hub;
-mod policy;
+pub(crate) mod policy;
 mod wisp;
 
 use crate::{App, Member};
@@ -84,7 +84,7 @@ impl Workspace {
 /// addresses, while traffic to the server's public address comes back to
 /// the host: deny the addresses of its public names (resolved now) and
 /// WISP_DENY (comma-separated CIDRs).
-async fn egress_deny(public_hosts: &[String]) -> Vec<ipnet::IpNet> {
+pub(crate) async fn egress_deny(public_hosts: &[String]) -> Vec<ipnet::IpNet> {
     let mut deny = policy::own_addresses();
     for h in public_hosts {
         let name = h.split(':').next().unwrap_or(h);

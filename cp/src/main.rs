@@ -252,6 +252,10 @@ pub struct GithubCfg {
     pub template_repo: String,
     pub repo_prefix: String,
     pub token_gopass: String,
+    /// Where the assistant's improvement notes go ("owner/repo"): the chat
+    /// offers a prefilled new-issue link there (tools.json `issues_repo`).
+    #[serde(default)]
+    pub issues_repo: Option<String>,
 }
 pub use llm::LlmCfg;
 #[derive(Deserialize)]
@@ -1108,10 +1112,13 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
 
 /// AGENT.md, the agent's persona: wagudesk's (stack/persona/base.md) with
 /// the customer's name, the team and what the assistant can do (the modules
-/// that are on), then its invariant sections (persona/invariants.md). The
-/// agent fills the rest at each answer from the workspace's main and the
-/// member's own repository (agent/src/memory.rs): the assistant's name and
-/// brand tone ({{NOM}}, {{TON_MARQUE}}), the memory ({{MEMOIRE}}). It
+/// that are on, those off said so), the improvement notes
+/// (persona/improvements.md, between markers), then its invariant sections
+/// (persona/invariants.md). The agent fills the rest at each answer from
+/// the workspace's main and the member's own repository
+/// (agent/src/memory.rs): the assistant's name and brand tone ({{NOM}},
+/// {{TON_MARQUE}}), the memory ({{MEMOIRE}}), whether the improvement notes
+/// stay (assistant.toml `improvements`). It
 /// re-reads the file when it changes: writing it is enough.
 fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     let cf = ctx.customer_file(id)?;
@@ -1134,12 +1141,29 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
             caps.push_str(fs::read_to_string(dir.join(file))?.trim());
         }
     }
+    // The modules that are off: said plainly, so it neither promises them
+    // nor pretends they do not exist.
+    let off: Vec<&str> = [(cf.modules.mail, "lire ou envoyer des mails"), (cf.modules.compta, "la compta"), (cf.modules.dns, "le nom de domaine (DNS)")]
+        .into_iter()
+        .filter_map(|(on, what)| (!on).then_some(what))
+        .collect();
+    if !off.is_empty() {
+        caps.push_str(&format!("\n\nPas activé pour l'équipe (dis-le simplement ; c'est l'opérateur wagudesk qui l'active) : {}.", off.join(", ")));
+    }
     let template = fs::read_to_string(dir.join("base.md"))?
         .replace("{{CLIENT}}", &cf.customer.name)
         .replace("{{EQUIPE}}", &team)
         .replace("{{CAPACITES}}", &caps);
+    // The improvement notes, between markers: the agent drops them when
+    // the team's assistant.toml says `improvements = false` (memory.rs).
+    let improvements = fs::read_to_string(dir.join("improvements.md"))?;
     let invariants = fs::read_to_string(dir.join("invariants.md"))?;
-    let agent = format!("{}\n\n{{{{MEMOIRE}}}}\n\n{}\n", template.trim_end(), invariants.trim());
+    let agent = format!(
+        "{}\n\n{{{{MEMOIRE}}}}\n\n<!-- ameliorations -->\n{}\n<!-- /ameliorations -->\n\n{}\n",
+        template.trim_end(),
+        improvements.trim(),
+        invariants.trim()
+    );
     fs::create_dir_all(ctx.persona_dir(id))?;
     let file = ctx.persona_dir(id).join("AGENT.md");
     fs::write(&file, &agent)?;

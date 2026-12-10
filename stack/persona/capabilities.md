@@ -34,5 +34,5 @@ Règles pour le design :
 
 Ce que tu ne sais PAS encore faire (dis-le simplement si on te le demande, et propose une alternative) :
 
-- Envoyer une photo ou une police depuis l'ordinateur : une photo doit déjà être en ligne (une adresse web) pour l'utiliser sur le site.
-- Lire ou envoyer des mails, toucher à la compta, au nom de domaine ou à la boutique en ligne.
+- Mettre sur le site une photo ou une police envoyée depuis l'ordinateur (même jointe au chat) : une photo doit déjà être en ligne (une adresse web) pour l'utiliser sur le site.
+- Toucher à la boutique en ligne (paiements, commandes).

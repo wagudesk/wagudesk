@@ -32,6 +32,8 @@ export const api = {
   send: (id, msg) => call('POST', `/threads/${id}/messages`, msg),
   cancel: (id) => call('POST', `/threads/${id}/cancel`),
   answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),
+  permissions: () => call('GET', '/permissions'),
+  setPermissions: (ask) => call('PUT', '/permissions', { ask }),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
 }
 

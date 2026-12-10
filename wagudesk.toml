@@ -7,6 +7,11 @@ org = "wagudesk"
 template_repo = "workspace-template"
 repo_prefix = "ws-"
 token_gopass = "westixy/github-wagudesk"
+# The assistant's improvement notes: the chat offers to open them as an
+# issue here (a prefilled github.com link: the user's own account, nothing
+# stored). The people of the teams must be able to open issues there (a
+# public repository). Empty: the card offers a copy only.
+issues_repo = "wagudesk/wagudesk"
 
 # The customers' LLM (the agent's). OpenRouter: one key per customer
 # (gopass <prefix>/<id>/openrouter/key, made by wgd), monthly_usd a month

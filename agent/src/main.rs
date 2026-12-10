@@ -14,9 +14,13 @@
 //! LLM_VISION (1: the model sees images; unset: oi-kit guesses),
 //! AGENT_ATTACH_DIR (else, images are saved there for mcp-site's image_read:
 //! the volume it reads chat attachments from),
-//! AGENT_UI_DIR (the chat page, ui/build: served for any other path).
+//! AGENT_UI_DIR (the chat page, ui/build: served for any other path),
+//! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
+//! never reach besides private ranges: fetch.rs, vm/mod.rs).
 
 mod api;
+mod builtin;
+mod fetch;
 mod run;
 mod store;
 mod tools;
@@ -90,6 +94,10 @@ pub struct App {
     pub ui_dir: Option<PathBuf>,
     /// The code workspace (module `code`), when on.
     pub vm: Option<Arc<vm::Workspace>>,
+    /// The built-in tools' MCP endpoint (builtin.rs), for its client.
+    pub builtin_url: String,
+    /// http_fetch's client, under the egress policy (fetch.rs).
+    pub fetcher: fetch::Fetcher,
     /// The team's and the members' memory (mcp-git), when it is reachable.
     pub memory: Option<Arc<memory::Memory>>,
     pub name: String,
@@ -149,6 +157,8 @@ async fn main() -> Result<()> {
         ui_dir: std::env::var("AGENT_UI_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.join("index.html").is_file()),
         vm: workspace,
         memory: memory::Memory::from_env(&listen),
+        builtin_url: format!("http://127.0.0.1:{}/mcp/agent", listen.rsplit_once(':').map_or("3000", |(_, p)| p)),
+        fetcher: fetch::Fetcher::from_env().await,
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
         provider,
         model,

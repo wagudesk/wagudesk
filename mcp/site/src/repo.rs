@@ -911,6 +911,8 @@ const MAX_MEDIA: u64 = 5 * 1024 * 1024;
 /// The assistant's memory in the workspace (wgd-agent): what it knows of the
 /// team (assistant/context.md, assistant.toml) and its skills.
 const MEMORY: [&str; 2] = ["assistant/", "skills/"];
+/// The team's confirmation rules (wgd-agent): on main only.
+const PERMISSIONS: &str = "assistant/permissions.toml";
 
 fn memory_path_ok(path: &str) -> Result<()> {
     let p = Path::new(path);
@@ -988,6 +990,13 @@ pub fn check(cfg: &Cfg, meta: &CheckMeta, tgz: &[u8]) -> Result<()> {
     let mut config_changed = false;
     let mut site_changed = false;
     for c in &meta.changed {
+        // What asks for confirmation (wgd-agent tools.rs): written on main
+        // by the agent for an admin (its page « Confirmations »), never
+        // brought in by a proposal (a publication would carry it).
+        if c.path == PERMISSIONS && meta.branch != "main" {
+            errors.push(format!("`{}`: changed by an admin on the page « Confirmations », not in a proposal", c.path));
+            continue;
+        }
         // The assistant's memory (wgd-agent, memory.rs): text files only.
         if MEMORY.iter().any(|m| c.path.starts_with(m)) {
             if let Err(e) = memory_path_ok(&c.path) {

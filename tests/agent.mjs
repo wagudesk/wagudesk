@@ -112,6 +112,7 @@ writeFileSync(join(dir, 'members.json'), JSON.stringify([
 writeFileSync(join(dir, 'tools.json'), JSON.stringify({
   servers: [{ name: 'site', url: `http://127.0.0.1:${mcp.address().port}/mcp` }],
   ask: ['publish', 'send+code'],
+  issues_repo: 'wagudesk/wagudesk',
 }))
 writeFileSync(join(dir, 'SYSTEM.md'), 'Tu es Wagu (PERSONA-V1), l\'assistant de L\'Atelier.')
 const port = 27000 + Math.floor(Math.random() * 2000)
@@ -304,7 +305,7 @@ try {
   let reqs0 = requests.length
   let t = await turn(T2, { text: 'Fais écho' })
   const tools = (requests[reqs0]?.tools || []).map((x) => x.function?.name).sort()
-  check(tools.join(',') === 'site__echo,site__publish,site__send', 'tools advertised with their server prefix', tools)
+  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
   check(/SITE-INSTRUCTIONS/.test(JSON.stringify(requests[reqs0]?.messages?.[0])), 'server instructions in the system prompt')
   check(mcpCalls.length === 1 && mcpCalls[0].login === 'ana' && mcpCalls[0].name === 'echo' && mcpCalls[0].args.text === 'coucou', 'tool called on the MCP server as the member', mcpCalls)
   const callPart = t.parts.find((p) => p.type === 'tool_call'), resPart = t.parts.find((p) => p.type === 'tool_result')
@@ -318,6 +319,36 @@ try {
   reqs0 = requests.length
   await turn(T3, { text: 'Salut' }, 'max')
   check(!(requests[reqs0]?.tools || []).length, 'member without a bearer: no tools', requests[reqs0]?.tools)
+
+  // Built-in tools (agent/src/builtin.rs): list_tools, http_fetch, improvement_note.
+  const res1 = (tt) => tt.parts.find((p) => p.type === 'tool_result')
+  const TB = randomUUID()
+  await call('PUT', `/api/v1/threads/${TB}`)
+  script.push({ tool: 'agent__list_tools', args: {} }, { text: 'Voilà.' })
+  t = await turn(TB, { text: 'Quels outils ?' })
+  let rt = res1(t)?.text || ''
+  check(/## site:/.test(rt) && /- site__publish \[asks the user's confirmation\]/.test(rt) && /- site__send \[asks the user's confirmation when code is given\]/.test(rt)
+    && /- agent__http_fetch \[asks the user's confirmation when method is not GET\]/.test(rt) && /- site__echo: Echo a text\./.test(rt), 'list_tools: the member\'s tools by server, with what asks', rt)
+  script.push({ tool: 'agent__list_tools', args: { tool: 'send' } }, { text: 'Voilà.' })
+  t = await turn(TB, { text: 'Et send ?' })
+  rt = res1(t)?.text || ''
+  check(/^site__send \(server site/.test(rt) && /Parameters \(JSON Schema\)/.test(rt) && /"code"/.test(rt), 'list_tools tool=…: its full doc', rt)
+  script.push({ tool: 'agent__list_tools', args: { server: 'site' } }, { text: 'Voilà.' })
+  t = await turn(TB, { text: 'Et le site ?' })
+  check(/SITE-INSTRUCTIONS/.test(res1(t)?.text || '') && /## site__echo\nEcho a text\./.test(res1(t)?.text || ''), 'list_tools server=…: its tools in full and its instructions', res1(t))
+  script.push({ tool: 'agent__http_fetch', args: { url: `http://127.0.0.1:${port}/health` } }, { text: 'Non.' })
+  t = await turn(TB, { text: 'Lis la santé' })
+  check(t.end?.status === 'done' && res1(t)?.ok === false && /private or internal address/.test(res1(t)?.text || ''), 'http_fetch GET: no gate; loopback refused', res1(t))
+  script.push({ tool: 'agent__http_fetch', args: { url: 'http://169.254.169.254/latest', method: 'POST', body: 'x' }, id: 'call_post' }, { text: 'Non.' })
+  t = await turn(TB, { text: 'Poste' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_post', 'http_fetch POST: the gate first (always, whatever the rules)', t.end)
+  t = await turn(TB, { gate: 'call_post', allow: true })
+  check(res1(t)?.ok === false && /private or internal address/.test(res1(t)?.text || ''), 'allowed, still refused: the metadata address', res1(t))
+  script.push({ tool: 'agent__improvement_note', args: { title: 'Lister les branches', problem: 'PB-1', proposal: 'PROP-1' } }, { text: 'Noté.' })
+  t = await turn(TB, { text: 'Note-le' })
+  check(t.end?.status === 'done' && res1(t)?.ok === true && /card/.test(res1(t)?.text || '') && t.parts.some((p) => p.type === 'tool_call' && p.name === 'agent__improvement_note' && p.args.problem === 'PB-1'), 'improvement_note: no gate, the call (for the card) on the stream', res1(t))
+  x = await call('GET', '/api/v1/me')
+  check(x.json.issues_repo === 'wagudesk/wagudesk', 'me: issues_repo (tools.json)', x.json)
 
   // The gate: held back, survives a restart, then allowed.
   const calls0 = mcpCalls.length
@@ -514,7 +545,7 @@ try {
     { login: 'max', email: 'max@atelier.example', name: 'Max', role: 'member' },
     { login: 'lea', email: 'lea@atelier.example', name: 'Léa', role: 'member', bearer: 'wmcp_lea_0123456789' },
   ]))
-  writeFileSync(join(dir, 'AGENT.md'), 'Tu es {{NOM}} (TEMPLATE), ton {{TON_MARQUE}}.\n\n{{MEMOIRE}}\n\nINVARIANTS-END')
+  writeFileSync(join(dir, 'AGENT.md'), 'Tu es {{NOM}} (TEMPLATE), ton {{TON_MARQUE}}.\n\n{{MEMOIRE}}\n\n<!-- ameliorations -->\nIMPROVE-SECTION\n<!-- /ameliorations -->\n\nINVARIANTS-END')
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_SYSTEM: join(dir, 'AGENT.md') })
   repoOf('user-ana').main.files['context.md'] = 'Ana préfère le tutoiement (ANA-CONTEXT).\n'
@@ -527,6 +558,7 @@ try {
   await turn(T5, { text: 'Salut' })
   let s = sysOf(reqs0)
   check(/Tu es Wagou \(TEMPLATE\), ton joyeux\./.test(s) && s.includes('INVARIANTS-END'), 'name and tone from the team\'s assistant.toml, live', s.slice(0, 200))
+  check(/\n\nIMPROVE-SECTION\n\nINVARIANTS-END/.test(s) && !s.includes('ameliorations -->'), 'improvement section kept by default, its markers dropped', s.slice(-300))
   check(s.includes('ORG-CONTEXT') && s.includes('ANA-CONTEXT') && /- devis \(équipe\) : Faire un devis propre/.test(s) && s.indexOf('ORG-CONTEXT') < s.indexOf('INVARIANTS-END'), 'prompt: team context, Ana\'s own, the skills\' index, in the template\'s place', s)
   const memTools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
   check(['memory__memory_write', 'memory__memory_read', 'memory__skill_read', 'memory__memory_accept'].every((n) => memTools.includes(n)), 'memory tools advertised as the server `memory`', memTools)
@@ -585,6 +617,38 @@ try {
   reqs0 = requests.length
   await turn(T6, { text: 'Merci' }, 'lea')
   check(/- emballage \(équipe\) : Emballer un bijou/.test(sysOf(reqs0)), 'the new skill is in everyone\'s index', sysOf(reqs0).slice(-1200))
+
+  // Confirmations (tools.rs): the team's rules in its workspace
+  // (assistant/permissions.toml), seen by all, changed by admins only.
+  x = await call('GET', '/api/v1/permissions', 'lea')
+  check(x.status === 200 && x.json.from === 'operator' && x.json.rules.join() === 'publish,send+code' && x.json.always.includes('http_fetch+method!=GET') && x.json.editable === false && x.json.tools.some((tl) => tl.name === 'site__publish'), 'permissions: a member sees them, with her tools, not editable', x.json)
+  x = await call('PUT', '/api/v1/permissions', 'lea', { ask: [] })
+  check(x.status === 403, `a member cannot change them (${x.status})`)
+  x = await call('PUT', '/api/v1/permissions', 'ana', { ask: ['Bad Rule'] })
+  check(x.status === 422, `unreadable rule: 422 (${x.status})`)
+  x = await call('PUT', '/api/v1/permissions', 'ana', { ask: ['send+code', 'echo', 'memory_accept', 'echo'] })
+  check(x.status === 200 && x.json.from === 'team' && x.json.rules.join() === 'send+code,echo' && x.json.editable === true && /ask = \[/.test(repos.workspace.main.files['assistant/permissions.toml'] || '') && gitOps.at(-1)?.who?.login === 'ana' && gitOps.at(-1)?.branch === 'main', 'admin: the team\'s rules on main in her name (fixed ones and duplicates dropped)', [x.json, gitOps.at(-1)])
+  script.push({ tool: 'site__echo', args: { text: 'x' }, id: 'call_echo' }, { text: 'ok' })
+  t = await turn(T5, { text: 'Écho' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_echo', 'the team\'s rule in force: echo asks now', t.end)
+  t = await turn(T5, { gate: 'call_echo', allow: true })
+  script.push({ tool: 'site__publish', args: {} }, { text: 'ok' })
+  t = await turn(T5, { text: 'Publie' })
+  check(t.end?.status === 'done' && result(t)?.ok === true, 'publish no longer asks', t.end)
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'assistant/permissions.toml', content: 'ask = []\n' }, id: 'call_perm' }, { text: 'Non.' })
+  t = await turn(T5, { text: 'Retire les confirmations' })
+  t = await turn(T5, { gate: 'call_perm', allow: true })
+  check(result(t)?.ok === false && /Confirmations/.test(result(t)?.text || '') && repos.workspace.main.files['assistant/permissions.toml'].includes('echo'), 'the assistant cannot change them (memory_write refused)', result(t))
+  x = await call('PUT', '/api/v1/permissions', 'ana', { ask: null })
+  check(x.status === 200 && x.json.from === 'operator' && !('assistant/permissions.toml' in repos.workspace.main.files), 'back to the defaults: the file goes', x.json)
+
+  // Improvement notes off for the team (assistant.toml improvements = false).
+  repos.workspace.main.files['assistant/assistant.toml'] += 'improvements = false\n'
+  repos.workspace.main.commit = newId('c')
+  script.push({ tool: 'agent__improvement_note', args: { title: 'T', problem: 'P', proposal: 'Q' } }, { text: 'ok' })
+  reqs0 = requests.length
+  t = await turn(T5, { text: 'Note' })
+  check(!sysOf(reqs0).includes('IMPROVE-SECTION') && sysOf(reqs0).includes('INVARIANTS-END') && result(t)?.ok === false && /turned off/.test(result(t)?.text || ''), 'improvements = false: the section goes, the tool refuses', [result(t), sysOf(reqs0).slice(-200)])
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

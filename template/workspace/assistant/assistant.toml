@@ -7,3 +7,8 @@ name = "Wagu"
 
 # Tone of the brand, for texts written FOR the site, customers or mails.
 brand_tone = "professionnel et chaleureux"
+
+# Improvement notes: the assistant notes the pain points of its own tools
+# and offers them as GitHub issues for wagudesk (a card in the chat).
+# false turns them off for the team.
+improvements = true

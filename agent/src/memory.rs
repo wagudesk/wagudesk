@@ -2,12 +2,14 @@
 //! internal API: GIT_URL, INTERNAL_KEY).
 //!
 //! - The team's ("orga"): the `workspace` repository (AGENT_ORG_REPO), on
-//!   main: `assistant/assistant.toml` (name, brand tone),
-//!   `assistant/context.md` (what the assistant knows of the company),
-//!   `skills/<name>/SKILL.md`. Read live: a change merged there applies
-//!   from the next answer. The assistant writes only `assistant/` and
-//!   `skills/`, straight on main, once the user allowed it (the gate:
-//!   tools.rs DEFAULT_ASK).
+//!   main: `assistant/assistant.toml` (name, brand tone, `improvements`:
+//!   false turns the improvement notes off), `assistant/context.md` (what
+//!   the assistant knows of the company), `skills/<name>/SKILL.md`,
+//!   `assistant/permissions.toml` (the gate's rules, tools.rs; written by
+//!   the page « Confirmations » for an admin, never by the assistant). Read
+//!   live: a change merged there applies from the next answer. The
+//!   assistant writes only `assistant/` and `skills/`, straight on main,
+//!   once the user allowed it (the gate: tools.rs ALWAYS_ASK).
 //! - Each member's own: their personal repository `user-<login>` (only
 //!   they see it): `context.md` (what the assistant knows of them, their
 //!   preferences), `skills/`, notes. Written without asking.
@@ -63,6 +65,35 @@ struct Snapshot {
     /// assistant.toml (the team's only).
     name: Option<String>,
     tone: Option<String>,
+    improvements: Option<bool>,
+    /// permissions.toml's `ask` (the team's only; None: no such file).
+    ask: Option<Vec<String>>,
+}
+
+/// The gate's rules of the team (tools.rs), in its workspace: only the
+/// page « Confirmations » writes it (an admin), never the assistant.
+pub const PERMISSIONS: &str = "assistant/permissions.toml";
+
+#[derive(Deserialize, serde::Serialize)]
+struct PermissionsFile {
+    ask: Vec<String>,
+}
+
+/// The persona's improvement section (stack/persona/improvements.md,
+/// placed there by `wgd persona`): dropped when the team turned it off.
+const IMPROVE_START: &str = "<!-- ameliorations -->";
+const IMPROVE_END: &str = "<!-- /ameliorations -->";
+
+/// The template with the improvement section kept (markers dropped) or cut.
+pub fn improvements_section(template: &str, on: bool) -> String {
+    match (template.find(IMPROVE_START), template.find(IMPROVE_END)) {
+        (Some(a), Some(b)) if a < b => {
+            let inner = if on { template[a + IMPROVE_START.len()..b].trim() } else { "" };
+            let (before, after) = (template[..a].trim_end(), template[b + IMPROVE_END.len()..].trim_start());
+            [before, inner, after].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n")
+        }
+        _ => template.to_string(),
+    }
 }
 
 pub struct Memory {
@@ -89,6 +120,7 @@ struct FileEntry {
 struct AssistantFile {
     name: Option<String>,
     brand_tone: Option<String>,
+    improvements: Option<bool>,
 }
 
 pub fn personal(login: &str) -> String {
@@ -270,7 +302,14 @@ impl Memory {
             if team {
                 if let Some(t) = self.file(repo, "assistant/assistant.toml").await? {
                     let a: AssistantFile = toml::from_str(&t).unwrap_or_default();
-                    (s.name, s.tone) = (a.name, a.brand_tone);
+                    (s.name, s.tone, s.improvements) = (a.name, a.brand_tone, a.improvements);
+                }
+                // Unreadable: the operator's rules apply (and a warning).
+                if let Some(t) = self.file(repo, PERMISSIONS).await? {
+                    match toml::from_str::<PermissionsFile>(&t) {
+                        Ok(p) => s.ask = Some(p.ask.into_iter().filter(|r| crate::tools::valid_rule(r)).collect()),
+                        Err(e) => tracing::warn!("{PERMISSIONS}: {e} (the operator's rules apply)"),
+                    }
                 }
             }
             for f in all.files.iter().filter(|f| f.path.starts_with("skills/") && f.path.ends_with("/SKILL.md")).take(SKILLS_MAX) {
@@ -329,18 +368,50 @@ impl Memory {
         ));
         let name = org.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| default_name.to_string());
         let tone = org.tone.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "professionnel et chaleureux".into());
-        let out = template.replace("{{NOM}}", &name).replace("{{TON_MARQUE}}", &tone);
+        let out = improvements_section(template, org.improvements != Some(false)).replace("{{NOM}}", &name).replace("{{TON_MARQUE}}", &tone);
         if out.contains("{{MEMOIRE}}") {
             out.replace("{{MEMOIRE}}", mem.trim_end())
         } else {
             format!("{}\n\n{}", out.trim_end(), mem.trim_end())
         }
     }
+
+    /// The team's own gate rules, as of the last snapshot (None: none).
+    pub fn team_ask(&self) -> Option<Vec<String>> {
+        self.cache.lock().unwrap().get(&self.org).and_then(|s| s.ask.clone())
+    }
+
+    /// Whether the improvement notes are on, as of the last snapshot.
+    pub fn improvements(&self) -> bool {
+        self.cache.lock().unwrap().get(&self.org).is_none_or(|s| s.improvements != Some(false))
+    }
+
+    /// Reads the team's settings again (main may have moved).
+    pub async fn refresh_team(&self) -> Result<(), String> {
+        self.snapshot(&self.org, "assistant/context.md", true).await.map(|_| ())
+    }
+
+    /// Writes the team's gate rules (None: the file goes, the operator's
+    /// rules apply). An admin's change, on main, in their name.
+    pub async fn save_permissions(&self, m: &Member, ask: Option<Vec<String>>) -> Result<String, String> {
+        admin_only(m)?;
+        let content = match &ask {
+            Some(a) => Some(format!(
+                "# Ce qui demande une confirmation dans le chat (wgd-agent). Modifié\n# depuis la page « Confirmations » par un admin de l'équipe.\n{}",
+                toml::to_string(&PermissionsFile { ask: a.clone() }).map_err(|e| e.to_string())?
+            )),
+            None => None,
+        };
+        let msg = if ask.is_some() { "Confirmations : règles de l'équipe" } else { "Confirmations : retour aux règles par défaut" };
+        let c = self.commit(&self.org, "main", m, msg, vec![json!({ "path": PERMISSIONS, "content": content })]).await?;
+        self.refresh_team().await?;
+        Ok(c.map_or_else(|| "unchanged".into(), |c| c[..c.len().min(12)].to_string()))
+    }
 }
 
 /// Without memory: the template's markers filled with defaults.
 pub fn render_plain(template: &str, name: &str) -> String {
-    template.replace("{{NOM}}", name).replace("{{TON_MARQUE}}", "professionnel et chaleureux").replace("\n\n{{MEMOIRE}}", "").replace("{{MEMOIRE}}", "")
+    improvements_section(template, true).replace("{{NOM}}", name).replace("{{TON_MARQUE}}", "professionnel et chaleureux").replace("\n\n{{MEMOIRE}}", "").replace("{{MEMOIRE}}", "")
 }
 
 // ------------------------------------------------------------------ tools
@@ -477,6 +548,9 @@ impl Tools {
         if scope == Scope::Team && !TEAM_PATHS.iter().any(|t| p.starts_with(t)) {
             return Err(format!("in the team's memory, only {} can change (the rest is the website and the team's settings)", TEAM_PATHS.join(" and ")));
         }
+        if scope == Scope::Team && p == PERMISSIONS {
+            return Err(format!("{PERMISSIONS} (what asks for confirmation) is changed by an admin on the page « Confirmations », not by you"));
+        }
         Ok(p)
     }
 }
@@ -603,5 +677,26 @@ impl Tools {
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn improvement_section_on_off() {
+        let t = "Avant.\n\n<!-- ameliorations -->\n# Améliorer\n\nNOTE-IT\n<!-- /ameliorations -->\n\nAprès.";
+        assert_eq!(improvements_section(t, true), "Avant.\n\n# Améliorer\n\nNOTE-IT\n\nAprès.");
+        assert_eq!(improvements_section(t, false), "Avant.\n\nAprès.");
+        assert_eq!(improvements_section("Rien.", false), "Rien.");
+        assert!(render_plain(t, "Wagu").contains("NOTE-IT"));
+    }
+
+    #[test]
+    fn permissions_file_is_not_the_assistants() {
+        assert!(Tools::writable(Scope::Team, PERMISSIONS).is_err());
+        assert!(Tools::writable(Scope::Team, "assistant/context.md").is_ok());
+        assert!(Tools::writable(Scope::Me, PERMISSIONS).is_ok());
     }
 }

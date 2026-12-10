@@ -43,8 +43,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/threads/{id}/events", get(events))
         .route("/api/v1/threads/{id}/gates/{call}", post(gate))
         .route("/api/v1/threads/{id}/messages/{mid}/images/{n}", get(image))
+        .route("/api/v1/permissions", get(permissions).put(set_permissions))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
         .with_state(app.clone())
+        .merge(crate::builtin::router(app.clone()))
         .merge(crate::vm::router(app.clone()))
         .merge(crate::memory::router(app));
     match ui {
@@ -117,7 +119,97 @@ fn uuid(s: &str) -> Result<Uuid, Response> {
 
 async fn me(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
-    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "code": app.vm.is_some() })).into_response()
+    // Improvement notes: where to publish them (none: copy only).
+    let issues_repo = app.tools.get().issues_repo.clone().filter(|r| valid_repo(r));
+    Json(json!({ "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "code": app.vm.is_some(), "issues_repo": issues_repo })).into_response()
+}
+
+/// "owner/repo" as GitHub names them.
+fn valid_repo(r: &str) -> bool {
+    let ok = |s: &str| !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && s != "." && s != "..";
+    r.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
+}
+
+fn is_admin(m: &Member) -> bool {
+    m.role == "admin" || m.role == "owner"
+}
+
+/// The confirmation rules (tools.rs): those in force and where they come
+/// from, the fixed ones, the operator's (back to the defaults), the
+/// member's tools (to add a rule), whether this member may change them.
+async fn permissions(State(app): St, h: HeaderMap) -> Response {
+    let m = member!(app, h);
+    if let Some(mem) = &app.memory {
+        if let Err(e) = mem.refresh_team().await {
+            tracing::warn!("permissions: team memory: {e}");
+        }
+    }
+    let (rules, from) = crate::tools::rules(&app);
+    let tools: Vec<Value> = match crate::tools::Source(app.clone()).set(&m.login) {
+        Ok(set) => {
+            let lease = app.extensions.resolve(&set).await;
+            let mut list: Vec<Value> = lease.tools().await.iter().map(|t| json!({ "name": t.name, "description": t.description.as_deref().unwrap_or("") })).collect();
+            list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            list
+        }
+        Err(e) => {
+            tracing::warn!("permissions: tools: {e:#}");
+            vec![]
+        }
+    };
+    Json(json!({
+        "rules": rules,
+        "from": from.as_str(),
+        "always": crate::tools::ALWAYS_ASK,
+        "defaults": crate::tools::base_rules(&app),
+        "tools": tools,
+        "editable": is_admin(&m) && app.memory.is_some(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PermissionsReq {
+    /// The team's rules (ALWAYS_ASK apart); null: back to the defaults.
+    ask: Option<Vec<String>>,
+}
+
+/// An admin changes the team's rules: committed to the workspace
+/// (assistant/permissions.toml, memory.rs), in force from the next call.
+async fn set_permissions(State(app): St, h: HeaderMap, Json(req): Json<PermissionsReq>) -> Response {
+    let m = member!(app, h);
+    if !is_admin(&m) {
+        return err(StatusCode::FORBIDDEN, "réservé aux admins de l'équipe");
+    }
+    let Some(mem) = &app.memory else { return err(StatusCode::CONFLICT, "la mémoire de l'équipe n'est pas joignable : rien n'est enregistré") };
+    let ask = match req.ask {
+        Some(list) => {
+            if list.len() > 200 {
+                return err(StatusCode::UNPROCESSABLE_ENTITY, "200 règles au plus");
+            }
+            if let Some(bad) = list.iter().find(|r| !crate::tools::valid_rule(r.trim())) {
+                return err(StatusCode::UNPROCESSABLE_ENTITY, &format!("règle illisible : {bad}"));
+            }
+            let mut out: Vec<String> = Vec::new();
+            for r in list.iter().map(|r| r.trim().to_string()) {
+                if !crate::tools::ALWAYS_ASK.contains(&r.as_str()) && !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+            Some(out)
+        }
+        None => None,
+    };
+    match mem.save_permissions(&m, ask).await {
+        Ok(commit) => {
+            tracing::info!(login = m.login, commit, "permissions changed");
+            permissions(State(app.clone()), h).await
+        }
+        Err(e) => {
+            tracing::warn!(login = m.login, "permissions: {e}");
+            err(StatusCode::BAD_GATEWAY, &format!("non enregistré : {e}"))
+        }
+    }
 }
 
 async fn threads(State(app): St, h: HeaderMap) -> Response {
