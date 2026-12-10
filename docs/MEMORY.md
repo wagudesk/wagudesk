@@ -686,7 +686,7 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
    jour, pas de dépôt) ; `tests/cp.mjs` 139/139 (Max a un dépôt perso dans
    le volume du faux serveur ; après son retrait par la page d'équipe, il
    est dans `.departed/max-<date>.git`, celui d'Ana reste, le journal dit
-   la purge en attente) ; `tests/git-mcp.mjs` 70/70 (mcp-git inchangé
+   la purge en attente) ; `tests/git-mcp.mjs` 75/75 après les lots 3-4 (mcp-git inchangé
    ailleurs).
 6. **Avec le lot 3 de BACKGROUND.md** : `tasks/` et `scripts/` dans
    `TEAM_PATHS` (et perso), validation des en-têtes, index des tâches dans
