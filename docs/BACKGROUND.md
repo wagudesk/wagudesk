@@ -1,6 +1,8 @@
 # Tâches en fond, sous-agents, tâches planifiées (conception)
 
-État : **conception validée le 2026-12-10** (D1 à D6, §8), rien n'est codé. Regroupe six entrées de TODO.md :
+État : **conception validée le 2026-12-10** (D1 à D6, §8) ; **lot 1 codé**
+(runs durables, « Tâches », événements par membre : `agent/src/tasks.rs`),
+lots 2 à 4 à faire. La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
 « laisser tourner en fond », « background agents », « exécuter un agent via
 bun run (schedules, VM dispo) », « Workspace : mémoire complète, tâches
 passées et récurrentes, scripts, scheduler », « Lot 3 : mémoire » (la part

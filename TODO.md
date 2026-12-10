@@ -37,7 +37,7 @@
 - [ ] outil de gestion de calendrier / events (infomaniak calendar?)
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
 - [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lot 1 fait ; lots 2 à 4)
-- [ ] Workspace: la memoire de l'agent complet, ses skills, ses taches passees, ses taches recurrentes, ses scripts, un scheduler pour executer des taches predefinies, bref sa memoire globale.
+- [ ] Mémoire de l'agent (workspace : faits, préférences, notes, skills, tâches passées et récurrentes, scripts) : proposition dans docs/MEMORY.md, décisions M1–M11 à prendre (le scheduler : docs/BACKGROUND.md)
 - [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`
 - [ ] Premier vrai achat d'un pack (12 CHF) de bout en bout
@@ -72,12 +72,11 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [x] mcp-vm intégré à wgd-agent (`agent/src/vm/`, toujours en MCP, plus de conteneur)
 - [x] Retester sur la nouvelle page : fichiers gardés après rechargement, règles de push git — automatisé ce qui peut l'être : tests/agent.mjs (outils, git.internal par WISP), tests/vm-ops.mjs (ce que la VM exécute) ; les règles de push : tests/git-mcp.mjs
 - [x] Vérifié dans un vrai navigateur (Chromium sans tête, tests/workspace-browser.sh, 30/30) : fichiers gardés après rechargement et « Réinitialiser », réglages appliqués au démarrage, l'éditeur, un vrai `git push` depuis la VM (`wagu/<id>` accepté, `main`, nouvelle branche et site cassé refusés) ; corrigé : un deuxième onglet se croyait sur le disque gardé (unkernel 0.3 ne lève plus DiskInUseError)
-- [ ] Mémoire de l'agent (workspace) : à concevoir
 - [x] Côte à côte sous `/v2/` (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
 - [x] Déployer wgd-agent en prod (wagulu, 2026-12-10 ; route publique `mcp-<id>` retirée, images IronClaw supprimées du serveur)
 - [x] Persona sans « tu confirmes ? » en double : le gate de l'interface est la seule confirmation (persona, descriptions et réponses des outils, écritures compta ajoutées au gate)
 - [x] Bascule : `/` passe à l'agent, IronClaw retiré du repo (`/v2/…` redirige en 308)
 - [x] Route publique `mcp-<id>.<domaine>` retirée (n'existait que pour IronClaw) : les MCP ne sont joignables que dans la stack
-- [ ] Lot 3 : OpenTelemetry, pièces jointes, mémoire
+- [ ] Lot 3 : OpenTelemetry, pièces jointes
 - [x] Migration des équipes (wagulu, lagouttedor : 2026-12-10 ; les conversations IronClaw ne sont pas reprises dans le nouveau chat)
 - [ ] avoit une option guest qui donne acces a une org liee a son user, il doit etre connecte avec un des sso, et recoit 0.10 $ de credits sur la premiere orga. 
