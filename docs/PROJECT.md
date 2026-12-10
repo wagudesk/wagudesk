@@ -1211,39 +1211,44 @@ by webromand.ch). Customer id `lagouttedor`, repo `wagudesk/ws-lagouttedor`.
 
 ## 16. Status, known issues, next steps
 
-Done: step 1 (IronClaw multi-user go/no-go), step 2 (control plane,
-template, login gateway, host edge), step 3 groundwork (mcp-site with
-bearer, hosted MCP flow, production path). First deployment on quizz-vps
-(2026-12-08): `deploy`, `sync-users --remote`, `connect-mcp --remote`
-(phase `active` for both users, so the hairpin to the public IP works),
-the host Caddy edge, the static main site.
+Live on quizz-vps (2026-12-10), two teams (wagulu, lagouttedor), each with
+IronClaw, the gateway, Postgres and mcp-site, mcp-git, mcp-vm, mcp-compta,
+mcp-mail, mcp-dns, mcp-llm:
 
-Next (step 3, site):
+- sign-in: wgd-auth (Infomaniak, Google, password), §6;
+- AI credit and model: wgd-llm + mcp-llm, per-team presets, §11g;
+- paid extra credit: Stripe packs (event destination live; Checkout page
+  checked, no real payment made yet);
+- superadmin page (`/admin`) and team page (`/team/<id>`), §11g;
+- telemetry: container logs and Caddy metrics to Grafana Cloud, §8.
 
-- Site editor (§11): content and design editing deployed on quizz-vps
-  (tested through the public endpoint without publishing; the theme's
-  script moved to `assets/js/main.js` before the CSP). Next: try it in the
-  chat with Qwen (tool-calling reliability on templates/CSS, use of
-  `src_apply` for redesigns), photo upload (today: image URLs only).
-- Tool approvals: `agent.auto_approve_tools=false`, publish/discard
-  `ask_each_time` (today the persona asks for the explicit yes).
-- mcp-git (§11a, 2026-12-09): the code split out of mcp-site (any
-  repository of the org), the VM on plain git (`vm_git_clone`); tested
-  locally (78 + 53 + 25 checks), not deployed yet. First deploy: mcp-git
-  seeds from the server's former clone (`customers/<id>/ws`, with the open
-  proposals' branches); `connect-mcp --remote` then registers "Git".
-- Compta (§11d): live for wagulu (2026-12-09), reads checked on
-  compta.wagu.lu; writes not tried on the real books yet.
-- Mail (§11e, 2026-12-09): mcp-mail tested locally (GreenMail, 38/38; TLS
-  handshake checked on mail.infomaniak.com and imap.gmail.com). Live for
-  wagulu (2026-12-09): esteban's mailboxes sotil (Infomaniak) and gmail,
-  personal, both may send (passwords moved from gaston's sops to gopass);
-  reads checked in production, no send tried yet.
-- DNS (§11f, 2026-12-09): live for wagulu, zone wagu.lu (Infomaniak token
-  from the nixos sops secrets, account-wide: only wagu.lu is reachable;
-  desk.wagu.lu and *.desk protected); reads checked on the real zone, no
-  write tried yet.
-- Then: real hosting deploy (SFTP).
+Not live:
+
+- backups (§8): code merged; waits for the Infomaniak bucket and gopass
+  `wagudesk/backup/s3`, then `[backup] enabled` and `wgd backup install`.
+
+Tried only partly:
+
+- compta (§11d): reads checked on compta.wagu.lu, no write yet;
+- mail (§11e): reads checked, no send yet;
+- DNS (§11f): reads checked on wagu.lu, no write yet;
+- the site editor (§11): content and design tools, tool-calling
+  reliability of the model on templates and CSS still to measure; photo
+  upload missing (image URLs only).
+
+Next:
+
+1. **Replace IronClaw** (side quest, 2026-12-10): IronClaw is unlikely to
+   stay maintained. Reimplement what we use of it in Rust, inspired by
+   goose's stack (rmcp, agent-client-protocol, axum, tokio, reqwest,
+   schemars, opentelemetry). First an inventory of what we use (WebUI,
+   accounts and tokens, MCP client, persona, gateway API, projects), then
+   a design.
+2. **Self-service** (members, BYOK, team secrets, sites, personal GitHub,
+   teams from the superadmin page): needs the server control plane,
+   `docs/CONTROL-PLANE.md` (proposal, not validated; a lighter variant,
+   a small server agent for a few actions, is on the table).
+3. Traces (OpenTelemetry): with the IronClaw replacement.
 
 Known issues:
 
@@ -1254,7 +1259,6 @@ Known issues:
   deps in the alpine builder).
 - Customer numbering = count of local customer dirs: create customers on one
   machine (or `restore`) to keep ports/networks stable.
-- Qwen3.8-27B tool-calling reliability: to measure on the site tools.
 - Persona: the model may still state imprecise facts (e.g. invented
   registrar names) despite the rule; keep `capabilities.md` in step with the
   tools.
@@ -1300,3 +1304,4 @@ Known issues:
 | 2026-12-10 | Extra AI credit is paid with Stripe (superadmins free): fixed packs in CHF with a margin, no invoice, live keys; Stripe API v2 where it exists (customer accounts, event destination with thin events), Checkout Sessions v1 for the payment; the session read back from Stripe before crediting, pending ones re-checked | user choices (packs, CHF + margin, no invoice, live); v2 has no payment API; an event is only a pointer, a lost one still credits |
 | 2026-12-10 | Superadmin page in wgd-auth (sessions and superadmins already there), LLM actions through a separate admin API of wgd-llm (own key, wgd-auth's address only) rather than giving wgd-auth the management key | roadmap step 1 (user); the management key stays in one place |
 | 2026-12-10 | Team page in wgd-auth for team admins: buy packs (Stripe Checkout through wgd-llm, back to the page), model, purchases, members read only; BYOK and member changes wait for the server control plane | roadmap step 2 (user); a team's OpenRouter key lives in its stack env, written by `wgd` from the laptop: switching to the team's own key needs the stack restarted with it |
+| 2026-12-10 | Replace IronClaw with our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user ("ironclaw a peu de chance d'être maintenu"); the rest of wagudesk is Rust and axum already |

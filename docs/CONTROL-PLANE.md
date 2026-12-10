@@ -1,0 +1,207 @@
+# Étape 3 : le control plane sur le serveur (conception)
+
+État : **proposition, à valider**. Rien n'est codé. Les points marqués
+**Décision** attendent un choix ; chacun a une recommandation.
+
+## 1. Pourquoi
+
+Aujourd'hui, toute action qui change une équipe passe par `wgd` sur le
+laptop de l'opérateur, parce que lui seul a :
+
+- les **secrets** (gopass `wagudesk/…`) : clés OpenRouter des équipes,
+  mots de passe de la passerelle, jetons IronClaw, mots de passe mail,
+  jeton DNS, clés age des workspaces, PAT GitHub de l'org ;
+- le **droit d'agir** sur le serveur : `ssh quizz-vps` (groupe docker),
+  `rsync`, rechargement du Caddy de l'hôte ;
+- le **PAT GitHub** qui crée les dépôts `ws-<id>` et enregistre les clés
+  de déploiement.
+
+Les pages web (wgd-auth) ne peuvent donc rien faire de ce qui touche à
+la stack d'une équipe. Ce qui est bloqué :
+
+| Besoin (TODO) | Pourquoi c'est bloqué |
+|---|---|
+| BYOK (clé OpenRouter de l'équipe) | la clé est dans `secrets.env` de la stack, écrit par `wgd deploy` ; il faut le réécrire et redémarrer IronClaw |
+| Membres : ajouter, retirer, changer le rôle | `wgd sync-users` : comptes IronClaw, jetons dans gopass, `users.caddy`, fichier de wgd-auth |
+| Secrets de l'équipe en libre-service (mail, DNS, hébergement) | dans gopass et dans `secrets.sops.yaml` (clé age sur le laptop) |
+| Ajouter un site | nouveau dossier Hugo dans le workspace, nom d'hôte, route du Caddy de l'hôte |
+| GitHub perso (projets perso) | dépôts et clés de déploiement créés avec le PAT de l'org |
+| Créer, modifier, supprimer une équipe (superadmin) | `new-customer` + `deploy` + `connect-mcp`, tout sur le laptop |
+
+## 2. Le principe
+
+Un service **`wgd-cp`** tourne sur le serveur. Il fait ce que `wgd` fait
+aujourd'hui depuis le laptop, avec ses propres secrets. Le laptop
+devient un client.
+
+```
+ navigateur ──> wgd-auth (/admin, /team/<id>)
+                  │  qui ? (session signée)        ┌──────────────┐
+                  └── API wgd-cp (clé + adresse) ─>│   wgd-cp     │── docker compose (stacks)
+                                                   │ (serveur)    │── Caddy de l'hôte
+ laptop: wgd ── ssh quizz-vps wgd … ──────────────>│              │── GitHub (dépôts, clés)
+                                                   │  coffre de   │── wgd-llm (config)
+                                                   │  secrets     │── IronClaw (comptes)
+                                                   └──────────────┘
+```
+
+- **Même code.** `wgd-cp` est le binaire `wgd` lui-même, en mode
+  `wgd serve`. Les commandes actuelles (`deploy`, `sync-users`,
+  `connect-mcp`…) deviennent des fonctions appelées soit par la CLI, soit
+  par l'API. Pas de deuxième implémentation.
+- **Les fichiers de config restent dans git.** `customer.toml` est déjà
+  dans le dépôt `ws-<id>`. `wgd-cp` le modifie par un commit (auteur :
+  la personne qui a agi), ce qui donne l'historique et le retour en
+  arrière pour rien. **Décision D4.**
+- **Les secrets vont dans un coffre sur le serveur** (§4), plus dans
+  gopass. gopass devient une copie de secours, exportée à la demande.
+
+## 3. Où et comment tourne wgd-cp
+
+**Décision D1 : sur l'hôte (recommandé) ou dans un conteneur.**
+
+- **Recommandé : un service systemd sur l'hôte**, utilisateur `wgd`
+  (groupe docker), avec un seul droit sudo : recharger Caddy. Il a déjà
+  tout ce que `wgd deploy` utilise par SSH : docker compose, le Caddy de
+  l'hôte, `/opt/wagudesk`. Durcissement systemd (`ProtectSystem=strict`,
+  `ReadWritePaths=/opt/wagudesk /var/lib/wgd`, `NoNewPrivileges`…).
+- Autre option : un conteneur avec le socket docker. Mêmes droits réels
+  (le socket docker vaut root), plus de plomberie pour Caddy et rsync.
+  Rien à y gagner.
+
+**API.** HTTP sur `172.30.250.1:8100` (la passerelle du réseau
+`wagudesk-auth`), joignable seulement depuis wgd-auth. Même schéma que
+l'API d'admin de wgd-llm : clé `X-Wgd-Cp-Key` (gopass
+`wagudesk/auth/cp-key`) **et** adresse source 172.30.250.10. Rien de
+public. Le pare-feu de l'hôte refuse 8100 sur les autres interfaces.
+
+**Qui décide.** wgd-auth dit seulement *qui* agit (l'e-mail de la
+session). **wgd-cp vérifie lui-même** le droit : il tient la liste des
+équipes, des membres et des rôles (c'est lui qui écrit le fichier des
+utilisateurs de wgd-auth). Une requête est donc
+`{acteur, équipe, action, paramètres}`. Si wgd-auth était compromis, il ne
+pourrait agir qu'au nom d'un e-mail réel, dans les droits de cet e-mail.
+
+**Le laptop.** `wgd <commande>` lance `ssh quizz-vps wgd <commande>` :
+l'authentification reste la clé SSH, il n'y a pas de nouveau point
+d'entrée. Les commandes purement locales (`up`, `down`, `status` des
+stacks locales) restent locales. **Décision D5.**
+
+**Les tâches longues.** Un déploiement prend une à trois minutes. L'API
+répond tout de suite avec un numéro de tâche. La tâche tourne en
+arrière-plan, une à la fois par équipe, avec ses lignes de log gardées.
+La page affiche l'état et se recharge seule (`<meta http-equiv=refresh>` :
+la CSP sans script le permet) jusqu'à la fin.
+
+## 4. Les secrets
+
+**Décision D2 : un coffre en fichiers age (recommandé) ou OpenBao.**
+
+Recommandé : `/var/lib/wgd/secrets/`, un fichier par secret, chiffré avec
+age pour deux destinataires :
+
+1. la **clé du serveur**, dans un credential systemd
+   (`LoadCredentialEncrypted=`, lié au TPM s'il y en a un, sinon à
+   `/var/lib/systemd/credential.secret`) ;
+2. la **clé de l'opérateur** (sa clé age personnelle), pour pouvoir tout
+   relire et exporter depuis le laptop sans le serveur.
+
+Les chemins reprennent ceux de gopass (`<id>/openrouter/key`,
+`<id>/mail/<compte>`…), donc la migration est une copie. Une commande
+`wgd secrets export` refait le gopass du laptop.
+
+OpenBao (fork libre de Vault) apporterait des droits fins et des baux,
+mais c'est un service de plus à faire tourner, déverrouiller et
+sauvegarder, pour un seul client (wgd-cp). Pas maintenant.
+
+Ce que ça change honnêtement : le serveur a **déjà** en clair ce qu'il
+faut pour faire tourner les stacks (`customer.env`, `secrets.env`, la clé
+de gestion OpenRouter dans wgd-llm, la clé Stripe). Les nouveautés sur le
+serveur sont :
+
+- **le PAT GitHub de l'org.** Il faut le remplacer par une **GitHub App**
+  (jetons d'une heure, droits par dépôt, révocable sans toucher au
+  reste). **Décision D6** ;
+- **les clés age privées des équipes.** Voir D3, c'est le point
+  délicat.
+
+**Décision D3 : les sauvegardes.** Aujourd'hui une sauvegarde est
+chiffrée pour la clé age du workspace de l'équipe, **que seul le laptop
+a**. C'est ce qui rend les sauvegardes illisibles pour le serveur et le
+bucket. Or cette même clé ouvre `secrets.sops.yaml`, que le libre-service
+devra modifier depuis le serveur.
+
+- **Recommandé : séparer les deux usages.** Chaque équipe reçoit une
+  nouvelle **clé de sauvegarde**, dont la partie privée reste hors du
+  serveur (gopass de l'opérateur, plus une copie hors ligne). La clé
+  actuelle du workspace reste pour sops, et le serveur la détient. Les
+  sauvegardes restent illisibles depuis le serveur.
+- Autre option : le serveur garde aussi la clé de sauvegarde. C'est plus
+  simple, mais une fuite du serveur ouvre alors aussi les sauvegardes.
+
+## 5. Ce que l'API permet (et à qui)
+
+| Action | Qui | Ce que fait wgd-cp |
+|---|---|---|
+| Voir l'équipe | admin d'équipe, superadmin | lecture (déjà fait côté LLM) |
+| Ajouter ou retirer un membre, changer un rôle | admin d'équipe, superadmin | commit dans `customer.toml`, puis `sync-users` et `connect-mcp` pour ce membre, puis le fichier de wgd-auth |
+| Mot de passe de la passerelle | le membre lui-même | `set-password` + `sync-users` |
+| BYOK : poser ou retirer sa clé OpenRouter | admin d'équipe | vérifie la clé (un appel à OpenRouter), la range dans le coffre, réécrit `secrets.env`, redémarre IronClaw ; dit à wgd-llm « BYOK » (plus de gestion de limite, pastille de crédit cachée, packs non proposés) |
+| Secrets de l'équipe (mail, DNS, hébergement) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné |
+| Ajouter un site | admin d'équipe, dans la limite de l'équipe | dossier Hugo dans le workspace (commit), nom d'hôte `<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build |
+| GitHub perso | le membre | connexion à sa GitHub App (OAuth) ; ses dépôts deviennent des `[[git.repos]]` personnels |
+| Créer une équipe | superadmin | `new-customer` + `deploy` + `sync-users` + `connect-mcp`, en une tâche |
+| Modifier une équipe (nom, modules, forfait) | superadmin | commit dans `customer.toml` + redéploiement |
+| Supprimer une équipe | superadmin, en tapant l'identifiant pour confirmer | sauvegarde d'abord, puis arrêt, retrait du Caddy de l'hôte, des clés (OpenRouter, wgd-llm, GitHub) ; le dépôt est **archivé**, pas supprimé ; les données sont gardées 30 jours puis effacées |
+
+Chaque action écrit une ligne d'audit (journald, donc Grafana) et une
+entrée dans l'historique de l'équipe, affiché sur les pages.
+
+## 6. Ordre de construction
+
+Chaque phase est livrable et testable seule.
+
+1. **Fondations.**
+   - `wgd serve`, le coffre, `wgd secrets migrate` (gopass vers le
+     serveur, par ssh stdin) et `wgd secrets export` ;
+   - les commandes du laptop passent par `ssh quizz-vps wgd …` ;
+   - aucune page ne change.
+
+   *Test : un déploiement complet lancé depuis le serveur donne la même
+   stack qu'avant.*
+2. **Membres et BYOK** : sur la page d'équipe et la page superadmin.
+3. **Secrets de l'équipe en libre-service**, avec la séparation de la
+   clé de sauvegarde (D3).
+4. **Équipes depuis la page superadmin** : créer, modifier, supprimer.
+5. **Ajouter un site**, avec une limite par équipe (gratuit pour
+   l'instant).
+6. **GitHub perso**, via la GitHub App (D6).
+
+La phase 1 est la plus grosse : sortir la logique de `wgd` des
+`println!` et des appels gopass directs, pour qu'elle tourne pareil en
+CLI et en service.
+
+## 7. Risques
+
+- **Le serveur devient le point sensible.** Aujourd'hui, prendre le
+  serveur ne donne ni le PAT GitHub ni les clés age. Après, si. C'est
+  atténué par la GitHub App (D6), la clé de sauvegarde hors serveur (D3)
+  et le chiffrement du coffre (D2), mais le risque reste réel. C'est le
+  prix du libre-service.
+- **Un seul serveur.** Si quizz-vps tombe, le libre-service tombe aussi
+  (comme les stacks). La copie gopass (`secrets export`) permet de
+  repartir d'un autre serveur avec `wgd` sur le laptop.
+- **Écritures concurrentes** : le laptop et la page sur la même équipe.
+  Une tâche à la fois par équipe (verrou dans wgd-cp), et les commits
+  dans `customer.toml` échouent proprement si le dépôt a bougé.
+
+## 8. Décisions à prendre
+
+| | Question | Recommandation |
+|---|---|---|
+| D1 | wgd-cp sur l'hôte ou en conteneur | hôte, service systemd durci |
+| D2 | coffre de secrets | fichiers age (clé serveur + clé opérateur) |
+| D3 | sauvegardes | nouvelle clé de sauvegarde par équipe, privée hors serveur |
+| D4 | où vit la config des équipes | `customer.toml` dans `ws-<id>`, modifié par commit |
+| D5 | le laptop | client via `ssh quizz-vps wgd …` |
+| D6 | GitHub sur le serveur | GitHub App plutôt que le PAT de l'org |
