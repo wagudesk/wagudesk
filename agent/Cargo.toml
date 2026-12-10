@@ -1,0 +1,25 @@
+[package]
+name = "wgd-agent"
+version = "0.1.0"
+edition = "2021"
+description = "wagudesk's agent server (replaces IronClaw), built on oi-kit"
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+futures = "0.3"
+oi-kit-agent = "=0.1.0-alpha.16"
+oi-kit-provider-types = "=0.1.0-alpha.16"
+oi-kit-providers = { version = "=0.1.0-alpha.16", features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json", "uuid", "chrono", "migrate", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }

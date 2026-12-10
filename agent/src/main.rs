@@ -1,0 +1,131 @@
+//! wgd-agent: one team's agent server, in place of IronClaw (docs/AGENT.md).
+//! The gateway signs people in and tells us who speaks (X-Wgd-User, with
+//! the stack's X-Wgd-Gateway-Key); threads and messages live in the stack's
+//! Postgres (schema wgd_agent); each run is an oi-kit state machine whose
+//! output streams to the browser over SSE and is saved as it completes.
+//!
+//! env: AGENT_LISTEN (0.0.0.0:3000), DATABASE_URL, AGENT_GATEWAY_KEY (>= 32
+//! chars), AGENT_MEMBERS (JSON file written by wgd: [{login, email, name,
+//! role}]), AGENT_SYSTEM (the persona, SYSTEM.md; optional), AGENT_NAME
+//! (the assistant's name, default Wagu), LLM_API_KEY, LLM_MODEL,
+//! LLM_BASE_URL (default https://openrouter.ai/api/v1), LLM_PARAMS (JSON
+//! object merged into every request, e.g. {"provider": {...}}; optional).
+
+mod api;
+mod run;
+mod store;
+mod view;
+
+use anyhow::{Context, Result, bail};
+use oi_kit_provider_types::{base::Provider, model::ModelConfig};
+use oi_kit_providers::{
+    api_client::{ApiClient, AuthMethod},
+    openrouter::OpenRouterProvider,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+/// A team member, as wgd writes them (the gateway's login is the key).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Member {
+    pub login: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+/// A file re-read when it changes (members, persona).
+pub struct Watched<T> {
+    path: Option<PathBuf>,
+    cache: Mutex<(Option<SystemTime>, Arc<T>)>,
+    parse: fn(&str) -> Result<T>,
+}
+
+impl<T: Default> Watched<T> {
+    fn new(path: Option<PathBuf>, parse: fn(&str) -> Result<T>) -> Self {
+        Self { path, cache: Mutex::new((None, Arc::new(T::default()))), parse }
+    }
+
+    pub fn get(&self) -> Arc<T> {
+        let Some(path) = &self.path else { return self.cache.lock().unwrap().1.clone() };
+        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let mut c = self.cache.lock().unwrap();
+        if mtime.is_some() && mtime != c.0 {
+            match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|s| (self.parse)(&s)) {
+                Ok(v) => *c = (mtime, Arc::new(v)),
+                Err(e) => tracing::warn!("{}: {e:#} (keeping the previous version)", path.display()),
+            }
+        }
+        c.1.clone()
+    }
+}
+
+pub struct App {
+    pub db: store::Db,
+    pub gateway_key: String,
+    pub members: Watched<Vec<Member>>,
+    pub persona: Watched<String>,
+    pub name: String,
+    pub provider: Arc<dyn Provider>,
+    pub model: ModelConfig,
+    /// Per thread: its live run (events, partial message, cancellation).
+    pub live: Mutex<HashMap<uuid::Uuid, Arc<run::Live>>>,
+}
+
+impl App {
+    pub fn live(&self, thread: uuid::Uuid) -> Arc<run::Live> {
+        self.live.lock().unwrap().entry(thread).or_insert_with(|| Arc::new(run::Live::new())).clone()
+    }
+}
+
+fn env(k: &str) -> Result<String> {
+    std::env::var(k).with_context(|| format!("{k} not set"))
+}
+
+/// OpenRouter's host from LLM_BASE_URL (the provider adds /api/v1/…).
+fn openrouter_host(base: &str) -> String {
+    let b = base.trim_end_matches('/');
+    b.strip_suffix("/api/v1").unwrap_or(b).to_string()
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    let gateway_key = env("AGENT_GATEWAY_KEY")?;
+    if gateway_key.len() < 32 {
+        bail!("AGENT_GATEWAY_KEY: at least 32 characters");
+    }
+    let params: Option<HashMap<String, serde_json::Value>> = match std::env::var("LLM_PARAMS").ok().filter(|s| !s.trim().is_empty()) {
+        Some(s) => Some(serde_json::from_str(&s).context("LLM_PARAMS: a JSON object")?),
+        None => None,
+    };
+    let host = openrouter_host(&std::env::var("LLM_BASE_URL").unwrap_or_else(|_| "https://openrouter.ai/api/v1".into()));
+    let client = ApiClient::new_with_tls(host.clone(), AuthMethod::BearerToken(env("LLM_API_KEY")?), Some(Default::default()))?;
+    let provider: Arc<dyn Provider> = Arc::new(OpenRouterProvider::new(client, params, None));
+    let model = ModelConfig::new(env("LLM_MODEL")?);
+    let db = store::Db::connect(&env("DATABASE_URL")?).await?;
+    let app = Arc::new(App {
+        db,
+        gateway_key,
+        members: Watched::new(std::env::var("AGENT_MEMBERS").ok().map(PathBuf::from), |s| Ok(serde_json::from_str(s)?)),
+        persona: Watched::new(std::env::var("AGENT_SYSTEM").ok().filter(|s| !s.is_empty()).map(PathBuf::from), |s| Ok(s.to_string())),
+        name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
+        provider,
+        model,
+        live: Mutex::new(HashMap::new()),
+    });
+    tracing::info!(members = app.members.get().len(), llm = host, model = app.model.model_name, "ready");
+    let listen = std::env::var("AGENT_LISTEN").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let l = tokio::net::TcpListener::bind(&listen).await?;
+    tracing::info!("listening on {listen}");
+    axum::serve(l, api::router(app)).with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    }).await?;
+    Ok(())
+}

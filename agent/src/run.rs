@@ -1,0 +1,206 @@
+//! One run of a thread: an oi-kit state machine (inference, then tools
+//! from lot 2) over the thread's saved conversation. Chunks stream to the
+//! thread's listeners as they come (`delta`); finished messages are saved
+//! and sent whole (`message`); `run` says when it starts and ends.
+
+use crate::App;
+use anyhow::{Result, bail};
+use async_trait::async_trait;
+use oi_kit_agent::{
+    events::AgentEvent,
+    inference::{InferenceEffect, InferenceRequestPreparer, InferenceRunner, PreparedInferenceRequest},
+    machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
+    operation::{Emitter, InferenceInput, MachineEffect},
+    unhandled_tool_calls::UnhandledToolCallsOperation,
+};
+use oi_kit_provider_types::conversation::{Conversation, message::Message, token_usage::ProviderUsage};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// What a thread's listeners receive: (SSE event name, data).
+pub type Event = (&'static str, Value);
+
+/// A thread's live state: its listeners, the message being written, the run.
+pub struct Live {
+    pub tx: broadcast::Sender<Event>,
+    pub partial: Mutex<Conversation>,
+    pub cancel: Mutex<CancellationToken>,
+    pub running: AtomicBool,
+}
+
+impl Live {
+    pub fn new() -> Self {
+        Self { tx: broadcast::channel(1024).0, partial: Mutex::new(Conversation::empty()), cancel: Mutex::new(CancellationToken::new()), running: AtomicBool::new(false) }
+    }
+
+    pub fn send(&self, name: &'static str, data: Value) {
+        let _ = self.tx.send((name, data));
+    }
+
+    /// The message being written, as the API shows it.
+    pub fn partial(&self) -> Option<Value> {
+        self.partial.lock().unwrap().messages().last().and_then(crate::view::message)
+    }
+
+    /// Claims the thread for a new run (false: one is running).
+    pub fn start(&self) -> Option<CancellationToken> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let c = CancellationToken::new();
+        *self.cancel.lock().unwrap() = c.clone();
+        Some(c)
+    }
+}
+
+#[derive(Clone)]
+pub struct Session {
+    id: String,
+    conversation: Conversation,
+}
+
+impl MachineSession for Session {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn conversation(&self) -> Option<&Conversation> {
+        Some(&self.conversation)
+    }
+}
+
+pub enum Effect {
+    Message(Message),
+    Usage(ProviderUsage),
+}
+impl From<Message> for Effect {
+    fn from(m: Message) -> Self {
+        Self::Message(m)
+    }
+}
+impl InferenceEffect for Effect {
+    fn record_usage(usage: ProviderUsage) -> Self {
+        Self::Usage(usage)
+    }
+}
+impl MachineEffect for Effect {
+    fn ensure_message_ids(&mut self) {
+        if let Self::Message(m) = self {
+            *m = m.clone().with_generated_id_if_missing();
+        }
+    }
+}
+
+/// The thread's runtime for oi-kit: loads the saved conversation, saves
+/// the effects (chunks merged into whole messages first).
+struct Runtime {
+    app: Arc<App>,
+    thread: Uuid,
+    owner: String,
+    live: Arc<Live>,
+}
+
+#[async_trait]
+impl SessionLoader<Session> for Runtime {
+    async fn load(&self, id: &str) -> Result<Session> {
+        if id != self.thread.to_string() {
+            bail!("unknown session {id}");
+        }
+        Ok(Session { id: id.to_string(), conversation: self.app.db.conversation(self.thread).await? })
+    }
+}
+
+#[async_trait]
+impl EffectHandler<Session, Effect> for Runtime {
+    async fn apply_effects(&self, _: &Session, effects: &mut [Effect], _: &Emitter) -> Result<()> {
+        let mut merged = Conversation::empty();
+        for e in effects.iter() {
+            match e {
+                Effect::Message(m) => merged.push(m.clone()),
+                Effect::Usage(u) => {
+                    if let Err(e) = self.app.db.add_usage(self.thread, &self.owner, u).await {
+                        tracing::warn!(thread = %self.thread, "usage: {e:#}");
+                    }
+                }
+            }
+        }
+        let messages = merged.messages();
+        self.app.db.add_messages(self.thread, messages).await?;
+        *self.live.partial.lock().unwrap() = Conversation::empty();
+        for m in messages {
+            if let Some(v) = crate::view::message(m) {
+                self.live.send("message", v);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The persona, then what the operations add (tools' instructions…).
+struct Prompt(Arc<App>);
+
+#[async_trait]
+impl InferenceRequestPreparer<Session> for Prompt {
+    async fn prepare(&self, _: &Session, _: &Conversation, input: InferenceInput) -> Result<PreparedInferenceRequest> {
+        let persona = self.0.persona.get();
+        let base = if persona.trim().is_empty() { format!("Tu es {}, l'assistant de l'équipe. Réponds en français, simplement.", self.0.name) } else { persona.to_string() };
+        Ok(PreparedInferenceRequest {
+            system_prompt: std::iter::once(base).chain(input.prompt_parts.into_iter().map(|(_, t)| t)).collect::<Vec<_>>().join("\n\n"),
+            tools: input.tools,
+            additional_messages: vec![],
+        })
+    }
+}
+
+fn machine(app: &Arc<App>, cancel: CancellationToken) -> StateMachine<'static, Session, Effect> {
+    StateMachine::new(
+        vec![
+            Step::Operation(Arc::new(UnhandledToolCallsOperation::new())),
+            Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(app.provider.clone(), app.model.clone()).with_request_preparer(Arc::new(Prompt(app.clone()))))),
+        ],
+        cancel,
+    )
+}
+
+/// Runs the thread until the assistant is done (spawned; the thread was
+/// claimed with `Live::start`).
+pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, cancel: CancellationToken) {
+    live.send("run", json!({ "status": "running" }));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let emitter = Emitter::new(tx, cancel.clone());
+    let fwd_live = live.clone();
+    let forward = tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            if let AgentEvent::Message(m) = ev {
+                let parts = crate::view::parts(&m);
+                let id = m.id.clone();
+                fwd_live.partial.lock().unwrap().push(m);
+                if !parts.is_empty() {
+                    fwd_live.send("delta", json!({ "message_id": id, "parts": parts }));
+                }
+            }
+        }
+    });
+    let rt = Runtime { app: app.clone(), thread, owner, live: live.clone() };
+    let result = machine(&app, cancel.clone()).run(&rt, &thread.to_string(), &emitter).await;
+    drop(emitter);
+    let _ = forward.await;
+    *live.partial.lock().unwrap() = Conversation::empty();
+    let end = match result {
+        _ if cancel.is_cancelled() => json!({ "status": "cancelled" }),
+        Ok(s) => match s.conversation.messages().last().and_then(|m| m.error_kind().map(|_| crate::view::parts(m))) {
+            Some(parts) => json!({ "status": "failed", "error": parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ") }),
+            None => json!({ "status": "done" }),
+        },
+        Err(e) => {
+            tracing::error!(%thread, "run: {e:#}");
+            json!({ "status": "failed", "error": "erreur interne" })
+        }
+    };
+    tracing::info!(%thread, status = %end["status"], "run ended");
+    live.running.store(false, Ordering::SeqCst);
+    live.send("run", end);
+}

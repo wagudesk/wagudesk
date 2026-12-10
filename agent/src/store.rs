@@ -1,0 +1,156 @@
+//! Postgres (the stack's, schema wgd_agent): threads, messages as oi-kit
+//! produced them (JSON, in order; a conversation is their replay), usage.
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use oi_kit_provider_types::conversation::{Conversation, message::Message, token_usage::ProviderUsage};
+use serde::Serialize;
+use sqlx::{PgPool, Row, postgres::PgPoolOptions};
+use uuid::Uuid;
+
+pub struct Db(PgPool);
+
+#[derive(Serialize, Clone)]
+pub struct Thread {
+    pub id: Uuid,
+    pub title: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+const SCHEMA: &str = r#"
+create schema if not exists wgd_agent;
+create table if not exists wgd_agent.threads (
+  id uuid primary key,
+  owner text not null,
+  title text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists threads_owner on wgd_agent.threads (owner, updated_at desc);
+create table if not exists wgd_agent.messages (
+  seq bigserial primary key,
+  thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
+  client_id uuid,
+  body jsonb not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists messages_thread on wgd_agent.messages (thread_id, seq);
+create unique index if not exists messages_client on wgd_agent.messages (thread_id, client_id) where client_id is not null;
+create table if not exists wgd_agent.usage (
+  id bigserial primary key,
+  thread_id uuid references wgd_agent.threads(id) on delete set null,
+  owner text not null,
+  body jsonb not null,
+  created_at timestamptz not null default now()
+);
+"#;
+
+fn thread(r: &sqlx::postgres::PgRow) -> Thread {
+    Thread { id: r.get("id"), title: r.get("title"), created_at: r.get("created_at"), updated_at: r.get("updated_at") }
+}
+
+impl Db {
+    pub async fn connect(url: &str) -> Result<Self> {
+        let pool = PgPoolOptions::new().max_connections(8).connect(url).await.context("Postgres")?;
+        sqlx::raw_sql(SCHEMA).execute(&pool).await.context("schema")?;
+        Ok(Self(pool))
+    }
+
+    pub async fn threads(&self, owner: &str) -> Result<Vec<Thread>> {
+        let rows = sqlx::query("select id, title, created_at, updated_at from wgd_agent.threads where owner = $1 order by updated_at desc limit 200")
+            .bind(owner)
+            .fetch_all(&self.0)
+            .await?;
+        Ok(rows.iter().map(thread).collect())
+    }
+
+    /// The thread if `owner` has it (someone else's is "not found").
+    pub async fn thread(&self, id: Uuid, owner: &str) -> Result<Option<Thread>> {
+        let r = sqlx::query("select id, title, created_at, updated_at from wgd_agent.threads where id = $1 and owner = $2")
+            .bind(id)
+            .bind(owner)
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(r.as_ref().map(thread))
+    }
+
+    /// Creates `id` for `owner` (nothing if it exists); None if it is someone else's.
+    pub async fn create_thread(&self, id: Uuid, owner: &str) -> Result<Option<Thread>> {
+        sqlx::query("insert into wgd_agent.threads (id, owner) values ($1, $2) on conflict (id) do nothing")
+            .bind(id)
+            .bind(owner)
+            .execute(&self.0)
+            .await?;
+        self.thread(id, owner).await
+    }
+
+    pub async fn delete_thread(&self, id: Uuid, owner: &str) -> Result<bool> {
+        let r = sqlx::query("delete from wgd_agent.threads where id = $1 and owner = $2").bind(id).bind(owner).execute(&self.0).await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    pub async fn conversation(&self, thread: Uuid) -> Result<Conversation> {
+        let rows = sqlx::query("select body from wgd_agent.messages where thread_id = $1 order by seq").bind(thread).fetch_all(&self.0).await?;
+        let mut c = Conversation::empty();
+        for r in rows {
+            let v: serde_json::Value = r.get("body");
+            match serde_json::from_value::<Message>(v) {
+                Ok(m) => c.push(m),
+                Err(e) => tracing::warn!(%thread, "unreadable message skipped: {e}"),
+            }
+        }
+        Ok(c)
+    }
+
+    pub async fn has_client_message(&self, thread: Uuid, client: Uuid) -> Result<bool> {
+        Ok(sqlx::query("select 1 from wgd_agent.messages where thread_id = $1 and client_id = $2")
+            .bind(thread)
+            .bind(client)
+            .fetch_optional(&self.0)
+            .await?
+            .is_some())
+    }
+
+    /// The user's message, once (false: already there), and the thread's
+    /// title from its first one.
+    pub async fn add_user_message(&self, thread: Uuid, client: Uuid, message: &Message, text: &str) -> Result<bool> {
+        let r = sqlx::query("insert into wgd_agent.messages (thread_id, client_id, body) values ($1, $2, $3) on conflict do nothing")
+            .bind(thread)
+            .bind(client)
+            .bind(serde_json::to_value(message)?)
+            .execute(&self.0)
+            .await?;
+        let title: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+        sqlx::query("update wgd_agent.threads set updated_at = now(), title = coalesce(title, $2) where id = $1")
+            .bind(thread)
+            .bind(title)
+            .execute(&self.0)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    pub async fn add_messages(&self, thread: Uuid, messages: &[Message]) -> Result<()> {
+        let mut tx = self.0.begin().await?;
+        for m in messages {
+            sqlx::query("insert into wgd_agent.messages (thread_id, body) values ($1, $2)")
+                .bind(thread)
+                .bind(serde_json::to_value(m)?)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("update wgd_agent.threads set updated_at = now() where id = $1").bind(thread).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn add_usage(&self, thread: Uuid, owner: &str, usage: &ProviderUsage) -> Result<()> {
+        sqlx::query("insert into wgd_agent.usage (thread_id, owner, body) values ($1, $2, $3)")
+            .bind(thread)
+            .bind(owner)
+            .bind(serde_json::to_value(usage)?)
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+}
