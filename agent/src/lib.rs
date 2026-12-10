@@ -38,6 +38,7 @@ use anyhow::{Context, Result, bail};
 use oi_kit_provider_types::{base::Provider, model::ModelConfig};
 use oi_kit_providers::{
     api_client::{ApiClient, AuthMethod},
+    openai_compatible::OpenAiCompatibleProvider,
     openrouter::OpenRouterProvider,
 };
 use serde::{Deserialize, Serialize};
@@ -134,10 +135,11 @@ fn env(k: &str) -> Result<String> {
     std::env::var(k).with_context(|| format!("{k} not set"))
 }
 
-/// OpenRouter's host from LLM_BASE_URL (the provider adds /api/v1/…).
-fn openrouter_host(base: &str) -> String {
-    let b = base.trim_end_matches('/');
-    b.strip_suffix("/api/v1").unwrap_or(b).to_string()
+/// OpenRouter's host from LLM_BASE_URL (its provider adds /api/v1/…);
+/// None: another OpenAI-compatible endpoint (a team's own, `wgd byok
+/// set-endpoint`), used as given (+ chat/completions).
+fn openrouter_host(base: &str) -> Option<String> {
+    base.trim_end_matches('/').strip_suffix("/api/v1").map(str::to_string)
 }
 
 #[tokio::main]
@@ -151,9 +153,19 @@ pub async fn main() -> Result<()> {
         Some(s) => Some(serde_json::from_str(&s).context("LLM_PARAMS: a JSON object")?),
         None => None,
     };
-    let host = openrouter_host(&std::env::var("LLM_BASE_URL").unwrap_or_else(|_| "https://openrouter.ai/api/v1".into()));
-    let client = ApiClient::new_with_tls(host.clone(), AuthMethod::BearerToken(env("LLM_API_KEY")?), Some(Default::default()))?;
-    let provider: Arc<dyn Provider> = Arc::new(OpenRouterProvider::new(client, params, None));
+    let base = std::env::var("LLM_BASE_URL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "https://openrouter.ai/api/v1".into());
+    let auth = || -> Result<AuthMethod> { Ok(AuthMethod::BearerToken(env("LLM_API_KEY")?)) };
+    let (host, provider): (String, Arc<dyn Provider>) = match openrouter_host(&base) {
+        Some(host) => {
+            let client = ApiClient::new_with_tls(host.clone(), auth()?, Some(Default::default()))?;
+            (host, Arc::new(OpenRouterProvider::new(client, params, None)))
+        }
+        None => {
+            let host = base.trim_end_matches('/').to_string();
+            let client = ApiClient::new_with_tls(host.clone(), auth()?, Some(Default::default()))?;
+            (host, Arc::new(OpenAiCompatibleProvider::new("openai-compatible".into(), client, String::new())))
+        }
+    };
     let mut model = ModelConfig::new(env("LLM_MODEL")?);
     // Images to the model: LLM_VISION=1|0 (a preset hides the model, so
     // wgd says); unset, oi-kit guesses from the model's name.

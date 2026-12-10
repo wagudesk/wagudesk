@@ -28,6 +28,7 @@ const stopPg = () => spawnSync('pg_ctl', ['-D', pgData, '-m', 'fast', 'stop'])
 
 // ---------- fake OpenRouter ----------
 const requests = []
+const paths = []
 let mode = 'normal' // normal | slow | error
 // Next answers, in order: {tool, args} (a tool call) or {text}; empty: normal.
 const script = []
@@ -40,9 +41,11 @@ const api = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       return res.end(JSON.stringify({ data: [{ id: 'test/model', name: 'Test', context_length: 100000, supported_parameters: ['tools'], pricing: { prompt: '0', completion: '0' } }] }))
     }
-    if (req.method === 'POST' && req.url.startsWith('/api/v1/chat/completions')) {
+    // /v1/…: another OpenAI-compatible endpoint (a team's own, wgd byok set-endpoint).
+    if (req.method === 'POST' && (req.url.startsWith('/api/v1/chat/completions') || req.url.startsWith('/v1/chat/completions'))) {
       const b = JSON.parse(body)
       requests.push(b)
+      paths.push(req.url)
       if (mode === 'error') { res.writeHead(500, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'boom', code: 500 } })) }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const next = script.shift()
@@ -1348,6 +1351,17 @@ try {
   check(roNames.join() === 'memory_list,memory_proposals,memory_read,memory_search,skill_read' && (roWrite.msg?.error || roWrite.msg?.result?.isError) && repos['user-ana'].main.commit === anaNow && /ANA-OTHER/.test(JSON.stringify(roRead.msg?.result)), 'M9: /mcp/memory-ro lists the reads only, refuses a write, reads', [roNames, roWrite.msg, roRead.msg?.result?.isError])
   const roNone = await fetch(`${BASE}/mcp/memory-ro`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: '{}' })
   check(roNone.status === 401 || roNone.status === 403, `M9: /mcp/memory-ro without a bearer refused (${roNone.status})`)
+
+  // A team's own OpenAI-compatible endpoint (no /api/v1): <base>/chat/completions, tools included.
+  agent.kill(); await sleep(400)
+  await startAgent({ LLM_BASE_URL: `${apiUrl}/v1/`, GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY })
+  const TC = randomUUID()
+  await call('PUT', `/api/v1/threads/${TC}`)
+  const p0 = paths.length
+  script.push({ tool: 'site__echo', args: { text: 'compat' } }, { text: 'Compatible.' })
+  t = await turn(TC, { text: 'Écho compatible' })
+  check(paths.slice(p0).length === 2 && paths.slice(p0).every((x) => x === '/v1/chat/completions') && t.end?.status === 'done' && t.parts.some((x) => x.type === 'text' && x.text === 'Compatible.') && t.parts.some((x) => x.type === 'tool_result' && /compat/.test(x.text)),
+    'own endpoint: <base>/chat/completions (not /api/v1), a tool call and the answer', [paths.slice(p0), t.end])
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
