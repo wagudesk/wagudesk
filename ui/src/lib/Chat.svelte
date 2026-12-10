@@ -15,6 +15,7 @@
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
+  import PanicDot from './PanicDot.svelte'
   import Composer from './Composer.svelte'
   import Panel from './Panel.svelte'
   import Icon from './Icon.svelte'
@@ -307,7 +308,7 @@
   {:else}
     <div class="scroll" bind:this={scroller} {onscroll}>
       <div class="col">
-        {#if loading}<div class="loading"><span class="dots"><i></i><i></i><i></i></span></div>{/if}
+        {#if loading}<div class="loading"><PanicDot size={40} label="Chargement" /></div>{/if}
         {#each view.turns as turn (turn.key)}
           {#if turn.role === 'user'}
             {@render user(turn.m)}
@@ -330,13 +331,13 @@
                     {@render part(b.p)}
                   {/if}
                 {/each}
-                {#if thinkingNow && view.turns.at(-1) === turn}<span class="dots"><i></i><i></i><i></i></span>{/if}
+                {#if thinkingNow && view.turns.at(-1) === turn}<span class="working"><PanicDot /></span>{/if}
               </div>
             </div>
           {/if}
         {/each}
         {#if thinkingNow && lastTurnIsUser}
-          <div class="assistant"><div class="avatar" aria-hidden="true">{initial}</div><div class="body"><span class="dots"><i></i><i></i><i></i></span></div></div>
+          <div class="assistant"><div class="avatar" aria-hidden="true">{initial}</div><div class="body"><span class="working"><PanicDot /></span></div></div>
         {/if}
         {#each queued as m (m.id)}{@render user(m, true)}{/each}
         {#if failure}<div class="fail"><Icon name="alert" size={15} /> {failure}</div>{/if}
@@ -451,10 +452,7 @@
 
   .fail { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: var(--wg-radius-md); border: 1px solid color-mix(in srgb, var(--wg-error) 45%, var(--wg-line)); color: var(--wg-error); font-size: 14px; margin-top: 8px; }
 
-  .dots { display: inline-flex; gap: 4px; padding: 10px 2px; }
-  .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); animation: blink .9s infinite steps(1); }
-  .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
-  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  .working { display: inline-flex; padding: 6px 0; }
   .loading { display: flex; justify-content: center; }
 
   .down { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--wg-line-2); background: var(--surface); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: var(--shadow); }

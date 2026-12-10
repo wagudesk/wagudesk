@@ -67,10 +67,18 @@ pastille de crédit ni de déconnexion, c'est normal.
   sous `vm/`, docs/PROJECT.md §11c).
 - Thème sombre seulement, palette Nord (jetons `--wg-*` dans `src/app.css`, géométrie de `ui-respecs.md`) ; l'accent bleu givre pour les actions et l'assistant, le vert pour « fait »
   (`static/brand`, polices Inter et Space Grotesk auto-hébergées, OFL).
+- **« Wagu travaille »** : à la place des trois points, un point perdu dans
+  un cercle invisible (`PanicDot.svelte`, moteur `lib/panicdot.js`). Il trace
+  une humeur (triangle, carré, cercle, pentacle plus rare, infini, perdu,
+  perplexe) avec 1 à 4 points aussi écartés que possible (1 point 18 % du
+  temps, 4 points 40 %), glisse calmement d'une humeur à l'autre, et panique
+  parfois : la même poussée pour tous les points, de force tirée en 1/x² (plus
+  c'est fort, plus c'est rare). Une seule boucle `requestAnimationFrame`,
+  arrêtée onglet caché ; avec `prefers-reduced-motion`, une dérive lente.
 
 Fichiers : `src/lib/Chat.svelte` (un fil : chargement, événements,
 envoi, affichage), `Tool.svelte` (un appel d'outil et sa confirmation),
-`Composer.svelte` (la saisie), `Panel.svelte` (le panneau latéral),
+`Composer.svelte` (la saisie), `PanicDot.svelte` (l'indicateur de travail), `Panel.svelte` (le panneau latéral),
 `md.js` (Markdown), `api.js`, `state.svelte.js` (moi, mes fils, le
 crédit), `prefs.svelte.js` (réglages par personne), `tools.js`
 (libellés).
