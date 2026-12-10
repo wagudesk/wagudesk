@@ -80,3 +80,4 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [x] Route publique `mcp-<id>.<domaine>` retirée (n'existait que pour IronClaw) : les MCP ne sont joignables que dans la stack
 - [ ] Lot 3 : OpenTelemetry, pièces jointes, mémoire
 - [x] Migration des équipes (wagulu, lagouttedor : 2026-12-10 ; les conversations IronClaw ne sont pas reprises dans le nouveau chat)
+- [ ] avoit une option guest qui donne acces a une org liee a son user, il doit etre connecte avec un des sso, et recoit 0.10 $ de credits sur la premiere orga. 
