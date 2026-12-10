@@ -481,7 +481,7 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
    d'équipe écrite dans `assistant/notes/` après le gate). La coupe d'un
    index à 60 lignes × 160 caractères est testée en unitaire seulement.
    Pas lancés : `tests/run-persona.sh` (il faut une pile et un vrai
-   modèle) et le build de l'image de l'agent (`COPY --from=skills`).
+   modèle) et le build de l'image de l'agent (la part `skills` de `build/Dockerfile`).
 3. **Recherche et tâches passées** : `memory_search` (instantané en
    cache), `task_history` (index GIN français sur `threads`).
    *Tests* : trouver un mot accentué dans une note des deux scopes ; ne
@@ -782,22 +782,24 @@ Toutes les propositions sont acceptées ; pour M7, **oui**.
 Tests au dernier commit : agent `cargo test` 34/34, `tests/agent.mjs`
 279/279, `tests/git-mcp.mjs` 79/79, cp `cargo test` 16/16, build de `ui/`.
 
+Mergée dans main le 2026-12-10 (`77c3cfa`, sur le workspace Cargo et les
+shards : les skills communs sont la part `skills` de `build/Dockerfile`).
+Vérifié ensuite : les mêmes tests sur main, les images `mcp` et `agent`
+construites en local (`/srv/skills`, `AGENT_SKILLS_DIR`),
+`tests/site-tools.sh` 78/78 avec le nouveau mcp-git.
+
 **Pas vérifié** : la page « Mémoire » et la carte « Retenu » dans un vrai
-navigateur ; le build des images (la part `skills` de l'agent dans `build/Dockerfile`, généré depuis `stack/shards.toml` ; mcp-git
-avec log et diff) ; le ton des nouveaux invariants (`tests/run-persona.sh`) ;
-`tests/site-tools.sh` (mcp-git a changé : chemins littéraux, merge d'un
-commit donné).
+navigateur ; le ton des nouveaux invariants (`tests/run-persona.sh`).
 
 **À décider** : les outils d'écriture de mcp-git sur `user-<login>`
 (espace de code) contournent le filtre à secrets : les fermer au membre, ou
 y passer le même filtre (relecture, point 5).
 
 **Ensuite, dans l'ordre** :
-1. builder les images (`wgd deploy --dry-run` puis local), `tests/site-tools.sh`,
-   `tests/run-persona.sh`, la page dans un navigateur
+1. `tests/run-persona.sh`, la page dans un navigateur
    (`tests/workspace-browser.sh` donne la recette) ;
-2. déployer **mcp avant ou avec l'agent** (l'ancien mcp-git dégrade sans
-   bruit : pas de liens vers les fils, pas de diff) ;
+2. déployer : `wgd --debug release` (mcp et l'agent dans le même
+   déploiement de chaque équipe : l'ancien mcp-git dégradait sans bruit) ;
 3. protéger `main` de `ws-<id>` sur GitHub (`gh_sync.rs`, §7) ;
 4. la décision ci-dessus (filtre à secrets côté mcp-git) ;
 5. lot 6 avec le lot 3 de BACKGROUND.md (planificateur, purge à 30 jours
