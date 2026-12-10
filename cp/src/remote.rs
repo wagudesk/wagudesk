@@ -161,7 +161,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
     let mut env = ctx.env_with_dirs(&portable, &rc);
     // The LLM slot (wagudesk.toml [llm]); its key in secrets.env.
-    for (k, v) in ctx.llm_env() {
+    for (k, v) in ctx.llm_env(id, true) {
         env.push_str(&format!("{k}={v}\n"));
     }
     // Code workspace settings (module on/off, mcp-vm's address, bridge key).
@@ -176,6 +176,11 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     // Mail (mcp-mail's address); its mailboxes and passwords in secrets.env.
     let (mail, accounts) = ctx.mail_env(id)?;
     for (k, v) in mail {
+        env.push_str(&format!("{k}={v}\n"));
+    }
+    // mcp-llm's address and wgd-llm's URL on this network; its key in secrets.env.
+    let (llm_mcp, llm_service_key) = ctx.llm_mcp_env(id, true)?;
+    for (k, v) in llm_mcp {
         env.push_str(&format!("{k}={v}\n"));
     }
     // DNS (mcp-dns's address, zones, protected names); its token in secrets.env.
@@ -196,7 +201,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     put_private(
         ctx,
         &format!("customers/{id}/secrets.env"),
-        &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={accounts}\nDNS_TOKEN={dns_token}\n", doli_key.unwrap_or_default()),
+        &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={accounts}\nDNS_TOKEN={dns_token}\nWGD_LLM_KEY={llm_service_key}\n", doli_key.unwrap_or_default()),
     )?;
     put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
     // The team's other repositories (customer.toml [[git.repos]]): a key each.
@@ -207,6 +212,11 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     }
 
     println!("[4/6] stack up (build on the server)");
+    if ctx.llm_central() {
+        // The team in wgd-llm's config, its preset (IronClaw's model) set
+        // before IronClaw starts on it.
+        crate::llm::central_push(ctx, Some(id)).context("wgd-llm not running? `wgd auth up --remote` first")?;
+    }
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
     run(ssh(ctx, &compose_remote(ctx, id, "up -d --build --quiet-pull --scale edge=0")))?;
     // The gateway's Caddyfile is a single-file bind mount: rsync replaces the
@@ -228,6 +238,9 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         // This customer in wgd-auth's users, wgd-auth on its network.
         crate::auth::push_users(ctx, true)?;
         crate::auth::connect(ctx, id, true).context("wgd-auth not running? `wgd auth up --remote` first")?;
+    }
+    if ctx.llm_central() {
+        crate::llm::central_connect(ctx, id)?;
     }
 
     println!("[5/6] workspace (git, GitHub) and live site");
@@ -278,9 +291,10 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         let env = ctx.env_file(&id);
         let gw = read_env_var(&env, "GATEWAY_IP")?;
         let mcp = read_env_var(&env, "MCP_IP")?;
-        // mcp-vm .13, mcp-compta .14, mcp-git .15, mcp-mail .16, mcp-dns .17 of the customer's network (Ctx::vm_env, Ctx::compta_env).
+        // mcp-vm .13, mcp-compta .14, mcp-git .15, mcp-mail .16, mcp-dns .17, mcp-llm .18 of the customer's network (Ctx::vm_env, Ctx::compta_env).
         let net = gw.rsplit_once('.').map(|(n, _)| n).unwrap_or_default();
         let (vm, compta, git, mail, dns) = (format!("{net}.13"), format!("{net}.14"), format!("{net}.15"), format!("{net}.16"), format!("{net}.17"));
+        let llm = format!("{net}.18");
         let www = format!("{}/www", remote_cdir(ctx, &id));
         // Previews: /<token>/ (the link mcp-site gives) stores the token in a
         // cookie and redirects to /, and /<token>/<page> (a link to one page
@@ -334,6 +348,11 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
              \t# Mail: mcp-mail's MCP endpoint (a bearer per user, as /mcp).\n\
              \thandle_path /mail/* {{\n\
              \t\thandle /mcp {{\n\t\t\treverse_proxy {mail}:8000\n\t\t}}\n\
+             \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
+             \t}}\n\
+             \t# LLM: mcp-llm's MCP endpoint (a bearer per user, as /mcp).\n\
+             \thandle_path /llm/* {{\n\
+             \t\thandle /mcp {{\n\t\t\treverse_proxy {llm}:8000\n\t\t}}\n\
              \t\thandle {{\n\t\t\trespond 404\n\t\t}}\n\
              \t}}\n\
              \t# DNS: mcp-dns's MCP endpoint (a bearer per user, as /mcp).\n\

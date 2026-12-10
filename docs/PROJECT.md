@@ -24,6 +24,7 @@ procedure).
 11d. [Accounting](#11d-accounting-mcpcompta-module-compta)
 11e. [Mail](#11e-mail-mcpmail-module-mail)
 11f. [DNS](#11f-dns-mcpdns-module-dns)
+    11g. [LLM credit and model](#11g-llm-credit-and-model-mcpllm-stackllm)
 12. [IronClaw: what we learned](#12-ironclaw-what-we-learned)
 13. [Tests](#13-tests)
 14. [Runbooks](#14-runbooks)
@@ -306,8 +307,8 @@ Space Grotesk for titles and the wordmark, self-hosted under
 - `brand/ui.js` (injected, deferred): the team's LLM credit left this
   month in the top bar ("Crédit IA", a gauge, the amount; amber under 25 %,
   red when used up; details on hover; refreshed every 5 min, on focus and
-  on click) from `/__wgd/credit` (signed in) -> mcp-site
-  `GET /internal/credit` (the stack's internal key, `WGD_INTERNAL_KEY`):
+  on click) from `/__wgd/credit` (signed in) -> mcp-llm
+  `GET /internal/credit` (§11g) (the stack's internal key, `WGD_INTERNAL_KEY`):
   OpenRouter `GET /key` with the customer's own key, figures only, 60 s
   cache, 404 when the LLM is not OpenRouter (then nothing is shown).
 `theme.css` redefines the WebUI's design tokens (`--v2-*` colors for
@@ -346,6 +347,7 @@ for the admin API.
 | `westixy/infomaniak-ai` | Infomaniak AI API key (former shared LLM) |
 | `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, IronClaw master key, operator token, LLM settings, port, network |
 | `wagudesk/<id>/openrouter/key`, `…/hash` | the customer's OpenRouter key (made by `wgd llm`/`up`/`deploy`) and its hash (management API) |
+| `wagudesk/<id>/llm-service-key` | the team's key for wgd-llm (mcp-llm; made by `deploy`) |
 | `wagudesk/<id>/age` | the workspace's age key (multi-line) |
 | `wagudesk/<id>/users/<email>` | the user's IronClaw API token (per instance: replaced by the server's after `sync-users --remote`) |
 | `wagudesk/<id>/login/<login>` | gateway password |
@@ -389,7 +391,7 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `persona <id> [--remote]` | render the assistant's SYSTEM.md (§11b) and install it in the running IronClaw |
 | `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` |
 | `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
-| `llm <id>` | the customer's LLM key: with `[llm.openrouter]`, creates it the first time (name `wagudesk <id>`, `limit` = `monthly_usd`, `customer.toml [llm] monthly_usd` overrides, `limit_reset` monthly; gopass `<id>/openrouter/{key,hash}`), reapplies the limit, prints the month's usage |
+| `llm <id>` | the customer's LLM key: with `[llm.openrouter]`, creates it the first time (name `wagudesk <id>`, `limit` = `monthly_usd`, `customer.toml [llm] monthly_usd` overrides, `limit_reset` monthly; gopass `<id>/openrouter/{key,hash}`), reapplies the limit (not with wgd-llm, §11g: its limit includes the extra credit), prints the month's usage |
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
@@ -859,6 +861,57 @@ bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
   binary started by it): zones, reads, roles, code/confirmed, stale code,
   protected names, NS, CNAME rules, other zone, API errors.
 
+## 11g. LLM credit and model (`mcp/llm/`, `stack/llm/`)
+
+The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
+
+- **wgd-llm** (`stack/llm/`, one per server, in compose project
+  `wagudesk-auth` beside wgd-auth, profile `llm`, 172.30.250.11, joined to
+  each customer's network at `<net>.251`). It alone holds OpenRouter's
+  management key (it can make and change every key: never in a team's
+  stack). Config `<dir>/auth/llm/config.json` (written by wgd, re-read
+  when it changes): per team the SHA-256 of its service key, its network
+  prefix, its OpenRouter key's hash, its monthly amount; the curated
+  models; `max_credit_usd`. State in the volume `llm-state`
+  (`state.json`: per team the month, the key's total usage at its start,
+  the extra credit left, the model chosen, the history of changes).
+  - **Extra credit, kept until used**: the key's limit (`limit_reset`
+    monthly, OpenRouter resets the usage on the 1st, UTC) = monthly amount
+    + extra left. At a new month (checked every 15 min and on each
+    request), last month's spending beyond the monthly amount comes off
+    the extra: spent = (usage − usage_monthly) − total at the month's start.
+  - **Model**: a preset per team, `@preset/wagudesk-team-<id>`, set to the
+    chosen model of `[[llm.openrouter.models]]` (the first is the
+    default); IronClaw's `LLM_MODEL` on the server is that preset, so a
+    change needs no restart. Image reading (mcp-site `VISION_MODEL`)
+    stays on `[llm] model`.
+  - API (`X-Wgd-Llm-Key`: the team's service key, and the request must
+    come from the team's network): `GET /v1/status`, `POST /v1/credit`
+    {usd, by}, `POST /v1/model` {name, by}. Every change is logged
+    (journald -> Grafana: team, amount or model, login).
+- **mcp-llm** (`mcp/llm/`, each stack, .18; public at
+  `mcp-<id>.<domain>/llm/mcp`, a bearer per user as mcp-site). Tools:
+  `llm_usage`, `llm_models` (prices from OpenRouter's public list) for
+  everyone; `llm_add_credit` (1 to `max_credit_usd` USD) and
+  `llm_use_model` for admins, in two calls as mcp-dns (a code bound to the
+  change and to the current state: a code cannot add twice). It reads the
+  team's own figures with the team's key; changes go to wgd-llm
+  (`WGD_LLM_URL`, `WGD_LLM_KEY` in secrets.env; empty for a local stack:
+  usage only). Also `GET /internal/credit` for the gateway (the chat's
+  credit, with `extra_left`), moved from mcp-site.
+- **wgd**: `auth up --remote` starts wgd-llm when models are listed;
+  `deploy` writes its config and waits for the team's preset before
+  IronClaw starts on it, then joins wgd-llm to the network; `llm <id>`
+  no longer sets the limit when wgd-llm runs (it would drop the extra);
+  `connect-mcp` registers "LLM" (`mcp-llm`) with OpenRouter; `persona`
+  adds `persona/capabilities-llm.md`.
+- **Billing**: extra credit added from a chat is billed to the team by
+  wagudesk (outside this system for now: the history in wgd-llm's state
+  and the logs say who added what, when).
+- **Test**: `tests/llm-mcp.mjs` (a fake OpenRouter in the script, both
+  binaries started by it).
+
+
 ## 12. IronClaw: what we learned
 
 - **LLM providers** (`ironclaw models list`): `openai_compatible`,
@@ -930,6 +983,7 @@ bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
 | Mail | `tests/mail-mcp.sh` (GreenMail in Docker, self-contained) | §11e: 401, tools, personal mailboxes hidden, default account, list (order, filters, sender check, attachments), HTML read, nothing marked read, reply draft, send flow (code, confirmed, changed message), Sent copy, `send_to`, bad address | 38/38 |
 | DNS | `node tests/dns-mcp.mjs` (fake Infomaniak API, self-contained; mcp-dns built) | §11f: 401, tools, team zones only, reads, read-only marks, member cannot write, code/confirmed, changed value or record (stale code), protected names, NS, CNAME rules, bad name, ttl, update, delete, API error | 33/33 |
+| LLM | `node tests/llm-mcp.mjs` (fake OpenRouter, self-contained; mcp-llm and wgd-llm built) | §11g: start (limit, default preset), unknown key, key from another network, tools, usage, models with prices, member cannot change, max credit, code/confirmed, other amount, code not reusable, internal/credit, model switch (preset), same model, state kept, new month (extra consumed), extra shrinking this month | 27/27 |
 
 Tests run in throwaway alpine containers on the stack network; secrets come
 from gopass/customer.env through the environment. Headless Chrome checks:
@@ -1085,3 +1139,4 @@ Known issues:
 | 2026-12-10 | Code workspace kept in the user's browser (OPFS disk per login, base image in Cache Storage), reset by a button; nothing on the server | user choice ("survivent un reload … sans stocker le contenu sur le serveur") |
 | 2026-12-10 | Sign-in: a central wgd-auth (OpenID Connect: Infomaniak first, Google second) at auth.<domain>, gateways ask it on every request (forward_auth); a one-time ticket hands off to a host-only cookie per chat; basic auth only for local stacks | user choice (basic auth "fonctionne deux minutes"; central service, one OAuth app per provider; base of the self-service and superadmin pages); no shared cookie on sibling hosts running customers' scripts |
 | 2026-12-10 | Telemetry through the server's existing OpenTelemetry collector: wgd adds an overlay config file (logs from journald named per compose service, Caddy metrics of each gateway on an internal :2020) rather than its own collector or Loki/Prometheus | user choice (the collector already exports to Grafana Cloud); the operator's config untouched; nothing new published |
+| 2026-12-10 | LLM credit and model from the chat: a central wgd-llm holds OpenRouter's management key (never in a team's stack); each stack's mcp-llm asks it with a per-team key from the team's network; extra credit kept until used (limit = monthly + extra left, settled each month); one preset per team; a curated model list in wagudesk.toml | user choices (admins after an explicit yes; credit kept until used; curated list); the management key can make and change every key |

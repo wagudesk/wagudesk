@@ -29,6 +29,35 @@ services:
         # The public edge's upstream (cp/src/auth.rs AUTH_IP).
         ipv4_address: 172.30.250.10
 
+  # wgd-llm (stack/llm): the teams' OpenRouter keys with the management key
+  # (extra credit, model presets). Only with wagudesk.toml
+  # [[llm.openrouter.models]] (profile llm); joined to each customer's
+  # network at <net>.251, where that customer's mcp-llm reaches it.
+  llm:
+    profiles: [llm]
+    build: ../llm
+    restart: unless-stopped
+    logging:
+      driver: ${LOG_DRIVER:-json-file}
+      options:
+        tag: "{{.Name}}"
+        labels: com.docker.compose.project,com.docker.compose.service
+    # OPENROUTER_MANAGEMENT_KEY, PRESET_PREFIX (0600, from wgd).
+    env_file: ${LLM_ENV:-/dev/null}
+    environment:
+      LLM_CONFIG: /etc/wgd-llm/config.json
+      LLM_STATE_DIR: /var/lib/wgd-llm
+    volumes:
+      - ${LLM_DIR:-./llm-unset}:/etc/wgd-llm:ro
+      # Its state: extra credit left, models chosen, history.
+      - llm-state:/var/lib/wgd-llm
+    networks:
+      default:
+        ipv4_address: 172.30.250.11
+
+volumes:
+  llm-state: {}
+
 networks:
   default:
     ipam:

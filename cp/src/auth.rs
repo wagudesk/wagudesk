@@ -218,12 +218,27 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
         remote::rsync_app(ctx)?;
         remote::put_private(ctx, "auth/auth.env", &env_file(&ctx.auth_url(), &key, &providers(ctx)?, &ctx.cfg.auth.brand))?;
         remote::put_private(ctx, "auth/users.json", &render_users(ctx, true)?)?;
+        // wgd-llm beside it (the teams' OpenRouter keys), with models listed.
+        let llm = ctx.llm_central();
+        if llm {
+            remote::ensure_dir(ctx, "auth/llm")?;
+            remote::put_private(ctx, "auth/llm/llm.env", &crate::llm::central_env(ctx)?)?;
+            remote::put_private(ctx, "auth/llm/config.json", &crate::llm::central_config(ctx, None)?)?;
+        }
         run(remote::ssh(
             ctx,
-            &format!("cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' LOG_DRIVER={} docker compose up -d --build --quiet-pull", if ctx.cfg.otel.enabled { "journald" } else { "json-file" }),
+            &format!(
+                "cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' {} \
+                 LOG_DRIVER={} docker compose up -d --build --quiet-pull",
+                if llm { format!("COMPOSE_PROFILES=llm LLM_ENV='{d}/auth/llm/llm.env' LLM_DIR='{d}/auth/llm'") } else { String::new() },
+                if ctx.cfg.otel.enabled { "journald" } else { "json-file" }
+            ),
         ))?;
         for id in deployed(ctx)? {
             connect(ctx, &id, true)?;
+            if llm {
+                crate::llm::central_connect(ctx, &id)?;
+            }
         }
         remote::push_edge(ctx)?;
         println!("sign-in: {}", ctx.auth_url());

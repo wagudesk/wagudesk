@@ -80,6 +80,7 @@
     const period = c.reset === 'monthly' ? 'ce mois' : c.reset === 'weekly' ? 'cette semaine' : c.reset === 'daily' ? "aujourd'hui" : ''
     const parts = [`Crédit IA de l'équipe : ${money(left)} restants sur ${money(c.limit)}${period ? ` ${period}` : ''}`]
     if (typeof c.used_month === 'number') parts.push(`utilisé ce mois : ${money(c.used_month)}`)
+    if (typeof c.extra_left === 'number' && c.extra_left > 0.005) parts.push(`dont crédit en plus : ${money(c.extra_left)} (gardé jusqu'à épuisement)`)
     if (c.resets_at) parts.push(`remis à ${money(c.limit)} le ${day(c.resets_at)}`)
     if (pill.dataset.level === 'out') parts.push("l'assistant ne peut plus répondre avant la remise à zéro")
     const text = parts.join(' · ')

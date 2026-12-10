@@ -398,9 +398,15 @@ impl Ctx {
         let key = if with_llm_key { self.llm_key(id)? } else { "unused".into() };
         c = c.env("LLM_API_KEY", key);
         // The LLM slot of wagudesk.toml (the shell env wins over --env-file).
-        for (k, v) in self.llm_env() {
+        for (k, v) in self.llm_env(id, false) {
             c = c.env(k, v);
         }
+        // mcp-llm (usage only locally: no wgd-llm).
+        let (llm_mcp, llm_key) = self.llm_mcp_env(id, false)?;
+        for (k, v) in llm_mcp {
+            c = c.env(k, v);
+        }
+        c = c.env("WGD_LLM_KEY", llm_key);
         // Site editor dirs (mcp-site), also for customer.env files written
         // before they existed.
         let d = self.cdir(id);
@@ -573,7 +579,7 @@ fn portable_env(full: &str) -> String {
     full.lines()
         .filter(|l| !LOCAL_DIRS.iter().any(|k| l.starts_with(k)))
         // The LLM slot comes from wagudesk.toml (Ctx::llm_env).
-        .filter(|l| !["LLM_PROVIDER=", "LLM_BASE_URL=", "LLM_MODEL="].iter().any(|k| l.starts_with(k)))
+        .filter(|l| !["LLM_PROVIDER=", "LLM_BASE_URL=", "LLM_MODEL=", "VISION_MODEL="].iter().any(|k| l.starts_with(k)))
         .map(|l| format!("{l}\n"))
         .collect()
 }
@@ -1092,6 +1098,20 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
                 Err(e) => println!("  {login}: mail setup: {e}"),
             }
         }
+        // The team's LLM (usage; credit and model for admins): mcp-llm, same
+        // users.json, same bearer. Only with OpenRouter.
+        if ctx.cfg.llm.openrouter.is_some() {
+            let ep = ctx.llm_mcp_endpoint(id);
+            match as_user.register_hosted_mcp("llm", "LLM", &ep) {
+                Ok(()) => println!("  {login}: registered {ep}"),
+                Err(e) => println!("  {login}: register llm: {e} (continuing: may already exist)"),
+            }
+            as_user.install_extension("mcp-llm")?;
+            match as_user.extension_setup("mcp-llm", "submit", serde_json::json!({"secrets": {"hosted_mcp_account": bearer}})) {
+                Ok(phase) => println!("  {login}: llm bearer submitted, phase {phase}"),
+                Err(e) => println!("  {login}: llm setup: {e}"),
+            }
+        }
         // DNS (module `dns`): mcp-dns, same users.json, same bearer.
         if cf.modules.dns {
             let ep = ctx.dns_mcp_endpoint(id);
@@ -1153,7 +1173,7 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
         // (and those of the modules that are on: code workspace, accounting).
         .replace("{{CAPACITES}}", &{
             let mut caps = fs::read_to_string(ctx.root.join("stack/ironclaw/persona/capabilities.md"))?.trim().to_string();
-            for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md"), (cf.modules.mail, "capabilities-mail.md"), (cf.modules.dns, "capabilities-dns.md")] {
+            for (on, file) in [(cf.modules.code, "capabilities-code.md"), (cf.modules.compta, "capabilities-compta.md"), (cf.modules.mail, "capabilities-mail.md"), (cf.modules.dns, "capabilities-dns.md"), (ctx.cfg.llm.openrouter.is_some(), "capabilities-llm.md")] {
                 if on {
                     caps.push_str("\n\n");
                     caps.push_str(fs::read_to_string(ctx.root.join("stack/ironclaw/persona").join(file))?.trim());

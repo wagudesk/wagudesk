@@ -31,6 +31,45 @@ providers = ["inceptron/fp4"]
 allow_fallbacks = false
 reasoning = true
 
+# What a team may choose (mcp-llm llm_models / llm_use_model, admins; the
+# first is the default). wgd-llm (`wgd auth up --remote`) keeps one preset
+# per team, @preset/wagudesk-team-<id>, set to the team's choice. Image
+# reading stays on [llm] model. Extra credit from a chat: at most
+# max_credit_usd per request, kept until used.
+max_credit_usd = 50
+
+[[llm.openrouter.models]]
+name = "deepseek"
+label = "DeepSeek V4.1 Flash"
+model = "deepseek/deepseek-v4.1-flash-1017"
+providers = ["inceptron/fp4"]
+reasoning = true
+note = "Par défaut : rapide et très économique."
+
+[[llm.openrouter.models]]
+name = "mistral"
+label = "Mistral Large 4"
+model = "mistralai/mistral-large-4-0"
+note = "Européen (Mistral AI, France)."
+
+[[llm.openrouter.models]]
+name = "haiku"
+label = "Claude Haiku 5.5"
+model = "anthropic/claude-haiku-5.5"
+note = "Rapide, bon en français et avec les outils."
+
+[[llm.openrouter.models]]
+name = "gemini"
+label = "Gemini 3.7 Flash"
+model = "google/gemini-3.7-flash"
+note = "Polyvalent, grand contexte."
+
+[[llm.openrouter.models]]
+name = "sonnet"
+label = "Claude Sonnet 5.5"
+model = "anthropic/claude-sonnet-5.5"
+note = "Le plus capable de la liste ; consomme le crédit bien plus vite."
+
 [stack]
 # Customer N gets port base_port + N on 127.0.0.1.
 base_port = 3100

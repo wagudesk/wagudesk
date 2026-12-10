@@ -73,13 +73,13 @@ import /etc/caddy/customer/users.caddy
 	}
 
 	# The team's LLM credit left this month (brand/ui.js shows it in the top
-	# bar): signed in, from mcp-site with the stack's internal key (the
+	# bar): signed in, from mcp-llm with the stack's internal key (the
 	# public edge refuses /internal/ there).
 	handle /__wgd/credit {
 		import wgd_auth
 		header Cache-Control "no-store"
 		rewrite * /internal/credit
-		reverse_proxy mcp-site:8000 {
+		reverse_proxy mcp-llm:8000 {
 			header_up -Authorization
 			header_up X-Wgd-Internal-Key "{$WGD_INTERNAL_KEY}"
 		}

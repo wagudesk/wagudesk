@@ -40,6 +40,32 @@ pub struct OpenRouterCfg {
     pub monthly_usd: f64,
     #[serde(default)]
     pub preset: Option<PresetCfg>,
+    /// The models a team may choose (mcp-llm, through wgd-llm); the first
+    /// is the default. Empty: no wgd-llm, every team on [llm] model.
+    #[serde(default)]
+    pub models: Vec<ModelCfg>,
+    /// At most this much extra credit (USD) per request from a chat.
+    #[serde(default = "default_max_credit")]
+    pub max_credit_usd: f64,
+}
+fn default_max_credit() -> f64 {
+    50.0
+}
+
+/// wagudesk.toml [[llm.openrouter.models]] (wgd-llm's presets).
+#[derive(Deserialize, serde::Serialize, Clone)]
+pub struct ModelCfg {
+    pub name: String,
+    pub label: String,
+    pub model: String,
+    #[serde(default)]
+    pub providers: Vec<String>,
+    #[serde(default)]
+    pub allow_fallbacks: bool,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Deserialize)]
@@ -90,9 +116,12 @@ impl Ctx {
     }
     /// IronClaw's LLM slot (customer.env / compose): from wagudesk.toml, not
     /// from the customer's portable env, so a change reaches every customer.
-    pub fn llm_env(&self) -> Vec<(&'static str, String)> {
+    /// On the server with wgd-llm: the team's own preset (its chosen
+    /// model); image reading (mcp-site) stays on [llm] model.
+    pub fn llm_env(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
         let l = &self.cfg.llm;
-        vec![("LLM_PROVIDER", l.provider.clone()), ("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", l.model.clone())]
+        let model = if remote && self.llm_central() { format!("@preset/{PRESET_PREFIX}{id}") } else { l.model.clone() };
+        vec![("LLM_PROVIDER", l.provider.clone()), ("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", model), ("VISION_MODEL", l.model.clone())]
     }
     /// The customer's LLM key; with OpenRouter, made on first use.
     pub fn llm_key(&self, id: &str) -> Result<String> {
@@ -126,8 +155,11 @@ pub fn llm(ctx: &Ctx, id: &str) -> Result<()> {
     ctx.llm_key(id)?;
     let mk = gopass_get(&or.management_key_gopass)?;
     let hash = gopass_get(&ctx.secret(id, "openrouter/hash"))?;
-    let limit = ctx.monthly_usd(id, or);
-    call(&mk, "PATCH", &format!("/keys/{hash}"), Some(json!({ "limit": limit, "limit_reset": "monthly" })))?;
+    // With wgd-llm the limit is its own (monthly + extra credit left).
+    if !ctx.llm_central() {
+        let limit = ctx.monthly_usd(id, or);
+        call(&mk, "PATCH", &format!("/keys/{hash}"), Some(json!({ "limit": limit, "limit_reset": "monthly" })))?;
+    }
     let v = call(&mk, "GET", &format!("/keys/{hash}"), None)?;
     let d = v.get("data").unwrap_or(&Value::Null);
     let f = |k: &str| d.get(k).and_then(Value::as_f64).unwrap_or(0.0);
@@ -141,7 +173,11 @@ pub fn llm(ctx: &Ctx, id: &str) -> Result<()> {
         f("usage"),
         if d.get("disabled").and_then(Value::as_bool) == Some(true) { " (DISABLED)" } else { "" },
     );
-    println!("model {} via {}", ctx.cfg.llm.model, ctx.cfg.llm.provider);
+    if ctx.llm_central() {
+        println!("model @preset/{PRESET_PREFIX}{id} on the server (wgd-llm: the team's choice; limit = monthly + extra credit)");
+    } else {
+        println!("model {} via {}", ctx.cfg.llm.model, ctx.cfg.llm.provider);
+    }
     Ok(())
 }
 
@@ -163,4 +199,116 @@ pub fn llm_preset(ctx: &Ctx) -> Result<()> {
         println!("note: [llm] model is {:?}, not this preset", ctx.cfg.llm.model);
     }
     Ok(())
+}
+
+// ---------- wgd-llm (the central service) and mcp-llm (each stack) ----------
+
+/// The teams' presets: @preset/<PRESET_PREFIX><id> (wgd-llm sets them).
+pub const PRESET_PREFIX: &str = "wagudesk-team-";
+/// wgd-llm on each customer's network: <net>.251 (wgd-auth is .250).
+const LLM_HOST: &str = "251";
+pub const LLM_CONTAINER: &str = "wagudesk-auth-llm-1";
+
+impl Ctx {
+    /// wgd-llm runs (on the server) when wagudesk.toml lists models.
+    pub fn llm_central(&self) -> bool {
+        self.openrouter().is_some_and(|o| !o.models.is_empty())
+    }
+    fn llm_net(&self, id: &str) -> Result<String> {
+        let gw = crate::read_env_var(&self.env_file(id), "GATEWAY_IP")?;
+        Ok(gw.rsplit_once('.').map(|(n, _)| n.to_string()).context("GATEWAY_IP")?)
+    }
+    /// The team's key for wgd-llm (gopass <id>/llm-service-key, made once).
+    fn llm_service_key(&self, id: &str) -> Result<String> {
+        let path = self.secret(id, "llm-service-key");
+        match gopass_get(&path) {
+            Ok(k) if k.len() >= 32 => Ok(k),
+            _ => {
+                let k = crate::util::random_hex(32);
+                gopass_put(&path, &k)?;
+                Ok(k)
+            }
+        }
+    }
+    /// mcp-llm: LLM_MCP_IP (.18), WGD_LLM_URL (wgd-llm on this network, on
+    /// the server); the secret apart: WGD_LLM_KEY (empty without wgd-llm).
+    pub fn llm_mcp_env(&self, id: &str, remote: bool) -> Result<(Vec<(&'static str, String)>, String)> {
+        let net = self.llm_net(id)?;
+        let on = remote && self.llm_central();
+        let url = if on { format!("http://{net}.{LLM_HOST}:8000") } else { String::new() };
+        let key = if on { self.llm_service_key(id)? } else { String::new() };
+        Ok((vec![("LLM_MCP_IP", format!("{net}.18")), ("WGD_LLM_URL", url)], key))
+    }
+    pub fn llm_mcp_endpoint(&self, id: &str) -> String {
+        format!("https://mcp-{id}.{}/llm/mcp", self.cfg.public.domain)
+    }
+}
+
+/// wgd-llm's config: every deployed team (and `also`, being deployed).
+pub fn central_config(ctx: &Ctx, also: Option<&str>) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
+    let mut ids: Vec<String> = std::fs::read_dir(ctx.customers())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("deployed").exists())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    if let Some(a) = also {
+        if !ids.iter().any(|i| i == a) {
+            ids.push(a.to_string());
+        }
+    }
+    ids.sort();
+    let mut customers = serde_json::Map::new();
+    for id in &ids {
+        ctx.llm_key(id)?;
+        let hash = gopass_get(&ctx.secret(id, "openrouter/hash"))?;
+        let key = ctx.llm_service_key(id)?;
+        customers.insert(
+            id.clone(),
+            json!({
+                "key_sha256": hex::encode(Sha256::digest(key.as_bytes())),
+                "net": ctx.llm_net(id)?,
+                "hash": hash,
+                "monthly_usd": ctx.monthly_usd(id, or),
+            }),
+        );
+    }
+    Ok(serde_json::to_string_pretty(&json!({ "customers": customers, "models": or.models, "max_credit_usd": or.max_credit_usd }))?)
+}
+
+/// wgd-llm's env file (0600): the management key.
+pub fn central_env(ctx: &Ctx) -> Result<String> {
+    let or = ctx.openrouter().context("wagudesk.toml: no [llm.openrouter]")?;
+    Ok(format!("OPENROUTER_MANAGEMENT_KEY={}\nPRESET_PREFIX={PRESET_PREFIX}\n", gopass_get(&or.management_key_gopass)?))
+}
+
+/// The config on the server; then, for a team being deployed, wait until
+/// wgd-llm has set its preset (IronClaw's model) — at most a minute.
+pub fn central_push(ctx: &Ctx, wait_for: Option<&str>) -> Result<()> {
+    crate::remote::put_private(ctx, "auth/llm/config.json", &central_config(ctx, wait_for)?)?;
+    if let Some(id) = wait_for {
+        crate::util::run(crate::remote::ssh(
+            ctx,
+            &format!(
+                "for i in $(seq 30); do docker exec {LLM_CONTAINER} cat /var/lib/wgd-llm/state.json 2>/dev/null \
+                   | tr -d ' \\n' | grep -q '\"{id}\":{{[^}}]*\"preset_applied\":\"{{' && exit 0; sleep 2; done; \
+                 echo 'wgd-llm: no preset for {id} after 60 s (docker logs {LLM_CONTAINER})' >&2; exit 1"
+            ),
+        ))?;
+    }
+    Ok(())
+}
+
+/// wgd-llm joined to the customer's network at <net>.251 (once).
+pub fn central_connect(ctx: &Ctx, id: &str) -> Result<()> {
+    let ip = format!("{}.{LLM_HOST}", ctx.llm_net(id)?);
+    crate::util::run(crate::remote::ssh(
+        ctx,
+        &format!(
+            "docker inspect -f '{{{{json .NetworkSettings.Networks}}}}' {LLM_CONTAINER} | grep -q '\"wagudesk-{id}_default\"' \
+             || docker network connect --ip {ip} wagudesk-{id}_default {LLM_CONTAINER}"
+        ),
+    ))
+    .with_context(|| format!("wgd-llm on {id}'s network"))
 }

@@ -102,7 +102,8 @@ services:
       # image_read: the vision model (OpenAI-compatible, the customer's key).
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      VISION_MODEL: ${LLM_MODEL:-}
+      # (the operator's model; the team's own may not read images).
+      VISION_MODEL: ${VISION_MODEL:-${LLM_MODEL:-}}
       ATTACH_ROOT: /ironclaw-workspace
     # IronClaw creates its workspace (the volume subpath below) first.
     depends_on: [ironclaw]
@@ -238,6 +239,29 @@ services:
       default:
         ipv4_address: ${DNS_IP:?DNS_IP (set by wgd)}
 
+  # The team's LLM (OpenRouter): usage for everyone; extra credit and the
+  # model for admins, through the server's wgd-llm (WGD_LLM_URL, empty for
+  # a local stack: usage only). Same users.json and bearers as mcp-site.
+  # Also the chat page's credit (/internal/credit, for the gateway).
+  mcp-llm:
+    <<: *restart
+    build: ../mcp/llm
+    environment:
+      RUST_LOG: info
+      LISTEN: 0.0.0.0:8000
+      PUBLIC_HOSTS: mcp-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
+      MCP_USERS_FILE: /etc/wgd/users.json
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      INTERNAL_KEY: ${INTERNAL_KEY:-}
+      WGD_LLM_URL: ${WGD_LLM_URL:-}
+      WGD_LLM_KEY: ${WGD_LLM_KEY:-}
+    volumes:
+      - ${MCP_DIR:?}:/etc/wgd:ro
+    networks:
+      default:
+        ipv4_address: ${LLM_MCP_IP:?LLM_MCP_IP (set by wgd)}
+
   # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
   gateway:
     <<: *restart
@@ -250,7 +274,7 @@ services:
       # gateway adds to what it forwards to mcp-vm (wgd, from gopass).
       WGD_VM: ${VM:-off}
       WGD_VM_BRIDGE_KEY: ${VM_BRIDGE_KEY:-}
-      # The LLM credit left (/__wgd/credit -> mcp-site /internal/credit).
+      # The LLM credit left (/__wgd/credit -> mcp-llm /internal/credit).
       WGD_INTERNAL_KEY: ${INTERNAL_KEY:-}
       # Sign-in: the central wgd-auth on this network (empty: basic auth,
       # users.caddy), and this customer's id, sent to it.
