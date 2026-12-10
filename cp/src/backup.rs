@@ -6,7 +6,8 @@
 //! - Server: `wgd backup install` puts stack/backup/backup.sh and the
 //!   systemd timer wagudesk-backup.timer (daily), /etc/wagudesk-backup
 //!   (root, 0700: backup.conf, s3.env with the S3 keys, keys/<id> with the
-//!   team's recipients) and builds the tools image (wagudesk-backup: age,
+//!   team's recipients) and ships the tools image (built locally,
+//!   cp/src/images.rs; named wagudesk-backup there: age,
 //!   zstd, rclone). Deploy runs it again when [backup] enabled.
 //! - Archive: MANIFEST, postgres.dump (pg_dump -Fc), home.tar (the `attach`
 //!   volume: the chat's images; before wgd-agent, IronClaw's `home`), files.tar (customers/<id>/ but the pki volume), tar ->
@@ -204,6 +205,14 @@ fn recipients(ctx: &Ctx, id: &str) -> Result<String> {
     Ok(out)
 }
 
+/// The tools image on the server: built here, shipped when it lacks it
+/// (cp/src/images.rs), named `wagudesk-backup` there too (backup.sh,
+/// restore.sh; the name keeps it from the prune of old tags).
+fn ship_image(ctx: &Ctx) -> Result<()> {
+    let refs = crate::images::deliver(ctx, crate::images::BACKUP)?;
+    run(remote::ssh(ctx, &format!("docker tag '{}' {IMAGE}", refs[0].reference))).context("tag the backup image on the server")
+}
+
 /// The tools image here (built from stack/backup, cached).
 fn build_local(ctx: &Ctx) -> Result<()> {
     run_out(Cmd::new("docker").args(["build", "-q", "-t", IMAGE]).arg(ctx.root.join("stack/backup")))
@@ -323,7 +332,8 @@ pub fn install(ctx: &Ctx) -> Result<()> {
         bail!("no deployed customer");
     }
     let d = &ctx.cfg.deploy.dir;
-    remote::rsync_app(ctx)?;
+    remote::rsync_app(ctx, false)?;
+    ship_image(ctx)?;
     put_root(ctx, "backup.conf", &conf_file(ctx, d))?;
     put_root(ctx, "s3.env", &env_file(&vars))?;
     for id in &ids {
@@ -337,7 +347,6 @@ pub fn install(ctx: &Ctx) -> Result<()> {
         ctx,
         &format!(
             "set -e; sudo -n find {CONF}/keys -type f{keep} -delete; \
-             docker build -q -t {IMAGE} '{app}' >/dev/null; \
              sudo -n install -d -m 755 -o root -g root {LIB}; \
              sudo -n install -m 755 -o root -g root '{app}/backup.sh' '{app}/restore.sh' {LIB}/; \
              sudo -n install -m 644 -o root -g root '{app}/wagudesk-backup.service' /etc/systemd/system/; \
@@ -530,10 +539,10 @@ pub fn restore(ctx: &Ctx, a: RestoreArgs) -> Result<()> {
     if a.apply {
         let target = if a.remote {
             let d = &ctx.cfg.deploy.dir;
-            remote::rsync_app(ctx)?;
+            remote::rsync_app(ctx, false)?;
+            ship_image(ctx)?;
             format!(
-                "ssh -o BatchMode=yes '{}' \"docker image inspect {IMAGE} >/dev/null 2>&1 || docker build -q -t {IMAGE} '{d}/app/stack/backup' >/dev/null; \
-                 sudo -n env WGD_DIR='{d}' IMAGE={IMAGE} bash '{d}/app/stack/backup/restore.sh' '{id}'\"",
+                "ssh -o BatchMode=yes '{}' \"sudo -n env WGD_DIR='{d}' IMAGE={IMAGE} bash '{d}/app/stack/backup/restore.sh' '{id}'\"",
                 ctx.cfg.deploy.ssh
             )
         } else {

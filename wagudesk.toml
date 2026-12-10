@@ -116,6 +116,14 @@ acme_email = ""
 # container. Leave host_caddy empty to use the container.
 host_caddy = "/etc/caddy/Caddyfile"
 caddy_bin = "/home/debian/.nix-profile/bin/caddy"
+# The images are built on this machine for the server's platform and
+# shipped (cp/src/images.rs). Empty: what the server's Docker says; set, it
+# is checked against it. quizz-vps: amd64 (mcp-site's amd64-only Hugo ran
+# there before the arm64 stage existed).
+platform = "linux/amd64"
+# Older tags of each wagudesk/<image> kept on the server (besides the
+# deployed ones and those a container uses).
+keep_images = 2
 
 [auth]
 # Sign-in of deployed stacks: "sso" (wgd-auth at https://auth.<domain>,

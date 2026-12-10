@@ -214,7 +214,7 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
         };
         let d = &ctx.cfg.deploy.dir;
         remote::ensure_dir(ctx, "auth")?;
-        remote::rsync_app(ctx)?;
+        remote::rsync_app(ctx, false)?;
         let mut auth_env = env_file(&ctx.auth_url(), &key, &providers(ctx)?, &ctx.cfg.auth.brand);
         if ctx.llm_central() {
             // The superadmin page reads and acts through wgd-llm's admin API.
@@ -229,11 +229,15 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
             remote::put_private(ctx, "auth/llm/llm.env", &crate::llm::central_env(ctx)?)?;
             remote::put_private(ctx, "auth/llm/config.json", &crate::llm::central_config(ctx, None)?)?;
         }
+        // Its images built here and shipped (cp/src/images.rs): no build there.
+        let names: Vec<&str> = crate::images::AUTH.iter().chain(if llm { crate::images::LLM } else { &[] }).copied().collect();
+        let refs = crate::images::deliver(ctx, &names)?;
+        let images: String = crate::images::env(&refs).iter().map(|(k, v)| format!("{k}='{v}' ")).collect();
         run(remote::ssh(
             ctx,
             &format!(
-                "cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' {} \
-                 LOG_DRIVER={} docker compose up -d --build --quiet-pull",
+                "cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' {} {images}\
+                 LOG_DRIVER={} docker compose up -d --no-build --quiet-pull",
                 if llm { format!("COMPOSE_PROFILES=llm LLM_ENV='{d}/auth/llm/llm.env' LLM_DIR='{d}/auth/llm'") } else { String::new() },
                 if ctx.cfg.otel.enabled { "journald" } else { "json-file" }
             ),

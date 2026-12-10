@@ -1,5 +1,7 @@
 # mcp-site: built static (musl), run with git, ssh (deploy key to GitHub) and
 # Hugo (>= 0.146 layouts).
+# Hugo version (global: the hugo-* stages below).
+ARG HUGO_VERSION=0.170.0
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
@@ -11,12 +13,23 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target \
     cargo build --release && cp target/release/mcp-site /mcp-site
 
-FROM alpine:3.20
-ARG HUGO_VERSION=0.170.0
+# Hugo for the target platform (wgd builds for the server's, [deploy]
+# platform): one stage per architecture, each pinned by sha256; only
+# hugo-$TARGETARCH is built.
+FROM alpine:3.20 AS hugo-amd64
+ARG HUGO_VERSION
 ADD --checksum=sha256:0930754ec22ad2dd1a252f8c31a5e57faccc9d15f1c3d381ddafcb96eeb8aef0 \
     https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_${HUGO_VERSION}_linux-amd64.tar.gz /tmp/hugo.tgz
+FROM alpine:3.20 AS hugo-arm64
+ARG HUGO_VERSION
+ADD --checksum=sha256:4ec3acd12ac17dbffb34fa453d3630dc0926a2314c8cd4964a550cfa9a4dbc73 \
+    https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_${HUGO_VERSION}_linux-arm64.tar.gz /tmp/hugo.tgz
+FROM hugo-${TARGETARCH} AS hugo
+RUN tar -xzf /tmp/hugo.tgz -C /usr/local/bin hugo
+
+FROM alpine:3.20
+COPY --from=hugo /usr/local/bin/hugo /usr/local/bin/hugo
 RUN apk add --no-cache git openssh-client ca-certificates tini \
- && tar -xzf /tmp/hugo.tgz -C /usr/local/bin hugo && rm /tmp/hugo.tgz \
  && adduser -D -u 1000 site \
  && mkdir -p /etc/mcp-site \
  # GitHub's published host key (api.github.com/meta), pinned: no TOFU.

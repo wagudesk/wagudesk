@@ -14,6 +14,7 @@ mod agent;
 mod auth;
 mod backup;
 mod gh;
+mod images;
 mod llm;
 mod dns;
 mod mail;
@@ -96,7 +97,24 @@ enum Command {
     },
     /// Deploy a customer's stack and site to the server ([deploy] in
     /// wagudesk.toml) and refresh the public edge (Caddy, Let's Encrypt).
-    Deploy { id: String },
+    /// The images are built here and shipped (cp/src/images.rs).
+    Deploy {
+        id: String,
+        /// Build the images on the server instead (rsync of the build
+        /// contexts, `compose up --build` there): the former way.
+        #[arg(long)]
+        remote_build: bool,
+        /// Touch nothing remote: build the images here, make the stream
+        /// that would be shipped (its size), print the server's commands.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// wagudesk's own images (stack/images.yml): built here, shipped to the
+    /// server (cp/src/images.rs).
+    Images {
+        #[command(subcommand)]
+        cmd: ImagesCommand,
+    },
     /// On the server: update the workspace from GitHub and rebuild the live
     /// site (https://<id>.<public domain>) from its main branch.
     Site { id: String },
@@ -178,6 +196,28 @@ enum BackupCommand {
 }
 
 #[derive(Subcommand)]
+enum ImagesCommand {
+    /// Build every image here with its tag (prints WGD_IMAGE_*=<reference>).
+    Build {
+        /// e.g. linux/arm64 (default: [deploy] platform, else this machine's).
+        #[arg(long)]
+        platform: Option<String>,
+    },
+    /// Build every image here and send the server the ones it lacks.
+    Ship {
+        /// Nothing remote: what would be sent (the stream is made and counted).
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Old wagudesk tags off the server ([deploy] keep_images).
+    Prune {
+        /// Print the server's script instead.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum AuthCommand {
     /// A provider's OAuth client (infomaniak, google): on stdin, the client id,
     /// then the client secret (one per line); stored in gopass <prefix>/auth/<provider>
@@ -247,6 +287,17 @@ pub struct DeployCfg {
     /// The host Caddy's binary (non-interactive SSH has a short PATH).
     #[serde(default = "default_caddy_bin")]
     pub caddy_bin: String,
+    /// The server's platform for the images built here (e.g. linux/amd64);
+    /// empty: what the server's Docker says (checked against it when set).
+    #[serde(default)]
+    pub platform: String,
+    /// Older tags of each wagudesk image kept on the server (besides the
+    /// deployed ones and those in use).
+    #[serde(default = "default_keep_images")]
+    pub keep_images: usize,
+}
+fn default_keep_images() -> usize {
+    2
 }
 
 /// The workspace's customer.toml.
@@ -655,7 +706,12 @@ fn main() -> Result<()> {
         Command::SyncUsers { id, remote } => sync_users(&ctx, &id, remote),
         Command::SetPassword { id, login, generate } => set_password(&ctx, &id, &login, generate),
         Command::ConnectMcp { id, remote } => connect_mcp(&ctx, &id, remote),
-        Command::Deploy { id } => remote::deploy(&ctx, &id),
+        Command::Deploy { id, remote_build, dry_run } => remote::deploy(&ctx, &id, remote_build, dry_run),
+        Command::Images { cmd } => match cmd {
+            ImagesCommand::Build { platform } => images::cmd_build(&ctx, platform),
+            ImagesCommand::Ship { dry_run } => images::cmd_ship(&ctx, dry_run),
+            ImagesCommand::Prune { dry_run } => images::cmd_prune(&ctx, dry_run),
+        },
         Command::Persona { id, remote } => persona(&ctx, &id, remote),
         Command::Site { id } => remote::push_site(&ctx, &id),
         Command::Llm { id } => llm::llm(&ctx, &id),

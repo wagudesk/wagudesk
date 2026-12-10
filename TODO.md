@@ -31,7 +31,7 @@
   - vm_get(path, name)
   - vm_exec_background(description ,command, outpath, ?timeout=300s, ?filter: regex)
 - [ ] vm config, petit interface ui pour configurer cpu ram et disk de la vm inbrowser
-- [ ] docker build une fois local et deploye en poussant les images sur le disque distant
+- [x] docker build une fois local et deploye en poussant les images sur le disque distant (`cp/src/images.rs`, `stack/images.yml` : tags = hash des sources, `docker save | zstd | ssh docker load` des seules images absentes, `wgd deploy --dry-run`, `--remote-build` en secours ; premier vrai deploy a faire)
 - interface de gestion des pemrission des outils agents
 - background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
 - [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lots 1 à 4)

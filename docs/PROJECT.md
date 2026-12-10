@@ -417,7 +417,8 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | `set-password <id> <login> [--generate]` | the user's password (stdin or 24 random chars) to gopass |
 | `sync-users <id> [--remote]` | users of `customer.toml` -> regenerate `users.caddy` and reload the gateway (local compose exec, or rsync + ssh), wgd-auth's users, the agent's `members.json` |
 | `connect-mcp <id> [--remote]` | a bearer per user (gopass), `mcp/users.json` (SHA-256) for the MCP servers, the agent's `members.json` (the bearers) |
-| `deploy <id>` | refuses basic-auth passwords < 16 chars; writes `mcp/git.json` (§11a), `users.caddy`, the persona; rsync `stack/`, `mcp/`, `agent/`, `ui/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env, secrets.env, the agent's files and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --build --remove-orphans` on the server (no local edge); marks `deployed`; wgd-auth and wgd-llm joined; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge |
+| `deploy <id> [--remote-build] [--dry-run]` | refuses gateway passwords < 16 chars; asks the server's Docker its platform (checked against `[deploy] platform`); **builds the stack's images here** and ships those the server lacks (below); writes `mcp/git.json` (§11a), `users.caddy`, the persona; rsync `stack/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env (with `WGD_IMAGE_*`), secrets.env, the agent's files and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --no-build` on the server (no local edge); marks `deployed`; wgd-auth and wgd-llm joined; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge; prunes old image tags; prints each phase's time. `--remote-build`: the former way (build contexts rsynced, `up --build` there). `--dry-run`: nothing remote (no SSH, gopass, GitHub): builds here, makes and counts the stream that would be sent, prints the server's commands |
+| `images build [--platform p]` / `images ship [--dry-run]` / `images prune [--dry-run]` | wagudesk's own images (`stack/images.yml`, below): build all here (prints `WGD_IMAGE_*=<ref>`); build and send the server those it lacks; remove old tags on the server (`[deploy] keep_images`) |
 | `persona <id> [--remote]` | render the assistant's persona `AGENT.md` (§11b) into `persona/` (`--remote`: rsync to the server); the agent re-reads it |
 | `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` |
 | `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
@@ -434,6 +435,50 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 
 Git over HTTPS uses a credential helper reading `$WGD_GH_TOKEN` (env), never
 the token in a URL.
+
+### Images (`cp/src/images.rs`, `stack/images.yml`)
+
+The server never builds: `wgd` builds wagudesk's images on the operator's
+machine and ships them (the small server took minutes per image, and
+needed swap for the agent's build).
+
+- **One build definition**: `stack/images.yml` (mcp-site, mcp-git,
+  mcp-compta, mcp-mail, mcp-dns, mcp-llm, agent, auth, llm, backup). The
+  stacks take theirs with `extends` (`stack/compose.yml`,
+  `stack/auth/compose.yml`), so a local `wgd up` still builds with
+  `up --build` (names `wagudesk/<name>:local`).
+- **Tags**: `wagudesk/<name>:<12 hex>`, a SHA-256 of the image's sources
+  (git trees of its context(s) and `stack/images.yml` at HEAD, plus the
+  diff and untracked files when they are not committed: then `-dirty`) and
+  the platform. Content-addressed rather than the commit: an image whose
+  sources did not change keeps its tag across commits, so it is neither
+  rebuilt nor shipped again, and every customer on the server shares it. An
+  existing local tag is up to date by construction (the base images are
+  not re-pulled; `docker image rm` the tag to force a rebuild).
+- **Platform**: `[deploy] platform` (e.g. `linux/amd64`), else what the
+  server's Docker says (`docker version`); when set, a mismatch with the
+  server stops the deploy. Built with `DOCKER_DEFAULT_PLATFORM`; every
+  image's platform is checked after the build. Another architecture than
+  the operator's needs QEMU binfmt and is slow (Rust under emulation).
+  mcp-site's Hugo has an amd64 and an arm64 stage (`TARGETARCH`).
+- **Ship**: one SSH call asks which tags the server has; the others go in
+  one stream, `docker save <refs> | zstd -3 -T0 | ssh <server> 'zstd -dc |
+  docker load'` (gzip when either side lacks zstd), layers shared between
+  them sent once. No registry: nothing more to run, secure or back up on
+  the server, no second copy of the layers on its disk, no paid service;
+  the cost is that a changed image resends its base layers (alpine: a few
+  MB compressed). No secrets in images: they stay in customer.env /
+  secrets.env / 0600 files.
+- **Compose on the server**: `WGD_IMAGE_*` in customer.env (wgd-auth and
+  wgd-llm: on the `compose up` line), `up -d --no-build`; only `stack/` is
+  rsynced to `<dir>/app/` (compose files, bind-mounted files).
+  `wagudesk-backup` is a second name of the shipped backup image
+  (backup.sh, restore.sh).
+- **Prune** (end of `deploy`, or `wgd images prune`): per
+  `wagudesk/<name>`, the tags just deployed, those a container uses
+  (Docker refuses to remove them) and the newest `[deploy] keep_images`
+  others (default 2) stay; images of the former on-server builds
+  (`wagudesk-<project>-<service>`) are removed once no container uses them.
 
 ### Telemetry (`cp/src/otel.rs`, `[otel]`)
 
@@ -1176,6 +1221,13 @@ wgd up <id> && wgd sync-users <id> && wgd connect-mcp <id>
 See [deploy.md](deploy.md): `deploy`, `sync-users --remote`,
 `connect-mcp --remote`.
 
+```sh
+wgd deploy <id> --dry-run       # nothing remote: images built here, what would be sent
+wgd deploy <id>                 # build here, ship the missing images, up --no-build, prune
+wgd deploy <id> --remote-build  # fallback: build on the server (the former way)
+wgd images prune --dry-run      # what the cleanup would remove on the server
+```
+
 ### Another machine
 
 ```sh
@@ -1328,3 +1380,4 @@ Known issues:
 | 2026-12-10 | Replace IronClaw with our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user ("ironclaw a peu de chance d'être maintenu"); the rest of wagudesk is Rust and axum already |
 | 2026-12-10 | The code workspace moves into wgd-agent (`agent/src/vm/`): still MCP (`/mcp/vm` on loopback, the member's bearer), no separate mcp-vm process; its bridge, WISP and frame under the new page (`/v2/vm/`); IronClaw's WebUI loses its Terminal | user choice: one server fewer, the workspace a first-class part of the agent and its page |
 | 2026-12-10 | IronClaw replaced by wgd-agent: the chat at the root of `chat-<id>` (`/v2/` 308 there), the gateway only signs in and passes the login with the stack's key (no IronClaw tokens, gateway keys, boot script or theme injection); persona from `stack/persona/` as `AGENT.md`; agent memory in mcp-git (workspace + `user-<login>`); the public `mcp-<id>.<domain>` route removed, MCP servers reachable only inside the stack. Postgres database and role keep the name `ironclaw` | IronClaw unlikely to be maintained; the private-IP MCP restriction was IronClaw's alone; renaming the database means a new volume and new dumps |
+| 2026-12-10 | Images built on the operator's machine, content-tagged (hash of their sources and the platform), shipped with `docker save \| zstd \| ssh docker load` only when the server lacks the tag; `--remote-build` kept as a fallback | user ("docker build une fois local"); the small server took minutes per build; no registry to run or secure, unchanged images never resent |

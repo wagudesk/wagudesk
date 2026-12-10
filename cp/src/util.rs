@@ -177,3 +177,38 @@ pub fn render_tree(dir: &Path, vars: &[(&str, &str)]) -> Result<()> {
     }
     Ok(())
 }
+
+/// Numbered phases of a command, each one's time printed when it ends, and
+/// a summary at the end.
+pub struct Phases {
+    total: usize,
+    n: usize,
+    t0: std::time::Instant,
+    cur: Option<(String, std::time::Instant)>,
+    done: Vec<(String, f64)>,
+}
+
+impl Phases {
+    pub fn new(total: usize) -> Self {
+        Phases { total, n: 0, t0: std::time::Instant::now(), cur: None, done: Vec::new() }
+    }
+    fn close(&mut self) {
+        if let Some((name, t)) = self.cur.take() {
+            let s = t.elapsed().as_secs_f64();
+            println!("  ({s:.1} s)");
+            self.done.push((name, s));
+        }
+    }
+    /// `key`: its name in the summary.
+    pub fn next(&mut self, key: &str, title: &str) {
+        self.close();
+        self.n += 1;
+        println!("[{}/{}] {title}", self.n, self.total);
+        self.cur = Some((key.to_string(), std::time::Instant::now()));
+    }
+    pub fn finish(mut self) {
+        self.close();
+        let parts: Vec<String> = self.done.iter().map(|(n, s)| format!("{n} {s:.1}s")).collect();
+        println!("timings: {} | total {:.1}s", parts.join(", "), self.t0.elapsed().as_secs_f64());
+    }
+}

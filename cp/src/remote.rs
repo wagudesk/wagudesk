@@ -1,7 +1,11 @@
 //! The server ([deploy] in wagudesk.toml): SSH, rsync, the public edge.
 //!
 //! Layout on the server (`<dir>`):
-//!   app/                 stack/ and mcp/ of this repo (build contexts)
+//!   app/stack/           stack/ of this repo: compose files, bind-mounted
+//!                        files (gateway, pki, backup scripts). The images
+//!                        are built on the operator's machine and shipped
+//!                        (cp/src/images.rs); `deploy --remote-build` adds
+//!                        the build contexts (app/mcp, app/agent, app/ui).
 //!   customers/<id>/      ws/ (workspace: git clone of ws-<id>, managed by
 //!                        mcp-site: never rsynced over), gateway/, mcp/,
 //!                        persona/, www/ (live/current, preview/<token>),
@@ -19,7 +23,8 @@ use anyhow::{bail, Context, Result};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use crate::util::{gopass_get, gopass_get_full, gopass_put, run, Cmd};
+use crate::images;
+use crate::util::{gopass_get, gopass_get_full, gopass_put, run, Cmd, Phases};
 use crate::{read_env_var, Ctx, MIN_PUBLIC_PASSWORD};
 
 pub(crate) fn ssh(ctx: &Ctx, script: &str) -> Cmd {
@@ -46,9 +51,13 @@ pub(crate) fn ensure_dir(ctx: &Ctx, rel: &str) -> Result<()> {
     run(ssh(ctx, &format!("mkdir -p '{}/{rel}'", ctx.cfg.deploy.dir)))
 }
 
-/// stack/ and mcp/ of this repo to <dir>/app/ (build contexts).
-pub(crate) fn rsync_app(ctx: &Ctx) -> Result<()> {
+/// stack/ of this repo to <dir>/app/ (compose files, bind-mounted files);
+/// with `contexts`, the images' build contexts too (`--remote-build`).
+pub(crate) fn rsync_app(ctx: &Ctx, contexts: bool) -> Result<()> {
     rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &["--exclude", "target/"])?;
+    if !contexts {
+        return Ok(());
+    }
     rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])?;
     // wgd-agent and its chat page (built on the server: agent/Dockerfile).
     rsync(ctx, &format!("{}/agent", ctx.root.display()), "app/", &["--exclude", "target/"])?;
@@ -121,7 +130,42 @@ fn git_exec(id: &str, args: &str) -> String {
     format!("docker exec wagudesk-{id}-mcp-git-1 mcp-git {args}")
 }
 
-pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
+/// `wgd deploy <id> --dry-run`: nothing remote (no SSH, no gopass, no
+/// GitHub): the images built here, the stream that would be shipped made
+/// and counted, the server's commands printed.
+fn deploy_dry_run(ctx: &Ctx, id: &str) -> Result<()> {
+    if let Err(e) = ctx.customer_file(id) {
+        println!("  (no customer {id} here: {e:#}; images only)");
+    }
+    let mut t = Phases::new(4);
+    t.next("platform", "the server's platform (dry run: not asked)");
+    let target = images::offline_target(ctx)?;
+    println!("  platform {}", target.platform);
+    let refs = images::refs(ctx, &target.platform, images::CUSTOMER)?;
+    t.next("build", "images: build here");
+    images::build(ctx, &target.platform, &refs)?;
+    t.next("ship", "images: ship (dry run: the stream is made, nothing sent)");
+    images::ship(ctx, &target, &refs, true)?;
+    t.next("plan", "on the server (not run)");
+    println!("  customers/{id}/customer.env gets:");
+    for (k, v) in images::env(&refs) {
+        println!("    {k}={v}");
+    }
+    println!("  {}", compose_remote(ctx, id, UP_SHIPPED));
+    images::prune(ctx, &refs, true)?;
+    t.finish();
+    Ok(())
+}
+
+/// `up` on the server: the images are there (shipped), never built.
+const UP_SHIPPED: &str = "up -d --no-build --quiet-pull --remove-orphans --scale edge=0";
+/// `--remote-build`: the former way.
+const UP_BUILD: &str = "up -d --build --quiet-pull --remove-orphans --scale edge=0";
+
+pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool) -> Result<()> {
+    if dry_run {
+        return deploy_dry_run(ctx, id);
+    }
     let cf = ctx.customer_file(id)?;
     let sso = ctx.sso(true);
     // A public stack with basic auth: refuse weak gateway passwords before
@@ -136,7 +180,8 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     }
     let d = &ctx.cfg.deploy.dir;
     let rc = remote_cdir(ctx, id);
-    println!("[1/6] directories on {}:{d}", ctx.cfg.deploy.ssh);
+    let mut t = Phases::new(9);
+    t.next("server", &format!("directories on {}:{d}, its Docker", ctx.cfg.deploy.ssh));
     run(ssh(
         ctx,
         &format!(
@@ -145,20 +190,33 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         ),
     ))
     .context("ssh/docker compose on the server")?;
+    let target = images::server_target(ctx)?;
+    println!("  platform {}{}", target.platform, if target.zstd { "" } else { " (no zstd on the server: gzip)" });
+    // The image tags (customer.env), also for a build on the server.
+    let refs = images::refs(ctx, &target.platform, images::CUSTOMER)?;
+    if remote_build {
+        t.next("build", "images: built on the server (--remote-build)");
+        t.next("ship", "images: nothing to ship (--remote-build)");
+    } else {
+        t.next("build", "images: build here");
+        images::build(ctx, &target.platform, &refs)?;
+        t.next("ship", "images: ship those the server lacks");
+        images::ship(ctx, &target, &refs, false)?;
+    }
 
+    t.next("files", if remote_build { "app (stack/ and the build contexts) and customer files" } else { "app (stack/) and customer files" });
     ctx.write_git_config(id)?;
     // The gateway's users and sign-in for this mode (basic or wgd-auth),
     // rsynced below: its Caddyfile imports them.
     crate::render_gateway(ctx, id, &cf, true)?;
     // The agent's persona (AGENT.md), rsynced below.
     crate::persona(ctx, id, false)?;
-    println!("[2/6] app (stack/, mcp/) and customer files");
-    rsync_app(ctx)?;
+    rsync_app(ctx, remote_build)?;
     rsync(ctx, &format!("{}/", ctx.gateway_dir(id).display()), &format!("customers/{id}/gateway/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.mcp_dir(id).display()), &format!("customers/{id}/mcp/"), &[])?;
     rsync(ctx, &format!("{}/", ctx.persona_dir(id).display()), &format!("customers/{id}/persona/"), &["--delete"])?;
 
-    println!("[3/6] customer.env, secrets.env, deploy key (0600, over ssh stdin)");
+    t.next("env", "customer.env, secrets.env, deploy key (0600, over ssh stdin)");
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
     let mut env = ctx.env_with_dirs(&portable, &rc);
     // The LLM slot (wagudesk.toml [llm]); its key in secrets.env.
@@ -202,6 +260,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in ctx.agent_env(id)?.into_iter().filter(|(k, _)| *k != "AGENT_DIR") {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // The images to run (shipped, or built under these names on the server).
+    for (k, v) in images::env(&refs) {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     let key = ctx.llm_key(id)?;
     put_private(
@@ -219,14 +281,14 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         put_private(ctx, &format!("customers/{id}/git/{}.key", r.name), &key)?;
     }
 
-    println!("[4/6] stack up (build on the server)");
+    t.next("up", if remote_build { "stack up (build on the server)" } else { "stack up (no build)" });
     if ctx.llm_central() {
         // The team in wgd-llm's config, its preset (the agent's model) set
         // before the agent starts on it.
         crate::llm::central_push(ctx, Some(id)).context("wgd-llm not running? `wgd auth up --remote` first")?;
     }
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
-    run(ssh(ctx, &compose_remote(ctx, id, "up -d --build --quiet-pull --remove-orphans --scale edge=0")))?;
+    run(ssh(ctx, &compose_remote(ctx, id, if remote_build { UP_BUILD } else { UP_SHIPPED })))?;
     // The gateway's Caddyfile is a single-file bind mount: rsync replaces the
     // file (a new inode), the running container keeps the old one. Restart
     // it when what it reads differs from the deployed file, else reload it
@@ -251,10 +313,10 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         crate::llm::central_connect(ctx, id)?;
     }
 
-    println!("[5/6] workspace (git, GitHub) and live site");
+    t.next("site", "workspace (git, GitHub) and live site");
     publish_main(ctx, id)?;
 
-    println!("[6/6] public edge");
+    t.next("edge", "public edge");
     push_edge(ctx)?;
     if ctx.cfg.otel.enabled {
         // This customer's gateway among the collector's scrape targets.
@@ -264,6 +326,9 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         // This customer's public key among the backups' (and the timer).
         crate::backup::install(ctx)?;
     }
+    t.next("prune", &format!("old images on the server (keep {} older tag(s) each)", ctx.cfg.deploy.keep_images));
+    images::prune(ctx, &refs, false)?;
+    t.finish();
     println!("deployed {id}: {} (site), {} (chat)", ctx.site_url(id), ctx.chat_url(id));
     println!("next (first deployment): wgd sync-users {id} --remote && wgd connect-mcp {id} --remote");
     Ok(())

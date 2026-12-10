@@ -1,0 +1,51 @@
+# wagudesk's own images: how each is built and its name. The only place
+# with build definitions: the stacks (compose.yml, auth/compose.yml) take
+# theirs with `extends`. `wgd deploy` builds them here, on the operator's
+# machine, with content tags (WGD_IMAGE_*: wagudesk/<name>:<hash of its
+# sources and the platform>, cp/src/images.rs) for the server's platform,
+# and ships the ones the server lacks (docker save | zstd | ssh docker
+# load): the server never builds. Without WGD_IMAGE_* (a local `wgd up`):
+# wagudesk/<name>:local, built by `up --build` as before.
+name: wagudesk-images
+
+services:
+  mcp-site:
+    image: ${WGD_IMAGE_MCP_SITE:-wagudesk/mcp-site:local}
+    build: ../mcp/site
+  mcp-git:
+    image: ${WGD_IMAGE_MCP_GIT:-wagudesk/mcp-git:local}
+    build: ../mcp/git
+  mcp-compta:
+    image: ${WGD_IMAGE_MCP_COMPTA:-wagudesk/mcp-compta:local}
+    build: ../mcp/compta
+  mcp-mail:
+    image: ${WGD_IMAGE_MCP_MAIL:-wagudesk/mcp-mail:local}
+    build: ../mcp/mail
+  mcp-dns:
+    image: ${WGD_IMAGE_MCP_DNS:-wagudesk/mcp-dns:local}
+    build: ../mcp/dns
+  mcp-llm:
+    image: ${WGD_IMAGE_MCP_LLM:-wagudesk/mcp-llm:local}
+    build: ../mcp/llm
+  agent:
+    image: ${WGD_IMAGE_AGENT:-wagudesk/agent:local}
+    build:
+      context: ../agent
+      additional_contexts:
+        uisrc: ../ui
+      args:
+        UI_BASE: ""
+  auth:
+    image: ${WGD_IMAGE_AUTH:-wagudesk/auth:local}
+    build:
+      # stack/: the pages embed gateway/brand (logo, fonts).
+      context: .
+      dockerfile: auth/Dockerfile
+  llm:
+    image: ${WGD_IMAGE_LLM:-wagudesk/llm:local}
+    build: ./llm
+  # The backups' tools (cp/src/backup.rs): not a service, an image run by
+  # backup.sh / restore.sh (tagged wagudesk-backup on the server too).
+  backup:
+    image: ${WGD_IMAGE_BACKUP:-wagudesk/backup:local}
+    build: ./backup

@@ -21,7 +21,8 @@ PROJECT.md §12); removed with IronClaw on 2026-12-10.
 DNS  *.desk.wagu.lu  A  179.237.71.173   (quizz-vps)
 
 server <dir> = /opt/wagudesk
-  app/                 stack/, mcp/, agent/ and ui/ of this repo (build contexts)
+  app/stack/           stack/ of this repo (compose files, bind-mounted files);
+                       no build contexts: the images are shipped
   customers/<id>/      gateway/ mcp/ persona/ customer.env secrets.env (0600)
                        agent/ members.json (MCP bearers), tools.json (0600)
                        repos/ mcp-git's bare repositories (workspace.git =
@@ -55,19 +56,65 @@ keeps the running config, so the other sites are safe). Leave `host_caddy`
 empty on a server with free 80/443: `wgd` then runs the `wagudesk-edge`
 container (`stack/edge-prod/compose.yml`).
 
+## Images: built here, shipped
+
+The server never builds (`cp/src/images.rs`, PROJECT.md §8 "Images"):
+`wgd deploy` builds the stack's images on this machine for the server's
+platform, asks the server which tags it already has, and sends only the
+others in one stream:
+
+```
+docker save wagudesk/<name>:<tag> ... | zstd -3 -T0 | ssh quizz-vps 'zstd -dc | docker load'
+```
+
+Tags are a hash of each image's sources and the platform: an image whose
+sources did not change keeps its tag, is not rebuilt and not sent again,
+and is shared by every customer on the server. On the server: `compose up
+-d --no-build` with `WGD_IMAGE_*` in customer.env, then old tags pruned
+(per image: the deployed one, those in use, and `[deploy] keep_images`
+others). `wgd auth up --remote` and `wgd backup install` / `restore
+--apply --remote` ship their images the same way.
+
+`wagudesk.toml [deploy]`:
+
+- `platform = "linux/amd64"`: the server's platform (quizz-vps is amd64).
+  Empty: asked to the server's Docker at each deploy; set: checked against
+  it (a mismatch stops the deploy before anything is built). Building for
+  another architecture than this machine's needs QEMU binfmt
+  (`docker run --privileged --rm tonistiigi/binfmt --install all`) and is
+  slow.
+- `keep_images = 2`: older tags kept per image on the server.
+
+Each phase prints its time, and a summary line ends the deploy
+(`timings: server 1.2s, build 0.4s, ship 18.3s, ... | total 61.0s`).
+
+```sh
+wgd deploy <id> --dry-run        # nothing remote: build here, size of what would be sent, server commands
+wgd images ship --dry-run        # same for every image (auth, llm, backup too)
+wgd images prune --dry-run       # the server's cleanup script, not run
+wgd deploy <id> --remote-build   # fallback: rsync the build contexts, `up --build` on the server
+```
+
+The first deploy after this change sends every image (nothing on the server
+has the new names); the images of the former on-server builds
+(`wagudesk-<id>-<service>`) are pruned once their containers are recreated.
+
 ## Prerequisites
 
 - On this machine: `nix develop` (Rust, hugo, rsync, ssh, sops, age, gopass on the
-  PATH), gopass with the `westixy/*` and `wagudesk/*` secrets, Docker (for
-  `caddy hash-password`).
+  PATH), gopass with the `westixy/*` and `wagudesk/*` secrets, Docker with
+  compose and buildx (the images are built here; also `caddy
+  hash-password`), `zstd` (else gzip is used).
 - `~/.ssh/config`: `Host quizz-vps` (HostName 179.237.71.173, user `debian`,
   its key). On the server: Docker with compose (Debian `docker.io` +
-  `docker-compose`), rsync, the SSH user in the `docker` group, and either
+  `docker-compose`), rsync, `zstd` (else gzip), the SSH user in the
+  `docker` group, and either
   ports 80/443 free or a host Caddy that imports `<dir>/edge/Caddyfile`.
 - quizz-vps setup done on 2026-12-08: Docker installed, `debian` in
   `docker`, `/opt/wagudesk` owned by `debian`, the import line appended to
   `/etc/caddy/Caddyfile` (backup `Caddyfile.bak.<date>`), 2 GiB swap
-  (`/swapfile`, in fstab: 1.9 GiB RAM, builds on the server).
+  (`/swapfile`, in fstab: 1.9 GiB RAM; it was for the builds on the
+  server, now only `--remote-build` needs it).
 - The team's LLM key (OpenRouter, gopass `wagudesk/<id>/openrouter/key`,
   made by `deploy` the first time) is copied to the server
   (`customers/<id>/secrets.env`, 0600).
@@ -94,7 +141,8 @@ wgd restore lagouttedor        # ws clone + customer.env from gopass stack-env
 # Public stack: strong gateway passwords (>= 16 chars, enforced)
 wgd set-password lagouttedor aline --generate
 wgd set-password lagouttedor dana --generate
-wgd deploy lagouttedor                   # rsync, deploy key, compose up --build, git sync + live site, edge
+wgd deploy lagouttedor --dry-run         # optional: images built here, what would be sent (nothing remote)
+wgd deploy lagouttedor                   # images built here + shipped, rsync, deploy key, compose up --no-build, git sync + live site, edge, prune
 wgd sync-users lagouttedor --remote      # gateway / wgd-auth logins, the agent's members
 wgd connect-mcp lagouttedor --remote     # MCP bearer per user (servers: SHA-256; agent: members.json)
 wgd persona lagouttedor --remote         # the assistant's personality (Wagu; deploy writes it too)

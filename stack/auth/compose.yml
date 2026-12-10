@@ -6,10 +6,8 @@ name: wagudesk-auth
 
 services:
   auth:
-    build:
-      # stack/: the pages embed gateway/brand (logo, fonts).
-      context: ..
-      dockerfile: auth/Dockerfile
+    # Build and name: ../images.yml (built by wgd, shipped to the server).
+    extends: { file: ../images.yml, service: auth }
     restart: unless-stopped
     # Logs: as the customer stacks (stack/compose.yml x-restart).
     logging:
@@ -35,7 +33,7 @@ services:
   # network at <net>.251, where that customer's mcp-llm reaches it.
   llm:
     profiles: [llm]
-    build: ../llm
+    extends: { file: ../images.yml, service: llm }
     restart: unless-stopped
     logging:
       driver: ${LOG_DRIVER:-json-file}
