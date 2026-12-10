@@ -262,6 +262,46 @@ services:
       default:
         ipv4_address: ${LLM_MCP_IP:?LLM_MCP_IP (set by wgd)}
 
+  # The team's own agent server (wgd-agent, docs/AGENT.md) and its chat
+  # page, in place of IronClaw: next to it at /v2/ of the chat while both
+  # run (module `agent`; the gateway routes and signs people in). Tables in
+  # the stack's Postgres (schema wgd_agent). The MCP servers directly on
+  # this network with each member's bearer (AGENT_DIR: members.json and
+  # tools.json from wgd). Chat images for a model without vision: in
+  # IronClaw's workspace, where mcp-site's image_read reads attachments.
+  agent:
+    <<: *restart
+    build:
+      context: ../agent
+      additional_contexts:
+        uisrc: ../ui
+      args:
+        UI_BASE: /v2
+    depends_on:
+      postgres: { condition: service_healthy }
+      # Its workspace (the volume subpath below) exists once IronClaw ran.
+      ironclaw: { condition: service_started }
+    environment:
+      RUST_LOG: info,wgd_agent=info
+      DATABASE_URL: postgres://ironclaw:${POSTGRES_PASSWORD}@postgres:5432/ironclaw?sslmode=require
+      AGENT_GATEWAY_KEY: ${AGENT_GATEWAY_KEY:?set by wgd}
+      AGENT_MEMBERS: /etc/wgd-agent/members.json
+      AGENT_TOOLS: /etc/wgd-agent/tools.json
+      AGENT_SYSTEM: /etc/wgd/persona/SYSTEM.md
+      AGENT_NAME: ${BRAND_NAME:-Wagu}
+      AGENT_ATTACH_DIR: /attach
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:?set by wgd}
+      LLM_API_KEY: ${LLM_API_KEY:?from gopass (local) or secrets.env (server)}
+      LLM_VISION: ${LLM_VISION:-}
+    volumes:
+      - ${AGENT_DIR:?}:/etc/wgd-agent:ro
+      - ${PERSONA_DIR:?}:/etc/wgd/persona:ro
+      - type: volume
+        source: home
+        target: /attach
+        volume: { subpath: workspace }
+
   # Login (basic auth) -> the user's IronClaw token (gateway/Caddyfile).
   gateway:
     <<: *restart
@@ -280,6 +320,10 @@ services:
       # users.caddy), and this customer's id, sent to it.
       WGD_AUTH_URL: ${AUTH_URL:-}
       WGD_CUSTOMER: ${CUSTOMER_ID:-}
+      # The new chat at /v2/ (module agent: on/off) and the key the gateway
+      # adds to what it forwards to wgd-agent.
+      WGD_AGENT: ${AGENT:-off}
+      WGD_AGENT_KEY: ${AGENT_GATEWAY_KEY:-}
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${GATEWAY_DIR:-./gateway/default}:/etc/caddy/customer:ro

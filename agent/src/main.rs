@@ -13,7 +13,8 @@
 //! object merged into every request, e.g. {"provider": {...}}; optional),
 //! LLM_VISION (1: the model sees images; unset: oi-kit guesses),
 //! AGENT_ATTACH_DIR (else, images are saved there for mcp-site's image_read:
-//! the volume it reads chat attachments from).
+//! the volume it reads chat attachments from),
+//! AGENT_UI_DIR (the chat page, ui/build: served for any other path).
 
 mod api;
 mod run;
@@ -83,6 +84,8 @@ pub struct App {
     pub extensions: Arc<tools::Manager>,
     /// Where images go for mcp-site's image_read (a model without vision).
     pub attach_dir: Option<PathBuf>,
+    /// The chat page's files (ui/build), served for every other path.
+    pub ui_dir: Option<PathBuf>,
     pub name: String,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
@@ -135,6 +138,7 @@ async fn main() -> Result<()> {
         tools: Watched::new(std::env::var("AGENT_TOOLS").ok().filter(|s| !s.is_empty()).map(PathBuf::from), |s| Ok(serde_json::from_str(s)?)),
         extensions: tools::manager(),
         attach_dir: std::env::var("AGENT_ATTACH_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
+        ui_dir: std::env::var("AGENT_UI_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.join("index.html").is_file()),
         name: std::env::var("AGENT_NAME").unwrap_or_else(|_| "Wagu".into()),
         provider,
         model,

@@ -1,3 +1,5 @@
+import { base } from './base.js'
+
 // wgd-agent's API (docs/AGENT.md §4), same origin: the gateway signs people
 // in and adds who speaks; in dev, vite's proxy does (vite.config.js).
 
@@ -9,7 +11,7 @@ export class ApiError extends Error {
 }
 
 async function call(method, path, body) {
-  const res = await fetch(`/api/v1${path}`, {
+  const res = await fetch(`${base}/api/v1${path}`, {
     method,
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -30,13 +32,13 @@ export const api = {
   send: (id, msg) => call('POST', `/threads/${id}/messages`, msg),
   cancel: (id) => call('POST', `/threads/${id}/cancel`),
   answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),
-  image: (thread, message, n) => `/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
+  image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
 }
 
 /** The thread's events (run, delta, message, gate, partial). On a lost
  *  connection: `onLost`, and the caller re-reads the thread then reopens. */
 export function listen(id, on, onLost) {
-  const es = new EventSource(`/api/v1/threads/${id}/events`)
+  const es = new EventSource(`${base}/api/v1/threads/${id}/events`)
   for (const name of ['run', 'delta', 'message', 'gate', 'partial']) {
     es.addEventListener(name, (e) => {
       try { on(name, JSON.parse(e.data)) } catch (err) { console.warn(name, err) }

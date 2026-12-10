@@ -133,6 +133,24 @@ import /etc/caddy/customer/users.caddy
 		}
 	}
 
+	# The new chat page and the team's own agent (wgd-agent, module `agent`:
+	# WGD_AGENT=on) at /v2/, while IronClaw keeps the rest. Signed in like
+	# the rest; the signed-in login and the stack's key go with every
+	# request (set here, never taken from the browser). Its answers stream
+	# (SSE): Caddy flushes text/event-stream at once.
+	@agent_off expression `"{$WGD_AGENT:off}" != "on"`
+	redir /v2 /v2/ 308
+	handle_path /v2/* {
+		import wgd_auth
+		respond @agent_off "Pas encore ici." 404
+		reverse_proxy agent:3000 {
+			header_up X-Wgd-User {wgd_user}
+			header_up X-Wgd-Gateway-Key "{$WGD_AGENT_KEY}"
+			header_up -Authorization
+			header_up -Cookie
+		}
+	}
+
 	handle {
 		import wgd_auth
 		# Cross-origin isolated (shared memory for the VM's CPUs): the WebUI

@@ -4,6 +4,7 @@
   import { onMount } from 'svelte'
   import { page } from '$app/state'
   import { goto } from '$app/navigation'
+  import { base } from '#lib/base.js'
   import { app, boot, refreshThreads, refreshCredit } from '#lib/state.svelte.js'
   import { api } from '#lib/api.js'
   import Icon from '#lib/Icon.svelte'
@@ -30,7 +31,7 @@
     try {
       await api.remove(t.id)
       app.threads = app.threads.filter((x) => x.id !== t.id)
-      if (current === t.id) goto('/')
+      if (current === t.id) goto(`${base}/`)
     } catch (e) { alert(e.message) }
   }
 
@@ -51,7 +52,7 @@
 
 {#if app.error}
   <div class="fatal">
-    <img src="/brand/icon.svg" alt="" width="48" height="48" />
+    <img src="{base}/brand/icon.svg" alt="" width="48" height="48" />
     <h1>{app.error.status === 403 ? 'Accès réservé à l\'équipe' : app.error.status === 401 ? 'Connexion requise' : 'Wagu est injoignable'}</h1>
     <p>{app.error.status === 403 ? 'Votre compte ne fait pas partie de cette équipe.' : app.error.status === 401 ? 'Reconnectez-vous pour continuer.' : 'Réessayez dans un instant.'}</p>
     <button class="btn" onclick={() => location.reload()}>Réessayer</button>
@@ -60,16 +61,16 @@
   <div class="shell" class:side-open={app.side}>
     <aside class="side">
       <div class="brand">
-        <a href="/" class="logo"><img src="/brand/logo.svg" alt="" width="28" height="28" /><span>{app.me?.assistant ?? 'Wagu'}</span></a>
+        <a href="{base}/" class="logo"><img src="{base}/brand/logo.svg" alt="" width="28" height="28" /><span>{app.me?.assistant ?? 'Wagu'}</span></a>
         <button class="icon only-mobile" aria-label="Fermer" onclick={() => (app.side = false)}><Icon name="close" /></button>
       </div>
-      <a class="btn new" href="/"><Icon name="plus" size={16} /> Nouvelle conversation</a>
+      <a class="btn new" href="{base}/"><Icon name="plus" size={16} /> Nouvelle conversation</a>
       <nav class="threads" aria-label="Conversations">
         {#each groups as [label, list]}
           <div class="group">{label}</div>
           {#each list as t (t.id)}
             <div class="thread" class:on={t.id === current}>
-              <a href="/t/{t.id}" title={t.title || 'Sans titre'}>
+              <a href="{base}/t/{t.id}" title={t.title || 'Sans titre'}>
                 {#if t.running}<span class="live" aria-label="en cours"></span>{/if}
                 <span class="title">{t.title || 'Sans titre'}</span>
               </a>
@@ -98,7 +99,7 @@
       <header class="top only-mobile">
         <button class="icon" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" /></button>
         <span class="t">{app.threads.find((t) => t.id === current)?.title || app.me?.assistant || 'Wagu'}</span>
-        <a class="icon" href="/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
+        <a class="icon" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
       </header>
       {@render children()}
     </main>

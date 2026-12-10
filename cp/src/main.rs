@@ -9,6 +9,7 @@
 //! `wgd restore` a customer. Secrets reach child processes through the
 //! environment or stdin only.
 
+mod agent;
 mod auth;
 mod backup;
 mod gh;
@@ -316,7 +317,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, compta: false, mail: false, dns: false }
+        Modules { code: true, compta: false, mail: false, dns: false, agent: true }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -335,6 +336,10 @@ pub struct Modules {
     /// DNS: the team's zones through mcp-dns (customer.toml [dns]).
     #[serde(default)]
     pub dns: bool,
+    /// The team's own agent and chat page (wgd-agent), at /v2/ of the chat
+    /// next to IronClaw. On unless `agent = false`.
+    #[serde(default = "yes")]
+    pub agent: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -486,6 +491,10 @@ impl Ctx {
         for (k, v) in self.auth_env(id, false)? {
             c = c.env(k, v);
         }
+        // wgd-agent at /v2/ (module agent): on/off, the gateway's key, its files.
+        for (k, v) in self.agent_env(id)? {
+            c = c.env(k, v);
+        }
         Ok(c)
     }
     /// The code workspace's settings for compose (mcp-vm, gateway): VM=on|off
@@ -616,15 +625,15 @@ impl Ctx {
         let mut s = portable.trim_end().to_string();
         s.push_str(&format!(
             "\nWORKSPACE_DIR={dir}/ws\nGATEWAY_DIR={dir}/gateway\nMCP_DIR={dir}/mcp\nPERSONA_DIR={dir}/persona\n\
-             WWW_DIR={dir}/www\nWORK_DIR={dir}/work\nGIT_KEY_DIR={dir}/git\nREPOS_DIR={dir}/repos\n"
+             WWW_DIR={dir}/www\nWORK_DIR={dir}/work\nGIT_KEY_DIR={dir}/git\nREPOS_DIR={dir}/repos\nAGENT_DIR={dir}/agent\n"
         ));
         s
     }
 }
 
 /// customer.env lines that are paths on the machine (env_with_dirs).
-const LOCAL_DIRS: [&str; 8] =
-    ["WORKSPACE_DIR=", "GATEWAY_DIR=", "MCP_DIR=", "PERSONA_DIR=", "WWW_DIR=", "WORK_DIR=", "GIT_KEY_DIR=", "REPOS_DIR="];
+const LOCAL_DIRS: [&str; 9] =
+    ["WORKSPACE_DIR=", "GATEWAY_DIR=", "MCP_DIR=", "PERSONA_DIR=", "WWW_DIR=", "WORK_DIR=", "GIT_KEY_DIR=", "REPOS_DIR=", "AGENT_DIR="];
 
 /// Lines of customer.env that do not depend on the machine.
 fn portable_env(full: &str) -> String {
@@ -864,6 +873,8 @@ fn backup_env(ctx: &Ctx, id: &str) -> Result<()> {
 fn up(ctx: &Ctx, id: &str) -> Result<()> {
     init_local_dirs(ctx, id)?;
     ctx.write_git_config(id)?;
+    // wgd-agent's members (with their MCP bearers) and MCP servers.
+    ctx.write_agent_files(id)?;
     // The gateway's users and sign-in for this mode (basic or wgd-auth),
     // before it starts: its Caddyfile imports them.
     if let Ok(cf) = ctx.customer_file(id) {
@@ -1188,6 +1199,11 @@ fn connect_mcp(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
                 Err(e) => println!("  {login}: dns setup: {e}"),
             }
         }
+    }
+    // wgd-agent: the same bearers (members.json).
+    ctx.write_agent_files(id)?;
+    if remote_stack {
+        ctx.push_agent_files(id)?;
     }
     Ok(())
 }

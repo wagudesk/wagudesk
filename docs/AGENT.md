@@ -169,20 +169,48 @@ Plus tard :
      écrivant autre chose ;
    - images envoyées par l'utilisateur.
 
-   Reste pour la bascule : `wgd` écrit `AGENT_TOOLS` et les bearers,
-   l'image Docker et le service compose ; le persona ne doit plus
-   demander « tu confirmes ? » dans le texte pour ce que le `gate`
-   demande déjà ; l'onglet code (mcp-vm) a besoin du pont de la page de
-   chat, à refaire dans `ui/`.
-3. **Le confort** : OpenTelemetry, pièces jointes, mémoire, et la bascule
-   (`chat2-<id>` à côté, puis équipe par équipe).
+   Reste : le persona ne doit plus demander « tu confirmes ? » dans le
+   texte pour ce que le `gate` demande déjà ; l'onglet code (mcp-vm) a
+   besoin du pont de la page de chat, à refaire dans `ui/`.
+3. **Le confort** : OpenTelemetry, pièces jointes, mémoire, puis la
+   bascule (`/` passe à l'agent, IronClaw s'en va).
 
 L'interface (`ui/`, voir `ui/README.md`) parle `/api/v1` : fils, flux,
-outils, confirmations, images ; essayée en local sur l'agent de wagulu.
-Reste l'espace de code (mcp-vm).
+outils, confirmations, images. Reste l'espace de code (mcp-vm).
+
+### Côte à côte : `/v2/`
+
+wgd-auth connaît une origine par équipe. L'agent vit donc sur le même
+hôte que le chat, sous `/v2/`, et IronClaw garde le reste. Essayé sur la
+stack locale de wagulu : page, fils, outils, image par `image_read`,
+pastille de crédit.
+
+- **Image** (`agent/Dockerfile`) :
+  - l'interface est construite avec `UI_BASE=/v2` (contexte `uisrc` =
+    `ui/`) et servie par l'agent lui-même (`AGENT_UI_DIR`, repli sur
+    `index.html`) ;
+  - `/_app/immutable` est en cache long, le reste en `no-cache` ;
+  - la CSP de la page est dans une balise meta (empreintes du script de
+    SvelteKit).
+- **Compose** (service `agent`) : le Postgres de la stack (schéma
+  `wgd_agent`), le persona, `AGENT_DIR` en lecture seule, et le volume
+  `home` (sous-chemin `workspace`) monté en `/attach` pour les images
+  que mcp-site lit.
+- **Passerelle** : `handle_path /v2/*`, derrière la même connexion.
+  - Elle ajoute `X-Wgd-User` et `X-Wgd-Gateway-Key`, en remplaçant ceux
+    du navigateur.
+  - Elle retire `Authorization` et `Cookie`.
+  - Elle répond 404 si `AGENT` n'est pas `on`.
+- **`wgd`** (`cp/src/agent.rs`) :
+  - le module `agent` de `customer.toml` (oui par défaut) ;
+  - la clé de la passerelle dans gopass, `<id>/agent-gateway-key` ;
+  - deux fichiers dans `customers/<id>/agent/` : `members.json` (avec
+    les bearers de `wgd connect-mcp`) et `tools.json` (les mcp-* des
+    modules). `up` et `connect-mcp` les réécrivent, `deploy` les pousse.
 
 ## 6. Questions ouvertes
 
 - **L'historique IronClaw** : le reprendre (lecture de leur Postgres) ou
   repartir à neuf ?
-- **La bascule** : côte à côte sur `chat2-<id>`, puis équipe par équipe ?
+- **La bascule** : quand `/v2/` aura fait ses preuves, `/` passe à
+  l'agent. Équipe par équipe ?

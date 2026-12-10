@@ -7,6 +7,7 @@
 <script>
   import { onDestroy, onMount, tick } from 'svelte'
   import { goto } from '$app/navigation'
+  import { base } from './base.js'
   import { api, listen } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import Markdown from './Markdown.svelte'
@@ -101,7 +102,7 @@
       try { await api.create(tid) } catch (e) { failure = e.message; return }
       outbox = { id: tid, text, images }
       touchThread(tid, text.slice(0, 80) || 'Image')
-      goto(`/t/${tid}`)
+      goto(`${base}/t/${tid}`)
       return
     }
     await post(text, images)
@@ -214,10 +215,10 @@
 
 <div class="chat">
   {#if missing}
-    <div class="empty"><h1>Conversation introuvable</h1><p>Elle a peut-être été supprimée.</p><a class="btn" href="/">Nouvelle conversation</a></div>
+    <div class="empty"><h1>Conversation introuvable</h1><p>Elle a peut-être été supprimée.</p><a class="btn" href="{base}/">Nouvelle conversation</a></div>
   {:else if !id}
     <div class="empty">
-      <img src="/brand/icon.svg" alt="" width="56" height="56" />
+      <img src="{base}/brand/icon.svg" alt="" width="56" height="56" />
       <h1>Bonjour{app.me?.name ? ` ${app.me.name.split(' ')[0]}` : ''}, que fait-on aujourd'hui ?</h1>
       <div class="sugg">
         {#each SUGGESTIONS as s}<button onclick={() => send({ text: s, images: [] })}>{s}</button>{/each}
@@ -242,7 +243,7 @@
             </div>
           {:else}
             <div class="assistant">
-              <div class="avatar"><img src="/brand/icon.svg" alt="" width="28" height="28" /></div>
+              <div class="avatar"><img src="{base}/brand/icon.svg" alt="" width="28" height="28" /></div>
               <div class="body">
                 {#each turn.parts as p, i (p.mid + ':' + i)}
                   {#if p.type === 'text'}
@@ -263,7 +264,7 @@
           {/if}
         {/each}
         {#if thinkingNow && lastTurnIsUser}
-          <div class="assistant"><div class="avatar"><img src="/brand/icon.svg" alt="" width="28" height="28" /></div><div class="body"><span class="dots"><i></i><i></i><i></i></span></div></div>
+          <div class="assistant"><div class="avatar"><img src="{base}/brand/icon.svg" alt="" width="28" height="28" /></div><div class="body"><span class="dots"><i></i><i></i><i></i></span></div></div>
         {/if}
         {#if failure}<div class="fail"><Icon name="alert" size={15} /> {failure}</div>{/if}
       </div>

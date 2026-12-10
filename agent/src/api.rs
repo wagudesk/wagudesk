@@ -32,7 +32,8 @@ const IMAGE_MAX: usize = 5 << 20;
 const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new()
+    let ui = app.ui_dir.clone();
+    let r = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/api/v1/me", get(me))
         .route("/api/v1/threads", get(threads))
@@ -43,7 +44,27 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/threads/{id}/gates/{call}", post(gate))
         .route("/api/v1/threads/{id}/messages/{mid}/images/{n}", get(image))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
-        .with_state(app)
+        .with_state(app);
+    match ui {
+        Some(dir) => r.fallback_service(static_files(dir)),
+        None => r,
+    }
+}
+
+/// The chat page (ui/build): its files, index.html for any other path (a
+/// single-page app). Hashed assets (_app/immutable) cached for good, the
+/// rest revalidated. The gateway signs people in before any of it.
+fn static_files(dir: std::path::PathBuf) -> Router {
+    use axum::http::{HeaderValue, header};
+    use tower_http::{services::{ServeDir, ServeFile}, set_header::SetResponseHeaderLayer};
+    let index = ServeFile::new(dir.join("index.html"));
+    let immutable = Router::new()
+        .nest_service("/_app/immutable", ServeDir::new(dir.join("_app/immutable")))
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable")));
+    let rest = Router::new()
+        .fallback_service(ServeDir::new(&dir).fallback(index))
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")));
+    immutable.merge(rest)
 }
 
 fn err(code: StatusCode, msg: &str) -> Response {

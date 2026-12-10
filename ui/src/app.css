@@ -2,8 +2,8 @@
  * buttons and links, 5.5:1 on white; #A08BFF on dark), paper #FBFAF7, sand
  * #F3EEE6. Inter for text, Space Grotesk for titles (self-hosted, OFL). */
 
-@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("/brand/fonts/inter-latin.woff2") format("woff2"); }
-@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap; src: url("/brand/fonts/space-grotesk-latin.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("./assets/fonts/inter-latin.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap; src: url("./assets/fonts/space-grotesk-latin.woff2") format("woff2"); }
 
 :root {
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;

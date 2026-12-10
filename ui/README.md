@@ -22,6 +22,9 @@ esteban`. Réglages : `AGENT_URL`, `AGENT_GATEWAY_KEY`, `AGENT_USER`.
 pastille de crédit ni de déconnexion, c'est normal.
 
 `bun run build` sort la page dans `build/` (`index.html` en repli).
+`UI_BASE=/v2` la place sous `/v2/`, comme dans l'image de l'agent
+(`agent/Dockerfile`, qui la sert). Les chemins viennent alors de
+`$lib/base.js`. La CSP est une balise meta.
 
 ## Ce que fait la page
 

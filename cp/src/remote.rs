@@ -53,7 +53,10 @@ pub(crate) fn ensure_dir(ctx: &Ctx, rel: &str) -> Result<()> {
 /// stack/ and mcp/ of this repo to <dir>/app/ (build contexts).
 pub(crate) fn rsync_app(ctx: &Ctx) -> Result<()> {
     rsync(ctx, &format!("{}/stack", ctx.root.display()), "app/", &["--exclude", "target/"])?;
-    rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])
+    rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])?;
+    // wgd-agent and its chat page (built on the server: agent/Dockerfile).
+    rsync(ctx, &format!("{}/agent", ctx.root.display()), "app/", &["--exclude", "target/"])?;
+    rsync(ctx, &format!("{}/ui", ctx.root.display()), "app/", &["--exclude", "node_modules/", "--exclude", "build/", "--exclude", ".svelte-kit/"])
 }
 
 fn remote_cdir(ctx: &Ctx, id: &str) -> String {
@@ -141,7 +144,7 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     run(ssh(
         ctx,
         &format!(
-            "mkdir -p '{d}/app' '{d}/edge' '{rc}/ws' '{rc}/www' '{rc}/work' '{rc}/git' '{rc}/repos' && chmod 700 '{rc}/git' \
+            "mkdir -p '{d}/app' '{d}/edge' '{rc}/ws' '{rc}/www' '{rc}/work' '{rc}/git' '{rc}/repos' '{rc}/agent' && chmod 700 '{rc}/git' '{rc}/agent' \
              && docker compose version >/dev/null"
         ),
     ))
@@ -196,6 +199,11 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in ctx.auth_env(id, true)? {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // wgd-agent at /v2/ (module on/off, the gateway's key; AGENT_DIR is
+    // the server's, from env_with_dirs).
+    for (k, v) in ctx.agent_env(id)?.into_iter().filter(|(k, _)| *k != "AGENT_DIR") {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     let key = ctx.llm_key(id)?;
     put_private(
@@ -204,6 +212,8 @@ pub fn deploy(ctx: &Ctx, id: &str) -> Result<()> {
         &format!("LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={accounts}\nDNS_TOKEN={dns_token}\nWGD_LLM_KEY={llm_service_key}\n", doli_key.unwrap_or_default()),
     )?;
     put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
+    // wgd-agent's members (MCP bearers) and servers.
+    ctx.push_agent_files(id)?;
     // The team's other repositories (customer.toml [[git.repos]]): a key each.
     for r in &cf.git.repos {
         let repo = r.github.clone().unwrap_or_else(|| r.name.clone());
