@@ -1,6 +1,6 @@
 // mcp-dns end to end, against a fake Infomaniak DNS API (in this script):
 // no real zone is touched. Starts the binary itself.
-// env: MCP_DNS_BIN (default mcp/dns/target/release/mcp-dns)
+// env: MCP_DNS_BIN (default target/release/mcp-dns)
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -66,7 +66,7 @@ writeFileSync(join(dir, 'users.json'), JSON.stringify([
   { sha256: sha(bMember), login: 'max', email: 'max@example.com', role: 'member' },
 ]))
 const port = 18000 + Math.floor(Math.random() * 1000)
-const srv = spawn(process.env.MCP_DNS_BIN ?? 'mcp/dns/target/release/mcp-dns', [], {
+const srv = spawn(process.env.MCP_DNS_BIN ?? 'target/release/mcp-dns', [], {
   env: { ...process.env, LISTEN: `127.0.0.1:${port}`, MCP_USERS_FILE: join(dir, 'users.json'), DNS_API_URL: apiUrl, DNS_TOKEN: TOKEN, DNS_ZONES: 'example.com', DNS_PROTECTED: 'desk.example.com,*.desk.example.com', RUST_LOG: 'warn' },
   stdio: ['ignore', 'inherit', 'inherit'],
 })

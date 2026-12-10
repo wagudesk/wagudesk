@@ -1,7 +1,7 @@
 // mcp-llm + wgd-llm end to end, against a fake OpenRouter (in this script):
 // no real key is touched. Starts both binaries itself.
-// env: MCP_LLM_BIN (default mcp/llm/target/release/mcp-llm),
-//      WGD_LLM_BIN (default stack/llm/target/release/wgd-llm)
+// env: MCP_LLM_BIN (default target/release/mcp-llm),
+//      WGD_LLM_BIN (default target/release/wgd-llm)
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
@@ -92,7 +92,7 @@ writeFileSync(join(dir, 'config.json'), JSON.stringify({
   superadmins: ['boss@wagudesk.example'],
 }))
 const llmPort = 18000 + Math.floor(Math.random() * 500)
-const startCentral = () => spawn(process.env.WGD_LLM_BIN ?? 'stack/llm/target/release/wgd-llm', [], {
+const startCentral = () => spawn(process.env.WGD_LLM_BIN ?? 'target/release/wgd-llm', [], {
   env: { ...process.env, LLM_LISTEN: `127.0.0.1:${llmPort}`, LLM_CONFIG: join(dir, 'config.json'), LLM_STATE_DIR: dir, OPENROUTER_URL: apiUrl, OPENROUTER_MANAGEMENT_KEY: MK, PRESET_PREFIX: 'wagudesk-team-', STRIPE_URL: apiUrl, STRIPE_SECRET_KEY: STRIPE_KEY, STRIPE_WEBHOOK_SECRET: WHSEC, RUST_LOG: 'warn' },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
@@ -110,7 +110,7 @@ writeFileSync(join(dir, 'users.json'), JSON.stringify([
   { sha256: sha(bBoss), login: 'boss', email: 'boss@wagudesk.example', role: 'member' },
 ]))
 const port = llmPort + 500
-const srv = spawn(process.env.MCP_LLM_BIN ?? 'mcp/llm/target/release/mcp-llm', [], {
+const srv = spawn(process.env.MCP_LLM_BIN ?? 'target/release/mcp-llm', [], {
   env: { ...process.env, LISTEN: `127.0.0.1:${port}`, MCP_USERS_FILE: join(dir, 'users.json'), LLM_BASE_URL: apiUrl, LLM_ALLOW_ANY_BASE: '1', LLM_API_KEY: TEAM_KEY, WGD_LLM_URL: `http://127.0.0.1:${llmPort}`, WGD_LLM_KEY: SERVICE_KEY, INTERNAL_KEY: INTERNAL, RUST_LOG: 'warn' },
   stdio: ['ignore', 'inherit', 'inherit'],
 })

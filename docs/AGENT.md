@@ -196,7 +196,7 @@ hôte que le chat, sous `/v2/`, et IronClaw garde le reste. Essayé sur la
 stack locale de wagulu : page, fils, outils, image par `image_read`,
 pastille de crédit.
 
-- **Image** (`agent/Dockerfile`) :
+- **Image** (shard `agent` de `build/Dockerfile`, généré depuis `stack/shards.toml`) :
   - l'interface est construite avec `UI_BASE=/v2` (contexte `uisrc` =
     `ui/`) et servie par l'agent lui-même (`AGENT_UI_DIR`, repli sur
     `index.html`) ;

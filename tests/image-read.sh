@@ -13,7 +13,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 customer=${1:?customer id}
-bin=${2:-$here/mcp/site/target/release/mcp-site}
+bin=${2:-$here/target/release/mcp-site}
 t=$(mktemp -d)
 trap 'kill $pid 2>/dev/null || true; rm -rf "$t"' EXIT
 

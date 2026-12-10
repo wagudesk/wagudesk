@@ -15,7 +15,7 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-WGD=${WGD:-$HERE/cp/target/release/wgd}
+WGD=${WGD:-$HERE/target/release/wgd}
 T=$(mktemp -d /tmp/wgd-backup-test.XXXXXX)
 P=wagudesk-bkt
 PORT=19000
@@ -29,7 +29,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -x "$WGD" ] || die "no $WGD (cargo build --release --manifest-path cp/Cargo.toml)"
+[ -x "$WGD" ] || die "no $WGD (cargo build --release -p wgd)"
 docker build -q -t wagudesk-backup "$HERE/stack/backup" >/dev/null
 
 # S3: SeaweedFS (data inside its container), one identity AK / SK, a

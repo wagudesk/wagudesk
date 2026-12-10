@@ -76,7 +76,7 @@ writeFileSync(join(dir, 'llm.json'), JSON.stringify({
   superadmins: ['boss@wagudesk.example'],
 }))
 const llmPort = 19000 + Math.floor(Math.random() * 400)
-const llm = spawn(process.env.WGD_LLM_BIN ?? 'stack/llm/target/debug/wgd-llm', [], {
+const llm = spawn(process.env.WGD_LLM_BIN ?? 'target/debug/wgd-llm', [], {
   env: { ...process.env, LLM_LISTEN: `127.0.0.1:${llmPort}`, LLM_CONFIG: join(dir, 'llm.json'), LLM_STATE_DIR: dir, OPENROUTER_URL: apiUrl, OPENROUTER_MANAGEMENT_KEY: MK, STRIPE_URL: apiUrl, STRIPE_SECRET_KEY: STRIPE_KEY, STRIPE_WEBHOOK_SECRET: WHSEC, LLM_ADMIN_KEY: ADMIN_KEY, LLM_ADMIN_FROM: '127.0.0.1', RUST_LOG: 'warn' },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
@@ -95,7 +95,7 @@ writeFileSync(join(dir, 'users.json'), JSON.stringify({
 }))
 const authPort = llmPort + 400
 const AUTH = `http://127.0.0.1:${authPort}`
-const auth = spawn(process.env.WGD_AUTH_BIN ?? 'stack/auth/target/debug/wgd-auth', [], {
+const auth = spawn(process.env.WGD_AUTH_BIN ?? 'target/debug/wgd-auth', [], {
   env: {
     ...process.env, AUTH_LISTEN: `127.0.0.1:${authPort}`, AUTH_PUBLIC_URL: AUTH, AUTH_KEY: AUTH_KEY.toString('hex'),
     AUTH_PROVIDERS: Buffer.from(JSON.stringify([{ id: 'test', name: 'Test', issuer: 'http://127.0.0.1:9', client_id: 'x', client_secret: 'y' }])).toString('base64'),

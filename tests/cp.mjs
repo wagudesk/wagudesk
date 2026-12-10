@@ -14,8 +14,8 @@
 //   secrets.env and the model rewritten, back to the managed key), the
 //   history; the operator's commands through the server ([deploy] cp);
 //   the team page and the superadmin page (forms, task banner, refresh).
-// env: WGD_BIN (default cp/target/debug/wgd), WGD_AUTH_BIN (default
-//      stack/auth/target/debug/wgd-auth). Needs git, rsync, age (PATH).
+// env: WGD_BIN (default target/debug/wgd), WGD_AUTH_BIN (default
+//      target/debug/wgd-auth). Needs git, rsync, age (PATH).
 import http from 'node:http'
 import { spawn, execFileSync } from 'node:child_process'
 import { createHmac, randomBytes, generateKeyPairSync, verify as rsaVerify } from 'node:crypto'
@@ -30,8 +30,8 @@ const check = (ok, what, detail) => { ok ? pass++ : fail++; log(ok ? 'PASS' : 'F
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const b64u = (b) => Buffer.from(b).toString('base64url')
 
-const WGD = resolve(process.env.WGD_BIN ?? 'cp/target/debug/wgd')
-const AUTH_BIN = resolve(process.env.WGD_AUTH_BIN ?? 'stack/auth/target/debug/wgd-auth')
+const WGD = resolve(process.env.WGD_BIN ?? 'target/debug/wgd')
+const AUTH_BIN = resolve(process.env.WGD_AUTH_BIN ?? 'target/debug/wgd-auth')
 const T = mkdtempSync(join(tmpdir(), 'wgd-cp-'))
 const p = (...a) => join(T, ...a)
 const sh = (cmd, opts = {}) => execFileSync('sh', ['-c', cmd], { encoding: 'utf8', ...opts })

@@ -2,7 +2,7 @@
 // fake OpenRouter that streams (in this script; a script of answers makes it
 // call tools), a fake MCP server, a fake page on the VM bridge, the agent binary.
 // Run: nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs
-// env: WGD_AGENT_BIN (default agent/target/release/wgd-agent).
+// env: WGD_AGENT_BIN (default target/release/wgd-agent).
 import http from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -120,7 +120,7 @@ const port = 27000 + Math.floor(Math.random() * 2000)
 const BASE = `http://127.0.0.1:${port}`
 let agent
 const startAgent = async (extra = {}) => {
-  agent = spawn(process.env.WGD_AGENT_BIN ?? 'agent/target/release/wgd-agent', [], {
+  agent = spawn(process.env.WGD_AGENT_BIN ?? 'target/release/wgd-agent', [], {
     env: {
       ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY,
       AGENT_MEMBERS: join(dir, 'members.json'), AGENT_TOOLS: join(dir, 'tools.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu', AGENT_TEAM: 'atelier', AGENT_AUTH_URL: 'https://auth.desk.example/', AGENT_SUPERADMINS: 'boss@x.example, Max@Atelier.example',

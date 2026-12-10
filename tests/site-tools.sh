@@ -13,8 +13,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 src=$(cd "${1:?workspace clone}" && pwd)
-bin=${2:-$here/mcp/site/target/release/mcp-site}
-gbin=${3:-$here/mcp/git/target/release/mcp-git}
+bin=${2:-$here/target/release/mcp-site}
+gbin=${3:-$here/target/release/mcp-git}
 t=$(mktemp -d)
 trap 'kill $pid $gpid 2>/dev/null || true; rm -rf "$t"' EXIT
 

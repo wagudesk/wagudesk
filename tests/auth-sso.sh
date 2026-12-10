@@ -7,7 +7,7 @@
 set -euo pipefail
 id=$1 member=$2 login=$3
 root=$(cd "$(dirname "$0")/.." && pwd)
-wgd="$root/cp/target/release/wgd"
+wgd="$root/target/release/wgd"
 idp=172.30.250.20
 secret=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
 export WGD_AUTH=sso

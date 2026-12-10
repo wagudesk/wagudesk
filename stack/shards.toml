@@ -1,0 +1,79 @@
+# Which of wagudesk's binaries go in which image (a "shard"). After a
+# change: `wgd images gen` (writes build/Dockerfile, its .dockerignore and
+# stack/images.yml; cp/src/shards.rs). The stacks do not change: each
+# service takes its shard's image (WGD_IMAGE_<SHARD>) and runs its binary.
+#
+# Grouping is a trade-off: one image is built and shipped once, but a
+# change in any of its binaries is a new image for every service in it (all
+# of them restarted at the next deploy). Hence by default:
+#   mcp      the team's six MCP servers (per team, change together often)
+#   agent    the agent and the code workspace's VM (large: alone, so that
+#            an MCP change does not ship the VM again)
+#   central  wgd-auth and wgd-llm (one per server, not the teams')
+
+# true: one image per binary (named after its service), whatever [shard.*]
+# says: for Kubernetes, or to see what each one weighs.
+split = false
+
+# Each binary (a cargo package of the workspace): the compose service that
+# runs it, what it is built from besides the workspace's Cargo files (the
+# image's tag), and what it needs in the image besides itself (parts:
+# cp/src/shards.rs PARTS).
+[bin.mcp-site]
+service = "mcp-site"
+srcs = ["mcp/site"]
+parts = ["git", "hugo"]
+
+[bin.mcp-git]
+service = "mcp-git"
+srcs = ["mcp/git"]
+parts = ["git"]
+
+[bin.mcp-compta]
+service = "mcp-compta"
+srcs = ["mcp/compta"]
+
+[bin.mcp-mail]
+service = "mcp-mail"
+srcs = ["mcp/mail"]
+
+[bin.mcp-dns]
+service = "mcp-dns"
+srcs = ["mcp/dns"]
+
+[bin.mcp-llm]
+service = "mcp-llm"
+srcs = ["mcp/llm"]
+
+[bin.wgd-agent]
+service = "agent"
+srcs = ["agent", "ui"]
+parts = ["agent", "chat-ui", "vm"]
+
+[bin.wgd-auth]
+service = "auth"
+srcs = ["stack/auth", "ui"]
+parts = ["auth-ui"]
+
+[bin.wgd-llm]
+service = "llm"
+srcs = ["stack/llm"]
+parts = ["llm-state"]
+
+[shard.mcp]
+bins = ["mcp-site", "mcp-git", "mcp-compta", "mcp-mail", "mcp-dns", "mcp-llm"]
+
+[shard.agent]
+bins = ["wgd-agent"]
+
+[shard.central]
+bins = ["wgd-auth", "wgd-llm"]
+
+# Not Rust: built from its own Dockerfile.
+[other.backup]
+context = "stack/backup"
+
+# Built for the server itself, not an image: wgd (wgd-cp and the commands
+# over SSH), `docker build --target host-wgd --output` (cp/src/server.rs).
+[host]
+bins = ["wgd"]

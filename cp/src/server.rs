@@ -1,8 +1,8 @@
 //! wgd-cp on the server (docs/CONTROL-PLANE.md §10), one step at a time
 //! from the operator's machine (`wgd server install <step>`):
 //!
-//! - `binary`: wgd built here for the server's platform (cp/Dockerfile,
-//!   static musl), installed as /usr/local/lib/wagudesk/wgd with a wrapper
+//! - `binary`: wgd built here for the server's platform (build/Dockerfile
+//!   --target host-wgd, static musl), installed as /usr/local/lib/wagudesk/wgd with a wrapper
 //!   /usr/local/bin/wgd that gives it its root (`--root <cp_root>`: the
 //!   commands over SSH start in the home directory); /etc/wagudesk for the
 //!   vault's key, owned by the SSH user. A wgd-cp already running is
@@ -87,16 +87,19 @@ WantedBy=multi-user.target
     )
 }
 
-/// wgd for the server's platform, built here (cp/Dockerfile): its path.
+/// wgd for the server's platform, built here (build/Dockerfile, the
+/// workspace: release profile, static musl): its path.
 pub fn build_binary(ctx: &Ctx) -> Result<std::path::PathBuf> {
     let target = crate::images::server_target(ctx)?;
     let out = ctx.root.join(".data/wgd-server");
     let _ = std::fs::remove_dir_all(&out);
-    println!("wgd for {}: build (cp/Dockerfile)", target.platform);
-    run(Cmd::new("docker")
-        .args(["build", "--quiet", "--platform", &target.platform, "--output"])
+    println!("wgd for {}: build ({}, --target host-wgd)", target.platform, crate::shards::DOCKERFILE);
+    run_out(Cmd::new("docker")
+        .args(["build", "--quiet", "--platform", &target.platform, "--target", "host-wgd", "-f"])
+        .arg(ctx.root.join(crate::shards::DOCKERFILE))
+        .arg("--output")
         .arg(format!("type=local,dest={}", out.display()))
-        .arg(ctx.root.join("cp")))?;
+        .arg(&ctx.root))?;
     let bin = out.join("wgd");
     if !bin.exists() {
         bail!("no binary in {}", out.display());

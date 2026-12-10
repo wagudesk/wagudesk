@@ -353,7 +353,7 @@ Chaque étape, depuis le laptop, avec accord :
 
 0. `wgd server install show` : le `wagudesk.toml` du serveur et l'unité
    systemd, sans rien toucher.
-1. `wgd server install binary` : wgd statique (musl, `cp/Dockerfile`)
+1. `wgd server install binary` : wgd statique (musl, `build/Dockerfile --target host-wgd`)
    dans `/usr/local/lib/wagudesk/wgd`, l'enveloppe `/usr/local/bin/wgd`
    (`--root /opt/wagudesk/cp`), `/etc/wagudesk` (0700).
 2. `wgd server install config` : `wagudesk.toml` du serveur (`[deploy] cp`

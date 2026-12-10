@@ -67,6 +67,19 @@ others in one stream:
 docker save wagudesk/<name>:<tag> ... | zstd -3 -T0 | ssh quizz-vps 'zstd -dc | docker load'
 ```
 
+The Rust is one Cargo workspace (`Cargo.toml` at the root: one
+`Cargo.lock`, one `target/`). Which binary goes in which image (a
+*shard*) is `stack/shards.toml`; `wgd images gen` writes from it
+`build/Dockerfile` (one cargo build per shard, from the workspace),
+`build/Dockerfile.dockerignore` and `stack/images.yml` (one
+`WGD_IMAGE_<SHARD>` per shard; each service takes its shard's image and
+runs its binary, so `compose.yml` never changes). By default: `mcp` (the
+six MCP servers), `agent` (with the VM's disk), `central` (wgd-auth,
+wgd-llm); `split = true`: one image per binary (Kubernetes). To regroup:
+edit `stack/shards.toml`, `wgd images gen`, commit; the next deploy ships
+the new images and prunes the former shards once unused. A test (`cargo
+test -p wgd`) fails when the generated files are not up to date.
+
 Tags are a hash of each image's sources and the platform: an image whose
 sources did not change keeps its tag, is not rebuilt and not sent again,
 and is shared by every customer on the server. On the server: `compose up
@@ -161,7 +174,7 @@ has the new names); the images of the former on-server builds
 ```sh
 git clone https://github.com/wagudesk/wagudesk && cd wagudesk
 nix develop
-cargo build --release --manifest-path cp/Cargo.toml && alias wgd=$PWD/cp/target/release/wgd
+cargo build --release -p wgd && alias wgd=$PWD/target/release/wgd
 wgd restore lagouttedor        # ws clone + customer.env from gopass stack-env
 ```
 

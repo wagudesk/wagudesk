@@ -26,6 +26,7 @@ mod secrets;
 mod release;
 mod server;
 mod serve;
+mod shards;
 mod team;
 mod util;
 
@@ -448,6 +449,13 @@ enum BackupCommand {
 
 #[derive(Subcommand)]
 enum ImagesCommand {
+    /// Write build/Dockerfile, its .dockerignore and stack/images.yml from
+    /// stack/shards.toml (which binary in which image: cp/src/shards.rs).
+    Gen {
+        /// Write nothing: fail when they are not up to date.
+        #[arg(long)]
+        check: bool,
+    },
     /// Build every image here with its tag (prints WGD_IMAGE_*=<reference>).
     Build {
         /// e.g. linux/arm64 (default: [deploy] platform, else this machine's).
@@ -1115,6 +1123,7 @@ fn main() -> Result<()> {
         Command::ConnectMcp { id, remote } => connect_mcp(&ctx, &id, remote),
         Command::Deploy { id, remote_build, dry_run, images } => remote::deploy(&ctx, &id, remote_build, dry_run, images.as_deref()),
         Command::Images { cmd } => match cmd {
+            ImagesCommand::Gen { check } => shards::gen(&ctx.root, check),
             ImagesCommand::Build { platform } => images::cmd_build(&ctx, platform),
             ImagesCommand::Ship { dry_run } => images::cmd_ship(&ctx, dry_run),
             ImagesCommand::Prune { dry_run } => images::cmd_prune(&ctx, dry_run),

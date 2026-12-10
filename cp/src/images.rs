@@ -1,7 +1,8 @@
-//! wagudesk's own images (stack/images.yml): built here, on the operator's
-//! machine, and shipped to the server, which never builds.
+//! wagudesk's own images (stack/images.yml, written from stack/shards.toml:
+//! cp/src/shards.rs): built here, on the operator's machine, and shipped to
+//! the server, which never builds.
 //!
-//! - Name: `wagudesk/<name>:<tag>`, the tag a hash of what the image is built
+//! - Name: `wagudesk/<shard>:<tag>`, the tag a hash of what the image is built
 //!   from (git trees of its sources and stack/images.yml, uncommitted changes
 //!   and untracked files in them, the platform). An image whose sources did
 //!   not change keeps its tag from one commit to the next: not rebuilt, not
@@ -32,27 +33,11 @@ use crate::remote;
 use crate::util::{run, run_out, Cmd};
 use crate::Ctx;
 
-/// An image of stack/images.yml: its service there, the variable the
-/// stacks read its name from, the paths (from the repo root) it is built
-/// from (its context, extra contexts, Dockerfile).
-pub struct Image {
-    pub name: &'static str,
-    pub env: &'static str,
-    srcs: &'static [&'static str],
-}
+pub use crate::shards::Image;
 
-pub const IMAGES: &[Image] = &[
-    // The six MCP servers in one image (mcp/Dockerfile), a container each.
-    Image { name: "mcp", env: "WGD_IMAGE_MCP", srcs: &["mcp"] },
-    Image { name: "agent", env: "WGD_IMAGE_AGENT", srcs: &["agent", "ui"] },
-    // Context stack/, but only these (auth/Dockerfile.dockerignore).
-    Image { name: "auth", env: "WGD_IMAGE_AUTH", srcs: &["stack/auth", "ui"] },
-    Image { name: "llm", env: "WGD_IMAGE_LLM", srcs: &["stack/llm"] },
-    Image { name: "backup", env: "WGD_IMAGE_BACKUP", srcs: &["stack/backup"] },
-];
-
-/// A customer's stack (stack/compose.yml).
-pub const CUSTOMER: &[&str] = &["mcp", "agent"];
+/// The services of a customer's stack (stack/compose.yml) that run our
+/// images; their images: the shards that hold them (stack/shards.toml).
+pub const CUSTOMER: &[&str] = &["mcp-site", "mcp-git", "mcp-compta", "mcp-mail", "mcp-dns", "mcp-llm", "agent"];
 /// The server's sign-in and LLM keys (stack/auth/compose.yml).
 pub const AUTH: &[&str] = &["auth"];
 pub const LLM: &[&str] = &["llm"];
@@ -74,7 +59,7 @@ fn debug() -> bool {
 
 /// An image with its tag for one platform.
 pub struct Ref {
-    pub image: &'static Image,
+    pub image: Image,
     pub reference: String,
 }
 
@@ -86,8 +71,13 @@ pub struct Target {
     pub offline: bool,
 }
 
-fn image(name: &str) -> &'static Image {
-    IMAGES.iter().find(|i| i.name == name).expect("an image of IMAGES")
+/// The images of these services.
+fn images(ctx: &Ctx, services: &[&str]) -> Result<Vec<Image>> {
+    crate::shards::load(&ctx.root)?.for_services(services)
+}
+
+fn all_images(ctx: &Ctx) -> Result<Vec<Image>> {
+    Ok(crate::shards::load(&ctx.root)?.images)
 }
 
 /// os/arch of a Docker engine (`docker version`), e.g. linux/amd64.
@@ -137,7 +127,7 @@ fn git(ctx: &Ctx, args: &[&str]) -> Cmd {
 fn tag(ctx: &Ctx, img: &Image, platform: &str) -> Result<String> {
     let mut h = Sha256::new();
     h.update(platform.as_bytes());
-    let mut paths: Vec<&str> = img.srcs.to_vec();
+    let mut paths: Vec<&str> = img.srcs.iter().map(String::as_str).collect();
     paths.push("stack/images.yml");
     for p in &paths {
         // The committed tree (or blob); none for a path not committed yet.
@@ -165,30 +155,33 @@ fn tag(ctx: &Ctx, img: &Image, platform: &str) -> Result<String> {
     Ok(format!("{}{}{}", &hex[..12], if dirty { "-dirty" } else { "" }, if debug() { "-debug" } else { "" }))
 }
 
-pub fn refs(ctx: &Ctx, platform: &str, names: &[&str]) -> Result<Vec<Ref>> {
-    names
-        .iter()
-        .map(|n| {
-            let image = image(n);
-            Ok(Ref { image, reference: format!("wagudesk/{}:{}", image.name, tag(ctx, image, platform)?) })
+/// The images of `services`, with their tags for the platform.
+pub fn refs(ctx: &Ctx, platform: &str, services: &[&str]) -> Result<Vec<Ref>> {
+    refs_of(ctx, platform, images(ctx, services)?)
+}
+
+fn refs_of(ctx: &Ctx, platform: &str, imgs: Vec<Image>) -> Result<Vec<Ref>> {
+    imgs.into_iter()
+        .map(|image| {
+            let reference = format!("wagudesk/{}:{}", image.name, tag(ctx, &image, platform)?);
+            Ok(Ref { image, reference })
         })
         .collect()
 }
 
-/// `WGD_IMAGE_*=<reference>` for compose.
-pub fn env(refs: &[Ref]) -> Vec<(&'static str, String)> {
-    refs.iter().map(|r| (r.image.env, r.reference.clone())).collect()
+/// `WGD_IMAGE_<SHARD>=<reference>` for compose.
+pub fn env(refs: &[Ref]) -> Vec<(String, String)> {
+    refs.iter().map(|r| (r.image.env.clone(), r.reference.clone())).collect()
 }
 
-/// The refs of `names` from `WGD_IMAGE_*=<reference>` (spaces or commas
-/// between), as `env` gives them: every name must be there.
-pub fn refs_from_env(list: &str, names: &[&str]) -> Result<Vec<Ref>> {
+/// The refs of `services` from `WGD_IMAGE_*=<reference>` (spaces or commas
+/// between), as `env` gives them: every image must be there.
+pub fn refs_from_env(ctx: &Ctx, list: &str, services: &[&str]) -> Result<Vec<Ref>> {
     let mut out = Vec::new();
-    for n in names {
-        let image = image(n);
+    for image in images(ctx, services)? {
         let reference = list
             .split(|c: char| c == ',' || c.is_whitespace())
-            .find_map(|kv| kv.strip_prefix(image.env)?.strip_prefix('='))
+            .find_map(|kv| kv.strip_prefix(image.env.as_str())?.strip_prefix('='))
             .with_context(|| format!("no {} in the images given", image.env))?;
         if !reference.starts_with(&format!("wagudesk/{}:", image.name)) || reference.contains(|c: char| c == '\'' || c.is_whitespace()) {
             bail!("{}: not a wagudesk/{} image: {reference:?}", image.env, image.name);
@@ -230,11 +223,11 @@ pub fn build(ctx: &Ctx, platform: &str, refs: &[Ref]) -> Result<()> {
             .args(["compose", "-f"])
             .arg(ctx.root.join("stack/images.yml"))
             .arg("build")
-            .args(todo.iter().map(|r| r.image.name))
+            .args(todo.iter().map(|r| r.image.name.as_str()))
             .env("DOCKER_DEFAULT_PLATFORM", platform)
             .env("WGD_PROFILE", if debug() { "dev" } else { "release" });
         for (k, v) in env(refs) {
-            c = c.env(k, v);
+            c = c.env(&k, v);
         }
         let local = local_platform().unwrap_or_default();
         run(c).with_context(|| {
@@ -365,7 +358,7 @@ pub fn ship(ctx: &Ctx, target: &Target, refs: &[Ref], dry_run: bool) -> Result<(
         }
     }
     let secs = t0.elapsed().as_secs_f64();
-    let names: Vec<&str> = missing.iter().map(|r| r.image.name).collect();
+    let names: Vec<&str> = missing.iter().map(|r| r.image.name.as_str()).collect();
     if dry_run {
         println!(
             "  dry run: would send {} ({}, {}) to {}: ssh {} '{load}'  [stream made in {secs:.1} s]",
@@ -393,15 +386,19 @@ pub fn deliver(ctx: &Ctx, names: &[&str]) -> Result<Vec<Ref>> {
 /// The server's cleanup script: per wagudesk/<name>, `keep` tags besides
 /// the current ones and those a container uses (docker refuses to remove
 /// them); the former on-server builds, once unused.
-fn prune_script(keep: usize, current: &[Ref], dry_run: bool) -> String {
+fn prune_script(keep: usize, current: &[Ref], known: &[String], dry_run: bool) -> String {
     let cur: Vec<&str> = current.iter().map(|r| r.reference.as_str()).collect();
     let cur = cur.join("\n");
+    let known: Vec<String> = known.iter().map(|n| format!("wagudesk/{n}")).collect();
+    let known = known.join(" ");
     let from = keep + 1;
     let rm =if dry_run { "echo \"  would remove $ref (unless in use)\"" } else { "docker image rm \"$ref\" >/dev/null 2>&1 && echo \"  removed $ref\"" };
     format!(
         "cur='{cur}'\n\
          docker image ls --filter 'reference=wagudesk/*' --format '{{{{.Repository}}}}' | sort -u | while read -r repo; do\n\
-         \tdocker image ls --format '{{{{.Repository}}}}:{{{{.Tag}}}}' \"$repo\" | grep -v ':<none>$' | grep -vxF \"$cur\" | tail -n +{from} | while read -r ref; do\n\
+         \t# a former shard (stack/shards.toml changed): every tag, once unused\n\
+         \tcase ' {known} ' in *\" $repo \"*) from={from};; *) from=1;; esac\n\
+         \tdocker image ls --format '{{{{.Repository}}}}:{{{{.Tag}}}}' \"$repo\" | grep -v ':<none>$' | grep -vxF \"$cur\" | tail -n +$from | while read -r ref; do\n\
          \t\t{rm} || true\n\
          \tdone\n\
          done\n\
@@ -414,7 +411,8 @@ fn prune_script(keep: usize, current: &[Ref], dry_run: bool) -> String {
 
 /// Old wagudesk images off the server (`current`: just deployed, kept).
 pub fn prune(ctx: &Ctx, current: &[Ref], dry_run: bool) -> Result<()> {
-    let script = prune_script(ctx.cfg.deploy.keep_images, current, dry_run);
+    let known: Vec<String> = all_images(ctx)?.into_iter().map(|i| i.name).collect();
+    let script = prune_script(ctx.cfg.deploy.keep_images, current, &known, dry_run);
     if dry_run {
         println!("  dry run: on the server, keep {} older tag(s) per image:\n{}", ctx.cfg.deploy.keep_images, indent(&script));
         return Ok(());
@@ -432,8 +430,7 @@ pub fn cmd_build(ctx: &Ctx, platform: Option<String>) -> Result<()> {
         Some(p) => p,
         None => offline_target(ctx)?.platform,
     };
-    let all: Vec<&str> = IMAGES.iter().map(|i| i.name).collect();
-    let refs = refs(ctx, &platform, &all)?;
+    let refs = refs_of(ctx, &platform, all_images(ctx)?)?;
     build(ctx, &platform, &refs)?;
     for r in &refs {
         let size = local_inspect(&r.reference, "{{.Size}}").and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -447,8 +444,7 @@ pub fn cmd_ship(ctx: &Ctx, dry_run: bool) -> Result<()> {
     t.next("server", "the server's platform");
     let target = if dry_run { offline_target(ctx)? } else { server_target(ctx)? };
     println!("  platform {}", target.platform);
-    let all: Vec<&str> = IMAGES.iter().map(|i| i.name).collect();
-    let refs = refs(ctx, &target.platform, &all)?;
+    let refs = refs_of(ctx, &target.platform, all_images(ctx)?)?;
     t.next("build", "build (here)");
     build(ctx, &target.platform, &refs)?;
     t.next("ship", if dry_run { "ship (dry run: nothing sent)" } else { "ship" });
@@ -467,18 +463,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_name_is_an_image() {
-        for n in CUSTOMER.iter().chain(AUTH).chain(LLM).chain(BACKUP) {
-            image(n);
-        }
-    }
-
-    #[test]
     fn prune_keeps_current_and_n() {
-        let r = Ref { image: image("agent"), reference: "wagudesk/agent:abc".into() };
-        let s = prune_script(2, &[r], false);
+        let image = Image { name: "agent".into(), env: "WGD_IMAGE_AGENT".into(), srcs: vec![], services: vec![], bins: vec![], context: None };
+        let r = Ref { image, reference: "wagudesk/agent:abc".into() };
+        let s = prune_script(2, &[r], &["agent".into(), "mcp".into()], false);
         assert!(s.contains("cur='wagudesk/agent:abc'"));
-        assert!(s.contains("tail -n +3"));
+        assert!(s.contains("case ' wagudesk/agent wagudesk/mcp ' in *\" $repo \"*) from=3;; *) from=1;; esac"));
+        assert!(s.contains("tail -n +$from"));
         assert!(s.contains("--format '{{.Repository}}:{{.Tag}}'"));
         assert!(s.contains("|wagudesk/mcp-[a-z]+):"));
     }

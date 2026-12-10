@@ -35,7 +35,7 @@ accounts="[{\"id\":\"contact\",\"email\":\"contact@example.com\",$srv,\"password
 for _ in $(seq 30); do nc -z 127.0.0.1 13143 2>/dev/null && break; sleep 1; done
 sleep 2
 LISTEN=127.0.0.1:$port MCP_USERS_FILE="$tmp/users.json" MAIL_ACCOUNTS=$(printf %s "$accounts" | base64 -w0) RUST_LOG=warn \
-  "$root/mcp/mail/target/release/mcp-mail" &
+  "$root/target/release/mcp-mail" &
 pid=$!
 for _ in $(seq 20); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 0.3; done
 

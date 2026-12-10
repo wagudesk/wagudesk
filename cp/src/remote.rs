@@ -82,7 +82,7 @@ pub(crate) fn rsync_app(ctx: &Ctx, contexts: bool) -> Result<()> {
         return Ok(());
     }
     rsync(ctx, &format!("{}/mcp", ctx.root.display()), "app/", &["--exclude", "target/"])?;
-    // wgd-agent and its chat page (built on the server: agent/Dockerfile).
+    // wgd-agent and its chat page (build/Dockerfile, shard agent).
     rsync(ctx, &format!("{}/agent", ctx.root.display()), "app/", &["--exclude", "target/"])?;
     rsync(ctx, &format!("{}/ui", ctx.root.display()), "app/", &["--exclude", "node_modules/", "--exclude", "build/", "--exclude", ".svelte-kit/"])
 }
@@ -223,7 +223,7 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     println!("  platform {}{}", target.platform, if target.zstd { "" } else { " (no zstd on the server: gzip)" });
     // The image tags (customer.env), also for a build on the server.
     let refs = match images {
-        Some(list) => images::refs_from_env(list, images::CUSTOMER)?,
+        Some(list) => images::refs_from_env(ctx, list, images::CUSTOMER)?,
         None => images::refs(ctx, &target.platform, images::CUSTOMER)?,
     };
     if ctx.cfg.server.local {
@@ -444,7 +444,7 @@ pub fn images_in_use(ctx: &Ctx, id: &str) -> Result<String> {
     );
     let out = crate::util::run_out(ssh(ctx, &script)).context("no team's images on the server: ship them from the operator's machine (wgd deploy of a team)")?;
     let list = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(",");
-    images::refs_from_env(&list, images::CUSTOMER)?;
+    images::refs_from_env(ctx, &list, images::CUSTOMER)?;
     Ok(list)
 }
 
