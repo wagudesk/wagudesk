@@ -244,7 +244,6 @@ fn code_of(status: u16, v: &Value) -> &'static str {
         422 if m.contains("hyphens") => "ghlogin",
         422 if m.contains("no GitHub account") => "noghaccount",
         422 if m.contains("already a member") => "exists",
-        422 if m.contains("signs in with") => "domain",
         422 if m.contains("last admin") => "lastadmin",
         422 if m.contains("invalid email") => "email",
         422 if m.starts_with("name") => "name",

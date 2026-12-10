@@ -221,7 +221,8 @@ CLI et en service.
   `ssh <ssh> wgd …`. `deploy` construit et envoie les images ici, rsync
   `stack/` vers `cp_root`, puis lance le déploiement là-bas.
 - **Membres et BYOK** (`cp/src/team.rs`) : `wgd member <id> add|remove|role`
-  (commit dans `customer.toml`, auteur = qui agit, puis sync-users +
+  (n'importe quelle adresse : `sso_domain` n'est plus qu'une
+  information ; commit dans `customer.toml`, auteur = qui agit, puis sync-users +
   connect-mcp ; le bearer MCP d'un membre retiré est supprimé),
   `wgd byok <id> set|remove` (clé vérifiée chez OpenRouter, `secrets.env` et
   le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si

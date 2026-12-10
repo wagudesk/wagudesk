@@ -5,7 +5,6 @@ export function errorText(code, domains = '', max = 50) {
     case 'busy': return "Un autre changement de l'équipe est en cours : attendez qu'il se termine."
     case 'denied': return "Ce changement est réservé aux administrateurs de l'équipe."
     case 'exists': return "Cette personne fait déjà partie de l'équipe."
-    case 'domain': return `Seules les adresses ${domains} peuvent rejoindre l'équipe.`
     case 'lastadmin': return "C'est le dernier administrateur de l'équipe : nommez d'abord un autre administrateur."
     case 'email': return 'Adresse e-mail invalide.'
     case 'name': return 'Le nom doit faire de 1 à 80 caractères.'
