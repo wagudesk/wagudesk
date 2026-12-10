@@ -60,11 +60,6 @@ impl Signer {
     }
 }
 
-/// Equal, in constant time for equal lengths.
-pub fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 pub trait Expiring {
     fn exp(&self) -> u64;
 }

@@ -5,7 +5,7 @@
 // env: CHROMIUM, PUPPETEER, CHAT (the chat's origin), AUTH (wgd-auth's),
 //      MEMBER (a team user's email), LOGIN (their login), USERS_FILE
 //      (wgd-auth's users.json, changed then restored), CUSTOMER (its id),
-//      PASSWORD (the login's team password)
+//      PASSWORD (the login's team password), SHOTS (optional: screenshots dir)
 import fs from 'node:fs'
 const { default: puppeteer } = await import(process.env.PUPPETEER)
 const { CHAT, AUTH, MEMBER, LOGIN, USERS_FILE, CUSTOMER } = process.env
@@ -95,7 +95,8 @@ try {
 
   // --- the sign-in's home lists the team
   await page.goto(`${AUTH}/`, { waitUntil: 'networkidle2' })
-  const teams = await page.$$eval('a.btn', (a) => a.map((x) => x.getAttribute('href')))
+  const teams = await page.$$eval('a.tl', (a) => a.map((x) => x.getAttribute('href')))
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/home.png` })
   check(teams.includes(`${CHAT}/`), `the sign-in's home lists the team: ${teams.join(' ')}`)
 
   // --- removed from the team: signed out at once
@@ -125,6 +126,7 @@ try {
   await Promise.all([p2.waitForNavigation(), p2.click('a.btn')])
   await signIn(p2, 'stranger@example.com')
   const txt = await p2.$eval('main', (m) => m.textContent)
+  if (process.env.SHOTS) await p2.screenshot({ path: `${process.env.SHOTS}/no-access.png` })
   check(p2.url().startsWith(`${AUTH}/go`) && /Pas d'accès/.test(txt) && /stranger@example.com/.test(txt), 'not on the team: "Pas d\'accès", with the account', p2.url())
   check(!(await c2.cookies(CHAT)).some((c) => c.name === 'wgd_session'), 'not on the team: no chat cookie')
   await c2.close()
@@ -135,29 +137,71 @@ try {
   await p3.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
   await Promise.all([p3.waitForNavigation(), p3.click('a.btn')])
   await signIn(p3, MEMBER, { verified: false })
-  check(p3.url().startsWith(`${AUTH}/login?error=1`) && !(await c3.cookies(AUTH)).some((c) => c.name === 'wgd_sso'), 'unverified email: refused, not signed in', p3.url())
+  check(p3.url().startsWith(`${AUTH}/login?`) && /error=1/.test(p3.url()) && !(await c3.cookies(AUTH)).some((c) => c.name === 'wgd_sso'), 'unverified email: refused, not signed in', p3.url())
   await c3.close()
 
-  // --- the team's login and password, next to the providers
+  // --- the team's login and password, next to the providers (a form here)
   const c4 = await browser.createBrowserContext()
   const p4 = await c4.newPage()
+  const pwForm = async (login, password) => {
+    if (!(await p4.$eval('details', (d) => d.open))) await p4.click('details summary')
+    await p4.$eval('input[name=login]', (e) => { e.value = '' })
+    await p4.type('input[name=login]', login)
+    await p4.type('input[name=password]', password)
+    await Promise.all([p4.waitForNavigation({ waitUntil: 'load' }), p4.click('form button[type=submit]')])
+  }
   await p4.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
-  const pwLink = await p4.$$eval('a.btn', (a) => a.map((x) => [x.textContent, x.getAttribute('href')]).find(([t]) => /mot de passe/.test(t))?.[1])
-  check(pwLink && pwLink.startsWith(`${CHAT}/__wgd/auth/password?rd=`), 'sign-in page: a password option, to the chat', pwLink)
-  await p4.authenticate({ username: LOGIN, password: 'wrong-password-xxxxxxxx' })
-  r = await p4.goto(pwLink, { waitUntil: 'networkidle2' })
-  check(r.status() === 401, 'wrong password: refused', r.status())
-  await p4.authenticate({ username: LOGIN, password: process.env.PASSWORD })
-  await p4.goto(pwLink, { waitUntil: 'networkidle2' })
+  check(!!(await p4.$('details summary')) && /mot de passe/.test(await p4.$eval('details summary', (s) => s.textContent)), 'sign-in page: a password option (folded)')
+  await pwForm(LOGIN, 'wrong-password-xxxxxxxx')
+  const err4 = await p4.$eval('main', (m) => m.textContent)
+  check(/incorrect/.test(err4) && (await p4.$eval('details', (d) => d.open)) && (await p4.$eval('input[name=login]', (e) => e.value)) === LOGIN, 'wrong password: said, form open, login kept', err4.slice(0, 200))
+  await pwForm(LOGIN, process.env.PASSWORD)
   const who4 = await p4.evaluate(() => fetch('/__wgd/whoami').then((r) => r.text()))
   check(new URL(p4.url()).origin === CHAT && who4 === LOGIN, `password sign-in: in the chat as ${who4}`, p4.url())
   check((await c4.cookies(CHAT)).some((c) => c.name === 'wgd_session'), 'password sign-in: the same session cookie')
   await c4.close()
-  // Straight to wgd-auth (another container of the network): refused.
-  r = await get(`${AUTH}/__wgd/auth/password?rd=/`, { 'X-Wgd-Customer': CUSTOMER, 'X-Wgd-User': LOGIN })
-  check(r.status === 403 && !r.headers.get('set-cookie'), 'password hand-off without the gateway key: 403', r.status)
-  r = await get(`${AUTH}/__wgd/auth/password?rd=/`, { 'X-Wgd-Customer': CUSTOMER, 'X-Wgd-User': LOGIN, 'X-Wgd-Gateway-Key': 'guess' })
-  check(r.status === 403 && !r.headers.get('set-cookie'), 'password hand-off with a wrong key: 403', r.status)
+  // By email too; then too many tries for one login.
+  const c5 = await browser.createBrowserContext()
+  const p5 = await c5.newPage()
+  await p5.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
+  const form5 = async (login, password) => {
+    if (!(await p5.$eval('details', (d) => d.open))) await p5.click('details summary')
+    await p5.$eval('input[name=login]', (e) => { e.value = '' })
+    await p5.type('input[name=login]', login)
+    await p5.type('input[name=password]', password)
+    await Promise.all([p5.waitForNavigation({ waitUntil: 'load' }), p5.click('form button[type=submit]')])
+  }
+  for (let i = 0; i < 5; i++) await form5('nobody', 'x')
+  await form5('nobody', 'x')
+  check(/Trop d'essais/.test(await p5.$eval('main', (m) => m.textContent)), 'too many tries for a login: refused for a while')
+  await form5(MEMBER, process.env.PASSWORD)
+  check(new URL(p5.url()).origin === CHAT, 'password sign-in with the email as login', p5.url())
+  await c5.close()
+  // A form token from elsewhere, or none: refused.
+  r = await fetch(`${AUTH}/password`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ rd: `${CHAT}/`, t: 'forged.x', login: LOGIN, password: process.env.PASSWORD }) })
+  check(r.status === 302 && /error=1/.test(r.headers.get('location') || '') && !r.headers.get('set-cookie'), 'password form without its token: refused', `${r.status} ${r.headers.get('location')}`)
+
+  // --- screenshots of the pages (SHOTS: a directory)
+  if (process.env.SHOTS) {
+    const shot = async (name, url, { dark = false, mobile = false, open = false } = {}) => {
+      const c = await browser.createBrowserContext()
+      const p = await c.newPage()
+      await p.setViewport(mobile ? { width: 390, height: 844, deviceScaleFactor: 2 } : { width: 1280, height: 860 })
+      await p.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }])
+      await p.goto(url, { waitUntil: 'networkidle2' })
+      if (open) await p.click('details summary')
+      await p.screenshot({ path: `${process.env.SHOTS}/${name}.png` })
+      await c.close()
+    }
+    const login = `${AUTH}/login?rd=${encodeURIComponent(`${CHAT}/`)}`
+    await shot('login', login)
+    await shot('login-open', login, { open: true })
+    await shot('login-dark', login, { dark: true, open: true })
+    await shot('login-mobile-open', login, { mobile: true, open: true })
+    await shot('login-mobile', login, { mobile: true })
+    await shot('login-error', `${login}&error=1`)
+    await shot('logout', `${AUTH}/logout?rd=${encodeURIComponent(`${CHAT}/`)}`)
+  }
 
   // --- public paths of the sign-in only
   r = await get(`${AUTH}/start/nope`)

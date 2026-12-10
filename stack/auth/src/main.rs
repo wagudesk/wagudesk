@@ -1,8 +1,10 @@
 //! wgd-auth: the one sign-in of every customer's chat.
 //!
 //! Public, at AUTH_PUBLIC_URL (auth.<domain>): the sign-in page (one button
-//! per OpenID Connect provider: Infomaniak, Google), the provider's return,
-//! the team list, sign-out. Its own session: cookie `wgd_sso`, host-only.
+//! per OpenID Connect provider: Infomaniak, Google; and, for a team, its
+//! own logins and passwords: bcrypt hashes from wgd, at most 5 failures per
+//! login in 15 min), the provider's return, the user's teams, sign-out.
+//! Its own session: cookie `wgd_sso`, host-only. Pages: ui.rs.
 //!
 //! Each customer's gateway (Caddy) reaches it on the customer's Docker
 //! network and sets X-Wgd-Customer (never the browser's):
@@ -16,31 +18,29 @@
 //!   is shared between hosts (customers' sites run their own scripts on
 //!   sibling hosts).
 //! - `/__wgd/auth/logout`: the chat's cookie cleared, then the sign-in's.
-//! - `/__wgd/auth/password`: after the gateway checked the team's login and
-//!   password (basic auth), the same cookie; only with the gateway's key
-//!   (X-Wgd-Gateway-Key, its SHA-256 in the users file), so another
-//!   container of the network cannot claim a login. The sign-in page links
-//!   there ("Avec un identifiant et un mot de passe") when it is on.
 //!
 //! Env: AUTH_PUBLIC_URL, AUTH_KEY (hex, >= 32 bytes), AUTH_PROVIDERS (base64
 //! of a JSON list {id, name, issuer, client_id, client_secret}),
 //! AUTH_USERS_FILE (written by `wgd`: {customers: {<id>: {name, origin,
-//! users: [{email, login, role, name}]}}}), AUTH_BRAND, AUTH_LISTEN.
+//! users: [{email, login, role, name, password_hash}]}}, superadmins}),
+//! AUTH_BRAND (the assistant's name), AUTH_LISTEN.
 
 mod oidc;
 mod token;
+mod ui;
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use token::{Expiring, Signer, now, random};
+use ui::esc;
 
 const SSO_COOKIE: &str = "wgd_sso";
 const STATE_COOKIE: &str = "wgd_oidc";
@@ -68,9 +68,6 @@ struct Customer {
     origin: String,
     #[serde(default)]
     users: Vec<Member>,
-    /// SHA-256 (hex) of the gateway's key: the password sign-in is on.
-    #[serde(default)]
-    gateway_key_sha256: String,
 }
 #[derive(Deserialize)]
 struct Member {
@@ -78,6 +75,11 @@ struct Member {
     login: String,
     #[serde(default)]
     role: String,
+    #[serde(default)]
+    name: String,
+    /// bcrypt; empty: no password sign-in for this user.
+    #[serde(default)]
+    password_hash: String,
 }
 
 struct Users {
@@ -168,6 +170,11 @@ struct App {
     http: reqwest::Client,
     /// Tickets already used (jti -> exp): each works once.
     used: Mutex<HashMap<String, u64>>,
+    /// Password failures per team/login: (count, since).
+    fails: Mutex<HashMap<String, (u32, u64)>>,
+    /// bcrypt of a random string (cost as wgd's): checked when the login is
+    /// unknown, so both cases take the same time.
+    dummy: String,
 }
 type St = State<Arc<App>>;
 
@@ -196,12 +203,16 @@ async fn main() -> Result<()> {
         users: Users { path: std::env::var("AUTH_USERS_FILE").unwrap_or_else(|_| "/etc/wgd-auth/users.json".into()), cache: Mutex::new((None, Arc::default())) },
         http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build()?,
         used: Mutex::new(HashMap::new()),
+        fails: Mutex::new(HashMap::new()),
+        dummy: bcrypt::hash(random(16), 11)?,
     });
     let n = app.users.get().customers.len();
     tracing::info!("{} provider(s), {n} customer(s), public {}", app.providers.len(), app.public);
     let router = Router::new()
         .route("/", get(home))
         .route("/login", get(login))
+        .route("/password", post(password))
+        .route("/assets/{name}", get(assets))
         .route("/start/{provider}", get(start))
         .route("/callback/{provider}", get(callback))
         .route("/go", get(go))
@@ -210,7 +221,6 @@ async fn main() -> Result<()> {
         .route("/verify", get(verify))
         .route("/__wgd/auth/callback", get(host_callback))
         .route("/__wgd/auth/logout", get(host_logout))
-        .route("/__wgd/auth/password", get(host_password))
         .with_state(app);
     let listen = std::env::var("AUTH_LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let l = tokio::net::TcpListener::bind(&listen).await?;
@@ -244,39 +254,30 @@ fn enc(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
-}
-
-fn page(app: &App, status: StatusCode, title: &str, body: &str) -> Response {
-    let html = format!(
-        r#"<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title} · {brand}</title><meta name="robots" content="noindex">
-<style>
-:root{{color-scheme:light dark;--fg:#1d1d1f;--mut:#6b6b70;--bg:#f6f5f2;--card:#fff;--line:#e4e2dc;--acc:#0f5d4f}}
-@media (prefers-color-scheme:dark){{:root{{--fg:#ececec;--mut:#a0a0a6;--bg:#151515;--card:#1f1f1f;--line:#333;--acc:#5fc4ad}}}}
-*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
-main{{width:min(400px,calc(100vw - 32px));background:var(--card);border:1px solid var(--line);border-radius:14px;padding:32px 28px}}
-h1{{margin:0 0 6px;font-size:22px}}p{{margin:0 0 18px;color:var(--mut)}}
-a.btn{{display:block;text-align:center;padding:12px 14px;margin:10px 0;border-radius:10px;border:1px solid var(--line);color:var(--fg);text-decoration:none;font-weight:600}}
-a.btn.main{{background:var(--acc);border-color:var(--acc);color:#fff}}a.btn:hover{{filter:brightness(1.06)}}
-.err{{color:#b3261e;background:color-mix(in srgb,#b3261e 10%,transparent);padding:10px 12px;border-radius:8px}}
-small{{display:block;margin-top:18px;color:var(--mut)}}small a{{color:inherit}}
-</style></head><body><main><h1>{title}</h1>{body}</main></body></html>"#,
-        brand = esc(&app.brand),
-        title = esc(title),
-    );
-    let mut r = (status, html).into_response();
-    let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert("Content-Security-Policy", HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"));
-    h.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));
-    r
-}
-
 fn session(app: &App, h: &HeaderMap) -> Option<Sso> {
     app.signer.verify("sso", &cookie(h, SSO_COOKIE)?)
+}
+
+/// The chat's host name, for a team's tile.
+fn host_of(origin: &str) -> String {
+    url::Url::parse(origin).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| origin.to_string())
+}
+
+/// A first name for "Bonjour": the name's first word, else the email's local part.
+fn first_name(s: &Sso) -> String {
+    let n = s.n.split_whitespace().next().unwrap_or("");
+    if !n.is_empty() {
+        // "ESTEBAN" -> "Esteban"; "Marie-Ève" stays.
+        if n.chars().any(|c| c.is_lowercase()) {
+            return n.to_string();
+        }
+        let lower = n.to_lowercase();
+        let mut c = lower.chars();
+        return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    }
+    let local = s.e.split('@').next().unwrap_or("");
+    let mut c = local.split(['.', '_', '-']).next().unwrap_or(local).chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -289,68 +290,183 @@ struct Rd {
 
 // ---------- public pages (auth.<domain>) ----------
 
+async fn assets(Path(name): Path<String>) -> Response {
+    ui::asset(&name)
+}
+
 async fn home(State(app): St, h: HeaderMap) -> Response {
     let Some(s) = session(&app, &h) else { return redirect("/login") };
     let users = app.users.get();
     let superadmin = users.is_superadmin(&s.e);
     let mine = |c: &Customer| c.users.iter().any(|m| m.email.eq_ignore_ascii_case(&s.e));
-    let mut body = format!("<p>Connecté·e : {}{}</p>", esc(&s.e), if superadmin { " · superadmin" } else { "" });
     let teams: Vec<_> = users.customers.values().filter(|c| mine(c)).collect();
+    let mut card = format!("<h1>Bonjour {}</h1>", esc(&first_name(&s)));
     if teams.is_empty() {
-        body.push_str("<p class=\"err\">Ce compte n'a accès à aucune équipe. Demandez à votre administrateur de vous ajouter, avec cette adresse.</p>");
-    }
-    for c in teams {
-        body.push_str(&format!("<a class=\"btn main\" href=\"{}/\">{}</a>", esc(c.origin.trim_end_matches('/')), esc(&c.name)));
-    }
-    // Superadmin: every team (chat access stays its team's own).
-    if superadmin {
-        let others: Vec<_> = users.customers.iter().filter(|(_, c)| !mine(c)).collect();
-        if !others.is_empty() {
-            body.push_str("<p>Autres équipes (sans accès à leur chat) :</p>");
-            for (id, c) in others {
-                body.push_str(&format!("<a class=\"btn\" href=\"{}/\">{} <small>({})</small></a>", esc(c.origin.trim_end_matches('/')), esc(&c.name), esc(id)));
-            }
+        card.push_str("<p class=\"lede\">Ce compte n'est encore dans aucune équipe.</p>");
+        card.push_str(&ui::account(&s.n, &s.e));
+        card.push_str("<p class=\"lede\" style=\"margin:0\">Demandez à l'administrateur de votre équipe de vous ajouter avec cette adresse e-mail.</p>");
+    } else {
+        card.push_str(&format!("<p class=\"lede\">Où voulez-vous retrouver {} ?</p><div class=\"teams\">", esc(&app.brand)));
+        for c in teams {
+            let o = c.origin.trim_end_matches('/');
+            card.push_str(&ui::team_link(&format!("{o}/"), &c.name, &host_of(o), false));
         }
+        card.push_str("</div>");
     }
-    body.push_str("<small><a href=\"/logout\">Se déconnecter</a></small>");
-    page(&app, StatusCode::OK, &app.brand, &body)
+    // Superadmin: every team (a team's chat still needs an account there).
+    if superadmin {
+        let others: Vec<_> = users.customers.values().filter(|c| !mine(c)).collect();
+        card.push_str("<div class=\"section\">Toutes les équipes <span class=\"badge\">Superadmin</span></div><div class=\"teams\">");
+        if others.is_empty() {
+            card.push_str("<p class=\"lede\" style=\"margin:0\">Aucune autre équipe.</p>");
+        }
+        for c in others {
+            let o = c.origin.trim_end_matches('/');
+            card.push_str(&ui::team_link(&format!("{o}/"), &c.name, "Pas de compte dans cette équipe", true));
+        }
+        card.push_str("</div>");
+    }
+    let foot = format!("<p class=\"foot\">Connecté·e : {} · <a href=\"/logout\">Se déconnecter</a></p>", esc(&s.e));
+    ui::page(StatusCode::OK, "Vos espaces", &card, &foot)
 }
 
+/// The sign-in page. `error`: "1" (a provider), "password", "throttled".
 async fn login(State(app): St, h: HeaderMap, Query(q): Query<Rd>) -> Response {
     let users = app.users.get();
-    let rd = if users.by_url(&q.rd).is_some() { q.rd.clone() } else { String::new() };
+    let target = users.by_url(&q.rd);
+    let rd = if target.is_some() { q.rd.clone() } else { String::new() };
     if q.error.is_empty() && session(&app, &h).is_some() {
         return redirect(&if rd.is_empty() { "/".into() } else { format!("/go?rd={}", enc(&rd)) });
     }
-    let team = users.by_url(&rd).map(|(_, c, _)| format!(" à {}", esc(&c.name))).unwrap_or_default();
-    let mut body = format!("<p>Connectez-vous{team} avec votre compte.</p>");
-    if !q.error.is_empty() {
-        body.push_str("<p class=\"err\">La connexion n'a pas abouti. Réessayez ; si cela continue, prévenez votre administrateur.</p>");
+    login_page(&app, target.map(|(id, c, _)| (id, c)), &rd, &q.error, "")
+}
+
+fn login_page(app: &App, team: Option<(&str, &Customer)>, rd: &str, error: &str, typed_login: &str) -> Response {
+    let mut card = String::from("<h1>Connexion</h1>");
+    match team {
+        Some((_, c)) => card.push_str(&format!("<p class=\"lede\">Accédez à l'espace de <span class=\"team\">{}</span></p>", esc(&c.name))),
+        None => card.push_str("<p class=\"lede\">Accédez à l'espace de votre équipe.</p>"),
     }
+    match error {
+        "" => {}
+        "password" => card.push_str(&ui::alert("Identifiant ou mot de passe incorrect.")),
+        "throttled" => card.push_str(&ui::alert("Trop d'essais pour cet identifiant. Réessayez dans quelques minutes.")),
+        _ => card.push_str(&ui::alert("La connexion n'a pas abouti. Réessayez ; si le problème continue, prévenez l'administrateur de votre équipe.")),
+    }
+    card.push_str("<div class=\"stack\">");
     for (i, p) in app.providers.iter().enumerate() {
-        body.push_str(&format!(
-            "<a class=\"btn{}\" href=\"/start/{}?rd={}\">Continuer avec {}</a>",
-            if i == 0 { " main" } else { "" },
+        card.push_str(&format!(
+            "<a class=\"btn{}\" href=\"/start/{}?rd={}\">{}<span>Continuer avec {}</span></a>",
+            if i == 0 { " primary" } else { "" },
             esc(&p.cfg.id),
-            esc(&enc(&rd)),
+            esc(&enc(rd)),
+            ui::provider_mark(&p.cfg.id),
             esc(&p.cfg.name)
         ));
     }
-    // The team's own logins and passwords, on the chat's host (basic auth there).
-    if let Some((_, c, path)) = users.by_url(&rd).filter(|(_, c, _)| !c.gateway_key_sha256.is_empty()) {
-        body.push_str(&format!(
-            "<a class=\"btn\" href=\"{}/__wgd/auth/password?rd={}\">Avec un identifiant et un mot de passe</a>",
-            esc(c.origin.trim_end_matches('/')),
-            esc(&enc(&path))
+    card.push_str("</div>");
+    // The team's own logins and passwords (only for a given team: logins are per team).
+    if let Some((_, c)) = team.filter(|(_, c)| c.users.iter().any(|m| !m.password_hash.is_empty())) {
+        let open = matches!(error, "password" | "throttled");
+        let form = app.signer.sign("form", &FormToken { c: c.origin.clone(), exp: now() + STATE_TTL });
+        card.push_str(&format!(
+            r#"<div class="divider">ou</div><details{open}><summary>Identifiant et mot de passe {chev}</summary>
+<form method="post" action="/password"><input type="hidden" name="rd" value="{rd}"><input type="hidden" name="t" value="{form}">
+<label>Identifiant<input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{login}"{focus}></label>
+<label>Mot de passe<input name="password" type="password" autocomplete="current-password" required{focus_pw}></label>
+<button class="btn ink" type="submit">Se connecter</button></form></details>"#,
+            open = if open { " open" } else { "" },
+            chev = ui::ICON_CHEVRON,
+            rd = esc(rd),
+            form = esc(&form),
+            login = esc(typed_login),
+            focus = if open && typed_login.is_empty() { " autofocus" } else { "" },
+            focus_pw = if open && !typed_login.is_empty() { " autofocus" } else { "" },
         ));
     }
-    page(&app, StatusCode::OK, &format!("Connexion · {}", app.brand), &body)
+    let foot = "<p class=\"note\">Seuls votre nom et votre e-mail sont utilisés.</p>";
+    let status = if error.is_empty() { StatusCode::OK } else { StatusCode::UNAUTHORIZED };
+    // The password form ends on the team's chat (redirects after the submit).
+    let form_to = team.map(|(_, c)| c.origin.trim_end_matches('/').to_string()).unwrap_or_default();
+    ui::page_to(status, "Connexion", &card, foot, &form_to)
 }
 
+#[derive(Serialize, Deserialize)]
+struct FormToken {
+    /// The team's chat origin the form was made for.
+    c: String,
+    exp: u64,
+}
+expiring!(FormToken);
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    #[serde(default)]
+    rd: String,
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    login: String,
+    #[serde(default)]
+    password: String,
+}
+
+const MAX_FAILS: u32 = 5;
+const FAIL_WINDOW: u64 = 15 * 60;
+
+/// The team's login (or email) and password (bcrypt, from wgd): signed in
+/// here, then back to the chat like after a provider. 5 failures for a
+/// login within 15 minutes: refused until the window ends.
+async fn password(State(app): St, Form(f): Form<PasswordForm>) -> Response {
+    let users = app.users.get();
+    let Some((id, c, _)) = users.by_url(&f.rd) else { return redirect("/login?error=1") };
+    if app.signer.verify::<FormToken>("form", &f.t).is_none_or(|t| t.c != c.origin) {
+        return redirect(&format!("/login?rd={}&error=1", enc(&f.rd)));
+    }
+    let typed = f.login.trim().to_string();
+    let key = format!("{id}/{}", typed.to_lowercase());
+    {
+        let mut fails = app.fails.lock().unwrap();
+        let n = now();
+        fails.retain(|_, (_, since)| n - *since < FAIL_WINDOW);
+        if fails.get(&key).is_some_and(|(k, _)| *k >= MAX_FAILS) {
+            tracing::warn!("{id}: password sign-in throttled for {typed:?}");
+            return login_page(&app, Some((id, c)), &f.rd, "throttled", &typed);
+        }
+    }
+    let m = c.users.iter().find(|m| !m.password_hash.is_empty() && (m.login.eq_ignore_ascii_case(&typed) || m.email.eq_ignore_ascii_case(&typed)));
+    // Same work whether the login exists or not.
+    let hash = m.map(|m| m.password_hash.clone()).unwrap_or_else(|| app.dummy.clone());
+    let pw = f.password.clone();
+    let ok = tokio::task::spawn_blocking(move || bcrypt::verify(pw, &hash).unwrap_or(false)).await.unwrap_or(false) && m.is_some();
+    let Some(m) = m.filter(|_| ok) else {
+        let mut fails = app.fails.lock().unwrap();
+        let e = fails.entry(key).or_insert((0, now()));
+        e.0 += 1;
+        tracing::info!("{id}: wrong password for {typed:?} ({})", e.0);
+        drop(fails);
+        return login_page(&app, Some((id, c)), &f.rd, "password", &typed);
+    };
+    app.fails.lock().unwrap().remove(&key);
+    tracing::info!("signed in with a password: {id}/{}", m.login);
+    let sso = Sso { e: m.email.to_lowercase(), n: m.name.clone(), exp: now() + SSO_TTL };
+    let mut r = redirect(&format!("/go?rd={}", enc(&f.rd)));
+    r.headers_mut().append(header::SET_COOKIE, set_cookie(SSO_COOKIE, &app.signer.sign("sso", &sso), "/", SSO_TTL, app.secure));
+    r
+}
+
+
 async fn start(State(app): St, Path(pid): Path<String>, Query(q): Query<Rd>) -> Response {
-    let Some(p) = app.providers.iter().find(|p| p.cfg.id == pid) else { return page(&app, StatusCode::NOT_FOUND, "Introuvable", "<p>Ce fournisseur n'existe pas.</p>") };
+    let Some(p) = app.providers.iter().find(|p| p.cfg.id == pid) else {
+        return ui::page(
+            StatusCode::NOT_FOUND,
+            "Introuvable",
+            &format!("<div class=\"state no\">{}</div><h1>Introuvable</h1><p class=\"lede\">Ce moyen de connexion n'existe pas.</p><a class=\"btn\" href=\"/login\">Retour à la connexion</a>", ui::ICON_WARN),
+            "",
+        );
+    };
     let rd = if app.users.get().by_url(&q.rd).is_some() { q.rd } else { String::new() };
-    let st = OidcState { p: pid.clone(), s: random(24), v: random(48), rd, exp: now() + STATE_TTL };
+    let st = OidcState { p: pid.clone(), s: random(24), v: random(48), rd: rd.clone(), exp: now() + STATE_TTL };
     let redirect_uri = format!("{}/callback/{pid}", app.public);
     match p.authorize_url(&app.http, &redirect_uri, &st.s, &st.v, &random(16)).await {
         Ok(to) => {
@@ -360,7 +476,18 @@ async fn start(State(app): St, Path(pid): Path<String>, Query(q): Query<Rd>) -> 
         }
         Err(e) => {
             tracing::error!("{pid}: {e:#}");
-            page(&app, StatusCode::BAD_GATEWAY, "Connexion indisponible", "<p class=\"err\">Le service de connexion ne répond pas. Réessayez dans un moment.</p><small><a href=\"/login\">Retour</a></small>")
+            ui::page(
+                StatusCode::BAD_GATEWAY,
+                "Connexion indisponible",
+                &format!(
+                    "<div class=\"state no\">{}</div><h1>{} ne répond pas</h1><p class=\"lede\">La connexion avec {} est momentanément indisponible. Réessayez dans un instant, ou choisissez un autre moyen.</p><a class=\"btn primary\" href=\"/login?rd={}\">Retour à la connexion</a>",
+                    ui::ICON_WARN,
+                    esc(&p.cfg.name),
+                    esc(&p.cfg.name),
+                    esc(&enc(&rd))
+                ),
+                "",
+            )
         }
     }
 }
@@ -378,9 +505,11 @@ struct Cb {
 async fn callback(State(app): St, Path(pid): Path<String>, h: HeaderMap, Query(q): Query<Cb>) -> Response {
     let st: Option<OidcState> = cookie(&h, STATE_COOKIE).and_then(|c| app.signer.verify("state", &c));
     let clear = set_cookie(STATE_COOKIE, "", "/callback", 0, app.secure);
+    let back = st.as_ref().map(|s| s.rd.clone()).unwrap_or_default();
     let fail = |why: &str| {
         tracing::warn!("callback {pid}: {why}");
-        let mut r = redirect("/login?error=1");
+        let to = if back.is_empty() { "/login?error=1".to_string() } else { format!("/login?rd={}&error=1", enc(&back)) };
+        let mut r = redirect(&to);
         r.headers_mut().append(header::SET_COOKIE, clear.clone());
         r
     };
@@ -411,26 +540,46 @@ async fn go(State(app): St, h: HeaderMap, Query(q): Query<Rd>) -> Response {
     let Some((id, c, path)) = users.by_url(&q.rd) else { return redirect("/") };
     if users.member(id, &s.e).is_none() {
         tracing::info!("refused: {} is not on {id}", s.e);
-        return page(
-            &app,
-            StatusCode::FORBIDDEN,
-            "Pas d'accès",
-            &format!(
-                "<p class=\"err\">Le compte {} n'a pas accès à {}.</p><p>Demandez à un administrateur de l'équipe de vous ajouter avec cette adresse, ou connectez-vous avec un autre compte.</p><a class=\"btn\" href=\"/logout?rd={}\">Changer de compte</a>",
-                esc(&s.e),
-                esc(&c.name),
-                esc(&enc(&q.rd))
-            ),
+        let card = format!(
+            "<div class=\"state no\">{lock}</div><h1>Pas d'accès</h1><p class=\"lede\">Ce compte n'a pas accès à <span class=\"team\">{team}</span></p>{acc}\
+             <p class=\"lede\">Demandez à un administrateur de l'équipe de vous ajouter avec cette adresse e-mail, ou utilisez un autre compte.</p>\
+             <a class=\"btn primary\" href=\"/logout?rd={rd}&amp;switch=1\">Utiliser un autre compte</a>",
+            lock = ui::ICON_LOCK,
+            team = esc(&c.name),
+            acc = ui::account(&s.n, &s.e),
+            rd = esc(&enc(&q.rd)),
         );
+        return ui::page(StatusCode::FORBIDDEN, "Pas d'accès", &card, "<p class=\"foot\"><a href=\"/\">Vos espaces</a></p>");
     }
     let t = Ticket { c: id.to_string(), e: s.e, j: random(16), exp: now() + TICKET_TTL };
     let path = if path.starts_with('/') && !path.starts_with("//") && !path.starts_with("/__wgd/auth/") { path } else { "/".into() };
     redirect(&format!("{}/__wgd/auth/callback?ticket={}&rd={}", c.origin.trim_end_matches('/'), enc(&app.signer.sign("ticket", &t)), enc(&path)))
 }
 
-async fn logout(State(app): St, Query(q): Query<Rd>) -> Response {
-    let again = if app.users.get().by_url(&q.rd).is_some() { format!("/login?rd={}", enc(&q.rd)) } else { "/login".into() };
-    let mut r = page(&app, StatusCode::OK, "Déconnecté·e", &format!("<p>Vous êtes déconnecté·e.</p><a class=\"btn main\" href=\"{}\">Se connecter</a>", esc(&again)));
+#[derive(Deserialize)]
+struct LogoutQ {
+    #[serde(default)]
+    rd: String,
+    /// "Utiliser un autre compte": straight back to the sign-in.
+    #[serde(default)]
+    switch: String,
+}
+
+async fn logout(State(app): St, Query(q): Query<LogoutQ>) -> Response {
+    let users = app.users.get();
+    let team = users.by_url(&q.rd);
+    let again = if team.is_some() { format!("/login?rd={}", enc(&q.rd)) } else { "/login".into() };
+    let mut r = if q.switch.is_empty() {
+        let card = format!(
+            "<div class=\"state ok\">{}</div><h1>Vous êtes déconnecté·e</h1><p class=\"lede\">À bientôt{} !</p><a class=\"btn primary\" href=\"{}\">Se reconnecter</a>",
+            ui::ICON_CHECK,
+            team.map(|(_, c, _)| format!(" sur l'espace de {}", esc(&c.name))).unwrap_or_default(),
+            esc(&again)
+        );
+        ui::page(StatusCode::OK, "Déconnecté·e", &card, "")
+    } else {
+        redirect(&again)
+    };
     r.headers_mut().append(header::SET_COOKIE, set_cookie(SSO_COOKIE, "", "/", 0, app.secure));
     r
 }
@@ -511,32 +660,5 @@ async fn host_logout(State(app): St, h: HeaderMap) -> Response {
     let rd = origin.as_deref().map(|o| format!("?rd={}", enc(&format!("{o}/")))).unwrap_or_default();
     let mut r = redirect(&format!("{}/logout{rd}", app.public));
     r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, "", "/", 0, origin.is_some_and(|o| o.starts_with("https://"))));
-    r
-}
-
-/// After the gateway checked the team's login and password (basic auth):
-/// this host's session, as after a provider. Only with the gateway's key
-/// (its SHA-256 in the users file): another container of the customer's
-/// network cannot claim a login.
-async fn host_password(State(app): St, h: HeaderMap, Query(q): Query<HostCb>) -> Response {
-    use sha2::{Digest, Sha256};
-    let Some(cid) = customer(&h) else { return (StatusCode::BAD_REQUEST, "no customer").into_response() };
-    let users = app.users.get();
-    let Some(c) = users.customers.get(&cid) else { return (StatusCode::FORBIDDEN, "unknown customer").into_response() };
-    let key = h.get("x-wgd-gateway-key").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let sum = hex::encode(Sha256::digest(key.as_bytes()));
-    if c.gateway_key_sha256.is_empty() || key.is_empty() || !token::same(sum.as_bytes(), c.gateway_key_sha256.as_bytes()) {
-        tracing::warn!("{cid}: password sign-in without the gateway's key");
-        return (StatusCode::FORBIDDEN, "forbidden").into_response();
-    }
-    let login = h.get("x-wgd-user").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let Some(m) = c.users.iter().find(|m| !login.is_empty() && m.login == login) else {
-        return page(&app, StatusCode::FORBIDDEN, "Pas d'accès", "<p class=\"err\">Cet identifiant n'a pas accès à cette équipe.</p>");
-    };
-    tracing::info!("signed in with a password: {cid}/{login}");
-    let s = HostSession { c: cid, e: m.email.to_lowercase(), exp: now() + HOST_TTL };
-    let path = if q.rd.starts_with('/') && !q.rd.starts_with("//") && !q.rd.starts_with("/\\") && !q.rd.starts_with("/__wgd/auth/") { q.rd } else { "/".into() };
-    let mut r = redirect(&path);
-    r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, &app.signer.sign("host", &s), "/", HOST_TTL, c.origin.starts_with("https://")));
     r
 }

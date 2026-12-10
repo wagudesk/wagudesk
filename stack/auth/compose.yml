@@ -6,7 +6,10 @@ name: wagudesk-auth
 
 services:
   auth:
-    build: .
+    build:
+      # stack/: the pages embed gateway/brand (logo, fonts).
+      context: ..
+      dockerfile: auth/Dockerfile
     restart: unless-stopped
     # AUTH_PUBLIC_URL, AUTH_KEY, AUTH_PROVIDERS, AUTH_BRAND (0600, from wgd).
     env_file: ${AUTH_ENV:?}

@@ -1,11 +1,13 @@
-# wgd-auth: the sign-in of every customer's chat (OpenID Connect).
+# wgd-auth: the sign-in of every customer's chat. Build context: stack/
+# (the pages embed stack/gateway/brand: logo, fonts).
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
-WORKDIR /src
-COPY Cargo.toml Cargo.lock* ./
-COPY src ./src
+WORKDIR /src/auth
+COPY auth/Cargo.toml auth/Cargo.lock* ./
+COPY auth/src ./src
+COPY gateway/brand /src/gateway/brand
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/src/target \
+    --mount=type=cache,target=/src/auth/target \
     cargo build --release && cp target/release/wgd-auth /wgd-auth
 
 FROM alpine:3.20

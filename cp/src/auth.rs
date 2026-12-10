@@ -82,30 +82,10 @@ impl Ctx {
             std::env::var("WGD_AUTH").is_ok_and(|v| v == "sso")
         }
     }
-    /// Password sign-in next to the providers (wgd-auth on, [auth] password).
-    pub fn sso_password(&self, remote: bool) -> bool {
-        self.sso(remote) && self.cfg.auth.password
-    }
-    /// For compose (gateway): AUTH_URL (empty: basic auth), CUSTOMER_ID,
-    /// AUTH_GATEWAY_KEY (empty: no password sign-in next to the providers).
+    /// For compose (gateway): AUTH_URL (empty: basic auth), CUSTOMER_ID.
     pub fn auth_env(&self, id: &str, remote: bool) -> Result<Vec<(&'static str, String)>> {
         let url = if self.sso(remote) { format!("http://{}.{AUTH_HOST}:8000", self.net(id)?) } else { String::new() };
-        let key = if self.sso_password(remote) { self.auth_gateway_key(id)? } else { String::new() };
-        Ok(vec![("AUTH_URL", url), ("CUSTOMER_ID", id.to_string()), ("AUTH_GATEWAY_KEY", key)])
-    }
-    /// The gateway's proof to wgd-auth that a password sign-in comes from it
-    /// (other containers share the customer's network): gopass
-    /// <id>/auth-gateway-key, made once; wgd-auth only gets its SHA-256.
-    pub fn auth_gateway_key(&self, id: &str) -> Result<String> {
-        let path = self.secret(id, "auth-gateway-key");
-        Ok(match gopass_get(&path) {
-            Ok(k) if k.len() >= 32 => k,
-            _ => {
-                let k = random_hex(32);
-                gopass_put(&path, &k)?;
-                k
-            }
-        })
+        Ok(vec![("AUTH_URL", url), ("CUSTOMER_ID", id.to_string())])
     }
     /// The customer's network prefix (172.30.<n>).
     fn net(&self, id: &str) -> Result<String> {
@@ -118,6 +98,9 @@ impl Ctx {
 }
 
 /// users.json for wgd-auth: deployed customers (remote) or every local one.
+/// With [auth] password, each user's bcrypt hash of their team password
+/// (gopass <id>/login/<login>; on a deployed stack only from
+/// MIN_PUBLIC_PASSWORD chars): wgd-auth checks the sign-in form with it.
 pub fn render_users(ctx: &Ctx, remote: bool) -> Result<String> {
     let mut customers = serde_json::Map::new();
     let mut ids: Vec<String> = fs::read_dir(ctx.customers())?
@@ -133,23 +116,30 @@ pub fn render_users(ctx: &Ctx, remote: bool) -> Result<String> {
         } else {
             format!("http://127.0.0.1:{}", read_env_var(&ctx.env_file(&id), "PORT")?)
         };
-        let users: Vec<_> = cf
-            .users
-            .iter()
-            .filter(|u| cf.customer.sso_domain.allows(&u.email))
-            .filter(|u| gopass_get(&ctx.secret(&id, &format!("users/{}", u.email))).is_ok())
-            .map(|u| json!({"email": u.email.to_lowercase(), "login": u.login(), "role": u.role, "name": u.name}))
-            .collect();
-        let mut c = json!({"name": cf.customer.name, "origin": origin, "users": users});
-        if ctx.cfg.auth.password {
-            use sha2::{Digest, Sha256};
-            c["gateway_key_sha256"] = json!(hex::encode(Sha256::digest(ctx.auth_gateway_key(&id)?.as_bytes())));
+        let mut users = vec![];
+        for u in &cf.users {
+            if !cf.customer.sso_domain.allows(&u.email) || gopass_get(&ctx.secret(&id, &format!("users/{}", u.email))).is_err() {
+                continue;
+            }
+            let login = u.login();
+            let hash = match gopass_get(&ctx.secret(&id, &format!("login/{login}"))) {
+                Ok(pw) if ctx.cfg.auth.password && (!remote || pw.len() >= crate::MIN_PUBLIC_PASSWORD) => bcrypt::hash(pw, BCRYPT_COST)?,
+                Ok(_) if ctx.cfg.auth.password => {
+                    println!("  auth: no password sign-in for {id}/{login} (password < {} chars)", crate::MIN_PUBLIC_PASSWORD);
+                    String::new()
+                }
+                _ => String::new(),
+            };
+            users.push(json!({"email": u.email.to_lowercase(), "login": login, "role": u.role, "name": u.name, "password_hash": hash}));
         }
-        customers.insert(id.clone(), c);
+        customers.insert(id.clone(), json!({"name": cf.customer.name, "origin": origin, "users": users}));
     }
     let supers: Vec<String> = ctx.cfg.auth.superadmins.iter().map(|e| e.trim().to_lowercase()).collect();
     Ok(serde_json::to_string_pretty(&json!({ "customers": customers, "superadmins": supers }))?)
 }
+
+/// As wgd-auth's dummy hash (same time for an unknown login).
+const BCRYPT_COST: u32 = 11;
 
 fn key() -> Result<String> {
     Ok(random_hex(32))

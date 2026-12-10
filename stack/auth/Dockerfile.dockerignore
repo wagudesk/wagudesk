@@ -1,0 +1,6 @@
+# Build context stack/: only what auth/Dockerfile copies.
+*
+!auth/Cargo.toml
+!auth/Cargo.lock
+!auth/src
+!gateway/brand

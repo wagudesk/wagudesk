@@ -250,14 +250,20 @@ HMAC-signed (`<prefix>/auth/key`), each with its kind.
   re-read when it changes), then answers `X-Wgd-User: <login>` (copied by
   Caddy; a header sent by the browser never counts). Removing someone from
   customer.toml + `wgd sync-users` signs them out at once.
-- **Password too** ([auth] `password`, default on): the sign-in page also
-  offers "Avec un identifiant et un mot de passe" -> the chat's
-  `/__wgd/auth/password`: the team's logins and passwords (basic auth,
-  users.caddy `wgd_basic`, `wgd set-password`, 16 chars min. when public),
-  then the gateway asks wgd-auth for the same session cookie, with its
-  key (`X-Wgd-Gateway-Key`, gopass `<id>/auth-gateway-key`; wgd-auth only
-  has its SHA-256): another container of the network cannot claim a login.
-  For people without an Infomaniak or Google account under their address.
+- **Password too** ([auth] `password`, default on): a folded form
+  "Identifiant et mot de passe" on the sign-in page (a team given: logins
+  are per team). wgd-auth checks it itself against bcrypt hashes in
+  users.json (from gopass `<id>/login/<login>`, 16 chars min. when
+  public; the login or the email), 5 failures per login in 15 min at most,
+  the same time for an unknown login; then the same hand-off as a
+  provider. Its page allows the team's chat in `form-action` (browsers
+  check every redirect after a submit). For people without an Infomaniak
+  or Google account under their address.
+- **Look** (`stack/auth/src/ui.rs`): the app's brand (logo, Inter, Space
+  Grotesk, the WebUI's light and dark tokens; embedded from
+  `stack/gateway/brand`, build context `stack/`), no script; pages:
+  sign-in, "Bonjour" + the user's teams (superadmins: all teams), "Pas
+  d'accès" (the account, "Utiliser un autre compte"), signed out, errors.
 - **Pages** (French): sign-in buttons, "Pas d'accès" (the account shown,
   "Changer de compte"), the user's teams, sign-out. `brand/ui.js` adds a
   sign-out icon to the chat's top bar (`/__wgd/auth/mode` = `sso`);
@@ -889,7 +895,7 @@ bearers; public endpoint `https://mcp-<id>.<domain>/dns/mcp`.
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches | 78/78 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=mcp/git/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained) | §11a: tools, rules, internal API, git over HTTP + hooks, check, sync | 53/53 |
-| Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password sign-in (wrong password, hand-off without or with a wrong gateway key), basic auth back after | 38/38 |
+| Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password form (wrong password, by email, too many tries, no form token), screenshots (`SHOTS`), basic auth back after | 39/39 |
 | Code workspace kept | `CHROMIUM=… BASE_URL=… BASIC_AUTH=… GATEWAY_LOG_CMD="docker logs <gateway> 2>&1" node tests/vm-persist.mjs` (local stack, module code on) | §11c: OPFS disk across a reload, screen, image in Cache Storage, drawer height, reset | 15/15 |
 | Code workspace + Git | `CHROMIUM=… PUPPETEER=… BASE_URL=… BASIC_AUTH=… VM_MCP_URL=… SITE_MCP_URL=… GIT_MCP_URL=… MCP_HOST=… MCP_BEARER=… node tests/vm-git.mjs` (local stack, module code on) | §11c: clone in the VM, checked push, refusals, `git.internal` confinement | 25/25 |
 | Accounting | `MCP_URL=… MCP_BEARER=<admin> MCP_BEARER_MEMBER=<member> DOLIBARR_URL=… DOLIBARR_API_KEY=… node tests/compta-mcp.mjs` | 401s, tools, member read-only, `confirmed` required, customer, quote (totals, validate, sign), invoice from quote (linked, quote billed), partial + full payment, filters, no debug leak, date check (Dolibarr 24.0.4) | 24/24 |
