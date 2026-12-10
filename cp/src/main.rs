@@ -204,6 +204,18 @@ enum Command {
         #[arg(long, global = true)]
         remote: bool,
     },
+    /// A team for the superadmins (cp/src/team.rs): `create` (new-customer
+    /// with its first admin, then with --remote deploy, sign-ins, MCP) or
+    /// `set` (name, modules, monthly allowance: a commit, then deployed again).
+    Team {
+        id: String,
+        #[command(subcommand)]
+        cmd: TeamCommand,
+        #[arg(long, global = true)]
+        by: Option<String>,
+        #[arg(long, global = true)]
+        remote: bool,
+    },
     /// `wgd team-secret`: one of the team's own secrets, write only (cp/src/team.rs): `set
     /// <kind> [account]` (the value on stdin) or `remove <kind> [account]`;
     /// kind: mail (a [[mail.accounts]] id), dns, compta. The service that
@@ -294,6 +306,52 @@ enum GithubCommand {
 enum ByokCommand {
     Set,
     Remove,
+}
+
+#[derive(Subcommand)]
+enum TeamCommand {
+    Create {
+        #[arg(long)]
+        name: String,
+        /// The team's usual email domain (information only).
+        #[arg(long)]
+        domain: String,
+        /// Its first admin's email (with --admin-name).
+        #[arg(long, requires = "admin_name")]
+        admin: Option<String>,
+        #[arg(long)]
+        admin_name: Option<String>,
+    },
+    Set {
+        #[arg(long)]
+        name: Option<String>,
+        /// <module>=on|off (code, mail, compta, dns); repeat.
+        #[arg(long = "module")]
+        modules: Vec<String>,
+        /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
+        #[arg(long)]
+        monthly_usd: Option<String>,
+    },
+}
+
+/// `--module mail=on`, `--monthly-usd 15|default`.
+fn team_settings(name: Option<String>, modules: &[String], monthly: Option<&str>) -> Result<team::Settings> {
+    let mut s = team::Settings { name, ..Default::default() };
+    for m in modules {
+        let (k, v) = m.split_once('=').with_context(|| format!("--module {m:?}: <module>=on|off"))?;
+        let on = match v {
+            "on" | "true" => true,
+            "off" | "false" => false,
+            _ => bail!("--module {m:?}: <module>=on|off"),
+        };
+        s.modules.push((k.to_string(), on));
+    }
+    s.monthly_usd = match monthly {
+        None => None,
+        Some("default") => Some(None),
+        Some(x) => Some(Some(x.trim().replace(',', ".").parse::<f64>().with_context(|| format!("--monthly-usd {x:?}: a number or \"default\""))?)),
+    };
+    Ok(s)
 }
 
 #[derive(Subcommand)]
@@ -989,7 +1047,7 @@ fn main() -> Result<()> {
     if ctx.cfg.deploy.cp && !ctx.cfg.server.local {
         let through = match &cli.cmd {
             Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
-            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } => *remote,
+            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } => *remote,
             Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } => true,
             Command::Deploy { id, remote_build, dry_run, .. } if !dry_run => {
                 if *remote_build {
@@ -1083,6 +1141,19 @@ fn main() -> Result<()> {
             gh_app::change_cmd(&ctx, &id, change, &by, remote)
         }
         Command::Byok { id, cmd, by, remote } => team::byok_cmd(&ctx, &id, matches!(cmd, ByokCommand::Set), &by.unwrap_or_else(operator), remote),
+        Command::Team { id, cmd, by, remote } => {
+            let by = by.unwrap_or_else(operator);
+            match cmd {
+                TeamCommand::Create { name, domain, admin, admin_name } => {
+                    let admin = admin.as_deref().zip(admin_name.as_deref());
+                    team::create_cmd(&ctx, &id, &name, &domain, admin, &by, remote)
+                }
+                TeamCommand::Set { name, modules, monthly_usd } => {
+                    let s = team_settings(name, &modules, monthly_usd.as_deref())?;
+                    team::settings_cmd(&ctx, &id, &s, &by, remote)
+                }
+            }
+        }
         Command::Secret { id, cmd, by, remote } => {
             let (set, kind, account) = match cmd {
                 SecretCommand::Set { kind, account } => (true, kind, account),
@@ -1133,7 +1204,16 @@ fn publish_template(ctx: &Ctx) -> Result<()> {
 }
 
 fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
+    new_customer_with(ctx, id, name, domain, None, "operator")
+}
+
+/// new-customer, and its first admin (email, name) in customer.toml.
+pub fn new_customer_with(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str) -> Result<()> {
     valid_id(id)?;
+    if let Some((email, aname)) = admin {
+        // Checked before anything is made.
+        team::edit_members("[customer]\nid = \"x\"\nname = \"x\"\n", &team::Change::Add { email, name: aname, role: "admin", login: None, github: None })?;
+    }
     let cdir = ctx.cdir(id);
     if ctx.env_file(id).exists() {
         bail!("customer {id} already exists ({})", cdir.display());
@@ -1152,16 +1232,12 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
     run(Cmd::new("git").args(["clone", "-q", &gh.remote(&repo)]).arg(&ws).gh_auth(&gh))?;
     println!("created {}/{repo} (private), cloned in {}", gh.org, ws.display());
 
-    // 2. The workspace's age key: private part to gopass only.
-    let key = run_out(Cmd::new("age-keygen").quiet_stderr())?;
-    let recipient = key
-        .lines()
-        .find_map(|l| l.strip_prefix("# public key: "))
-        .context("age-keygen: no public key")?
-        .to_string();
+    // 2. The workspace's age key: private part to gopass (the vault on the
+    //    server) only.
+    let (key, recipient) = secrets::keygen();
     let key_path = ctx.secret(id, "age");
     secret_put(&key_path, &key)?;
-    println!("age key in gopass {key_path} (recipient {recipient})");
+    println!("age key in {key_path} (recipient {recipient})");
 
     // 3. Placeholders.
     let vars = [
@@ -1171,14 +1247,27 @@ fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
         ("{{WGD_AGE_RECIPIENT}}", recipient.as_str()),
     ];
     util::render_tree(&ws, &vars)?;
+    if let Some((email, aname)) = admin {
+        let file = ws.join("customer.toml");
+        let text = team::edit_members(&fs::read_to_string(&file)?, &team::Change::Add { email, name: aname, role: "admin", login: None, github: None })?;
+        fs::write(&file, text)?;
+        println!("first admin: {email}");
+    }
 
-    // 4. Encrypted secrets file from the example (no values yet).
-    run(Cmd::new("sops")
-        .args(["encrypt", "--filename-override", "secrets.sops.yaml", "--output", "secrets.sops.yaml", "secrets.example.yaml"])
-        .cwd(&ws))?;
+    // 4. Encrypted secrets file from the example (no values yet). Nothing
+    //    reads it (the stack's secrets are in gopass or the vault): without
+    //    sops (the server), left out.
+    if run_out(Cmd::new("sh").args(["-c", "command -v sops"]).quiet_stderr()).is_ok() {
+        run(Cmd::new("sops")
+            .args(["encrypt", "--filename-override", "secrets.sops.yaml", "--output", "secrets.sops.yaml", "secrets.example.yaml"])
+            .cwd(&ws))?;
+    } else {
+        println!("no sops here: secrets.sops.yaml left out (nothing reads it)");
+    }
     let git = |args: &[&str]| Cmd::new("git").arg("-C").arg(&ws).args(args.iter().copied());
+    let author = format!("{by} <{}>", if by.contains('@') { by } else { "wgd@localhost" });
     run(git(&["add", "-A"]))?;
-    run(git(&["commit", "-q", "-m", &format!("Customer {id}: {name}")]))?;
+    run(git(&["-c", "user.name=wgd", "-c", "user.email=wgd@localhost", "commit", "-q", "--author", &author, "-m", &format!("Customer {id}: {name}")]))?;
     run(git(&["push", "-q", "origin", "HEAD"]).gh_auth(&gh))?;
 
     // 5. Stack config: customer n gets port base+n and network 172.30.<n>.0/24

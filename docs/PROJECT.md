@@ -530,7 +530,9 @@ develop`); binary `cp/target/release/wgd`. Finds the repo root from the cwd
 | Command | What it does |
 |---|---|
 | `publish-template` | force-pushes `template/workspace` to `<org>/workspace-template` (creates it, private, marked template) |
-| `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass), placeholders `{{WGD_*}}`, `secrets.sops.yaml`, push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
+| `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
+| `team <id> create --name --domain [--admin <email> --admin-name <name>] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--remote] [--by]` | the team's name, modules (code, mail, compta, dns) and monthly AI allowance (`[llm] monthly_usd`) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |

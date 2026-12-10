@@ -60,6 +60,8 @@
   - [x] Le compte GitHub de chaque membre, invité sur le dépôt de l'équipe (écriture) et retiré quand il part — wgd member github, pages ; installé, essayé sur wagulu (westixy)
   - [ ] Le GitHub de l'équipe — l'App wagudesk, wgd github, page d'équipe ; codé et testé en local (faux GitHub), reste à créer l'App sur GitHub (docs/CONTROL-PLANE.md §11) puis installer
 - [ ] Superadmin : créer, modifier, supprimer une organisation
+  - [x] Créer, modifier (nom, modules, forfait IA) : `wgd team`, page superadmin — testé en local, branche `wip/self-service`, à installer
+  - [ ] Supprimer : choix à faire (crédit restant, purge à 30 jours, S3, qui peut) — docs/CONTROL-PLANE.md §12.1
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
 - [x] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), 2026-12-10
 

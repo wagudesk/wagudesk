@@ -7,6 +7,7 @@
   import Icon from '#lib/Icon.svelte'
   import Alert from './Alert.svelte'
   import Manage from './Manage.svelte'
+  import Settings from './Settings.svelte'
   import { usd, chf, when, month, initial, level } from './fmt.js'
 
   let { team, mode, act, busy = false } = $props()
@@ -119,6 +120,7 @@
 
   {#if team.cp}
     <Manage cp={team.cp} {act} {busy} install={team.github_install} team={team.id} />
+    {#if mode === 'super'}<Settings {team} cp={team.cp} {act} {busy} />{/if}
   {:else}
     <section class="panel full">
       <h2>Membres <span class="n">{team.members.length} · {admins} admin{admins > 1 ? 's' : ''} · {withPw} avec mot de passe</span></h2>

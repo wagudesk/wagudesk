@@ -26,6 +26,14 @@ export function errorText(code, domains = '', max = 50) {
     case 'ghorg': return "Ce dépôt est géré par wagudesk, pas depuis cette page."
     case 'ghnorepo': return "Ce dépôt n'est plus là : rechargez la page."
     case 'ghbranch': return 'Nom de branche invalide.'
+    case 'creating': return "Une autre équipe est en cours de création : attendez qu'elle soit prête."
+    case 'teamid': return "Identifiant invalide : minuscules, chiffres et tirets, 40 au plus (pas « auth »)."
+    case 'teamexists': return 'Cette équipe existe déjà.'
+    case 'domain': return 'Domaine invalide (par exemple atelier.ch).'
+    case 'admin': return "Premier admin : adresse e-mail ou nom invalide."
+    case 'module': return 'Module inconnu.'
+    case 'monthly': return 'Forfait invalide : plus de 0 et 1000 $ au plus (vide : celui par défaut).'
+    case 'nochange': return 'Rien à changer.'
     case 'slot': return "Ce secret n'est pas prévu pour l'équipe (la boîte ou le module n'est pas configuré)."
     case 'value': return 'Valeur invalide : une ligne, 4096 caractères au plus.'
     case 'noset': return "Ce secret n'est pas enregistré."
@@ -50,6 +58,8 @@ export const ACTIONS = {
   'github.disconnect': 'Déconnexion de GitHub',
   'github.add': "Dépôt ajouté à l'assistant",
   'github.remove': "Dépôt retiré de l'assistant",
+  'team.create': "Création de l'équipe",
+  'team.settings': "Réglages de l'équipe",
   'secret.set': "Secret de l'équipe enregistré",
   'secret.remove': "Secret de l'équipe supprimé",
 }

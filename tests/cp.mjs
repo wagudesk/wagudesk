@@ -35,6 +35,8 @@ const AUTH_BIN = resolve(process.env.WGD_AUTH_BIN ?? 'stack/auth/target/debug/wg
 const T = mkdtempSync(join(tmpdir(), 'wgd-cp-'))
 const p = (...a) => join(T, ...a)
 const sh = (cmd, opts = {}) => execFileSync('sh', ['-c', cmd], { encoding: 'utf8', ...opts })
+// The fake GitHub's repositories (git URLs: WGD_GITHUB_GIT).
+const GITBASE = p('gh')
 
 // ---------- fake OpenRouter ----------
 const GOOD = 'sk-or-v1-' + 'a'.repeat(40), BAD = 'sk-or-v1-' + 'b'.repeat(40), MK = 'mk-' + randomBytes(6).toString('hex')
@@ -100,6 +102,22 @@ const or = http.createServer((req, res) => {
     if (req.url.startsWith('/user/installations')) {
       const u = (req.headers.authorization ?? '').replace(/^Bearer /, '')
       return u === 'ghu_ana' ? send(200, { installations: [{ id: 77 }] }) : u === 'ghu_eve' ? send(200, { installations: [{ id: 12 }] }) : send(401, {})
+    // New teams: the template generated into a bare repo under GITBASE
+    // (WGD_GITHUB_GIT), its commits, deploy keys.
+    m = req.url.match(/^\/repos\/wagudesk\/([^/?]+)(\/[^?]*)?/)
+    if (m) {
+      const [, repo, rest = ''] = m
+      const bare = join(GITBASE, 'wagudesk', `${repo}.git`)
+      if (req.method === 'GET' && rest === '') return existsSync(bare) || repo === 'ws-acme' ? send(200, { name: repo }) : send(404, { message: 'Not Found' })
+      if (req.method === 'POST' && repo === 'workspace-template' && rest === '/generate') {
+        const name = JSON.parse(body || '{}').name
+        const nb = join(GITBASE, 'wagudesk', `${name}.git`), seed = p(`seed-${name}`)
+        sh(`git init -q --bare -b main "${nb}" && git init -q -b main "${seed}" && cp -a "${resolve('template/workspace')}/." "${seed}/" && cd "${seed}" && git add -A && git commit -qm template && git push -q "${nb}" main`, { env })
+        ghCalls.push(`generate ${name}`)
+        return send(201, { name })
+      }
+      if (req.method === 'GET' && rest === '/commits') return existsSync(bare) ? send(200, [{ sha: 'x' }]) : send(409, { message: 'empty' })
+      if (req.method === 'POST' && rest === '/keys') { ghCalls.push(`key ${repo}`); return send(201, { id: 1 }) }
     }
     if (req.method === 'GET' && req.url === '/key') {
       return req.headers.authorization === `Bearer ${GOOD}` ? send(200, { data: { label: 'sk-or-v1-aaa...aaa', limit: null, usage: 0 } }) : send(401, { error: { message: 'No auth credentials found' } })
@@ -114,6 +132,8 @@ const OR = `http://127.0.0.1:${or.address().port}`
 // ---------- the two machines ----------
 const LAPTOP = p('laptop'), SERVER = p('server'), DIR = p('srv'), VAULT = p('vault'), SKEY = p('server.key'), SHIMS = p('shims'), STORE = p('gopass')
 for (const d of [LAPTOP, SERVER, DIR, SHIMS, STORE, p('srvbin'), join(DIR, 'auth'), join(DIR, 'app'), join(DIR, 'customers/acme/gateway'), join(DIR, 'customers/acme/mcp'), join(DIR, 'customers/acme/agent')]) mkdirSync(d, { recursive: true })
+// The server's stack/ (wgd server install config puts it there): deploys read it.
+sh(`rsync -a --exclude target/ --exclude node_modules/ "${resolve('stack')}" "${SERVER}/"`)
 const cpPort = 19500 + Math.floor(Math.random() * 300), authPort = cpPort + 300
 const conf = (extra) => `[github]
 org = "wagudesk"
@@ -188,10 +208,10 @@ case "$1" in
   rm) rm -f "$S/$3";;
   *) echo "gopass shim: $*" >&2; exit 2;;
 esac`)
-shim('docker', `echo "$*" >> "${p('docker.log')}"; [ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
+shim('docker', `echo "$*" >> "${p('docker.log')}"; [ "$1" = version ] && echo linux/amd64; [ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
 writeFileSync(join(p('srvbin'), 'wgd'), `#!/bin/sh\nexec "${WGD}" --root "${SERVER}" "$@"\n`); chmodSync(join(p('srvbin'), 'wgd'), 0o755)
 const PATHV = `${SHIMS}:${process.env.PATH}`
-const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, WGD_GITHUB_WEB: OR, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, WGD_GITHUB_WEB: OR, WGD_GITHUB_GIT: GITBASE, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const laptop = (args, input) => execFileSync(WGD, ['--root', LAPTOP, ...args], { env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 const server = (args, input) => execFileSync(WGD, ['--root', SERVER, ...args], { env: { ...env, WGD_VAULT_IDENTITY: SKEY }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 // Async: the fake OpenRouter lives in this process.
@@ -252,7 +272,7 @@ mkdirSync(LC, { recursive: true })
 sh(`git clone -q "${ORIGIN}" "${join(LC, 'ws')}"`, { env })
 writeFileSync(join(LC, 'customer.env'), 'CUSTOMER=acme\nPORT=18101\nGATEWAY_IP=172.30.5.1\n')
 writeFileSync(join(LC, 'deployed'), '')
-writeFileSync(join(DIR, 'customers/acme/customer.env'), 'CUSTOMER=acme\nLLM_BASE_URL=https://openrouter.ai/api/v1\nLLM_MODEL=@preset/wagudesk-team-acme\nVISION_MODEL=@preset/wagudesk-deepseek\nWGD_IMAGE_AGENT=wagudesk/agent:abc\n')
+writeFileSync(join(DIR, 'customers/acme/customer.env'), 'CUSTOMER=acme\nLLM_BASE_URL=https://openrouter.ai/api/v1\nLLM_MODEL=@preset/wagudesk-team-acme\nVISION_MODEL=@preset/wagudesk-deepseek\nWGD_IMAGE_AGENT=wagudesk/agent:abc\nWGD_IMAGE_MCP=wagudesk/mcp:def\n')
 
 let serve, auth
 try {
@@ -419,6 +439,56 @@ try {
   r = await laptopAsync(['team-secret', 'acme', 'set', 'mail', 'contact', '--remote'], 'from-the-laptop\n')
   check(r.ok && age('wagudesk/acme/mail/contact').trim() === 'from-the-laptop' && !existsSync(join(STORE, 'wagudesk/acme/mail/contact')), '[deploy] cp: `wgd team-secret … set` (stdin) into the vault, not gopass', r.out)
 
+  // ---------- teams, for the superadmins: create, settings ----------
+  const BOSS_E = 'boss@wagudesk.example'
+  r = await api('POST', '/v1/teams', { by: 'ana@acme.test', id: 'beta', name: 'Beta', domain: 'beta.test' })
+  check(r.status === 403, `create: a team admin may not (${r.status})`)
+  r = await api('POST', '/v1/teams', { by: BOSS_E, id: 'Bad_Id', name: 'Beta', domain: 'beta.test' })
+  check(r.status === 422 && /customer id must be/.test(r.v.error), 'create: an invalid id, 422')
+  r = await api('POST', '/v1/teams', { by: BOSS_E, id: 'acme', name: 'Acme', domain: 'acme.test' })
+  check(r.status === 422 && /already exists/.test(r.v.error), 'create: an existing team, 422')
+  r = await api('POST', '/v1/teams', { by: BOSS_E, id: 'beta', name: 'Beta', domain: 'nodot' })
+  check(r.status === 422 && /domain/.test(r.v.error), 'create: an invalid domain, 422')
+  r = await api('POST', '/v1/teams', { by: BOSS_E, id: 'beta', name: 'Beta', domain: 'beta.test', admin_email: 'not-an-email', admin_name: 'Bob' })
+  check(r.status === 422 && /^admin:/.test(r.v.error), 'create: an invalid first admin, 422')
+  r = await api('POST', '/v1/teams', { by: BOSS_E, id: 'beta', name: 'Beta SA', domain: '@beta.test', admin_email: 'Bob@Beta.test', admin_name: '-Bob' })
+  const tc = r.v?.task
+  task = await waitTask(tc, BOSS_E)
+  const BORIGIN = join(GITBASE, 'wagudesk/ws-beta.git')
+  const btoml = existsSync(BORIGIN) ? sh(`git --git-dir="${BORIGIN}" show main:customer.toml`) : ''
+  check(r.status === 202 && task.state === 'done', 'create: a task, done', JSON.stringify(task).slice(-1500))
+  check(/id = "beta"/.test(btoml) && /name = "Beta SA"/.test(btoml) && /email = "bob@beta\.test"\nname = "-Bob"\nrole = "admin"/.test(btoml) && sh(`git --git-dir="${BORIGIN}" log -1 --format=%an`).trim() === BOSS_E, "create: ws-beta from the template, its first admin, author the superadmin", btoml.slice(0, 600))
+  check(existsSync(join(VAULT, 'wagudesk/beta/age.age')) && existsSync(join(VAULT, 'wagudesk/beta/stack-env.age')) && !existsSync(join(STORE, 'wagudesk/beta/age')), 'create: its keys in the vault (not gopass)')
+  const benv = existsSync(join(DIR, 'customers/beta/customer.env')) ? readFileSync(join(DIR, 'customers/beta/customer.env'), 'utf8') : ''
+  check(benv.includes('WGD_IMAGE_AGENT=wagudesk/agent:abc') && benv.includes('WGD_IMAGE_MCP=wagudesk/mcp:def') && /SUBNET=172\.30\.2\.0\/24/.test(benv), "create: deployed with the images already on the server, its own network", benv)
+  const dlog = readFileSync(p('docker.log'), 'utf8')
+  check(dlog.includes('-p wagudesk-beta') && ghCalls.includes('key ws-beta'), 'create: the stack up, its deploy key registered')
+  const authUsers = JSON.parse(readFileSync(join(DIR, 'auth/users.json'), 'utf8'))
+  const bmembers = JSON.parse(readFileSync(join(DIR, 'customers/beta/agent/members.json'), 'utf8'))
+  check(authUsers.customers.beta?.users?.some((u) => u.email === 'bob@beta.test') && bmembers.some((m) => m.login === 'bob' && m.bearer?.startsWith('wmcp_')), "create: the admin signs in (wgd-auth's users), the agent knows them (bearer)")
+  r = await api('GET', '/v1/teams/beta?by=bob@beta.test')
+  check(r.status === 200 && r.v.history[0]?.action === 'team.create' && r.v.history[0].by === BOSS_E && r.v.superadmin === false, 'create: the new admin sees the team, its history', JSON.stringify(r.v?.history))
+
+  r = await api('POST', '/v1/teams/acme/settings', { by: 'ana@acme.test', name: 'X' })
+  check(r.status === 403, `settings: a team admin may not (${r.status})`)
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { site: true } })
+  check(r.status === 422 && /module/.test(r.v.error), 'settings: an unknown module, 422')
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, monthly_usd: 5000 })
+  check(r.status === 422 && /monthly/.test(r.v.error), 'settings: an allowance too high, 422')
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { mail: true } })
+  check(r.status === 422 && /nothing changes/.test(r.v.error), 'settings: nothing changes, 422')
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, name: 'Acme SA', modules: { compta: true }, monthly_usd: 15 })
+  task = await waitTask(r.v?.task, BOSS_E)
+  let atoml = sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)
+  check(task.state === 'done' && /name = "Acme SA"/.test(atoml) && /compta = true/.test(atoml) && /monthly_usd = 15/.test(atoml) && atoml.startsWith("# Acme's settings") && /\[\[mail\.accounts\]\]\nid = "contact"/.test(atoml),'settings: name, module, allowance by a commit (comments kept)', JSON.stringify(task).slice(-800) + atoml)
+  const aenv = readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')
+  check(aenv.includes('WGD_IMAGE_AGENT=wagudesk/agent:abc') && readFileSync(p('docker.log'), 'utf8').split('-p wagudesk-acme').length > 2, 'settings: deployed again, with the images it had', aenv)
+  r = await api('GET', '/v1/teams/acme?by=boss@wagudesk.example')
+  check(r.v.name === 'Acme SA' && r.v.modules?.compta === true && r.v.monthly_usd === 15 && r.v.superadmin === true && slotOf(r.v, 'compta')?.set === false && r.v.history[0]?.action === 'team.settings', 'settings: shown, the accounting key now expected, history', JSON.stringify({ m: r.v.modules, h: r.v.history[0] }))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, monthly_usd: null })
+  task = await waitTask(r.v?.task, BOSS_E)
+  check(task.state === 'done' && !/monthly_usd/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)), 'settings: back to the default allowance')
+
   // The operator's commands through the server.
   r = tryRun(() => laptop(['member', 'acme', 'add', 'zoe@acme.test', '--name', 'Zoé', '--remote']))
   check(r.ok && /customer\.toml: members: add zoe@acme\.test/.test(r.out) && sh(`git --git-dir="${ORIGIN}" log -1 --format=%an`).trim() === 'operator', '[deploy] cp: `wgd member … --remote` runs on the server', r.out)
@@ -519,6 +589,35 @@ try {
   check(gt?.state === 'done' && ![...gh.invites.values()].includes('org-owner') && !ghState.managed.includes('org-owner'), "GitHub: an org owner named: GitHub answers 204, not managed by wgd", JSON.stringify(ghState))
   res = await act('/api/team/acme/members/github', ANA, t, { email: 'zoe@acme.test', github: '' })
   gt = await done()
+  // The superadmin page: a new team, a team's settings; the team page: secrets.
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(d.cp.secrets?.some((x) => x.kind === 'mail' && x.account === 'contact' && x.set === true) && !JSON.stringify(d).includes('from-the-laptop'), 'team page: the secrets, set or not, never their value')
+  res = await act('/api/team/acme/secrets', ZOE, t, { kind: 'dns', value: 'x' })
+  check(res.status === 403, `team page: a member may not set a secret (${res.status})`)
+  res = await act('/api/team/acme/secrets', ANA, t, { kind: 'mail', account: 'nope', value: 'x' })
+  check(res.status === 422 && res.v?.error === 'slot', 'team page: an unknown secret, its code', JSON.stringify(res))
+  res = await act('/api/team/acme/secrets', ANA, t, { kind: 'dns', value: 'page-token ' })
+  gt = await done()
+  check(res.status === 202 && gt?.state === 'done' && readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8').includes('DNS_TOKEN=page-token \n'), 'team page: DNS token set (as given)', JSON.stringify(gt))
+  let ad = (await getJ('/api/admin?team=acme', BOSS)).v
+  res = await act('/api/admin/create', ANA, ad.token, { id: 'gamma', name: 'Gamma', domain: 'gamma.test' })
+  check(res.status === 403, `superadmin page: a team admin may not create (${res.status})`)
+  res = await act('/api/admin/create', BOSS, ad.token, { id: 'beta', name: 'B', domain: 'b.test' })
+  check(res.status === 422 && res.v?.error === 'teamexists', 'superadmin page: an existing team, its code', JSON.stringify(res))
+  res = await act('/api/admin/create', BOSS, ad.token, { id: 'gamma', name: 'Gamma', domain: 'gamma.test', admin_email: 'gil@gamma.test', admin_name: 'Gil' })
+  check(res.status === 202 && res.v?.task > 0 && res.v.team === 'gamma', 'superadmin page: create, a task', JSON.stringify(res))
+  for (let i = 0; i < 100; i++) { ad = (await getJ(`/api/admin?team=acme&task=${res.v.task}`, BOSS)).v; if (ad.task?.state && ad.task.state !== 'running') break; await sleep(150) }
+  check(ad.task?.state === 'done' && ad.task.action === 'team.create' && ad.task.team === 'gamma', 'superadmin page: the creation followed to its end', JSON.stringify(ad.task).slice(-600))
+  for (let i = 0; i < 40; i++) { ad = (await getJ('/api/admin?team=gamma', BOSS)).v; if (ad.team?.id === 'gamma') break; await sleep(250) }
+  check(ad.teams.some((x) => x.id === 'gamma') && ad.team?.id === 'gamma' && ad.team.cp?.members?.[0]?.email === 'gil@gamma.test', 'superadmin page: the new team listed, its admin', JSON.stringify(ad.teams.map((x) => x.id)))
+  res = await act('/api/admin/settings', BOSS, ad.token, { team: 'gamma', modules: { dns: true } })
+  for (let i = 0; i < 100; i++) { ad = (await getJ('/api/admin?team=gamma', BOSS)).v; if (ad.team?.cp?.task?.state !== 'running') break; await sleep(150) }
+  check(res.status === 202 && ad.team.cp.task?.action === 'team.settings' && ad.team.cp.task.state === 'done' && ad.team.cp.modules.dns === true, 'superadmin page: a module turned on, deployed again', JSON.stringify(ad.team.cp.task).slice(-500))
+  res = await act('/api/admin/settings', BOSS, ad.token, { team: 'gamma', monthly_usd: 0 })
+  check(res.status === 422 && res.v?.error === 'monthly', 'superadmin page: an invalid allowance, its code', JSON.stringify(res))
+  res = await act('/api/admin/settings', ANA, ad.token, { team: 'acme', name: 'Nope' })
+  check(res.status === 403, 'superadmin page: settings, superadmins only')
+
   const ws = readFileSync(join(SERVER, '.data/customers/acme/ws/customer.toml'), 'utf8')
   check(!/github/.test(ws) && /members: zoe@acme\.test: no GitHub account/.test(sh(`git -C ${join(SERVER, '.data/customers/acme/ws')} log -1 --format=%s`)), 'GitHub: customer.toml and its commit follow')
 

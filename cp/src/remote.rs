@@ -431,6 +431,23 @@ pub fn push_llm(ctx: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The images a team runs (`WGD_IMAGE_*=<ref>` of its customer.env on the
+/// server, comma-separated), else those of the team deployed last: what
+/// wgd-cp deploys with when it acts alone (team create, settings).
+pub fn images_in_use(ctx: &Ctx, id: &str) -> Result<String> {
+    let d = &ctx.cfg.deploy.dir;
+    let script = format!(
+        "f='{d}/customers/{id}/customer.env'; \
+         if ! grep -q '^WGD_IMAGE_' \"$f\" 2>/dev/null; then \
+         f=$(ls -t '{d}'/customers/*/customer.env 2>/dev/null | while read -r x; do grep -q '^WGD_IMAGE_' \"$x\" && echo \"$x\" && break; done); fi; \
+         [ -n \"$f\" ] && grep '^WGD_IMAGE_' \"$f\""
+    );
+    let out = crate::util::run_out(ssh(ctx, &script)).context("no team's images on the server: ship them from the operator's machine (wgd deploy of a team)")?;
+    let list = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(",");
+    images::refs_from_env(&list, images::CUSTOMER)?;
+    Ok(list)
+}
+
 /// After a team secret changed (mail, DNS, accounting: cp/src/team.rs):
 /// its secrets.env again, then only `service` recreated (compose recreates
 /// it when its environment changed).

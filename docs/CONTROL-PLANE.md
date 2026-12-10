@@ -291,12 +291,48 @@ CLI et en service.
   §5). (2) Vérifier la valeur avant de la garder (connexion IMAP, appel à
   l'API DNS), comme pour BYOK ? Pas fait : une valeur fausse se voit à
   l'usage (l'outil répond « non connecté »).
-- **Remarque sécurité (D3).** `wgd secrets migrate` copie tout
+- **Remarque sécurité (D3), voir aussi la phase 4.** `wgd secrets migrate` copie tout
   `<prefix>/` dans le coffre, donc aussi `<id>/age`, la clé qui chiffre les
   sauvegardes. Le serveur peut donc déjà lire les sauvegardes, ce que D3
   voulait éviter. Les sauvegardes ne sont pas encore en ligne : à régler
   avant (nouvelle clé de sauvegarde par équipe, hors coffre, et
   `migrate` qui l'exclut), indépendamment du libre-service.
+
+### Phase 4 : équipes depuis la page superadmin (créer, modifier : codé, testé ici ; supprimer : §12.1)
+
+- **Créer** : `wgd team <id> create --name … --domain … [--admin <e-mail>
+  --admin-name <nom>]` = `new-customer` (le premier admin écrit dans
+  `customer.toml` avant le premier push, commit au nom du superadmin),
+  puis avec `--remote` : `deploy`, `sync-users`, `connect-mcp`, en une
+  tâche. API `POST /v1/teams {by, id, name, domain, admin_email,
+  admin_name}` (superadmins), vérifiée d'abord (identifiant, équipe déjà
+  là, nom, domaine, adresse du premier admin) ; une seule création à la
+  fois (chacune prend le réseau et le port suivants). Page superadmin :
+  bouton « Nouvelle équipe », la tâche suivie (`GET /api/admin?task=`)
+  jusqu'à la nouvelle équipe affichée.
+- **Images** : wgd-cp ne construit jamais. Il déploie avec les images que
+  l'équipe tourne déjà (son `customer.env` sur le serveur) ou, pour une
+  nouvelle équipe, celles de l'équipe déployée en dernier. Une version
+  plus récente arrive au prochain `wgd deploy` lancé depuis le laptop.
+- **Sur le serveur** : la clé age de l'équipe est faite par wgd (plus
+  besoin d'`age-keygen`) ; sans `sops`, `secrets.sops.yaml` est sauté
+  (rien ne le lit). Les clés de la nouvelle équipe sont dans le coffre ; le
+  laptop les a après `wgd secrets export`, et son état local avec
+  `wgd restore <id>` s'il en a besoin.
+- **Modifier** : `wgd team <id> set [--name] [--module code|mail|compta|dns=on|off]…
+  [--monthly-usd <n>|default]` : commit dans `customer.toml`, puis
+  redéploiement avec les mêmes images. « Forfait » = l'allocation IA
+  mensuelle `[llm] monthly_usd` (de plus de 0 à 1000 $ ; vide = celle de
+  `wagudesk.toml`). API `POST /v1/teams/<id>/settings` (superadmins), page
+  superadmin : panneau « Réglages de l'équipe ». Les boîtes mail et zones
+  DNS restent réglées par l'opérateur dans `customer.toml`.
+- **Échec en route** : si la création échoue après `new-customer` (dépôt
+  et état faits), la recréer est refusée (l'équipe existe) ; on finit par
+  un « Réglages » (qui redéploie) ou `wgd deploy <id>` depuis le laptop.
+- Historique `team.create`, `team.settings` ; `GET /v1/teams/<id>` donne
+  aussi `modules`, `monthly_usd`, `superadmin`.
+- **Pas codé : supprimer.** La conception laisse des choix ouverts
+  (§12.1).
 
 ## 10. Installation sur quizz-vps (à faire ensemble)
 
@@ -393,3 +429,58 @@ client_secret_gopass = "wagudesk/github-app/client-secret"
 Ensuite `wgd secrets migrate`, `wgd server install binary` puis `config`,
 redémarrer wgd-cp, `wgd --debug auth up --remote`, et redéployer les
 équipes (l'image mcp-git sait le HTTPS à jeton).
+
+## 12. À concevoir : ce qui reste ouvert (2026-12-10, branche `wip/self-service`)
+
+Pour chaque point : les options, la recommandation, les questions à
+trancher. Rien de ceci n'est codé.
+
+### 12.1 Supprimer une équipe (superadmin)
+
+Le §5 dit : sauvegarde d'abord, arrêt, retrait du Caddy de l'hôte et des
+clés (OpenRouter, wgd-llm, GitHub), dépôt archivé, données gardées 30 jours
+puis effacées. Ce qui manque pour le coder :
+
+1. **« Sauvegarde d'abord » alors que les sauvegardes ne sont pas en
+   ligne.** Options : (a) refuser la suppression tant que `[backup]
+   enabled` est faux ; (b) une archive finale sur le serveur, faite comme
+   une sauvegarde (pg_dump, volumes, `customers/<id>/`) mais chiffrée pour
+   la **seule clé de l'opérateur** (le serveur ne peut pas la relire),
+   gardée 30 jours ; (c) supprimer sans archive. **Recommandé : (b)**, et
+   en plus l'envoi S3 quand les sauvegardes seront en ligne.
+2. **Qui efface au bout de 30 jours ?** Rien ne tourne périodiquement dans
+   wgd-cp. Options : un timer systemd quotidien `wgd team purge-expired`
+   (comme celui des sauvegardes) ; ou une commande manuelle. **Recommandé :
+   le timer**, avec une ligne d'audit par purge.
+3. **Annuler pendant les 30 jours ?** Recommandé : oui, `wgd team <id>
+   undelete` (superadmin), puisque rien n'est encore effacé (volumes
+   gardés, `compose down` sans `-v`, état déplacé dans
+   `.data/customers/.deleted/<id>-<date>/`).
+4. **L'argent.** Le crédit acheté (packs Stripe) non consommé : perdu,
+   remboursé, ou bloquant la suppression ? La clé OpenRouter gérée :
+   désactivée tout de suite (plus aucune dépense), supprimée à la purge.
+   L'historique des achats dans wgd-llm : gardé (comptabilité), l'équipe
+   marquée fermée. **À trancher : le crédit restant.**
+5. **Les données personnelles.** Les conversations (Postgres), les
+   fichiers, les sauvegardes S3 déjà faites (rétention jusqu'à
+   `keep_monthly` mois) : effacer aussi le préfixe S3 de l'équipe à la
+   purge ? **Recommandé : oui** (droit à l'effacement), à confirmer.
+6. **Réseau et port.** `new-customer` prend le réseau `n` = nombre
+   d'équipes : après une suppression, la création suivante reprendrait le
+   réseau d'une équipe encore là. **Prérequis technique** : prendre le
+   premier `n` libre (lu dans les `customer.env`). Pas une question, à
+   coder avant la suppression.
+7. **L'identifiant.** Le dépôt `ws-<id>` archivé existe toujours : un
+   nouvel `<id>` identique échouerait. Options : identifiant pris pour
+   toujours ; ou dépôt renommé `ws-<id>-deleted-<date>` à la purge.
+   **Recommandé : renommé à la purge**, identifiant libre ensuite.
+8. **Qui peut supprimer.** Le §5 dit superadmin seulement. Un admin
+   d'équipe peut-il fermer sa propre équipe (utile pour les équipes
+   invitées, §12.4) ? **À trancher.**
+9. **Ce que voient les visiteurs.** Le site et le chat disparaissent du
+   Caddy de l'hôte tout de suite (erreur TLS/404), ou une page « espace
+   fermé » pendant 30 jours ? Recommandé : la page « fermé ».
+
+Ordre proposé une fois tranché : allocation du réseau (6), archive finale
+(1b), `team <id> delete` (arrêt, edge, clés, dépôt archivé, état déplacé),
+`undelete`, timer de purge, page superadmin (taper l'identifiant).
