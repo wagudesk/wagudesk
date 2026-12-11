@@ -38,10 +38,10 @@
       {#if args.length}
         <dl>{#each args as [k, v]}<dt>{k}</dt><dd>{v}</dd>{/each}</dl>
       {/if}
-      <div class="gate-actions">
+      {#if onanswer}<div class="gate-actions">
         <button class="btn" disabled={busy} onclick={() => answer(true)}><Icon name="check" size={16} /> Autoriser</button>
         <button class="btn ghost" disabled={busy} onclick={() => answer(false)}>Refuser</button>
-      </div>
+      </div>{:else}<p class="srv">Attend la réponse de la personne au nom de qui la tâche tourne.</p>{/if}
     </div>
   {:else}
     <button class="row" onclick={() => (open = !open)} aria-expanded={open}>

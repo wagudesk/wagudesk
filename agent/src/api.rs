@@ -253,13 +253,28 @@ async fn create(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     }
 }
 
+/// The thread as `m` may read it: theirs, or, for an admin, a team task's
+/// run as another member (read only): the thread, and its owner when it
+/// is not theirs.
+async fn readable(app: &App, m: &Member, id: Uuid) -> anyhow::Result<Option<(crate::store::Thread, Option<String>)>> {
+    if let Some(t) = app.db.thread(id, &m.login).await? {
+        return Ok(Some((t, None)));
+    }
+    if is_admin(m) {
+        if let Some((t, owner)) = app.db.team_task_thread(id).await? {
+            return Ok(Some((t, Some(owner))));
+        }
+    }
+    Ok(None)
+}
+
 async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let m = member!(app, h);
     let id = match uuid(&id) {
         Ok(i) => i,
         Err(r) => return r,
     };
-    let t = match app.db.thread(id, &m.login).await {
+    let (t, other) = match readable(&app, &m, id).await {
         Ok(Some(t)) => t,
         Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
         Err(e) => return internal(e),
@@ -271,7 +286,7 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     let live = app.live(id);
     let messages = crate::view::messages(&conv);
     let gates = crate::view::pending_gates(&conv);
-    Json(json!({ "thread": t, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued() })).into_response()
+    Json(json!({ "thread": t, "readonly": other.is_some(), "owner": other, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued() })).into_response()
 }
 
 async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -546,7 +561,7 @@ async fn image(State(app): St, h: HeaderMap, Path((id, mid, n)): Path<(String, S
         Ok(t) => t,
         Err(r) => return r,
     };
-    match app.db.thread(thread, &m.login).await {
+    match readable(&app, &m, thread).await {
         Ok(Some(_)) => {}
         Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
         Err(e) => return internal(e),
@@ -606,7 +621,7 @@ async fn events(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         Ok(i) => i,
         Err(r) => return r,
     };
-    match app.db.thread(id, &m.login).await {
+    match readable(&app, &m, id).await {
         Ok(Some(_)) => {}
         Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
         Err(e) => return internal(e),

@@ -30,7 +30,7 @@ const stopPg = () => spawnSync('pg_ctl', ['-D', pgData, '-m', 'fast', 'stop'])
 const requests = []
 const ticRequests = []
 const paths = []
-let mode = 'normal' // normal | slow | error
+let mode = 'normal' // normal | slow | wait (3 s before answering) | error
 // Next answers, in order: {tool, args} (a tool call) or {text}; empty: normal.
 const script = []
 // Sub-agents (lot 2): their requests by the marker in their opening
@@ -72,6 +72,7 @@ const api = http.createServer((req, res) => {
         res.write('data: [DONE]\n\n')
         return res.end()
       }
+      if (mode === 'wait') await sleep(3000) // thinking: nothing written yet
       const words = mode === 'slow' ? ['Je ', 'réfléchis ', 'longuement ', 'à ', 'ta ', 'question ', 'très ', 'lentement.'] : next?.text ? [next.text] : ['Bonjour ', 'à ', 'toi !']
       const chunk = (delta, finish) => `data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'test/model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
       res.write(chunk({ role: 'assistant', content: '' }, null))
@@ -1439,7 +1440,24 @@ try {
   x = await call('GET', '/api/v1/tasks', 'lea')
   check(x.json?.tasks?.some((tt) => tt.title === '⏰ Stock du mois' && tt.kind === 'scheduled'), 'the team task\'s thread is its owner\'s (Léa\'s « Tâches »)', x.json?.tasks?.map((tt) => tt.title))
   x = await call('GET', '/api/v1/schedules')
-  check(sOf(x.json, 'tasks/stock.md')?.last && sOf(x.json, 'tasks/stock.md').last.thread === null, 'GET /schedules: the admin sees the team task\'s last run, not a link to Léa\'s thread', sOf(x.json, 'tasks/stock.md')?.last)
+  const TSTOCK = sOf(x.json, 'tasks/stock.md')?.last?.thread
+  check(TSTOCK, 'GET /schedules: the admin sees the team task\'s last run, with a link to Léa\'s thread', sOf(x.json, 'tasks/stock.md')?.last)
+  // Read only for the admin: the thread, its events and images; no writing, no answering, no stopping.
+  x = await call('GET', `/api/v1/threads/${TSTOCK}`)
+  check(x.status === 200 && x.json.readonly === true && x.json.owner === 'lea' && x.json.messages?.length > 0, 'an admin opens a team task\'s thread run as Léa: read only', [x.status, x.json?.readonly, x.json?.owner])
+  x = await call('GET', `/api/v1/threads/${TSTOCK}`, 'lea')
+  check(x.status === 200 && x.json.readonly === false && x.json.owner === null, 'Léa opens it as hers', [x.status, x.json?.readonly])
+  x = await call('GET', `/api/v1/threads/${TSTOCK}`, 'max')
+  check(x.status === 404, `another member: 404 (${x.status})`)
+  const evL = listen(TSTOCK)
+  await sleep(400)
+  await evL.stop()
+  check(evL.events.status === 200, `an admin listens to it (${evL.events.status})`)
+  x = await call('POST', `/api/v1/threads/${TSTOCK}/messages`, 'ana', { id: randomUUID(), text: 'intrusion' })
+  const xStop = await call('POST', `/api/v1/threads/${TSTOCK}/cancel`)
+  check(x.status === 404 && xStop.status === 404, `the admin cannot write in it nor stop it (${x.status}, ${xStop.status})`)
+  x = await call('GET', '/api/v1/schedules', 'max')
+  check(!sOf(x.json, 'tasks/stock.md')?.last, 'a member sees no run of a team task', sOf(x.json, 'tasks/stock.md'))
 
   // Off and on (the page): a commit on the enabled line.
   x = await call('POST', '/api/v1/schedules/enabled', 'ana', { scope: 'team', path: 'tasks/stock.md', enabled: false })
@@ -1555,6 +1573,27 @@ try {
   let hs = ''
   for (let i = 0; i < 40 && hs !== 'cancelled'; i++) { hs = psql(`select status from wgd_agent.threads where id = '${idH}'`); if (hs !== 'cancelled') await sleep(100) }
   check(idH && hs === 'cancelled', 'parent stopped: its running sub-agent cancelled', [idH, hs])
+  await sleep(500)
+  check(psql(`select count(*) from wgd_agent.runs where thread_id = '${TP}' and trigger = 'subagents'`) === '0', 'a parent that waited for its sub-agents (or was stopped) is not resumed by them')
+  // A sub-agent that ends after its parent answered: the parent goes on once, with its answer.
+  subScripts.R = [{ tool: 'site__echo', args: { text: 'lent' } }, { text: 'Rapport R (ANS-R).' }]
+  script.push({ tool: 'agent__task_start', args: { title: 'Rapport', instructions: 'SOUS-R' } }, { text: 'Je te dirai.' }, { text: 'Voici le rapport R (RESUMED).' })
+  const TR2 = randomUUID()
+  await call('PUT', `/api/v1/threads/${TR2}`)
+  const srR = listen(TR2)
+  await sleep(150)
+  reqs0 = requests.length
+  await call('POST', `/api/v1/threads/${TR2}/messages`, 'ana', { id: randomUUID(), text: 'Lance R' })
+  await srR.until((e) => e.event === 'message' && e.data.parts?.some((p) => p.type === 'text' && /RESUMED/.test(p.text)), 15000)
+  await srR.stop()
+  await sleep(300)
+  const resumeReq = requests.slice(reqs0).find((b) => /ont fini après la fin de ta réponse/.test(JSON.stringify(b.messages)))
+  check(resumeReq && /ANS-R/.test(JSON.stringify(resumeReq.messages)), 'sub-agent ended after its parent: the parent goes on with its answer', requests.slice(reqs0).map((b) => JSON.stringify(b.messages?.at(-1)).slice(0, 200)))
+  const trig = psql(`select string_agg(trigger, ',' order by started_at) from wgd_agent.runs where thread_id = '${TR2}'`)
+  check(trig === 'user,subagents', 'its runs: user, then subagents', trig)
+  x = await call('GET', `/api/v1/threads/${TR2}`)
+  const shownR = JSON.stringify(x.json?.messages)
+  check(/Mes sous-agents ont fini : je reprends/.test(shownR) && !/ont fini après la fin de ta réponse/.test(shownR) && /RESUMED/.test(shownR), 'the thread shows « je reprends » and the answer, not the text for the model', shownR.slice(-600))
   // A thread that is not a sub-agent's parent: nothing to wait for; a sub-agent's id from elsewhere: not found.
   const TQ = randomUUID()
   await call('PUT', `/api/v1/threads/${TQ}`)
@@ -1619,6 +1658,21 @@ try {
     check(/Planifiées/.test(body) && /Relevé du lundi/.test(body) && /Stock du mois/.test(body) && /au nom de lea/.test(body) && /Lancer maintenant/.test(body), 'browser: /tasks lists the scheduled tasks', body.slice(0, 800))
     await shot(tp, 'tasks-scheduled')
     check(await click(tp, 'Réactiver') && /enabled: true/.test(repos['user-ana'].main.files['tasks/releve.md'] + repos.workspace.main.files['tasks/stock.md']), 'browser: Réactiver turns a task back on')
+    const ro = await open('ana', 1280, `/t/${TSTOCK}`)
+    body = await ro.evaluate(() => document.body.innerText)
+    check(/Lecture seule/.test(body) && /au nom de lea/.test(body) && !(await ro.$('textarea')), 'browser: an admin reads Léa\'s team task thread, without the input field', body.slice(-500))
+    await shot(ro, 'team-task-readonly')
+    // The working animation, while the model thinks (nothing written yet), in a long conversation: drawn, close to the input.
+    const TW = TP
+    const wp = await open('ana', 1280, `/t/${TW}`)
+    mode = 'wait'
+    await wp.click('textarea'); await wp.keyboard.type('Réfléchis longuement'); await wp.keyboard.press('Enter')
+    await sleep(1200)
+    const dot = await wp.evaluate(() => { const r = document.querySelector('.working .pd')?.getBoundingClientRect(); const f = document.querySelector('.foot')?.getBoundingClientRect(); return r && f ? { w: Math.round(r.width), gap: Math.round(f.top - r.bottom) } : null })
+    await wp.screenshot({ path: join(process.env.SHOTS, 'working.png') })
+    check(dot && dot.w >= 55 && dot.gap >= 0 && dot.gap <= 24, 'browser: the working animation, 1.8 times bigger, close to the input', dot)
+    await sleep(3500)
+    mode = 'normal'
     const tphone = await open('ana', 390, '/tasks')
     check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
     await shot(tphone, 'tasks-scheduled-phone')

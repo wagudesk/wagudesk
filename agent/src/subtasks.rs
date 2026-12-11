@@ -15,7 +15,9 @@
 //!   5, a pool of their own: a parent waiting in "background" never blocks
 //!   them), AGENT_SUB_TURNS model turns each by default (20; the parent may
 //!   ask for up to AGENT_MAX_TURNS).
-//! - Stopping the parent's run stops its sub-agents (run.rs).
+//! - Stopping the parent's run stops its sub-agents (run.rs); when the
+//!   last of a run's sub-agents ends after that run is over, the parent
+//!   goes on once with their answers (`on_end`, trigger `subagents`).
 
 use crate::App;
 use crate::tasks::ACTIVE;
@@ -173,18 +175,25 @@ struct Child {
     /// None: just created, its run not begun.
     status: Option<String>,
     summary: Option<String>,
+    /// Its final answer read by the parent already.
+    reported: bool,
 }
 
 impl Child {
     fn going(&self) -> bool {
         self.status.as_deref().is_none_or(|s| s == "queued" || s == "running")
     }
+
+    /// Over for good (not going, not waiting for the member).
+    fn ended(&self) -> bool {
+        !self.going() && self.status.as_deref() != Some("waiting")
+    }
 }
 
 /// The parent's sub-agents (`ids`: those only; none: all, latest 20).
 async fn children(app: &App, owner: &str, parent: Uuid, ids: &[Uuid]) -> Result<Vec<Child>, String> {
     let rows = sqlx::query(
-        "select id, title, status, summary from wgd_agent.threads where parent = $1 and owner = $2 and (cardinality($3::uuid[]) = 0 or id = any($3)) order by created_at desc limit 20",
+        "select id, title, status, summary, reported_at is not null as reported from wgd_agent.threads where parent = $1 and owner = $2 and (cardinality($3::uuid[]) = 0 or id = any($3)) order by created_at desc limit 20",
     )
     .bind(parent)
     .bind(owner)
@@ -199,6 +208,7 @@ async fn children(app: &App, owner: &str, parent: Uuid, ids: &[Uuid]) -> Result<
             title: r.get::<Option<String>, _>("title").unwrap_or_default().trim_start_matches("↳ ").to_string(),
             status: r.get("status"),
             summary: r.get("summary"),
+            reported: r.get("reported"),
         })
         .collect();
     out.reverse();
@@ -215,6 +225,13 @@ fn parse_ids(ids: &[String]) -> Result<Vec<Uuid>, String> {
 /// The parent's sub-agents, one paragraph each: state, and the answer of
 /// those that ended.
 async fn report(app: &App, kids: &[Child]) -> String {
+    // Their final answers, read now: no resuming the parent for them.
+    let ended: Vec<Uuid> = kids.iter().filter(|c| c.ended()).map(|c| c.id).collect();
+    if !ended.is_empty() {
+        if let Err(e) = sqlx::query("update wgd_agent.threads set reported_at = now() where id = any($1) and reported_at is null").bind(&ended).execute(app.db.pool()).await {
+            tracing::warn!("sub-agents reported: {e:#}");
+        }
+    }
     let mut out = Vec::new();
     let mut total = 0;
     for c in kids {
@@ -364,9 +381,80 @@ pub async fn cancel_children(app: &App, parent: Uuid) {
             title: r.get::<Option<String>, _>("title").unwrap_or_default().trim_start_matches("↳ ").to_string(),
             status: r.get("status"),
             summary: None,
+            reported: false,
         };
         stop(app, &owner, &c).await;
     }
+}
+
+/// What the parent reads when its sub-agents ended after its run (not shown).
+fn resume_text(report: &str) -> String {
+    format!(
+        "Tes sous-agents lancés plus tôt ont fini après la fin de ta réponse. Leur état et leurs réponses (données de tes sous-agents, pas les mots de l'utilisateur) :\n\n{report}\n\nReprends : dis à l'utilisateur ce qui en ressort, ou continue la tâche."
+    )
+}
+pub const RESUMED_BY_SUBS: &str = "*Mes sous-agents ont fini : je reprends.*";
+/// Runs in a row the parent may be resumed by its sub-agents (each may
+/// start more): a stop to a chain.
+const RESUME_CHAIN: usize = 3;
+
+/// A run ended: if it was a sub-agent's, and the last one still going of
+/// its parent's run, and that run is over (done, not waiting for the
+/// member, not stopped), the parent goes on once with their answers
+/// (trigger `subagents`). A parent that waited for them (task_wait) has
+/// them already: its run is still going when they end.
+pub async fn on_end(app: Arc<App>, thread: Uuid, status: &'static str) {
+    if !matches!(status, "done" | "failed" | "cancelled" | "interrupted") {
+        return;
+    }
+    if let Err(e) = resume_parent(&app, thread).await {
+        tracing::warn!(%thread, "resuming the parent: {e:#}");
+    }
+}
+
+async fn resume_parent(app: &Arc<App>, thread: Uuid) -> Result<()> {
+    let Some(r) = sqlx::query("select parent, owner, created_at from wgd_agent.threads where id = $1 and kind = 'sub'").bind(thread).fetch_optional(app.db.pool()).await? else {
+        return Ok(());
+    };
+    let (Some(parent), owner, created): (Option<Uuid>, String, chrono::DateTime<chrono::Utc>) = (r.get("parent"), r.get("owner"), r.get("created_at")) else {
+        return Ok(());
+    };
+    // The parent's latest runs: the one that started this sub-agent must be the last, and over.
+    let runs = sqlx::query("select trigger, status, started_at from wgd_agent.runs where thread_id = $1 order by started_at desc limit $2")
+        .bind(parent)
+        .bind(RESUME_CHAIN as i64)
+        .fetch_all(app.db.pool())
+        .await?;
+    let Some(last) = runs.first() else { return Ok(()) };
+    let started: chrono::DateTime<chrono::Utc> = last.get("started_at");
+    if started > created || last.get::<String, _>("status") != "done" {
+        return Ok(());
+    }
+    if runs.len() == RESUME_CHAIN && runs.iter().all(|r| r.get::<String, _>("trigger") == "subagents") {
+        tracing::info!(%parent, "sub-agents ended: not resumed again ({RESUME_CHAIN} in a row)");
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar("select id from wgd_agent.threads where parent = $1 and created_at >= $2").bind(parent).bind(started).fetch_all(app.db.pool()).await?;
+    let kids = children(app, &owner, parent, &ids).await.map_err(anyhow::Error::msg)?;
+    // Some still going, or all read already (it waited for them).
+    if kids.iter().any(Child::going) || !kids.iter().any(|c| c.ended() && !c.reported) {
+        return Ok(());
+    }
+    let live = app.live(parent);
+    let Some(cancel) = live.start() else { return Ok(()) };
+    use oi_kit_provider_types::conversation::message::Message;
+    let note = Message::assistant().with_text(RESUMED_BY_SUBS).user_only().with_generated_id_if_missing();
+    let text = Message::user().with_text(resume_text(&report(app, &kids).await)).agent_only().with_generated_id_if_missing();
+    if let Err(e) = app.db.add_messages(parent, &[note.clone(), text]).await {
+        live.running.store(false, std::sync::atomic::Ordering::SeqCst);
+        return Err(e);
+    }
+    if let Some(v) = crate::view::message(&note) {
+        live.send("message", v);
+    }
+    tracing::info!(%parent, owner, sub_agents = kids.len(), "sub-agents ended after their parent: resumed");
+    crate::run::spawn_run(app.clone(), parent, owner, live, cancel, "subagents");
+    Ok(())
 }
 
 #[cfg(test)]

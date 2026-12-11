@@ -289,6 +289,15 @@ pub async fn run_task(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live
     if outcome.status == "cancelled" {
         crate::subtasks::cancel_children(&app, thread).await;
     }
+    // A sub-agent that ended after its parent: the parent goes on.
+    tokio::spawn(crate::subtasks::on_end(app.clone(), thread, outcome.status));
+}
+
+/// Spawns `run_task`. A plain function: subtasks::on_end, which a run
+/// spawns as it ends, starts runs through it (an async fn there would make
+/// a cycle of future types).
+pub fn spawn_run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, cancel: CancellationToken, trigger: &'static str) {
+    tokio::spawn(run_task(app, thread, owner, live, cancel, trigger));
 }
 
 /// One pass of the machine, to its end (done, waiting, failed, cancelled).

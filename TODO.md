@@ -44,7 +44,7 @@
 - [ ] Lien depuis le chat (pastille de crédit) vers la page d'équipe pour les admins
 - [ ] Traces OpenTelemetry dans wgd-agent
 - [x] ajouter un vscode (web version) dans la meme idee que le terminal qui permet d'editer les fichiers de la vm. (CodeMirror 6, onglet « Fichiers » : VS Code ne tient pas dans la VM du navigateur, docs/PROJECT.md §11c)
-- [ ] ouvrir les fichier binaires aussi, principalent les images et fichiers medias via l interface a la vscode, avec une arborescence de fichier pas just kist file
+- [x] ouvrir les fichier binaires aussi, principalent les images et fichiers medias via l interface a la vscode, avec une arborescence de fichier pas just kist file (fait : arborescence, images, sons, vidéos et PDF affichés, 16 Mo, « Télécharger » pour tout fichier)
 - [x] interface qui permet d'inspecter la config workspace et user, et editer si possible aussi. (fait : page « Mémoire », lecture, historique, annuler, propositions ; modifier passe par l'agent, l'espace de code ou GitHub, M11 de docs/MEMORY.md)
 
 ### Libre-service (control plane : docs/CONTROL-PLANE.md ; D1–D6 décidées, phases 1–2 installées sur quizz-vps, phases 3–4 et le GitHub de l'équipe codés, à installer)
