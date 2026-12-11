@@ -341,9 +341,14 @@ Une page **« Mémoire »** (`ui/src/routes/memoire`), qui **est** la vue
   devant (PROJECT.md §11a). Un push direct sur `main` à GitHub contourne
   donc les propositions (D6). À fermer par une protection de branche
   `main` sur GitHub (posée par `gh_sync.rs`), à vérifier avant le lot 4.
-  **Toujours ouvert après le lot 4** : `cp/src/gh_sync.rs` ne pose pas de
-  protection de branche ; un push sur `main` à GitHub contourne encore
-  les propositions. Hors du lot 4 (rien côté agent ne peut l'empêcher).
+  **Fermé le 2026-12-11, côté mcp-git** : une org GitHub gratuite n'a ni
+  protection de branche ni ruleset sur un dépôt privé (« Upgrade to GitHub
+  Pro »), et sur le GitHub d'une équipe nous ne sommes pas admin. La
+  synchro de mcp-git (`guarded` dans `git.json` : `assistant/`, `skills/`,
+  `tasks/`, `scripts/`) ne prend donc pas un `main` de GitHub qui touche la
+  mémoire : ses commits deviennent la proposition
+  `wagu/memoire-github-<commit>` (acceptée ou rejetée par une admin comme
+  les autres) et `main` est remis sur GitHub où il était.
 
 API (sous `/api/v1/memory`, même identité que le reste) : `GET
 /{scope}/files`, `GET /{scope}/file?path=`, `GET /{scope}/log?path=`,

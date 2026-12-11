@@ -39,6 +39,10 @@ pub const MAX_FILE: usize = 256 * 1024;
 /// The prefix of a member's personal repository: `user-<login>`.
 pub const PERSONAL: &str = "user-";
 
+/// The proposal made of GitHub's commits on guarded paths (sync):
+/// `wagu/memoire-github-<commit>`, listed with the members' proposals.
+pub const GITHUB_PROPOSAL: &str = "wagu/memoire-github-";
+
 /// A login fit for a repository name and a directory.
 /// Why a write to a personal repository was refused (lib/secrets).
 pub fn secret_refusal(what: &str) -> String {
@@ -106,6 +110,10 @@ pub struct RepoCfg {
     pub check_path: Option<String>,
     #[serde(default)]
     pub seed: Option<String>,
+    /// Paths (prefixes, "assistant/") of the default branch that only change
+    /// through a proposal: GitHub moving them is not taken as is (sync).
+    #[serde(default)]
+    pub guarded: Vec<String>,
     #[serde(default)]
     pub description: String,
     /// A member's personal repository (`user-<login>`): only they see it,
@@ -177,6 +185,12 @@ pub fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom");
     hex::encode(b)
+}
+
+/// Is `path` under one of the guarded prefixes ("assistant/": the folder;
+/// "x.toml": that file)?
+pub fn guarded(prefixes: &[String], path: &str) -> bool {
+    prefixes.iter().any(|g| if g.ends_with('/') { path.starts_with(g.as_str()) } else { path == g })
 }
 
 /// "wagu/*" matches every branch under wagu/; anything else matches itself.
@@ -269,6 +283,7 @@ impl Repos {
                 check: None,
                 check_path: None,
                 seed: None,
+                guarded: vec![],
                 description: format!("La mémoire personnelle de {login} (privée) : context.md (ce que tu sais de lui, ses préférences), skills/<nom>/SKILL.md, notes/."),
                 owner: Some(login.to_string()),
             };
@@ -519,6 +534,14 @@ impl Repos {
 
     pub fn is_ancestor(&self, repo: &Repo, a: &str, b: &str) -> bool {
         self.git(repo, &["merge-base", "--is-ancestor", a, b]).is_ok()
+    }
+
+    /// Does going from `from` to `to` change a guarded path?
+    pub fn touches_guarded(&self, repo: &Repo, from: &str, to: &str) -> Result<bool> {
+        if repo.cfg.guarded.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.changed(repo, from, to)?.iter().any(|(_, p)| guarded(&repo.cfg.guarded, p)))
     }
 
     // -------------------------------------------------------------- rules
@@ -772,6 +795,7 @@ impl Repos {
         let mut notes = Vec::new();
         let mut push = Vec::new();
         let mut diverged_default = false;
+        let mut put_back: Vec<(String, String, String)> = Vec::new();
         let remote: HashMap<String, String> =
             remote.lines().filter_map(|l| l.split_once(' ').map(|(a, b)| (a.to_string(), b.to_string()))).filter(|(b, _)| b != "HEAD").collect();
         for (b, r) in &remote {
@@ -781,6 +805,21 @@ impl Repos {
                     notes.push(format!("new from GitHub: {b}"));
                 }
                 Some(l) if l == r => {}
+                Some(l) if self.is_ancestor(repo, l, r) && *b == repo.cfg.default_branch && self.touches_guarded(repo, l, r)? => {
+                    // Someone with write access on GitHub moved what only
+                    // changes through a proposal (the team's memory): no
+                    // branch protection there (a free org, or a team's own
+                    // GitHub), so it is done here. GitHub's commits become
+                    // a proposal an admin accepts or rejects, and the branch
+                    // goes back on GitHub where it was.
+                    let p = format!("{GITHUB_PROPOSAL}{}", &r[..7.min(r.len())]);
+                    if self.rev(repo, &format!("refs/heads/{p}")).is_none() {
+                        self.git(repo, &["update-ref", &format!("refs/heads/{p}"), r, ZERO])?;
+                    }
+                    push.push(p.clone());
+                    put_back.push((b.clone(), l.clone(), r.clone()));
+                    notes.push(format!("{b} changed on GitHub where only a proposal may: kept as the proposal {p}, {b} put back on GitHub"));
+                }
                 Some(l) if self.is_ancestor(repo, l, r) => {
                     self.git(repo, &["update-ref", &format!("refs/heads/{b}"), r, l])?;
                     notes.push(format!("fast-forwarded: {b}"));
@@ -798,6 +837,14 @@ impl Repos {
         drop(_g);
         for b in push {
             notes.push(format!("{b}: {}", self.push_branch(repo, &b)));
+        }
+        for (b, ours, theirs) in put_back {
+            // Only if GitHub has not moved again since the fetch.
+            let lease = format!("--force-with-lease=refs/heads/{b}:{theirs}");
+            if let Err(e) = self.git(repo, &["push", "--quiet", &lease, "origin", &format!("{ours}:refs/heads/{b}")]) {
+                tracing::warn!(repo = repo.cfg.name, branch = b, "put back failed: {e:#}");
+                notes.push(format!("{b}: NOT put back on GitHub ({e:#})"));
+            }
         }
         if diverged_default {
             bail!("`{}` of `{}` has diverged from GitHub: the operator must reconcile it", repo.cfg.default_branch, repo.cfg.name);

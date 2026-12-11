@@ -1003,6 +1003,10 @@ impl Ctx {
             "writers": "all",
             "check": "http://mcp-site:8000/internal/check",
             "check_path": "sites",
+            // The team's memory (docs/MEMORY.md): a push to main on GitHub
+            // touching it becomes a proposal (no branch protection on a
+            // free org's private repos).
+            "guarded": ["assistant/", "skills/", "tasks/", "scripts/"],
             "seed": "/seed/workspace",
             "description": "Les sites web (Hugo, un dossier sites/<nom>/ chacun, sites/main/ le premier) et les réglages de l'équipe. Une proposition du site = la branche wagu/<id de la proposition> ; main = le site en ligne (publié par proposal_publish).",
         })];

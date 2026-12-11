@@ -915,7 +915,13 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   <old>` (no lost update), then the push (non-default branches forced: they
   are ours). Author = the user, committer "Wagu (wagudesk)". `sync`: fetch;
   branches only on GitHub are created, behind ones fast-forwarded, ours
-  ahead pushed; a diverged default branch is an error for the operator. At
+  ahead pushed; a diverged default branch is an error for the operator.
+  `guarded` (the workspace: `assistant/`, `skills/`, `tasks/`, `scripts/`,
+  the team's memory): a `main` moved on GitHub that touches one of them is
+  not taken; its commits become the proposal `wagu/memoire-github-<commit>`
+  (an admin accepts it like a member's) and `main` is put back on GitHub
+  (`--force-with-lease`). GitHub has no branch protection on a free org's
+  private repos, nor on a team's own GitHub where we are not admin. At
   start and every 10 minutes.
 - **Tools** (`/mcp`, bearer per user, `users.json`; the agent's server
   `git`): `repo_list` (rules, what the
