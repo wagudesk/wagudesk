@@ -1,11 +1,16 @@
 // The "working" animation: a dot lost in a circle you cannot see. It traces a
-// mood (triangle, square, circle, pentacle, infinity, lost, puzzled) with 1 to 4
-// dots as far apart as they can be, and now and then panics: one shared shove
+// mood (triangle, square, circle, pentacle, infinity, lost, puzzled) with 1 to 6
+// dots as far apart as they can be, at a tempo that drifts (a mood lasts MOOD_MIN s at least),
+// and now and then panics: one shared shove
 // for every dot, its strength drawn as 1/x², so the stronger the rarer.
 // Tuned in a standalone demo (2026-12-10). Used by PanicDot.svelte.
 
 const NS = 'http://www.w3.org/2000/svg';
-const R = 40, DOT = 5, TRAIL = 12, INK = 90;
+const R = 40, DOT = 6.5, TRAIL = 12, INK = 90;
+// a mood lasts this long at least (seconds), however fast the tempo
+const MOOD_MIN = 3;
+// the tempo: how fast the moods are traced, drifting between these, a new goal every few seconds
+const TEMPO = [.95, 2.1];
 const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const rand = (a, b) => a + Math.random() * (b - a);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -105,11 +110,10 @@ const MOODS = {
 };
 const MOOD_KEYS = Object.keys(MOODS);
 
-// how many dots, as time on screen: 1 → 18 %, 2 → 20 %, 3 → 22 %, 4 → 40 %.
-// The draw weights are calibrated (1 h simulated) because a dot lost in a crisis turns 4 into 3
-// and spawns are staggered; draw with these to see those shares.
-const COUNT_W = [.195, .189, .168, .448];
-const drawCount = () => { let r = Math.random(); return COUNT_W.findIndex((w) => (r -= w) < 0) + 1 || 4; };
+// how many dots (1 to 6): draw weights, roughly the share of time on screen (a dot lost in a
+// crisis and staggered spawns shift it a little towards fewer)
+const COUNT_W = [.15, .15, .15, .18, .18, .19];
+const drawCount = () => { let r = Math.random(); return COUNT_W.findIndex((w) => (r -= w) < 0) + 1 || COUNT_W.length; };
 
 export class PanicDot {
   constructor(svg, { trail = true, ink = false } = {}) {
@@ -135,6 +139,8 @@ export class PanicDot {
     this.followers = [];
     this.want = 1; this.nextSpawn = 0; this.nextCount = rand(3, 8);
     this.s = 0; this.D = [0, 0]; this.J = [0, 0]; this.k = 45; this.c = 10.5;
+    this.tempo = rand(1.2, 1.6); this.tempoGoal = this.tempo; this.nextTempo = rand(2, 5);
+    this.moodSince = 0;
     this.moodKey = 'pentacle'; this.nextMood();   // weighted first pick, not the pentacle
     this.scheduleNext(rand(.8, 3));
   }
@@ -142,6 +148,7 @@ export class PanicDot {
   // place a mood's unit waypoints in the circle
   setMood(key) {
     this.moodKey = key;
+    this.moodSince = this.t;
     const m = MOODS[key].make();
     const spd = rand(.8, 1.25);
     const rot = m.rot * Math.PI / 180, co = Math.cos(rot), si = Math.sin(rot), S = R * m.scale;
@@ -159,7 +166,7 @@ export class PanicDot {
     this.blend = 0;
     for (const f of this.followers ?? []) f.q0 = f.lastQ ?? [f.p[0], f.p[1]];   // companions glide from where they were
     this.seg = 0; this.segT = 0;
-    // how many dots for this mood (1 to 4) and how far apart on the trace
+    // how many dots for this mood (1 to 6) and how far apart on the trace
     if (!reduced) {
       this.pendingWant = drawCount();   // applied once the transition is over
     }
@@ -183,7 +190,11 @@ export class PanicDot {
     while (this.segT >= s.dur + s.pause) {
       this.segT -= s.dur + s.pause;
       this.from = s.p;
-      if (++this.seg >= this.path.length) { this.nextMood(); this.segT = 0; s = this.path[0]; break; }
+      if (++this.seg >= this.path.length) {
+        // too short for a mood (fast tempo): a closed shape laps on, an open one is drawn again
+        if (this.t - this.moodSince < MOOD_MIN && this.perLap && this.path.length > this.perLap) this.seg = this.perLap;
+        else { if (this.t - this.moodSince < MOOD_MIN) this.setMood(this.moodKey); else this.nextMood(); this.segT = 0; s = this.path[0]; break; }
+      }
       s = this.path[this.seg];
     }
     const u = Math.min(1, this.segT / s.dur);
@@ -225,15 +236,18 @@ export class PanicDot {
 
     const inEvent = t < this.eventEnd;
     if (!inEvent && this.after) {               // the event just ended
-      if (this.after === 'switch' && this.panic > .5) this.nextMood();
+      if (this.after === 'switch' && this.panic > .5 && t - this.moodSince >= MOOD_MIN) this.nextMood();
       this.after = null;
     }
     const goal = inEvent ? this.peak : 0;
     this.panic += (goal - this.panic) * (1 - Math.exp(-(goal > this.panic ? this.rise : 1.3) * dt));
     const P = reduced ? 0 : this.panic;
 
+    // the tempo drifts towards a goal drawn now and then
+    if (t >= this.nextTempo) { this.tempoGoal = rand(TEMPO[0], TEMPO[1]); this.nextTempo = t + rand(2, 6); }
+    this.tempo += (this.tempoGoal - this.tempo) * (1 - Math.exp(-.7 * dt));
     // the mood keeps going, slower the more it panics
-    const mt = this.moodTarget(dt * (reduced ? .5 : 1 - .85 * Math.min(1, P * 1.4)));
+    const mt = this.moodTarget(dt * (reduced ? .5 : this.tempo * (1 - .85 * Math.min(1, P * 1.4))));
 
     if (t >= this.nextPanicTarget) {
       const rr = R * (0.25 + 0.85 * P) * Math.sqrt(Math.random()), a = rand(0, Math.PI * 2);
@@ -272,7 +286,7 @@ export class PanicDot {
     return true;
   }
 
-  // ---- companions: 0 to 3 more dots on the same trace, as far apart as they can be
+  // ---- companions: 0 to 5 more dots on the same trace, as far apart as they can be
   spawn() {
     const g = el('g', { opacity: .85 });
     this.svg.insertBefore(g, this.halo);
@@ -303,7 +317,7 @@ export class PanicDot {
         // closed trace: dot i of n sits i/n of the lap's length behind the leader; open: a fixed gap.
         // f.off eases to its goal, so a dot slides along the trace to its new place
         i++;
-        const goal = this.shape.closed ? i * this.shape.L / n : i * this.gapLen;
+        const goal = this.shape.closed ? i * this.shape.L / n : i * this.gapLen * Math.min(1, 3 / (n - 1));
         f.off += (goal - f.off) * (1 - Math.exp(-2.5 * dt));
       }
       let q = along(this.shape, this.s - f.off);

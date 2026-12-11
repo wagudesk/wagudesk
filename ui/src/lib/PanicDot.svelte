@@ -1,11 +1,11 @@
 <script>
-  // The "working" indicator: see panicdot.js. The trail is drawn from 30 px up.
+  // The "working" indicator: see panicdot.js. The trail is drawn from 38 px up.
   import { onMount } from 'svelte'
   import { mount } from './panicdot.js'
 
-  let { size = 26, label = 'Travail en cours' } = $props()
+  let { size = 34, label = 'Travail en cours' } = $props()
   let svg
-  onMount(() => mount(svg, { trail: size >= 30 }))
+  onMount(() => mount(svg, { trail: size >= 38 }))
 </script>
 
 <svg bind:this={svg} class="pd" viewBox="-50 -50 100 100" width={size} height={size} role="img" aria-label={label}></svg>

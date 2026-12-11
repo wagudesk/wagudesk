@@ -29,6 +29,7 @@ const TOOLS = {
   dns_zones: 'Domaines', dns_records: 'Enregistrements DNS', dns_add: 'Ajout DNS', dns_update: 'Modification DNS', dns_delete: 'Suppression DNS',
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
   list_tools: 'Liste des outils', task_history: 'Tâches passées', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
+  task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
 
 export function toolLabel(name) {
@@ -82,4 +83,11 @@ export function ruleText(rule) {
 export function ruleNames(rule, name) {
   const tool = rule.split('+')[0]
   return tool === name || tool === name.split('__').at(-1)
+}
+
+/** A sub-agent started (task_start, agent/src/subtasks.rs): its id from the
+ *  result `Sub-agent started: <id>.`; else null. */
+export function subAgentId(result) {
+  if (!result?.ok) return null
+  return /^Sub-agent started: ([0-9a-f-]{36})\./.exec(result.text || '')?.[1] ?? null
 }

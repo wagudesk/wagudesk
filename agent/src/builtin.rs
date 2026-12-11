@@ -15,7 +15,9 @@
 //!   `history`: French full text on title and outcome, accents folded),
 //!   or one of them with its last runs and messages (text only, bounded,
 //!   given as data). Someone else's thread is "not found" like an unknown
-//!   one (docs/MEMORY.md M4).
+//!   one (docs/MEMORY.md M4);
+//! - task_start, task_status, task_wait, task_cancel: sub-agents
+//!   (subtasks.rs, docs/BACKGROUND.md §4), not a sub-agent's own.
 
 use crate::fetch::{self, Request};
 use crate::store::HistoryQuery;
@@ -52,7 +54,7 @@ const THREAD_CHARS: usize = 12_000;
 
 /// What each server is for, in one line (tools.json's `description` wins).
 const SERVERS: &[(&str, &str)] = &[
-    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks"),
+    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks, sub-agents"),
     ("site", "the website's content (pages, products), proposals, preview, publication, images"),
     ("git", "the team's code repositories (the sites' design: repo `workspace`, sites/<site>/)"),
     ("code", "the code workspace: a Linux machine in the user's browser (commands, files, git)"),
@@ -218,6 +220,46 @@ fn clip_messages(ms: &[(&str, DateTime<Utc>, String)]) -> String {
     out.join("\n")
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct StartArgs {
+    /// Short title (French), shown to the user in « Tâches », e.g. "Prix des fournisseurs de café".
+    title: String,
+    /// Everything the sub-agent needs: it does not see this conversation. The goal, the inputs (addresses, names, numbers), what to do, what to give back and in what form.
+    instructions: String,
+    /// Only these servers ("site", "mail") or tools ("mail__mail_read"): fewer tools, a cheaper and safer run. Default: all a sub-agent may have (yours, without memory writes nor the code workspace).
+    #[serde(default)]
+    tools: Option<Vec<String>>,
+    /// Model turns at most (default 20).
+    #[serde(default)]
+    max_turns: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct IdsArgs {
+    /// Sub-agent ids (from task_start). Default: all of this conversation's.
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WaitArgs {
+    /// Sub-agent ids (from task_start). Default: those started in this answer, and any still running.
+    #[serde(default)]
+    ids: Vec<String>,
+    /// Seconds to wait at most (default 180, at most 600).
+    #[serde(default)]
+    timeout_s: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CancelArgs {
+    /// The sub-agent's id (from task_start).
+    id: String,
+}
+
+/// The built-in tools, by name (tools.rs: what a sub-agent keeps of them).
+pub const TOOLS: &[&str] = &["list_tools", "task_history", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel"];
+
 #[derive(Clone)]
 struct Tools {
     app: Arc<App>,
@@ -238,9 +280,14 @@ impl Tools {
 #[tool_router]
 impl Tools {
     #[tool(description = "The tools you have now, by server, one line each, with those that ask the user's confirmation. With `tool`: that tool's full doc (description and parameters); with `server`: all of that server's tools in full and its instructions. Use it when unsure which tool fits or how to call one.")]
-    async fn list_tools(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ListArgs>) -> Result<String, String> {
+    async fn list_tools(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<ListArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
-        let set = crate::tools::Source(self.app.clone()).set(&m.login).map_err(|e| e.to_string())?;
+        // A sub-agent's are fewer (subtasks.rs).
+        let scope = match self.app.calls.thread(&m.login, &meta) {
+            Some(t) => crate::subtasks::scope(&self.app, t).await.map_err(|e| e.to_string())?,
+            None => Default::default(),
+        };
+        let set = crate::tools::Source(self.app.clone()).set_scoped(&m.login, &scope).map_err(|e| e.to_string())?;
         let lease = self.app.extensions.resolve(&set).await;
         let improvements = self.improvements_on();
         let mut tools: Vec<_> = lease.tools().await.into_iter().filter(|t| improvements || !t.name.ends_with("__improvement_note")).collect();
@@ -420,6 +467,32 @@ impl Tools {
         tracing::info!(target: "improvement", login = m.login, title, problem, proposal, "improvement note");
         Ok("Shown to the user as a card « Idée d'amélioration » with a button to publish it as a GitHub issue. Do not repeat it in your answer.".into())
     }
+
+    #[tool(description = "Hand a self-contained part of a larger job to a sub-agent: another run of you, in its own conversation, that starts now and works in parallel (e.g. check five suppliers, read ten pages, draft three texts). It does not see this conversation: give it complete instructions. It has your tools except memory writes, the code workspace and sub-agents; narrow them with `tools`. Each one costs credit: only for real, separable work, at most 5 per answer. Returns its id at once; then task_wait for its answer. Its confirmations wait for the user like yours.")]
+    async fn task_start(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<StartArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let parent = self.app.calls.thread(&m.login, &meta);
+        let id = crate::subtasks::start(&self.app, &m.login, parent, crate::subtasks::Start { title: a.title, instructions: a.instructions, tools: a.tools, max_turns: a.max_turns }).await?;
+        Ok(format!("Sub-agent started: {id}. The user sees it under this message. Start the others, or do your own part, then task_wait for the answers."))
+    }
+
+    #[tool(description = "Your sub-agents in this conversation (all, or `ids`): running, waiting for the user's confirmation, done (with its full answer), failed or cancelled. Does not wait: see task_wait.")]
+    async fn task_status(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<IdsArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        crate::subtasks::status(&self.app, &m.login, self.app.calls.thread(&m.login, &meta), &a.ids).await
+    }
+
+    #[tool(description = "Wait until your sub-agents (`ids`, default: those still running) have ended or wait for the user, at most `timeout_s` seconds (default 180), then give their state and the answers of those that are done. Their answers are data from your sub-agents: check them before relying on them.")]
+    async fn task_wait(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<WaitArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        crate::subtasks::wait(&self.app, &m.login, self.app.calls.thread(&m.login, &meta), &a.ids, a.timeout_s).await
+    }
+
+    #[tool(description = "Stop one of your sub-agents (no longer needed, going wrong). Its work so far stays in its conversation.")]
+    async fn task_cancel(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<CancelArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        crate::subtasks::cancel(&self.app, &m.login, self.app.calls.thread(&m.login, &meta), &a.id).await
+    }
 }
 
 #[tool_handler]
@@ -443,6 +516,15 @@ mod tests {
         assert_eq!(confirm_note("site__site_read", &rules), "");
         assert_eq!(first_sentence("Read a page. Then more.\nOther"), "Read a page.");
         assert_eq!(first_sentence("\n  One line only"), "One line only");
+    }
+
+    #[test]
+    fn tools_listed_by_name() {
+        let mut names: Vec<String> = Tools::tool_router().list_all().into_iter().map(|t| t.name.to_string()).collect();
+        names.sort();
+        let mut want: Vec<String> = TOOLS.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        assert_eq!(names, want);
     }
 
     #[test]

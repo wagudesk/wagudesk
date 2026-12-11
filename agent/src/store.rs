@@ -71,6 +71,11 @@ alter table wgd_agent.threads add column if not exists kind text not null defaul
 alter table wgd_agent.threads add column if not exists status text;
 alter table wgd_agent.threads add column if not exists summary text;
 alter table wgd_agent.threads add column if not exists max_turns int;
+-- Sub-agents (subtasks.rs): the thread that started it, the tools it was
+-- narrowed to (none: all a sub-agent may have).
+alter table wgd_agent.threads add column if not exists parent uuid references wgd_agent.threads(id) on delete set null;
+alter table wgd_agent.threads add column if not exists tools text[];
+create index if not exists threads_parent on wgd_agent.threads (parent) where parent is not null;
 create table if not exists wgd_agent.runs (
   id uuid primary key,
   thread_id uuid not null references wgd_agent.threads(id) on delete cascade,

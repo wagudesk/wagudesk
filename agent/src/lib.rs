@@ -32,6 +32,7 @@ mod tools;
 mod memory;
 mod memory_api;
 mod schedule;
+mod subtasks;
 mod view;
 mod vm;
 

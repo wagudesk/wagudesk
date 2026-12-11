@@ -217,9 +217,63 @@ pub(crate) fn sub_agent_keeps(server: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// What a run may use: a chat's, a scheduled task's (everything the member
+/// has), or a sub-agent's (subtasks.rs): no memory writes (M9), no
+/// sub-agents of its own, and maybe narrowed further by its parent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scope {
+    pub sub: bool,
+    /// Server names ("site") or tool names ("site__site_read"): only those
+    /// (the built-in server `agent` always stays). None: no narrowing.
+    pub tools: Option<Vec<String>>,
+}
+
+impl Scope {
+    /// Of a server, what this scope keeps on top of `base` (the server's
+    /// own filter, empty: all): None, nothing (the server is left out).
+    pub(crate) fn keep(&self, server: &str, base: Vec<String>) -> Option<Vec<String>> {
+        let mut base = base;
+        if self.sub && server == "agent" {
+            let all: Vec<String> = crate::subtasks::PARENT_ONLY.iter().map(|s| s.to_string()).collect();
+            base = crate::builtin::TOOLS.iter().map(|s| s.to_string()).filter(|t| !all.contains(t)).collect();
+        }
+        let Some(want) = self.tools.as_ref().filter(|_| server != "agent") else { return Some(base) };
+        if want.iter().any(|w| w == server) {
+            return Some(base);
+        }
+        let named: Vec<String> = want.iter().filter_map(|w| w.split_once("__").filter(|(s, _)| *s == server).map(|(_, t)| t.to_string())).collect();
+        if named.is_empty() {
+            return None;
+        }
+        let out: Vec<String> = if base.is_empty() { named } else { named.into_iter().filter(|t| base.contains(t)).collect() };
+        (!out.is_empty()).then_some(out)
+    }
+}
+
 impl Source {
     pub(crate) fn set(&self, owner: &str) -> Result<ExtensionSet<ExtensionConfig>> {
         self.set_for(owner, true)
+    }
+
+    /// The member's servers as `scope` allows.
+    pub(crate) fn set_scoped(&self, owner: &str, scope: &Scope) -> Result<ExtensionSet<ExtensionConfig>> {
+        if *scope == Scope::default() {
+            return self.set(owner);
+        }
+        let set = self.set_for(owner, !scope.sub)?;
+        let configs: Vec<ExtensionConfig> = set
+            .extensions()
+            .iter()
+            .cloned()
+            .filter_map(|c| match &c {
+                ExtensionConfig::StreamableHttp { name, available_tools, .. } => {
+                    let keep = scope.keep(name, available_tools.clone())?;
+                    Some(only(c, &keep.iter().map(String::as_str).collect::<Vec<_>>()))
+                }
+                _ => Some(c),
+            })
+            .collect();
+        Ok(ExtensionSet::new(owner, None, configs)?)
     }
 
     /// The member's servers; without `memory_writes` (a sub-agent's,
@@ -227,7 +281,7 @@ impl Source {
     /// (`sub_agent_keeps`): the memory server is its read-only endpoint
     /// and lists memory::READ_ONLY only (same name: `memory__memory_read`),
     /// mcp-git lists GIT_READS only, no code workspace (oi-kit refuses a
-    /// tool it did not list). No sub-agent yet (BACKGROUND.md lot 2).
+    /// tool it did not list). Sub-agents: subtasks.rs, through set_scoped.
     pub(crate) fn set_for(&self, owner: &str, memory_writes: bool) -> Result<ExtensionSet<ExtensionConfig>> {
         let file = self.0.tools.get();
         let members = self.0.members.get();
@@ -235,7 +289,8 @@ impl Source {
         // This server's own MCP endpoints: the built-in tools (builtin.rs),
         // the code workspace (vm/mod.rs), the memory (memory.rs).
         let own: Vec<Server> = [
-            Some(("agent", self.0.builtin_url.clone(), 120)),
+            // 660: task_wait may wait up to subtasks::WAIT_MAX.
+            Some(("agent", self.0.builtin_url.clone(), 660)),
             self.0.vm.as_ref().map(|w| ("code", w.mcp_url.clone(), 660)),
             self.0.memory.as_ref().map(|m| ("memory", if memory_writes { m.mcp_url.clone() } else { m.mcp_ro_url.clone() }, 180)),
         ]
@@ -273,7 +328,7 @@ fn configs<'a>(servers: impl Iterator<Item = &'a Server>, bearer: &str, memory_w
 #[async_trait]
 impl ExtensionSource<Session, ExtensionConfig> for Source {
     async fn advertise(&self, session: &Session) -> Result<ExtensionLease<ExtensionConfig>> {
-        Ok(self.0.extensions.resolve(&self.set(&session.owner)?).await)
+        Ok(self.0.extensions.resolve(&self.set_scoped(&session.owner, &session.scope)?).await)
     }
 
     /// The call has not started yet (its future is lazy): this server's

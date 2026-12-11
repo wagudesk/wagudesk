@@ -11,11 +11,12 @@
   import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import { prefs, setPref, narrow } from './prefs.svelte.js'
-  import { toolLabel, isNote, remembered } from './tools.js'
+  import { toolLabel, isNote, remembered, subAgentId } from './tools.js'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
   import Remembered from './Remembered.svelte'
+  import SubAgent from './SubAgent.svelte'
   import PanicDot from './PanicDot.svelte'
   import Composer from './Composer.svelte'
   import Panel from './Panel.svelte'
@@ -241,7 +242,7 @@
     parts.forEach((p, i) => {
       const key = p.mid + ':' + i
       const folds = prefs.tools === 'compact' && (
-        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
+        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !subAgentId(view.results.get(p.id)) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
         (p.type === 'thinking' && p.text.trim()))
       if (!folds) {
         // An empty text between two actions does not split them.
@@ -390,6 +391,8 @@
     <Improvement call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call' && remembered(p, view.results.get(p.id))}
     <Remembered call={p} result={view.results.get(p.id)} live={running} />
+  {:else if p.type === 'tool_call' && subAgentId(view.results.get(p.id))}
+    <SubAgent call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call'}
     <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={answer} />
   {:else if p.type === 'gate'}

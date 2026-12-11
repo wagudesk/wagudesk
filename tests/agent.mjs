@@ -33,6 +33,10 @@ const paths = []
 let mode = 'normal' // normal | slow | error
 // Next answers, in order: {tool, args} (a tool call) or {text}; empty: normal.
 const script = []
+// Sub-agents (lot 2): their requests by the marker in their opening
+// message (SOUS-<key>), answered from subScripts[key], kept apart.
+const subScripts = {}
+const subRequests = {}
 const api = http.createServer((req, res) => {
   let body = ''
   req.on('data', (d) => { body += d })
@@ -52,20 +56,24 @@ const api = http.createServer((req, res) => {
         res.write(`data: ${JSON.stringify({ id: 'gen-tic', object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [{ index: 0, delta: { role: 'assistant', content: 'TIC.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`)
         return res.end()
       }
-      requests.push(b)
-      paths.push(req.url)
+      const first = JSON.stringify(b.messages?.find((m) => m.role === 'user') ?? {})
+      const sub = first.includes('Sous-tâche confiée') && /SOUS-([A-Z])/.exec(first)?.[1]
+      if (sub) (subRequests[sub] ??= []).push(b)
+      else { requests.push(b); paths.push(req.url) }
       if (mode === 'error') { res.writeHead(500, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'boom', code: 500 } })) }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      const next = script.shift()
+      const next = sub ? subScripts[sub]?.shift() : script.shift()
+      // One id per answer, as a real provider gives (it becomes the message's id).
+      const gid = `gen-${randomBytes(6).toString('hex')}`
       if (next?.tool) {
-        const c = (delta, finish) => `data: ${JSON.stringify({ id: 'gen-t', object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+        const c = (delta, finish) => `data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
         res.write(c({ role: 'assistant', content: '', tool_calls: [{ index: 0, id: next.id ?? `call_${randomBytes(4).toString('hex')}`, type: 'function', function: { name: next.tool, arguments: JSON.stringify(next.args ?? {}) } }] }, null))
         res.write(c({}, 'tool_calls'))
         res.write('data: [DONE]\n\n')
         return res.end()
       }
       const words = mode === 'slow' ? ['Je ', 'réfléchis ', 'longuement ', 'à ', 'ta ', 'question ', 'très ', 'lentement.'] : next?.text ? [next.text] : ['Bonjour ', 'à ', 'toi !']
-      const chunk = (delta, finish) => `data: ${JSON.stringify({ id: 'gen-1', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'test/model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+      const chunk = (delta, finish) => `data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'test/model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
       res.write(chunk({ role: 'assistant', content: '' }, null))
       for (const w of words) {
         if (res.destroyed) return
@@ -73,7 +81,7 @@ const api = http.createServer((req, res) => {
         await sleep(mode === 'slow' ? 400 : 20)
       }
       res.write(chunk({}, 'stop'))
-      res.write(`data: ${JSON.stringify({ id: 'gen-1', object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })}\n\n`)
       res.write('data: [DONE]\n\n')
       return res.end()
     }
@@ -329,7 +337,7 @@ try {
   let reqs0 = requests.length
   let t = await turn(T2, { text: 'Fais écho' })
   const tools = (requests[reqs0]?.tools || []).map((x) => x.function?.name).sort()
-  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_history,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
+  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_cancel,agent__task_history,agent__task_start,agent__task_status,agent__task_wait,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
   check(/SITE-INSTRUCTIONS/.test(JSON.stringify(requests[reqs0]?.messages?.[0])), 'server instructions in the system prompt')
   check(mcpCalls.length === 1 && mcpCalls[0].login === 'ana' && mcpCalls[0].name === 'echo' && mcpCalls[0].args.text === 'coucou', 'tool called on the MCP server as the member', mcpCalls)
   const callPart = t.parts.find((p) => p.type === 'tool_call'), resPart = t.parts.find((p) => p.type === 'tool_result')
@@ -1468,6 +1476,93 @@ try {
   pg2 = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select string_agg(owner, ',' order by owner) from (select distinct owner from wgd_agent.threads where owner in ('zoe', 'lea')) o; select string_agg(login, ',') from wgd_agent.departed"], { encoding: 'utf8' })
   check(pg2.stdout.split('\n')[0].trim() === 'lea' && !pg2.stdout.split('\n')[1]?.includes('lea'), 'departed (M6): a gone member\'s threads deleted after 30 days; a member back is not departed', pg2.stdout)
 
+  // ---------- Sub-agents (docs/BACKGROUND.md lot 2) ----------
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  const psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const results = (tt) => tt.parts.filter((p) => p.type === 'tool_result')
+  const TP = randomUUID()
+  await call('PUT', `/api/v1/threads/${TP}`)
+  subScripts.A = [{ tool: 'site__echo', args: { text: 'from-sub-a' } }, { text: 'Réponse **A** : 12 CHF (ANS-A).' }]
+  subScripts.B = [{ text: 'Réponse B (ANS-B).' }]
+  script.push(
+    { tool: 'agent__task_start', args: { title: 'Fournisseur A', instructions: 'Compare le prix chez A (SOUS-A).', tools: ['site__echo'] } },
+    { tool: 'agent__task_start', args: { title: 'Fournisseur B', instructions: 'Compare le prix chez B (SOUS-B).', max_turns: 3 } },
+    { tool: 'agent__task_wait', args: {} },
+    { text: 'A est moins cher.' },
+  )
+  const ev = listen(null, 'ana', '/api/v1/events')
+  mcpCalls.length = 0
+  t = await turn(TP, { text: 'Compare A et B' })
+  await ev.stop()
+  let rs = results(t)
+  const idA = /Sub-agent started: ([0-9a-f-]{36})/.exec(rs[0]?.text || '')?.[1], idB = /Sub-agent started: ([0-9a-f-]{36})/.exec(rs[1]?.text || '')?.[1]
+  check(rs[0]?.ok && idA && rs[1]?.ok && idB && t.end?.status === 'done', 'task_start: two sub-agents, their ids at once', rs)
+  check(/ANS-A/.test(rs[2]?.text || '') && /ANS-B/.test(rs[2]?.text || '') && /Réponse \*\*A\*\* : 12 CHF/.test(rs[2]?.text || '') && /— done/.test(rs[2]?.text || ''), 'task_wait: both done, their full answers (markdown kept)', rs[2]?.text)
+  const subTools = (k) => (subRequests[k]?.[0]?.tools || []).map((x) => x.function?.name).sort().join(',')
+  check(subTools('A') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_history,site__echo', 'sub-agent A: narrowed to site__echo (+ the built-in ones), no task_*', subTools('A'))
+  check(/site__publish/.test(subTools('B')) && /memory__memory_read/.test(subTools('B')) && !/memory__memory_write|memory__memory_append|task_start|code__/.test(subTools('B')), 'sub-agent B: the member\'s tools, memory read only, no sub-agents', subTools('B'))
+  const openA = JSON.stringify(subRequests.A?.[0]?.messages?.filter((m) => m.role === 'user') ?? [])
+  check(/Sous-tâche confiée/.test(openA) && /SOUS-A/.test(openA) && !/Compare A et B/.test(openA) && /PERSONA-V2/.test(JSON.stringify(subRequests.A?.[0]?.messages?.[0])), 'sub-agent A: the persona and its instructions, not the parent\'s conversation', openA.slice(0, 500))
+  check(mcpCalls.some((c) => c.login === 'ana' && c.args?.text === 'from-sub-a'), 'sub-agent A called its tool as the member', mcpCalls)
+  check(psql(`select string_agg(kind || ':' || coalesce(parent::text, '') || ':' || coalesce(max_turns, 0) || ':' || coalesce(array_to_string(tools, '+'), '-'), ',' order by title) from wgd_agent.threads where id in ('${idA}', '${idB}')`) === `sub:${TP}:20:site__echo,sub:${TP}:3:-`, 'threads: kind sub, parent, max_turns (20 by default), tools', psql(`select kind, parent, max_turns, tools from wgd_agent.threads where id in ('${idA}', '${idB}')`))
+  x = await call('GET', '/api/v1/tasks')
+  const kA = x.json?.tasks?.find((tt) => tt.id === idA)
+  check(kA?.kind === 'sub' && kA.title === '↳ Fournisseur A' && kA.status === 'done' && kA.run?.trigger === 'agent' && /ANS-A/.test(kA.summary || ''), 'in « Tâches »: ↳ title, kind sub, trigger agent, its summary', kA)
+  check(ev.events.some((e) => e.event === 'task' && e.data.id === idA && e.data.status === 'running') && ev.events.some((e) => e.event === 'task' && e.data.id === idB && e.data.status === 'done'), 'member events: the sub-agents\' runs', ev.events.filter((e) => e.event === 'task').map((e) => [e.data.title, e.data.status]))
+  x = await call('GET', `/api/v1/threads/${idA}`, 'max')
+  check(x.status === 404, `someone else's sub-agent thread: 404 (${x.status})`)
+
+  // Checked: unknown tools, a gate in a sub-agent (waits for the member), the limit per run, cancel.
+  subScripts.D = [{ tool: 'site__publish', args: {}, id: 'call_sub_pub' }, { text: 'Publié (ANS-D).' }]
+  subScripts.E = [{ text: 'E.' }]
+  script.push(
+    { tool: 'agent__task_start', args: { title: 'X', instructions: 'SOUS-X', tools: ['compta', 'site__nope'] } },
+    { tool: 'agent__task_start', args: { title: 'Publier', instructions: 'Publie (SOUS-D).' } },
+    { tool: 'agent__task_start', args: { title: 'E1', instructions: 'SOUS-E' } },
+    { tool: 'agent__task_start', args: { title: 'E2', instructions: 'SOUS-E' } },
+    { tool: 'agent__task_start', args: { title: 'E3', instructions: 'SOUS-E' } },
+    { tool: 'agent__task_wait', args: { timeout_s: 3 } },
+    { text: 'D attend ta confirmation.' },
+  )
+  t = await turn(TP, { text: 'Publie' })
+  rs = results(t)
+  check(rs[0]?.ok === false && /unknown or not allowed for a sub-agent: compta, site__nope/.test(rs[0]?.text || ''), 'task_start: unknown tools refused, by name', rs[0])
+  const idD = /Sub-agent started: ([0-9a-f-]{36})/.exec(rs[1]?.text || '')?.[1]
+  check(rs[2]?.ok && rs[3]?.ok && rs[4]?.ok === false && /3 sub-agents already started in this run/.test(rs[4]?.text || ''), 'AGENT_MAX_SUBS per run: the fourth refused', rs.slice(2, 5).map((p) => p.text))
+  check(/waiting for the user's confirmation/.test(rs[5]?.text || '') && new RegExp(`${idD} · Publier — waiting`).test(rs[5]?.text || ''), 'task_wait: a sub-agent at its gate is « waiting », the wait ends', rs[5]?.text)
+  x = await call('GET', '/api/v1/tasks')
+  const kD = x.json?.tasks?.find((tt) => tt.id === idD)
+  check(kD?.status === 'waiting' && kD.gates?.[0]?.id === 'call_sub_pub', 'the sub-agent\'s gate waits for the member in « Tâches »', kD)
+  script.push({ tool: 'agent__task_cancel', args: { id: idD } }, { tool: 'agent__task_status', args: { ids: [idD] } }, { text: 'Arrêté.' })
+  t = await turn(TP, { text: 'Laisse tomber la publication' })
+  rs = results(t)
+  check(rs[0]?.ok && new RegExp(`${idD} stopped`).test(rs[0].text) && /— cancelled/.test(rs[1]?.text || ''), 'task_cancel: a waiting sub-agent stopped', rs.map((p) => p.text))
+  x = await call('GET', `/api/v1/threads/${idD}`)
+  check(x.json?.gates?.length === 0 && psql(`select status from wgd_agent.threads where id = '${idD}'`) === 'cancelled' && !mcpCalls.some((c) => c.name === 'publish'), 'its gate closed, nothing published', x.json?.gates)
+
+  // Stopping the parent stops its sub-agents.
+  subScripts.H = [{ tool: 'site__echo', args: { text: 'lent' } }, { tool: 'site__echo', args: { text: 'lent' } }, { text: 'H.' }]
+  script.push({ tool: 'agent__task_start', args: { title: 'Lent', instructions: 'SOUS-H' } }, { tool: 'agent__task_wait', args: {} })
+  const sp = listen(TP)
+  await sleep(150)
+  await call('POST', `/api/v1/threads/${TP}/messages`, 'ana', { id: randomUUID(), text: 'Lance H' })
+  await sp.until((e) => e.event === 'message' && e.data.parts?.some((p) => p.type === 'tool_call' && p.name === 'agent__task_wait'), 8000)
+  const idH = /Sub-agent started: ([0-9a-f-]{36})/.exec(JSON.stringify(sp.events))?.[1]
+  await call('POST', `/api/v1/threads/${TP}/cancel`)
+  await sp.until((e) => e.event === 'run' && e.data.status !== 'running', 8000)
+  await sp.stop()
+  let hs = ''
+  for (let i = 0; i < 40 && hs !== 'cancelled'; i++) { hs = psql(`select status from wgd_agent.threads where id = '${idH}'`); if (hs !== 'cancelled') await sleep(100) }
+  check(idH && hs === 'cancelled', 'parent stopped: its running sub-agent cancelled', [idH, hs])
+  // A thread that is not a sub-agent's parent: nothing to wait for; a sub-agent's id from elsewhere: not found.
+  const TQ = randomUUID()
+  await call('PUT', `/api/v1/threads/${TQ}`)
+  script.push({ tool: 'agent__task_wait', args: {} }, { tool: 'agent__task_status', args: { ids: [idA] } }, { text: 'ok' })
+  t = await turn(TQ, { text: 'Rien' })
+  rs = results(t)
+  check(/no sub-agent of this conversation is running/.test(rs[0]?.text || '') && rs[1]?.ok === false && /no sub-agent/.test(rs[1]?.text || ''), 'another conversation: no sub-agent to wait for, not another\'s', rs.map((p) => p.text))
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.
@@ -1483,6 +1578,7 @@ try {
     const open = async (who, width, path, scheme = 'dark') => {
       const page = await (await browser.createBrowserContext()).newPage()
       page.on('pageerror', (e) => errors.push(`${path}: ${e.message}`))
+      if (process.env.CONSOLE) page.on('console', async (m) => { if (m.type() === 'error') log('console', path, m.text(), await Promise.all(m.args().map((a) => a.evaluate((v) => v instanceof Error ? v.stack : String(v)).catch(() => '?')))) })
       page.on('dialog', (d) => d.accept())
       await page.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
       await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
@@ -1526,6 +1622,12 @@ try {
     const tphone = await open('ana', 390, '/tasks')
     check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
     await shot(tphone, 'tasks-scheduled-phone')
+    // Sub-agents (lot 2): a card each under the message, state and link.
+    const sp2 = await open('ana', 1280, `/t/${TP}`)
+    body = await sp2.evaluate(() => document.body.innerText)
+    const subLinks = await sp2.evaluate(() => [...document.querySelectorAll('.sub a')].map((a) => a.getAttribute('href')))
+    check(/Fournisseur A/.test(body) && /Fournisseur B/.test(body) && /fini/.test(body) && /arrêté/.test(body) && subLinks.some((h) => h.endsWith(`/t/${idA}`)), 'browser: the sub-agents\' cards (state, link to their conversation)', [body.slice(0, 800), subLinks])
+    await shot(sp2, 'sub-agents')
     check(errors.length === 0, 'browser: no page errors', errors)
     await browser.close()
     log('screenshots in', process.env.SHOTS)
