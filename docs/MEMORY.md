@@ -109,9 +109,11 @@ wgd-agent. Elle est simple et marche (`tests/agent.mjs:780-920`).
    laisser une consigne durable (empoisonnement de mémoire).
 6. **Tâches planifiées et scripts** (BACKGROUND.md §5, D5) : `tasks/` et
    `scripts/` ne sont pas encore écrivables (`TEAM_PATHS`) ni montrés.
+   *Lot 6 (2026-12-11) : écrivables, `tasks/` tourne (planificateur) ;
+   `scripts/` gardé seulement.*
 7. **Départ d'un membre** : `wgd member remove` retire ses accès, pas son
    dépôt `user-<login>` (il reste, sans propriétaire). *Lot 5 : archivé
-   (§9) ; la purge à 30 jours et ses fils en base restent à faire.*
+   (§9) ; purge à 30 jours (dépôt et fils en base) faite au lot 6.*
 8. **Pas de page pour inspecter** (TODO « interface qui permet
    d'inspecter la config workspace et user »).
 
@@ -341,9 +343,14 @@ Une page **« Mémoire »** (`ui/src/routes/memoire`), qui **est** la vue
   devant (PROJECT.md §11a). Un push direct sur `main` à GitHub contourne
   donc les propositions (D6). À fermer par une protection de branche
   `main` sur GitHub (posée par `gh_sync.rs`), à vérifier avant le lot 4.
-  **Toujours ouvert après le lot 4** : `cp/src/gh_sync.rs` ne pose pas de
-  protection de branche ; un push sur `main` à GitHub contourne encore
-  les propositions. Hors du lot 4 (rien côté agent ne peut l'empêcher).
+  **Fermé le 2026-12-11, côté mcp-git** : une org GitHub gratuite n'a ni
+  protection de branche ni ruleset sur un dépôt privé (« Upgrade to GitHub
+  Pro »), et sur le GitHub d'une équipe nous ne sommes pas admin. La
+  synchro de mcp-git (`guarded` dans `git.json` : `assistant/`, `skills/`,
+  `tasks/`, `scripts/`) ne prend donc pas un `main` de GitHub qui touche la
+  mémoire : ses commits deviennent la proposition
+  `wagu/memoire-github-<commit>` (acceptée ou rejetée par une admin comme
+  les autres) et `main` est remis sur GitHub où il était.
 
 API (sous `/api/v1/memory`, même identité que le reste) : `GET
 /{scope}/files`, `GET /{scope}/file?path=`, `GET /{scope}/log?path=`,
@@ -705,6 +712,21 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
    `TEAM_PATHS` (et perso), validation des en-têtes, index des tâches dans
    le prompt. *Tests* : avec ceux du planificateur.
 
+   **Fait (2026-12-11).** `TEAM_PATHS` = `assistant/`, `skills/`, `tasks/`,
+   `scripts/` (la page « Mémoire » les montre ; mcp-git les garde contre un
+   push direct sur GitHub, §7) ; chaque écriture d'un `tasks/*.md` est
+   vérifiée (`schedule::check_write`) ; le prompt a « Tes tâches
+   planifiées » (un ligne par tâche : à qui, cron, prochain passage, ou
+   « NE TOURNE PAS : raison ») et « Ta mémoire » dit comment en écrire une.
+   Le planificateur, l'API et la page : BACKGROUND.md §5. La purge M6 :
+   mcp-git efface `users/.departed/<login>-<date>.git` 30 jours après sa
+   date (`MCP_GIT_DEPARTED_DAYS`, dans sa boucle de 10 minutes, pas de
+   cron à part) ; l'agent efface les fils d'un login sorti des membres
+   depuis 30 jours (`AGENT_DEPARTED_DAYS`, `wgd_agent.departed` : la date
+   où il l'a vu partir ; s'il revient, la ligne s'efface). Tests :
+   `cargo test` agent 39/39, mcp-git `archive_dates`, `tests/agent.mjs`
+   316/316 (avec le navigateur), `tests/git-mcp.mjs` 93/93.
+
 **Revue des lots 1 à 5 (2026-12-10).** Corrigé après une relecture :
 - `memory_write` : `expect` doit être un id de commit (7 à 40 chiffres
   hex) ; un nom de branche (`main`, `HEAD`) donnait la pointe, donc
@@ -767,7 +789,7 @@ Toutes les propositions sont acceptées ; pour M7, **oui**.
 | M10 | rangement de la mémoire | à la demande, quand l'écriture dépasse le budget ; pas de tâche planifiée par défaut (coût) |
 | M11 | page « Mémoire » | lecture, historique, annuler, propositions ; **pas** d'éditeur (espace de code et GitHub suffisent) ; elle sert aussi de vue « Configuration » de BACKGROUND §5 |
 
-## 11. État de la réalisation (2026-12-10, fin de session)
+## 11. État de la réalisation (2026-12-11)
 
 **Fait** (branche `wip/agent-memory-impl`, mergée dans main) :
 
@@ -795,16 +817,24 @@ captures) : la page « Mémoire » (proposition vue par l'admin et par le
 membre, « Accepter » depuis la page, téléphone), la carte « Retenu » et
 « Oublier ».
 
-**Pas vérifié** : le ton des nouveaux invariants (`tests/run-persona.sh`).
+**Vérifié le 2026-12-11** : le ton (`tests/run-persona.sh wagulu esteban`,
+agent reconstruit en local) : tutoiement par défaut, vouvoiement rendu,
+rien d'inventé ; et une tâche planifiée demandée en vrai (« chaque lundi à
+8 h, les factures impayées ») : le modèle annonce le coût, fait confirmer
+l'horaire, écrit `tasks/factures-impayees.md` (`0 8 * * 1`) valide dans la
+mémoire perso.
 
 **Décidé** : le filtre à secrets vaut aussi dans mcp-git sur
 `user-<login>` (outils et push), `lib/secrets` partagé ; `tests/git-mcp.mjs`
 89/89.
 
-**Ensuite, dans l'ordre** :
-1. `tests/run-persona.sh` ;
-2. déployer : `wgd --debug release` (mcp et l'agent dans le même
-   déploiement de chaque équipe : l'ancien mcp-git dégradait sans bruit) ;
-3. protéger `main` de `ws-<id>` sur GitHub (`gh_sync.rs`, §7) ;
-4. lot 6 avec le lot 3 de BACKGROUND.md (planificateur, purge à 30 jours
-   des mémoires archivées).
+**Fait le 2026-12-11** (branche `wip/memory-finish`, mergée dans main) :
+
+| Quoi | Commit |
+|---|---|
+| `main` de `ws-<id>` gardé contre un push GitHub sur la mémoire (§7) | `7c2c841` |
+| lot 6 + lot 3 de BACKGROUND.md (planificateur, « Planifiées »), purge M6 | `0479957` |
+
+**Reste** : déployer (`wgd --debug release`, avec accord) ; les scripts
+(`scripts/`, VM serveur : BACKGROUND.md lot 4) ; les sous-agents (lot 2) ;
+l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).

@@ -35,6 +35,10 @@ export const api = {
   permissions: () => call('GET', '/permissions'),
   setPermissions: (ask) => call('PUT', '/permissions', { ask }),
   tasks: () => call('GET', '/tasks').then((r) => r.tasks),
+  // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
+  schedules: () => call('GET', '/schedules'),
+  scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),
+  scheduleEnabled: (scope, path, enabled) => call('POST', '/schedules/enabled', { scope, path, enabled }),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".
   memoryFiles: (s) => call('GET', `/memory/${s}/files`),
   memoryFile: (s, p) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}`),

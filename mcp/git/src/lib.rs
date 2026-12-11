@@ -766,6 +766,9 @@ async fn serve() -> anyhow::Result<()> {
                             tracing::warn!(repo = r.cfg.name, "sync: {x:#}");
                         }
                     }
+                    for name in rs.purge_departed(departed_days()) {
+                        tracing::info!("departed member's memory erased: users/.departed/{name}");
+                    }
                 })
                 .await;
             }
@@ -788,4 +791,10 @@ async fn serve() -> anyhow::Result<()> {
     tracing::info!("mcp-git listening on http://{listen}");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Days a departed member's archived memory is kept (MCP_GIT_DEPARTED_DAYS,
+/// default 30: docs/MEMORY.md M6).
+fn departed_days() -> i64 {
+    std::env::var("MCP_GIT_DEPARTED_DAYS").ok().and_then(|v| v.trim().parse().ok()).filter(|d| *d >= 1).unwrap_or(30)
 }

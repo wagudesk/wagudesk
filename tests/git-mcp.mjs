@@ -89,7 +89,7 @@ const checker = createServer((req, res) => {
 // ---- configuration, users, hooks
 const cfg = {
   repos: [
-    { name: 'workspace', url: gh, key: join(T, 'dummy_key'), branches: 'wagu/*', writers: 'all', check: `http://127.0.0.1:${CHECK_PORT}/internal/check`, check_path: 'sites/main', seed, description: 'The website (Hugo) and the team settings.' },
+    { name: 'workspace', url: gh, key: join(T, 'dummy_key'), branches: 'wagu/*', writers: 'all', check: `http://127.0.0.1:${CHECK_PORT}/internal/check`, check_path: 'sites/main', seed, guarded: ['assistant/', 'skills/'], description: 'The website (Hugo) and the team settings.' },
     { name: 'tools', url: ghTools, key: join(T, 'dummy_key'), create_branches: true, description: 'Scripts.' },
     { name: 'their', url: `http://127.0.0.1:${HTTP_PORT}/their.git`, token_file: tokenFile, create_branches: true, description: 'On their own GitHub.' }
   ],
@@ -288,6 +288,19 @@ try {
   writeFileSync(join(op, 'README.md'), 'hi\n'); sh(op, 'add', '-A'); sh(op, 'commit', '-qm', 'readme'); sh(op, 'push', '-q', 'origin', 'main')
   i = await internal('POST', 'sync', { repo: 'workspace' })
   check(i.status === 200 && /fast-forwarded: main/.test(i.text), 'sync: fast-forward from GitHub', i.text)
+  // Someone pushes the team's memory to main on GitHub: a proposal, main put back.
+  const mainBefore = ghHead(gh, 'main')
+  sh(op, 'pull', '-q', 'origin', 'main')
+  mkdirSync(join(op, 'assistant'), { recursive: true })
+  writeFileSync(join(op, 'assistant/context.md'), 'pushed on GitHub\n'); sh(op, 'add', '-A'); sh(op, 'commit', '-qm', 'memory on GitHub'); sh(op, 'push', '-q', 'origin', 'main')
+  const pushed = ghHead(gh, 'main')
+  i = await internal('POST', 'sync', { repo: 'workspace' })
+  const prop = `wagu/memoire-github-${pushed.slice(0, 7)}`
+  check(i.status === 200 && i.text.includes(`kept as the proposal ${prop}`), 'sync: main on GitHub touching a guarded path becomes a proposal', i.text)
+  check(ghHead(gh, 'main') === mainBefore && (await internal('GET', 'rev?repo=workspace&rev=main')).text === mainBefore, 'sync: main put back on GitHub, not moved here', [ghHead(gh, 'main'), mainBefore])
+  check((await internal('GET', `rev?repo=workspace&rev=${prop}`)).text === pushed && ghHead(gh, prop) === pushed, 'sync: the proposal branch here and on GitHub', prop)
+  i = await internal('POST', 'sync', { repo: 'workspace' })
+  check(i.status === 200 && !/kept as the proposal/.test(i.text), 'sync again: nothing more', i.text)
 
 
   // -------------------------------------------- their own GitHub (token)

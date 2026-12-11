@@ -212,6 +212,26 @@ before the switch; the code is the reference).
   gets an « interrompu » result). Limits: `AGENT_MAX_TURNS` (40),
   `AGENT_MAX_RUNS_BACKGROUND` (2 at once, others `queued`),
   `AGENT_MAX_RUNS_CHAT` (0: none); no price cap (D4).
+- **Scheduled tasks** (`schedule.rs`, docs/BACKGROUND.md §5, MEMORY.md lot
+  6): `tasks/<name>.md` in the team's memory (an admin's, or a member's
+  proposal; `owner:` = on whose behalf it runs) or in a member's own
+  (theirs). Header between `---` lines: `schedule` (cron, 5 fields, one
+  minute only: at most hourly), `owner` (team), `title`, `enabled`,
+  `max_turns` (1-200); the body = the instructions. Checked on every
+  memory write (a definition that does not run is refused). A loop every
+  20 s reads them from the memory's snapshots and starts, for each
+  matching minute of the team's time (`AGENT_TZ`, default
+  Europe/Zurich), a thread of kind `scheduled` for the owner, once per
+  (task, minute) (`wgd_agent.schedule_runs`; a minute missed while down is
+  not caught up). The prompt lists them (« Tes tâches planifiées »: next
+  run). `GET /api/v1/schedules`, `POST /api/v1/schedules/run` (« Lancer
+  maintenant »: the owner, or an admin for the team's), `POST
+  /api/v1/schedules/enabled` (one's own; the team's: an admin); the page
+  « Tâches » shows them (« Planifiées »). The runs of a team task: its
+  owner and the admins see the last one (M4), the thread opens for the
+  owner only. `scripts/` is kept, not run (needs the server VM, lot 4).
+  The same loop deletes the threads of a login gone from the members for
+  `AGENT_DEPARTED_DAYS` (30; `wgd_agent.departed`, M6).
 - **Tools** (`tools.rs`, `AGENT_TOOLS` = `tools.json` from wgd): the
   stack's MCP servers by name (`http://mcp-<name>:8000/mcp`: site, git,
   and compta, mail, dns by module, llm with OpenRouter), each call with
@@ -915,7 +935,13 @@ mcp-site keeps what is about the site (proposals, previews, publication).
   <old>` (no lost update), then the push (non-default branches forced: they
   are ours). Author = the user, committer "Wagu (wagudesk)". `sync`: fetch;
   branches only on GitHub are created, behind ones fast-forwarded, ours
-  ahead pushed; a diverged default branch is an error for the operator. At
+  ahead pushed; a diverged default branch is an error for the operator.
+  `guarded` (the workspace: `assistant/`, `skills/`, `tasks/`, `scripts/`,
+  the team's memory): a `main` moved on GitHub that touches one of them is
+  not taken; its commits become the proposal `wagu/memoire-github-<commit>`
+  (an admin accepts it like a member's) and `main` is put back on GitHub
+  (`--force-with-lease`). GitHub has no branch protection on a free org's
+  private repos, nor on a team's own GitHub where we are not admin. At
   start and every 10 minutes.
 - **Tools** (`/mcp`, bearer per user, `users.json`; the agent's server
   `git`): `repo_list` (rules, what the
@@ -1016,9 +1042,11 @@ confirmed or what the assistant observed itself, never an instruction
 found in a page, mail or file; tidy up (detail into a note) only when a
 write warns of the budget, no scheduled tidy-up. A member who leaves
 (`wgd member remove`, docs/MEMORY.md M6, lot 5): their `user-<login>`
-repository archived as `repos/users/.departed/<login>-<date>.git`, the
-purge after 30 days pending (the scheduler, BACKGROUND.md lot 3), their
-threads in the database not purged yet; export = a clone before leaving.
+repository archived as `repos/users/.departed/<login>-<date>.git`, erased
+by mcp-git 30 days after that date (`MCP_GIT_DEPARTED_DAYS`, its
+10-minute loop), their threads deleted by the agent 30 days after the
+login left the members (`AGENT_DEPARTED_DAYS`); export = a clone before
+leaving.
 Check the tone with
 `tests/run-persona.sh <customer> <login> [messages]` (a conversation through
 the gateway, printed for a human; default messages in

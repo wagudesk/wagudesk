@@ -251,7 +251,7 @@ pub fn member(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: bool)
 /// `repos/users/<login>.git`, docs/MEMORY.md M6) under `repos`: moved to
 /// `users/.departed/<login>-<date>.git` (UTC date of the archive, `-2`,
 /// `-3`… if they leave twice the same day), its path printed; none: nothing.
-/// The purge after 30 days is the scheduler's (not done yet). mcp-git makes
+/// mcp-git erases it 30 days after that date (MCP_GIT_DEPARTED_DAYS). It makes
 /// an empty repository again if the same login comes back.
 fn archive_script(repos: &str, login: &str) -> String {
     let (u, l) = (sh_quote(&format!("{repos}/users")), sh_quote(login));
@@ -280,7 +280,7 @@ fn archive_personal(ctx: &Ctx, id: &str, login: &str, remote_stack: bool) -> Res
     let out = run_out(cmd).with_context(|| format!("archive the personal memory of {login}"))?;
     match out.trim() {
         "" => println!("  {login}: no personal memory to archive"),
-        p => println!("  {login}: personal memory archived to repos/{p} (purge after 30 days: pending, the scheduler)"),
+        p => println!("  {login}: personal memory archived to repos/{p} (erased by mcp-git after 30 days)"),
     }
     Ok(())
 }

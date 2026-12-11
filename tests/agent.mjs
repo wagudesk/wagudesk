@@ -28,6 +28,7 @@ const stopPg = () => spawnSync('pg_ctl', ['-D', pgData, '-m', 'fast', 'stop'])
 
 // ---------- fake OpenRouter ----------
 const requests = []
+const ticRequests = []
 const paths = []
 let mode = 'normal' // normal | slow | error
 // Next answers, in order: {tool, args} (a tool call) or {text}; empty: normal.
@@ -44,6 +45,13 @@ const api = http.createServer((req, res) => {
     // /v1/…: another OpenAI-compatible endpoint (a team's own, wgd byok set-endpoint).
     if (req.method === 'POST' && (req.url.startsWith('/api/v1/chat/completions') || req.url.startsWith('/v1/chat/completions'))) {
       const b = JSON.parse(body)
+      // The scheduled task that fires by itself (lot 6): kept apart, the default answer.
+      if (body.includes('Dis TIC.')) {
+        ticRequests.push(b)
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ id: 'gen-tic', object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [{ index: 0, delta: { role: 'assistant', content: 'TIC.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`)
+        return res.end()
+      }
       requests.push(b)
       paths.push(req.url)
       if (mode === 'error') { res.writeHead(500, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'boom', code: 500 } })) }
@@ -1352,6 +1360,101 @@ try {
   const roNone = await fetch(`${BASE}/mcp/memory-ro`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: '{}' })
   check(roNone.status === 401 || roNone.status === 403, `M9: /mcp/memory-ro without a bearer refused (${roNone.status})`)
 
+  // ---------- lot 6: scheduled tasks (tasks/*.md, schedule.rs) ----------
+  // One that fires by itself at the next minute (Zurich time), checked at the end.
+  const zh = (d) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(d).map((p) => [p.type, p.value]))
+  const fireAt = zh(new Date(Date.now() + 60000))
+  repoOf('user-ana').main.files['tasks/tic.md'] = `---\nschedule: ${Number(fireAt.minute)} ${Number(fireAt.hour)} * * *\ntitle: Tic\n---\nDis TIC.\n`
+  repoOf('user-ana').main.commit = newId()
+  const TS = randomUUID()
+  await call('PUT', `/api/v1/threads/${TS}`)
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/vite.md', content: '---\nschedule: "* * * * *"\n---\nVite.\n' } }, { text: 'Non.' })
+  t = await turn(TS, { text: 'Chaque minute' })
+  check(result(t)?.ok === false && /one minute only/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/vite.md'], 'a task every minute: refused (at most once an hour)', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/a/b.md', content: '---\nschedule: 0 8 * * 1\n---\nX.\n' } }, { text: 'Non.' })
+  t = await turn(TS, { text: 'Sous-dossier' })
+  check(result(t)?.ok === false && /tasks\/<name>\.md/.test(result(t)?.text || ''), 'a task outside tasks/<name>.md: refused', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/releve.md', content: '---\nschedule: 0 8 * * 1\nmax_turns: 5\n---\n# Relevé du lundi\nFais le relevé (RELEVE-BODY).\n' } }, { text: 'Planifié.' })
+  t = await turn(TS, { text: 'Chaque lundi à 8 h, le relevé' })
+  check(result(t)?.ok === true && /RELEVE-BODY/.test(repos['user-ana'].main.files['tasks/releve.md'] || ''), 'a personal task written (no gate)', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'tasks/stock.md', content: '---\nschedule: 0 9 1 * *\n---\nCompte le stock.\n' }, id: 'call_task1' }, { text: 'Non.' })
+  t = await turn(TS, { text: 'Tâche d\'équipe sans owner' })
+  t = await turn(TS, { gate: 'call_task1', allow: true })
+  check(result(t)?.ok === false && /owner: <login>/.test(result(t)?.text || ''), 'a team task without owner: refused', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'tasks/stock.md', content: '---\nschedule: 0 9 1 * *\nowner: zoe\n---\nCompte le stock.\n' }, id: 'call_task2' }, { text: 'Non.' })
+  t = await turn(TS, { text: 'Pour Zoé' })
+  t = await turn(TS, { gate: 'call_task2', allow: true })
+  check(result(t)?.ok === false && /not a member/.test(result(t)?.text || ''), 'a team task for someone not in the team: refused', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'team', path: 'tasks/stock.md', content: '---\nschedule: 0 9 1 * *\nowner: lea\ntitle: Stock du mois\n---\nCompte le stock (STOCK-BODY).\n' }, id: 'call_task3' }, { text: 'Planifié.' })
+  t = await turn(TS, { text: 'Pour Léa' })
+  t = await turn(TS, { gate: 'call_task3', allow: true })
+  check(result(t)?.ok === true && /owner: lea/.test(repos.workspace.main.files['tasks/stock.md'] || ''), 'a team task (admin, after the gate): on the team\'s main', result(t))
+  script.push({ text: 'ok' })
+  reqs0 = requests.length
+  await turn(TS, { text: 'Et mes tâches ?' })
+  check(/# Tes tâches planifiées/.test(sysOf(reqs0)) && /tasks\/releve\.md \(à Ana Lopes, `0 8 \* \* 1`, prochaine : lun\. /.test(sysOf(reqs0)) && /tasks\/stock\.md \(équipe, au nom de lea, `0 9 1 \* \*`/.test(sysOf(reqs0)) && /schedule: 0 8 \* \* 1/.test(sysOf(reqs0)),
+    'the prompt: the tasks\' index (next run) and how to write one', sysOf(reqs0).match(/# Tes tâches planifiées[\s\S]{0,600}/)?.[0])
+
+  x = await call('GET', '/api/v1/schedules')
+  const sOf = (j, p) => j?.tasks?.find((s) => s.path === p)
+  check(x.status === 200 && x.json.tz === 'Europe/Zurich' && sOf(x.json, 'tasks/releve.md')?.scope === 'me' && /^lun\. /.test(sOf(x.json, 'tasks/releve.md')?.next_text || '') && sOf(x.json, 'tasks/stock.md')?.owner === 'lea' && sOf(x.json, 'tasks/stock.md')?.can_run === true && sOf(x.json, 'tasks/stock.md')?.can_toggle === true,
+    'GET /schedules (admin): hers and the team\'s, next run, may run and toggle', x.json)
+  x = await call('GET', '/api/v1/schedules', 'max')
+  check(x.status === 200 && !sOf(x.json, 'tasks/releve.md') && sOf(x.json, 'tasks/stock.md')?.can_run === false && sOf(x.json, 'tasks/stock.md')?.can_toggle === false, 'GET /schedules (another member): not Ana\'s, the team\'s without its runs', x.json)
+  x = await call('POST', '/api/v1/schedules/run', 'max', { scope: 'team', path: 'tasks/stock.md' })
+  check(x.status === 403, `run now: not the owner nor an admin, 403 (${x.status})`)
+  x = await call('POST', '/api/v1/schedules/enabled', 'lea', { scope: 'team', path: 'tasks/stock.md', enabled: false })
+  check(x.status === 403 && /owner: lea/.test(repos.workspace.main.files['tasks/stock.md']) && !/enabled/.test(repos.workspace.main.files['tasks/stock.md']), `toggle a team task: a member, 403 (${x.status})`)
+
+  // « Lancer maintenant »: a scheduled thread for its owner, the instructions as the message.
+  script.push({ text: 'Relevé fait (RELEVE-DONE).' })
+  reqs0 = requests.length
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/releve.md' })
+  const TR = x.json?.thread
+  check(x.status === 200 && TR && x.json.mine === true, 'run now: a thread', x.json)
+  for (let i = 0; i < 50 && !(await call('GET', `/api/v1/threads/${TR}`)).json?.messages?.some((m) => m.role === 'assistant'); i++) await sleep(100)
+  await sleep(300)
+  x = await call('GET', `/api/v1/threads/${TR}`)
+  const runMsg = JSON.stringify(requests[reqs0]?.messages?.find((m) => m.role === 'user') ?? {})
+  check(x.status === 200 && /RELEVE-BODY/.test(runMsg) && /Tâche planifiée « Relevé du lundi »/.test(runMsg) && /compte rendu/.test(runMsg), 'run now: the model got the instructions', runMsg.slice(0, 400))
+  x = await call('GET', '/api/v1/tasks')
+  const tr = x.json?.tasks?.find((tt) => tt.id === TR)
+  check(tr?.kind === 'scheduled' && tr.title === '⏰ Relevé du lundi' && tr.run?.trigger === 'manual', 'run now: in « Tâches », kind scheduled, trigger manual', tr)
+  let pg2 = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', `select max_turns from wgd_agent.threads where id = '${TR}'`], { encoding: 'utf8' })
+  check(pg2.stdout.trim() === '5', 'run now: the task\'s max_turns on its thread', pg2.stdout)
+  x = await call('GET', '/api/v1/schedules')
+  check(sOf(x.json, 'tasks/releve.md')?.last?.thread === TR && sOf(x.json, 'tasks/releve.md')?.last?.status === 'done' && /RELEVE-DONE/.test(sOf(x.json, 'tasks/releve.md')?.last?.summary || ''), 'GET /schedules: the last run, done, its summary', sOf(x.json, 'tasks/releve.md')?.last)
+  script.push({ text: 'Stock compté.' })
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'team', path: 'tasks/stock.md' })
+  check(x.status === 200 && x.json.mine === false, 'run now: an admin starts a team task (it runs as its owner)', x.json)
+  await sleep(1500)
+  x = await call('GET', '/api/v1/tasks', 'lea')
+  check(x.json?.tasks?.some((tt) => tt.title === '⏰ Stock du mois' && tt.kind === 'scheduled'), 'the team task\'s thread is its owner\'s (Léa\'s « Tâches »)', x.json?.tasks?.map((tt) => tt.title))
+  x = await call('GET', '/api/v1/schedules')
+  check(sOf(x.json, 'tasks/stock.md')?.last && sOf(x.json, 'tasks/stock.md').last.thread === null, 'GET /schedules: the admin sees the team task\'s last run, not a link to Léa\'s thread', sOf(x.json, 'tasks/stock.md')?.last)
+
+  // Off and on (the page): a commit on the enabled line.
+  x = await call('POST', '/api/v1/schedules/enabled', 'ana', { scope: 'team', path: 'tasks/stock.md', enabled: false })
+  check(x.status === 200 && /\nenabled: false\n/.test(repos.workspace.main.files['tasks/stock.md']), 'toggle: an admin turns a team task off', [x.json, repos.workspace.main.files['tasks/stock.md']])
+  x = await call('GET', '/api/v1/schedules')
+  check(sOf(x.json, 'tasks/stock.md')?.enabled === false && sOf(x.json, 'tasks/stock.md')?.next === null, 'off: no next run', sOf(x.json, 'tasks/stock.md'))
+  x = await call('POST', '/api/v1/schedules/enabled', 'ana', { scope: 'me', path: 'tasks/releve.md', enabled: false })
+  check(x.status === 200 && /enabled: false/.test(repos['user-ana'].main.files['tasks/releve.md']), 'toggle: one\'s own task', x.json)
+
+  // The scheduler: tasks/tic.md fired at its minute, by itself.
+  let tic = null
+  for (let i = 0; i < 100 && !tic; i++) {
+    tic = (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.title === '⏰ Tic')
+    if (!tic) await sleep(1000)
+  }
+  check(tic?.kind === 'scheduled' && tic.run?.trigger === 'schedule' && ticRequests.length >= 1, 'the scheduler started tasks/tic.md at its minute', tic)
+  pg2 = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/tic.md'"], { encoding: 'utf8' })
+  check(pg2.stdout.trim() === '1', 'once (task, minute)', pg2.stdout)
+  // A departed member (M6): threads gone once past AGENT_DEPARTED_DAYS (checked at start).
+  const TZ0 = randomUUID()
+  pg2 = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-c', `insert into wgd_agent.threads (id, owner, title) values ('${TZ0}', 'zoe', 'old'), ('${randomUUID()}', 'lea', 'stays'); insert into wgd_agent.departed (login, since) values ('zoe', now() - interval '40 days'), ('lea', now() - interval '40 days')`], { encoding: 'utf8' })
+  check(pg2.status === 0, 'psql: a departed member\'s thread, 40 days ago', pg2.stderr)
+
   // A team's own OpenAI-compatible endpoint (no /api/v1): <base>/chat/completions, tools included.
   agent.kill(); await sleep(400)
   await startAgent({ LLM_BASE_URL: `${apiUrl}/v1/`, GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY })
@@ -1362,6 +1465,8 @@ try {
   t = await turn(TC, { text: 'Écho compatible' })
   check(paths.slice(p0).length === 2 && paths.slice(p0).every((x) => x === '/v1/chat/completions') && t.end?.status === 'done' && t.parts.some((x) => x.type === 'text' && x.text === 'Compatible.') && t.parts.some((x) => x.type === 'tool_result' && /compat/.test(x.text)),
     'own endpoint: <base>/chat/completions (not /api/v1), a tool call and the answer', [paths.slice(p0), t.end])
+  pg2 = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select string_agg(owner, ',' order by owner) from (select distinct owner from wgd_agent.threads where owner in ('zoe', 'lea')) o; select string_agg(login, ',') from wgd_agent.departed"], { encoding: 'utf8' })
+  check(pg2.stdout.split('\n')[0].trim() === 'lea' && !pg2.stdout.split('\n')[1]?.includes('lea'), 'departed (M6): a gone member\'s threads deleted after 30 days; a member back is not departed', pg2.stdout)
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
@@ -1412,6 +1517,15 @@ try {
     await shot(c, 'retenu')
     check(await click(c, 'Oublier') && !repos['user-ana'].main.files['context.md'].includes('SHOT-ME'), 'browser: Oublier undoes it')
     await shot(c, 'retenu-oublie')
+    // « Tâches »: the scheduled ones (lot 6), off and on from the page.
+    const tp = await open('ana', 1280, '/tasks')
+    body = await tp.evaluate(() => document.body.innerText)
+    check(/Planifiées/.test(body) && /Relevé du lundi/.test(body) && /Stock du mois/.test(body) && /au nom de lea/.test(body) && /Lancer maintenant/.test(body), 'browser: /tasks lists the scheduled tasks', body.slice(0, 800))
+    await shot(tp, 'tasks-scheduled')
+    check(await click(tp, 'Réactiver') && /enabled: true/.test(repos['user-ana'].main.files['tasks/releve.md'] + repos.workspace.main.files['tasks/stock.md']), 'browser: Réactiver turns a task back on')
+    const tphone = await open('ana', 390, '/tasks')
+    check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
+    await shot(tphone, 'tasks-scheduled-phone')
     check(errors.length === 0, 'browser: no page errors', errors)
     await browser.close()
     log('screenshots in', process.env.SHOTS)

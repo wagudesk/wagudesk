@@ -87,6 +87,22 @@ create table if not exists wgd_agent.runs (
 );
 create index if not exists runs_thread on wgd_agent.runs (thread_id, started_at desc);
 create index if not exists runs_open on wgd_agent.runs (status) where status in ('queued', 'running');
+-- Scheduled tasks (schedule.rs): one start per (task, minute); a
+-- departed member's threads, deleted after AGENT_DEPARTED_DAYS.
+create table if not exists wgd_agent.schedule_runs (
+  task text not null,
+  due text not null,
+  owner text not null,
+  trigger text not null,
+  thread_id uuid references wgd_agent.threads(id) on delete set null,
+  created_at timestamptz not null default now(),
+  primary key (task, due)
+);
+create index if not exists schedule_runs_last on wgd_agent.schedule_runs (task, created_at desc);
+create table if not exists wgd_agent.departed (
+  login text primary key,
+  since timestamptz not null default now()
+);
 -- Lowercase without accents: translated before lower(), which knows only
 -- ASCII under a C locale (both lists the same length, or translate drops).
 create or replace function wgd_agent.fold(t text) returns text language sql immutable parallel safe as $f$

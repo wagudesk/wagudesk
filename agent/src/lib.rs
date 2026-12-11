@@ -31,6 +31,7 @@ mod tasks;
 mod tools;
 mod memory;
 mod memory_api;
+mod schedule;
 mod view;
 mod vm;
 
@@ -202,6 +203,8 @@ pub async fn main() -> Result<()> {
     if let Err(e) = tasks::recover(&app).await {
         tracing::error!("recovery: {e:#}");
     }
+    // Scheduled tasks and the departed members' threads (schedule.rs).
+    schedule::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");
