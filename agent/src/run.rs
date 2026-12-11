@@ -88,6 +88,8 @@ pub struct Session {
     id: String,
     /// The member running it (their tools, their bearer).
     pub owner: String,
+    /// What its tools may be (a sub-agent's are fewer: subtasks.rs).
+    pub scope: crate::tools::Scope,
     conversation: Conversation,
 }
 
@@ -139,7 +141,8 @@ impl SessionLoader<Session> for Runtime {
         if id != self.thread.to_string() {
             bail!("unknown session {id}");
         }
-        Ok(Session { id: id.to_string(), owner: self.owner.clone(), conversation: self.app.db.conversation(self.thread).await? })
+        let scope = crate::subtasks::scope(&self.app, self.thread).await?;
+        Ok(Session { id: id.to_string(), owner: self.owner.clone(), scope, conversation: self.app.db.conversation(self.thread).await? })
     }
 }
 
@@ -282,6 +285,10 @@ pub async fn run_task(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live
     };
     tracing::info!(%thread, status = outcome.status, reason = ?outcome.reason, "run ended");
     live.send("run", end);
+    // Stopped by the member: its sub-agents too (subtasks.rs).
+    if outcome.status == "cancelled" {
+        crate::subtasks::cancel_children(&app, thread).await;
+    }
 }
 
 /// One pass of the machine, to its end (done, waiting, failed, cancelled).

@@ -35,8 +35,8 @@
 - [x] docker build une fois local et deploye en poussant les images sur le disque distant (`cp/src/images.rs`, `stack/images.yml` : tags = hash des sources, `docker save | zstd | ssh docker load` des seules images absentes, `wgd deploy --dry-run`, `--remote-build` en secours ; en prod depuis le 2026-12-10 : 132 Mio la première fois, rien ensuite)
 - [x] interface de gestion des pemrission des outils agents (fait : page « Confirmations », règles de l'équipe dans `assistant/permissions.toml`, admins seulement)
 - [ ] outil de gestion de calendrier / events (infomaniak calendar?)
-- background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement
-- [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lots 1 et 3 faits, lot 3 sans les scripts ; lots 2 et 4)
+- [x] background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement (fait : `task_start`/`task_wait`, carte « Sous-agent », docs/BACKGROUND.md §4)
+- [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lots 1, 2 et 3 faits, lot 3 sans les scripts ; lot 4)
 - [x] Mémoire de l'agent (workspace : faits, préférences, notes, skills, tâches passées et récurrentes, scripts) : proposition dans docs/MEMORY.md, M1–M11 décidées, lots 1 (écritures sûres), 2 (index des notes, budget du prompt, skills communs), 3 (recherche `memory_search`, tâches passées `task_history`) et 4 (page « Mémoire », carte « Retenu » avec « Oublier », sous-agents en lecture seule) faits, puis 5 (membre parti) et 6 (tâches planifiées, protection de la mémoire sur GitHub) le 2026-12-11
 - [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`

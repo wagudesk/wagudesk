@@ -8,7 +8,7 @@
 //! env: AGENT_MAX_TURNS (model turns in a row without the user, per task
 //! unless the thread says; default 40), AGENT_MAX_RUNS_BACKGROUND (runs at
 //! once for the tasks not attached to a chat, default 2; the others wait
-//! `queued`), AGENT_MAX_RUNS_CHAT (default 0: no limit). No price cap (D4):
+//! `queued`), AGENT_MAX_RUNS_CHAT (default 0: no limit), AGENT_MAX_RUNS_SUB (sub-agents at once, default 5: subtasks.rs). No price cap (D4):
 //! the team's credit running out ends a run (`failed`, « crédit épuisé »).
 
 use crate::App;
@@ -77,9 +77,15 @@ pub struct Tasks {
     pub max_turns: u32,
 }
 
-/// The pool a kind of task runs in: chat on its own, the rest together.
+/// The pool a kind of task runs in: chat on its own, sub-agents on their
+/// own (their parent may hold a place in "background" while it waits for
+/// them: sharing it could block both), the rest together.
 pub fn pool(kind: &str) -> &'static str {
-    if kind == "chat" { "chat" } else { "background" }
+    match kind {
+        "chat" => "chat",
+        "sub" => "sub",
+        _ => "background",
+    }
 }
 
 fn env_num(k: &str, default: u32) -> u32 {
@@ -95,7 +101,7 @@ fn env_num(k: &str, default: u32) -> u32 {
 impl Tasks {
     pub fn from_env() -> Self {
         let mut limits = HashMap::new();
-        for (pool, var, default) in [("chat", "AGENT_MAX_RUNS_CHAT", 0), ("background", "AGENT_MAX_RUNS_BACKGROUND", 2)] {
+        for (pool, var, default) in [("chat", "AGENT_MAX_RUNS_CHAT", 0), ("background", "AGENT_MAX_RUNS_BACKGROUND", 2), ("sub", "AGENT_MAX_RUNS_SUB", 5)] {
             let n = env_num(var, default);
             if n > 0 {
                 limits.insert(pool, Arc::new(Semaphore::new(n as usize)));
@@ -110,6 +116,12 @@ impl Tasks {
 
     fn send(&self, owner: &str, name: &'static str, data: Value) {
         let _ = self.tx.send((owner.to_string(), name, data));
+    }
+
+    /// A thread's status changed outside a run (a waiting sub-agent
+    /// stopped by its parent: subtasks.rs).
+    pub fn changed(&self, owner: &str, thread: Uuid, title: &str, kind: &str, status: &str, summary: Option<&str>) {
+        self.send(owner, "task", json!({ "id": thread, "title": title, "kind": kind, "status": status, "summary": summary }));
     }
 
     /// The step of the run going on in `thread`, if any.
@@ -195,7 +207,7 @@ pub async fn begin(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str, liv
     Ok(Some(run(permit)))
 }
 
-async fn set_thread(app: &App, thread: Uuid, status: &str, summary: Option<&str>) {
+pub(crate) async fn set_thread(app: &App, thread: Uuid, status: &str, summary: Option<&str>) {
     let r = match summary {
         Some(s) => sqlx::query("update wgd_agent.threads set status = $2, summary = $3 where id = $1").bind(thread).bind(status).bind(s).execute(app.db.pool()).await,
         None => sqlx::query("update wgd_agent.threads set status = $2 where id = $1").bind(thread).bind(status).execute(app.db.pool()).await,
@@ -346,6 +358,16 @@ pub fn summary(c: &Conversation) -> Option<String> {
         s.push('…');
     }
     Some(s)
+}
+
+/// The assistant's last answer in full (markdown as written), cut at `max`
+/// characters: what a sub-agent gives back to its parent.
+pub fn last_answer(c: &Conversation, max: usize) -> Option<String> {
+    let m = c.messages().iter().rev().find(|m| m.metadata.user_visible && m.role == rmcp::model::Role::Assistant && m.error_kind().is_none() && m.content.iter().any(|b| matches!(b, MessageContentBlock::Text(t) if !t.text.trim().is_empty())))?;
+    let text: Vec<&str> = m.content.iter().filter_map(|b| if let MessageContentBlock::Text(t) = b { Some(t.text.as_str()) } else { None }).collect();
+    let text = text.join("\n");
+    let text = text.trim();
+    Some(if text.chars().count() > max { format!("{}… (coupé)", text.chars().take(max).collect::<String>()) } else { text.to_string() })
 }
 
 /// The outcome of a machine run that went to its end (not cancelled, no
@@ -649,7 +671,7 @@ mod tests {
         assert_eq!(pool("chat"), "chat");
         assert_eq!(pool("background"), "background");
         assert_eq!(pool("scheduled"), "background");
-        assert_eq!(pool("sub"), "background");
+        assert_eq!(pool("sub"), "sub");
     }
 
     #[tokio::test]

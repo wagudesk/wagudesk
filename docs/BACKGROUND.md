@@ -4,7 +4,8 @@
 (runs durables, « Tâches », événements par membre : `agent/src/tasks.rs`),
 **lot 3 codé le 2026-12-11** sans les scripts (planificateur, définitions
 `tasks/*.md` en mémoire, « Planifiées » dans « Tâches » :
-`agent/src/schedule.rs`, docs/PROJECT.md §4), lots 2 et 4 à faire. La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
+`agent/src/schedule.rs`, docs/PROJECT.md §4), **lot 2 codé le 2026-12-11**
+(sous-agents : `agent/src/subtasks.rs`), lot 4 à faire. La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
 « laisser tourner en fond », « background agents », « exécuter un agent via
 bun run (schedules, VM dispo) », « Workspace : mémoire complète, tâches
 passées et récurrentes, scripts, scheduler », « Lot 3 : mémoire » (la part
@@ -89,6 +90,32 @@ définitions planifiées vivent en mémoire git (§5).
   assez pour paralléliser, pas d'explosion de coût.
 - L'interface montre les enfants sous le message qui les a lancés, avec
   leur avancement, et le lien vers leur fil.
+
+**Fait (2026-12-11).** Tel que codé (`agent/src/subtasks.rs`, outils dans
+`builtin.rs`) :
+- `task_start(title, instructions, tools?, max_turns?)` rend l'id tout de
+  suite ; `task_status(ids?)` (état, réponse complète des finis) ;
+  `task_wait(ids?, timeout_s?)` (par défaut ceux lancés dans ce run et
+  ceux qui tournent encore ; 180 s par défaut, 600 au plus ; un sous-agent
+  qui attend une confirmation compte comme arrêté) ; `task_cancel(id)`
+  (aussi un sous-agent qui attend : ses gates sont fermés) ;
+- fil `kind = 'sub'`, colonnes `parent` et `tools` sur `wgd_agent.threads`,
+  titre « ↳ … », dans « Tâches » du membre ; premier message : ses
+  instructions et « tu ne vois pas la conversation d'origine, termine par
+  un compte rendu complet » ;
+- outils : ceux du membre sans écriture en mémoire (M9), sans espace de
+  code, sans `task_*` ; `tools` (serveurs ou `serveur__outil`) restreint
+  encore, un nom inconnu est refusé ; le serveur `agent` reste toujours ;
+- limites : `AGENT_MAX_SUBS` par run du parent (5), `AGENT_MAX_RUNS_SUB`
+  en même temps pour l'équipe (5, pool à part : un parent planifié qui
+  attend dans « background » ne bloque pas ses enfants), `AGENT_SUB_TURNS`
+  tours par défaut (20) ;
+- arrêter le run du parent arrête ses sous-agents ;
+- interface : une carte « Sous-agent » sous le message (état en direct,
+  lien vers son fil).
+- pas encore : un plafond de coût par sous-agent (D4 : seul le crédit
+  arrête), le parent relancé tout seul quand un enfant finit après la fin
+  de son run (il faut lui écrire, ou qu'il ait attendu).
 
 ## 5. Lot 3 : tâches planifiées et mémoire complète
 
