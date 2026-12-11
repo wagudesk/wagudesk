@@ -218,6 +218,21 @@ try {
   check(dialogs.slice(nd).some((d) => d.includes('a changé dans la machine')), 'saving over a change made meanwhile asks first', dialogs.slice(nd))
   r = await sh(f, 'cat ~/work/notes/keep.txt')
   check(r.out.includes(`second ${mark}`) && !r.out.includes('by the assistant'), "accepted: the editor's version is saved", r)
+  // Images shown, other binary files offered for download; in the tree, under their folder.
+  await sh(f, `mkdir -p ~/work/notes/media && echo iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC | base64 -d > ~/work/notes/media/dot.png && head -c 2000 /dev/zero > ~/work/notes/media/blob.bin`)
+  await click(page, '.ed .bar button', '↻ Liste')
+  await listed('media')
+  await click(page, '.ed .files li button', 'media')
+  await listed('dot.png')
+  const indent = await page.evaluate(() => { const b = [...document.querySelectorAll('.ed .files li button')]; const pad = (n) => parseFloat(b.find((x) => x.textContent.includes(n))?.style.paddingLeft ?? '0'); return [pad('notes'), pad('media'), pad('dot.png')] })
+  check(indent[0] < indent[1] && indent[1] < indent[2], 'the editor shows a tree (notes > media > dot.png)', indent)
+  await click(page, '.ed .files li button', 'dot.png')
+  await page.waitForFunction(() => document.querySelector('.ed .media img')?.naturalWidth === 8, { timeout: 30_000 }).catch(() => {})
+  check(await page.evaluate(() => document.querySelector('.ed .media img')?.naturalWidth === 8), 'an image opens as an image (8×8 PNG)')
+  await shot(page, '4b-image')
+  await click(page, '.ed .files li button', 'blob.bin')
+  await page.waitForFunction(() => /Fichier binaire/.test(document.querySelector('.ed .media')?.textContent ?? ''), { timeout: 30_000 }).catch(() => {})
+  check(await page.evaluate(() => /Fichier binaire/.test(document.querySelector('.ed .media')?.textContent ?? '') && !!document.querySelector('.ed .bar button:not([disabled])[title="Télécharger ce fichier"]')), 'a binary file: no preview, « Télécharger »')
   await click(page, '.drawer .tabs button', 'Terminal')
 
   // ---------- git push from the VM ----------
