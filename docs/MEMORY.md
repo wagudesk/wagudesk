@@ -789,7 +789,7 @@ Toutes les propositions sont acceptées ; pour M7, **oui**.
 | M10 | rangement de la mémoire | à la demande, quand l'écriture dépasse le budget ; pas de tâche planifiée par défaut (coût) |
 | M11 | page « Mémoire » | lecture, historique, annuler, propositions ; **pas** d'éditeur (espace de code et GitHub suffisent) ; elle sert aussi de vue « Configuration » de BACKGROUND §5 |
 
-## 11. État de la réalisation (2026-12-10, fin de session)
+## 11. État de la réalisation (2026-12-11)
 
 **Fait** (branche `wip/agent-memory-impl`, mergée dans main) :
 
@@ -817,16 +817,24 @@ captures) : la page « Mémoire » (proposition vue par l'admin et par le
 membre, « Accepter » depuis la page, téléphone), la carte « Retenu » et
 « Oublier ».
 
-**Pas vérifié** : le ton des nouveaux invariants (`tests/run-persona.sh`).
+**Vérifié le 2026-12-11** : le ton (`tests/run-persona.sh wagulu esteban`,
+agent reconstruit en local) : tutoiement par défaut, vouvoiement rendu,
+rien d'inventé ; et une tâche planifiée demandée en vrai (« chaque lundi à
+8 h, les factures impayées ») : le modèle annonce le coût, fait confirmer
+l'horaire, écrit `tasks/factures-impayees.md` (`0 8 * * 1`) valide dans la
+mémoire perso.
 
 **Décidé** : le filtre à secrets vaut aussi dans mcp-git sur
 `user-<login>` (outils et push), `lib/secrets` partagé ; `tests/git-mcp.mjs`
 89/89.
 
-**Ensuite, dans l'ordre** :
-1. `tests/run-persona.sh` ;
-2. déployer : `wgd --debug release` (mcp et l'agent dans le même
-   déploiement de chaque équipe : l'ancien mcp-git dégradait sans bruit) ;
-3. protéger `main` de `ws-<id>` sur GitHub (`gh_sync.rs`, §7) ;
-4. lot 6 avec le lot 3 de BACKGROUND.md (planificateur, purge à 30 jours
-   des mémoires archivées).
+**Fait le 2026-12-11** (branche `wip/memory-finish`, mergée dans main) :
+
+| Quoi | Commit |
+|---|---|
+| `main` de `ws-<id>` gardé contre un push GitHub sur la mémoire (§7) | `7c2c841` |
+| lot 6 + lot 3 de BACKGROUND.md (planificateur, « Planifiées »), purge M6 | `0479957` |
+
+**Reste** : déployer (`wgd --debug release`, avec accord) ; les scripts
+(`scripts/`, VM serveur : BACKGROUND.md lot 4) ; les sous-agents (lot 2) ;
+l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
