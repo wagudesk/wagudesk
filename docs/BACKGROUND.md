@@ -110,12 +110,15 @@ définitions planifiées vivent en mémoire git (§5).
   en même temps pour l'équipe (5, pool à part : un parent planifié qui
   attend dans « background » ne bloque pas ses enfants), `AGENT_SUB_TURNS`
   tours par défaut (20) ;
-- arrêter le run du parent arrête ses sous-agents ;
+- arrêter le run du parent arrête ses sous-agents ; quand le dernier
+  sous-agent d'un run finit après la fin de ce run, sans que le parent
+  ait lu sa réponse (`reported_at`), le parent reprend une fois avec
+  leurs réponses (« Mes sous-agents ont fini : je reprends », run
+  `subagents`, 3 de suite au plus) ;
 - interface : une carte « Sous-agent » sous le message (état en direct,
   lien vers son fil).
 - pas encore : un plafond de coût par sous-agent (D4 : seul le crédit
-  arrête), le parent relancé tout seul quand un enfant finit après la fin
-  de son run (il faut lui écrire, ou qu'il ait attendu).
+  arrête).
 
 ## 5. Lot 3 : tâches planifiées et mémoire complète
 
@@ -165,7 +168,8 @@ définitions planifiées vivent en mémoire git (§5).
 - pas encore : les scripts (`scripts/` est écrivable, rien ne l'exécute :
   lot 4), D2 (actions pré-approuvées), l'admin qui **ouvre** le fil d'une
   tâche d'équipe qui tourne au nom d'un membre (elle voit le dernier
-  passage et son résumé).
+  passage et son résumé). *Fait le 2026-12-12 : elle l'ouvre en lecture
+  seule (fil, événements, images ; ni écrire, ni répondre, ni arrêter).*
 
 ## 6. Lot 4 : une VM sans onglet (« bun run »)
 

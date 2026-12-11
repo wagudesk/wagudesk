@@ -39,6 +39,8 @@
   let failure = $state('')
   let loading = $state(true)
   let missing = $state(false)
+  /** A team task's run as another member, opened by an admin: its owner (read only). */
+  let readonly = $state(null)
   let scroller = $state()
   let atBottom = $state(true)
   let stop = null
@@ -49,6 +51,7 @@
     try {
       const t = await api.thread(id)
       messages = t.messages
+      readonly = t.readonly ? t.owner : null
       queued = t.queued ?? []
       gates = t.gates ?? []
       partial = t.partial
@@ -349,7 +352,11 @@
       <button class="down" aria-label="Aller en bas" onclick={() => toBottom(true)}><Icon name="down" size={16} /></button>
     {/if}
     <div class="foot">
-      <Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
+      {#if readonly}
+        <div class="readonly"><Icon name="lock" size={15} /> Lecture seule : tâche d'équipe qui tourne au nom de {readonly}. Ses confirmations attendent {readonly}.</div>
+      {:else}
+        <Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
+      {/if}
     </div>
     {#if prefs.panel}
       <Panel {id} messages={partial ? [...messages, partial] : messages} {running} {gates} {queued} {failure} {files} />
@@ -394,9 +401,9 @@
   {:else if p.type === 'tool_call' && subAgentId(view.results.get(p.id))}
     <SubAgent call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call'}
-    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={answer} />
+    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={readonly ? null : answer} />
   {:else if p.type === 'gate'}
-    <Tool call={p} gate={p} live={running} onanswer={answer} />
+    <Tool call={p} gate={p} live={running} onanswer={readonly ? null : answer} />
   {:else if p.type === 'error'}
     <div class="fail"><Icon name="alert" size={15} /> {p.text}</div>
   {/if}
@@ -457,8 +464,11 @@
   .think div { margin: 6px 0 0 6px; padding-left: 12px; border-left: 2px solid var(--line); white-space: pre-wrap; }
 
   .fail { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: var(--wg-radius-md); border: 1px solid color-mix(in srgb, var(--wg-error) 45%, var(--wg-line)); color: var(--wg-error); font-size: 14px; margin-top: 8px; }
+  .readonly { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--wg-radius-md); border: 1px dashed var(--wg-line); color: var(--wg-muted); font-size: 14px; }
 
-  .working { display: inline-flex; padding: 6px 0; }
+  /* Shown 1.8 times bigger (it grows over its padding, from the left), and closer to the input below. */
+  .working { display: inline-flex; padding: 2px 0; margin-bottom: -10px; }
+  .working :global(.pd) { transform: scale(1.8); transform-origin: left center; }
   .loading { display: flex; justify-content: center; }
 
   .down { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--wg-line-2); background: var(--surface); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: var(--shadow); }

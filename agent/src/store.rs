@@ -76,6 +76,9 @@ alter table wgd_agent.threads add column if not exists max_turns int;
 alter table wgd_agent.threads add column if not exists parent uuid references wgd_agent.threads(id) on delete set null;
 alter table wgd_agent.threads add column if not exists tools text[];
 create index if not exists threads_parent on wgd_agent.threads (parent) where parent is not null;
+-- When its parent last read its final answer (task_wait, task_status):
+-- not read, the parent goes on by itself once they have all ended.
+alter table wgd_agent.threads add column if not exists reported_at timestamptz;
 create table if not exists wgd_agent.runs (
   id uuid primary key,
   thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
@@ -195,6 +198,18 @@ impl Db {
             .fetch_all(&self.0)
             .await?;
         Ok(rows.iter().map(|r| (r.get("started_at"), r.get("trigger"), r.get("status"), r.get("reason"))).collect())
+    }
+
+    /// A team task's run (schedule.rs: a `team:` definition), whoever it
+    /// runs as, with its owner: an admin reads it (not writes).
+    pub async fn team_task_thread(&self, id: Uuid) -> Result<Option<(Thread, String)>> {
+        let r = sqlx::query(&format!(
+            "select {THREAD_COLS}, owner from wgd_agent.threads t where id = $1 and exists (select 1 from wgd_agent.schedule_runs s where s.thread_id = t.id and s.task like 'team:%')"
+        ))
+        .bind(id)
+        .fetch_optional(&self.0)
+        .await?;
+        Ok(r.as_ref().map(|r| (thread(r), r.get("owner"))))
     }
 
     /// The thread if `owner` has it (someone else's is "not found").

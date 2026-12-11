@@ -521,8 +521,8 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
                 Ok(d) => {
                     let see = may_run(&m, &d);
                     let mut last = if see { last_run(&app, &d.key()).await.unwrap_or(None) } else { None };
-                    // The thread opens for its owner only.
-                    if let Some(l) = last.as_mut().filter(|l| l["owner"].as_str() != Some(&m.login)) {
+                    // The thread opens for its owner, and (read only) for an admin when it is the team's.
+                    if let Some(l) = last.as_mut().filter(|l| l["owner"].as_str() != Some(&m.login) && !(scope == "team" && is_admin(&m))) {
                         l["thread"] = Value::Null;
                     }
                     out.push(json!({
