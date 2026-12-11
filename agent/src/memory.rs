@@ -778,10 +778,21 @@ impl Memory {
         Ok(s.tasks)
     }
 
-    /// A task turned on or off (the page): its `enabled` line, committed on
-    /// main if the file did not move meanwhile. The team's: an admin only
-    /// (schedule.rs checks it too).
+    /// A task turned on or off (the page): its `enabled` line.
     pub(crate) async fn set_task_enabled(&self, scope: Scope, m: &Member, path: &str, on: bool) -> Result<String, String> {
+        let what = if on { "réactivée" } else { "coupée" };
+        self.set_task_header(scope, m, path, what, |t| crate::schedule::set_enabled(t, on)).await
+    }
+
+    /// A task's schedule changed (the page): its `schedule` line, checked.
+    pub(crate) async fn set_task_schedule(&self, scope: Scope, m: &Member, path: &str, cron: &str) -> Result<String, String> {
+        self.set_task_header(scope, m, path, "replanifiée", |t| crate::schedule::set_schedule(t, cron)).await
+    }
+
+    /// A task's header changed by `edit`, committed on main if the file did
+    /// not move meanwhile, and only if it still parses. The team's: an
+    /// admin only (schedule.rs checks it too).
+    async fn set_task_header(&self, scope: Scope, m: &Member, path: &str, what: &str, edit: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
         if !crate::schedule::task_path(path) {
             return Err("tâche inconnue".into());
         }
@@ -791,8 +802,8 @@ impl Memory {
         let repo = if scope == Scope::Team { self.org.clone() } else { personal(&m.login) };
         let (now, at) = self.read(&repo, "main", path).await?;
         let now = now.ok_or("tâche inconnue")?;
-        let new = crate::schedule::set_enabled(&now, on)?;
-        let what = if on { "réactivée" } else { "coupée" };
+        let new = edit(&now)?;
+        crate::schedule::parse(path, &new, (scope == Scope::Me).then_some(m.login.as_str()))?;
         let msg = format!("Tâche planifiée {what} : {path}");
         match self.change_on(&repo, "main", m, &msg, vec![json!({ "path": path, "content": new })], Some(&at)).await {
             Ok(_) => Ok(format!("{path} {what}")),

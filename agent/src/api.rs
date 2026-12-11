@@ -52,6 +52,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::memory::router(app.clone()))
         .merge(crate::memory_api::router(app.clone()))
         .merge(crate::schedule::router(app.clone()))
+        .merge(crate::notify::router(app.clone()))
         .merge(crate::tasks::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
@@ -279,6 +280,10 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
         Err(e) => return internal(e),
     };
+    // Opened by its owner: its notifications are read (notify.rs).
+    if other.is_none() {
+        crate::notify::read_thread(&app, &m.login, id).await;
+    }
     let conv = match app.db.conversation(id).await {
         Ok(c) => c,
         Err(e) => return internal(e),

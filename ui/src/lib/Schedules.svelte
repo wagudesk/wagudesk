@@ -1,8 +1,10 @@
 <script>
   // Scheduled tasks (docs/BACKGROUND.md §5, agent/src/schedule.rs): the
   // definitions are tasks/*.md in the memory (the team's, mine). For each:
-  // when it runs next, its last run, « Lancer maintenant », off / on. No
-  // editor (M11): a task is written by asking the assistant.
+  // when it runs next, its last run, « Lancer maintenant » (refused while a
+  // run of it goes on), off / on, its schedule changed (the next runs shown
+  // first, in the team's time). No editor for the rest (M11): a task is
+  // written by asking the assistant.
   import { onMount } from 'svelte'
   import { base } from './base.js'
   import { api } from './api.js'
@@ -14,6 +16,12 @@
   let error = $state('')
   let note = $state('')
   let busy = $state('')
+  // The run already going when « Lancer maintenant » was refused: its thread.
+  let goingThread = $state(null)
+  // The schedule being changed: its key, the draft, its next runs or why not.
+  let editing = $state(null)
+  let draft = $state('')
+  let preview = $state({ next: [], error: '' })
 
   async function load() {
     try {
@@ -37,10 +45,46 @@
   const key = (s) => `${s.scope}:${s.path}`
 
   async function run(s) {
-    busy = key(s); error = ''; note = ''
+    busy = key(s); error = ''; note = ''; goingThread = null
     try {
       const r = await api.scheduleRun(s.scope, s.path)
       note = r.mine ? '' : `Lancée au nom de ${s.owner} : elle apparaît dans ses tâches.`
+      await load()
+    } catch (e) {
+      error = e.message
+      if (e.status === 409) goingThread = e.data?.thread ?? null
+    }
+    busy = ''
+  }
+
+  const ACTIVE = ['queued', 'running', 'waiting']
+  const going = (s) => ACTIVE.includes(s.last?.status)
+
+  function edit(s) {
+    editing = key(s)
+    draft = s.schedule
+    error = ''; note = ''
+  }
+
+  // The next runs of the draft, as the agent reads it (its time zone).
+  let timer
+  $effect(() => {
+    const d = draft.trim()
+    if (!editing) return
+    clearTimeout(timer)
+    if (!d) { preview = { next: [], error: '' }; return }
+    timer = setTimeout(async () => {
+      try { const r = await api.schedulePreview(d); if (draft.trim() === d) preview = { next: r.next, error: '' } }
+      catch (e) { if (draft.trim() === d) preview = { next: [], error: e.message } }
+    }, 250)
+  })
+
+  async function saveSchedule(s) {
+    busy = key(s); error = ''; note = ''
+    try {
+      await api.scheduleSet(s.scope, s.path, draft.trim())
+      editing = null
+      note = `Horaire de « ${s.title} » changé : le prochain passage le suit.`
       await load()
     } catch (e) { error = e.message }
     busy = ''
@@ -60,6 +104,7 @@
   <section class="schedules">
     <h2><Icon name="clock" size={14} /> Planifiées <span class="n">{list.length}</span></h2>
     {#if error}<div class="fail"><Icon name="alert" size={15} /> {error}</div>{/if}
+    {#if goingThread}<p class="note"><a href="{base}/t/{goingThread}">Ouvrir le passage en cours</a></p>{/if}
     {#if note}<p class="note">{note}</p>{/if}
     <ul>
       {#each list as s (key(s))}
@@ -89,13 +134,29 @@
               {/if}
             </div>
             {#if s.last?.summary}<p class="summary">{s.last.summary}</p>{/if}
-            {#if s.can_run || s.can_toggle}
+            {#if editing === key(s)}
+              <form class="edit" onsubmit={(e) => { e.preventDefault(); saveSchedule(s) }}>
+                <label>
+                  <span>Horaire (cron : minute heure jour mois jour-de-semaine)</span>
+                  <!-- svelte-ignore a11y_autofocus -->
+                  <input bind:value={draft} spellcheck="false" autocomplete="off" autofocus />
+                </label>
+                <p class="hint">Exemples : <code>0 8 * * 1</code> chaque lundi à 8 h · <code>30 17 * * mon-fri</code> en semaine à 17 h 30 · <code>0 9 1 * *</code> le 1er du mois à 9 h. Une fois par heure au plus.</p>
+                {#if preview.error}<p class="err">{preview.error}</p>
+                {:else if preview.next.length}<p class="preview">Prochains passages ({tz}) : {preview.next.join(' · ')}</p>{/if}
+                <div class="actions">
+                  <button class="btn small" disabled={busy === key(s) || !!preview.error || !draft.trim() || draft.trim() === s.schedule}>Enregistrer</button>
+                  <button type="button" class="btn ghost small" onclick={() => (editing = null)}>Annuler</button>
+                </div>
+              </form>
+            {:else if s.can_run || s.can_toggle}
               <div class="actions">
                 {#if s.can_run}
-                  <button class="btn ghost small" disabled={busy === key(s)} onclick={() => run(s)}><Icon name="play" size={13} /> Lancer maintenant</button>
+                  <button class="btn ghost small" disabled={busy === key(s) || going(s)} title={going(s) ? 'Un passage est en cours' : ''} onclick={() => run(s)}><Icon name="play" size={13} /> Lancer maintenant</button>
                 {/if}
                 {#if s.can_toggle}
                   <button class="btn ghost small" disabled={busy === key(s)} onclick={() => toggle(s)}>{s.enabled ? 'Couper' : 'Réactiver'}</button>
+                  <button class="btn ghost small" disabled={busy === key(s)} onclick={() => edit(s)}><Icon name="clock" size={13} /> Modifier l'horaire</button>
                 {/if}
               </div>
             {/if}
@@ -103,7 +164,7 @@
         </li>
       {/each}
     </ul>
-    <p class="hint">Heure de l'équipe ({tz}). Pour en créer ou en changer une, demandez-le à l'assistant : « chaque lundi à 8 h, fais… ». Chaque passage utilise du crédit.</p>
+    <p class="hint">Heure de l'équipe ({tz}). Pour en créer une ou changer ses instructions, demandez-le à l'assistant : « chaque lundi à 8 h, fais… ». Chaque passage utilise du crédit.</p>
   </section>
 {/if}
 
@@ -125,6 +186,11 @@
   .summary { margin: 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .err { margin: 0; font-size: 13px; color: var(--danger); overflow-wrap: anywhere; }
   .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .edit { display: grid; gap: 6px; }
+  .edit label { display: grid; gap: 4px; font-size: 13px; color: var(--faint); }
+  .edit input { font: 14px var(--mono); padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); max-width: 320px; }
+  .edit .hint { margin: 0; }
+  .preview { margin: 0; font-size: 13px; color: var(--ok); font-variant-numeric: tabular-nums; }
   .small { height: 28px; padding: 0 10px; font-size: 13px; }
   .hint, .note { font-size: 13px; color: var(--faint); margin: 8px 0 0; }
   .fail { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 14px; margin-bottom: 8px; }

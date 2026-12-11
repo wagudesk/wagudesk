@@ -1467,6 +1467,84 @@ try {
   x = await call('POST', '/api/v1/schedules/enabled', 'ana', { scope: 'me', path: 'tasks/releve.md', enabled: false })
   check(x.status === 200 && /enabled: false/.test(repos['user-ana'].main.files['tasks/releve.md']), 'toggle: one\'s own task', x.json)
 
+  const psql0 = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  // ---------- Backlog 02: change the schedule from the page; no second run while one goes ----------
+  x = await call('GET', `/api/v1/schedules/preview?${new URLSearchParams({ schedule: '0 8 * * 1' })}`)
+  check(x.status === 200 && x.json.tz === 'Europe/Zurich' && x.json.next?.length === 3 && x.json.next.every((n) => /^lun\. \d+ \S+ 08:00$/.test(n)), 'preview: the next three runs, in the team\'s time', x.json)
+  x = await call('GET', `/api/v1/schedules/preview?${new URLSearchParams({ schedule: '* * * * *' })}`)
+  check(x.status === 422 && /one minute only/.test(x.json?.error || ''), `preview: every minute refused (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/releve.md', schedule: '30 9 * * fri' })
+  check(x.status === 200 && /^schedule: "30 9 \* \* fri"$/m.test(repos['user-ana'].main.files['tasks/releve.md']) && /enabled: false/.test(repos['user-ana'].main.files['tasks/releve.md']) && /RELEVE-BODY/.test(repos['user-ana'].main.files['tasks/releve.md']), 'reschedule: the schedule line changed, the rest kept', [x.json, repos['user-ana'].main.files['tasks/releve.md']])
+  x = await call('GET', '/api/v1/schedules')
+  check(sOf(x.json, 'tasks/releve.md')?.schedule === '30 9 * * fri', 'reschedule: the list shows it', sOf(x.json, 'tasks/releve.md'))
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/releve.md', schedule: '*/5 * * * *' })
+  check(x.status === 422 && /one minute only/.test(x.json?.error || '') && /30 9 \* \* fri/.test(repos['user-ana'].main.files['tasks/releve.md']), `reschedule: a schedule that would not run is refused, nothing written (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/schedules/schedule', 'lea', { scope: 'team', path: 'tasks/stock.md', schedule: '0 10 1 * *' })
+  check(x.status === 403 && /0 9 1 \* \*/.test(repos.workspace.main.files['tasks/stock.md']), `reschedule a team task: a member, 403 (${x.status})`)
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'team', path: 'tasks/stock.md', schedule: '0 10 1 * *' })
+  check(x.status === 200 && /schedule: "0 10 1 \* \*"/.test(repos.workspace.main.files['tasks/stock.md']) && /owner: lea/.test(repos.workspace.main.files['tasks/stock.md']), 'reschedule a team task: an admin', x.json)
+  // A run waiting for a confirmation: « Lancer maintenant » refused, with its thread; free again once it ends.
+  script.push({ tool: 'site__publish', args: {}, id: 'call_busy' })
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/releve.md' })
+  const TBUSY = x.json?.thread
+  let tb = null
+  for (let i = 0; i < 50 && tb?.status !== 'waiting'; i++) { tb = (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === TBUSY); if (tb?.status !== 'waiting') await sleep(100) }
+  check(tb?.status === 'waiting', 'run now: a run waiting for a confirmation', tb)
+  const [b1, b2] = await Promise.all([1, 2].map(() => call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/releve.md' })))
+  check(b1.status === 409 && b2.status === 409 && b1.json?.thread === TBUSY && /déjà en cours/.test(b1.json?.error || ''), `run now while one goes (twice at once): refused, its thread given (${b1.status}, ${b2.status})`, [b1.json, b2.json])
+  check(psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/releve.md'`) === '2', 'no second run row', psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/releve.md'`))
+  script.push({ text: 'Relevé sans publier.' })
+  t = await turn(TBUSY, { gate: 'call_busy', allow: false })
+  check(t.end?.status === 'done', 'the run goes on after the answer, and ends', t.end)
+  script.push({ text: 'Relevé bis.' })
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/releve.md' })
+  check(x.status === 200 && x.json.thread && x.json.thread !== TBUSY, 'run now: free again once it ended', x.json)
+  const TBUSY2 = x.json?.thread
+  for (let i = 0; i < 50 && (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === TBUSY2)?.status !== 'done'; i++) await sleep(100)
+
+  // ---------- Backlog 01: notifications ----------
+  let nx = await call('GET', '/api/v1/notifications')
+  const nOf = (j, th, st) => j?.notifications?.find((n) => n.thread === th && (!st || n.status === st))
+  check(nx.status === 200 && nOf(nx.json, TBUSY, 'waiting') && nOf(nx.json, TBUSY, 'done') && nOf(nx.json, TBUSY2, 'done')?.kind === 'scheduled' && nOf(nx.json, TBUSY2, 'done')?.title === '⏰ Relevé du lundi' && /Relevé bis/.test(nOf(nx.json, TBUSY2, 'done')?.summary || ''),
+    'notifications: a scheduled run waiting, then done; another done, with its title and outcome', nx.json?.notifications?.slice(0, 5))
+  check(nOf(nx.json, TBUSY2, 'done')?.read === false && nx.json.unread >= 1, 'not read until opened', [nOf(nx.json, TBUSY2, 'done'), nx.json?.unread])
+  check(!nx.json.notifications.some((n) => n.title === '⏰ Stock du mois'), 'a team task run as Léa: told to Léa, not to the admin who started it', nx.json.notifications.map((n) => n.title))
+  x = await call('GET', '/api/v1/notifications', 'lea')
+  check(x.json?.notifications?.some((n) => n.title === '⏰ Stock du mois' && n.status === 'done'), 'Léa got hers', x.json?.notifications)
+  check(!nOf(nx.json, T2), 'a conversation answered while on screen (its events listened to): no notification', nx.json.notifications.filter((n) => n.kind === 'chat'))
+  // Read: one (mine only), on opening the thread, all.
+  const nB2 = nOf(nx.json, TBUSY2, 'done')
+  x = await call('POST', '/api/v1/notifications/read', 'max', { ids: [nB2.id] })
+  check(x.status === 200 && x.json.read === 0, 'someone else cannot mark mine read', x.json)
+  const u0 = nx.json.unread
+  x = await call('POST', '/api/v1/notifications/read', 'ana', { ids: [nB2.id] })
+  nx = await call('GET', '/api/v1/notifications')
+  check(x.json?.read === 1 && nOf(nx.json, TBUSY2, 'done')?.read === true && nx.json.unread === u0 - 1, 'read from the list: one fewer unread', [x.json, nx.json.unread, u0])
+  await call('GET', `/api/v1/threads/${TBUSY}`)
+  nx = await call('GET', '/api/v1/notifications')
+  check(nOf(nx.json, TBUSY, 'waiting')?.read === true && nOf(nx.json, TBUSY, 'done')?.read === true, 'opening the thread marked its notifications read', nOf(nx.json, TBUSY, 'waiting'))
+  // A failed run, nobody on screen: told with why; the same change twice is one line.
+  const TF = randomUUID()
+  await call('PUT', `/api/v1/threads/${TF}`)
+  mode = 'error'
+  const evN = listen(null, 'ana', '/api/v1/events')
+  await sleep(200)
+  await call('POST', `/api/v1/threads/${TF}/messages`, 'ana', { id: randomUUID(), text: 'Échoue' })
+  await evN.until((e) => e.event === 'notification' && e.data.thread === TF, 8000)
+  await evN.stop()
+  mode = 'normal'
+  nx = await call('GET', '/api/v1/notifications')
+  const nF = nOf(nx.json, TF, 'failed')
+  check(nF && nF.kind === 'chat' && nF.read === false && nF.summary, 'a failed run nobody watched: told, with why', nF)
+  check(evN.events.some((e) => e.event === 'notification' && e.data.id === nF?.id), 'live on the member\'s events', evN.events.filter((e) => e.event === 'notification').map((e) => e.data.status))
+  check(psql0('select count(*) from (select 1 from wgd_agent.notifications group by run_id, status having count(*) > 1) d') === '0', 'one per (run, status)')
+  x = await call('POST', '/api/v1/notifications/read', 'ana', { all: true })
+  nx = await call('GET', '/api/v1/notifications')
+  check(x.status === 200 && nx.json.unread === 0 && nx.json.notifications.every((n) => n.read), 'all read', nx.json.unread)
+  await call('DELETE', `/api/v1/threads/${TF}`)
+  nx = await call('GET', '/api/v1/notifications')
+  check(!nOf(nx.json, TF), 'a deleted thread: its notifications gone', nOf(nx.json, TF))
+
   // The scheduler: tasks/tic.md fired at its minute, by itself.
   let tic = null
   for (let i = 0; i < 100 && !tic; i++) {
@@ -1662,6 +1740,22 @@ try {
     body = await ro.evaluate(() => document.body.innerText)
     check(/Lecture seule/.test(body) && /au nom de lea/.test(body) && !(await ro.$('textarea')), 'browser: an admin reads Léa\'s team task thread, without the input field', body.slice(-500))
     await shot(ro, 'team-task-readonly')
+    // Backlog 01 and 02: the notifications page; the schedule changed from « Tâches », its next runs shown first.
+    const np = await open('ana', 1280, '/notifications')
+    body = await np.evaluate(() => document.body.innerText)
+    check(/Notifications/.test(body) && /Relevé du lundi/.test(body) && /Finie · tâche planifiée/.test(body) && /Attend ta confirmation/.test(body), 'browser: /notifications lists them (status, kind, title)', body.slice(0, 900))
+    await shot(np, 'notifications')
+    const ep = await open('ana', 1280, '/tasks')
+    check(await click(ep, 'Modifier l\'horaire'), 'browser: « Modifier l\'horaire »')
+    await ep.click('.edit input', { clickCount: 3 })
+    await ep.keyboard.type('0 7 * * 2')
+    await sleep(900)
+    body = await ep.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    check(/Prochains passages \(Europe\/Zurich\) : mar\. .* 07:00/.test(body), 'browser: the next runs, in local time, before saving', body)
+    await shot(ep, 'tasks-reschedule')
+    await ep.keyboard.press('Enter')
+    await sleep(1200)
+    check(/schedule: "0 7 \* \* 2"/.test(repos.workspace.main.files['tasks/stock.md'] + repos['user-ana'].main.files['tasks/releve.md']), 'browser: saved', [repos.workspace.main.files['tasks/stock.md'], repos['user-ana'].main.files['tasks/releve.md']])
     // The working animation, while the model thinks (nothing written yet), in a long conversation: drawn, close to the input.
     const TW = TP
     const wp = await open('ana', 1280, `/t/${TW}`)

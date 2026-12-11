@@ -31,6 +31,7 @@ mod tasks;
 mod tools;
 mod memory;
 mod memory_api;
+mod notify;
 mod schedule;
 mod subtasks;
 mod view;

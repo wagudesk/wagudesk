@@ -53,7 +53,7 @@
 
   $effect(() => { page.url.pathname; app.side = false })
 
-  // Tâches: the badge (waiting for me, ended unseen), the thread on screen.
+  // Tâches: the badge (waiting for me); Notifications: unread (notify.rs); the thread on screen.
   const badge = $derived(count())
   const waitingIds = $derived(new Set(tasks.list.filter((t) => t.status === 'waiting').map((t) => t.id)))
   $effect(() => viewing(current))
@@ -63,6 +63,7 @@
     if (current) return app.threads.find((t) => t.id === current)?.title || 'Sans titre'
     const p = page.url.pathname
     if (p.endsWith('/tasks')) return 'Tâches'
+    if (p.endsWith('/notifications')) return 'Notifications'
     if (p.endsWith('/confirmations')) return 'Confirmations'
     if (p.endsWith('/memoire')) return 'Mémoire'
     return 'Nouvelle conversation'
@@ -89,7 +90,11 @@
       <a class="tasks-link" class:on={page.url.pathname === `${base}/tasks`} href="{base}/tasks" title="Ce que l'assistant fait, ce qui attend votre confirmation">
         <Icon name="tasks" size={16} /> <span>Tâches</span>
         {#if badge.running}<span class="live" aria-label="{badge.running} en cours"></span>{/if}
-        {#if badge.waiting + badge.unseen}<span class="badge" class:waits={badge.waiting} aria-label="{badge.waiting} en attente, {badge.unseen} finies">{badge.waiting + badge.unseen}</span>{/if}
+        {#if badge.waiting}<span class="badge waits" aria-label="{badge.waiting} en attente">{badge.waiting}</span>{/if}
+      </a>
+      <a class="tasks-link" class:on={page.url.pathname === `${base}/notifications`} href="{base}/notifications" title="Vos tâches finies, en échec ou qui attendent votre confirmation">
+        <Icon name="bell" size={16} /> <span>Notifications</span>
+        {#if badge.unread}<span class="badge" aria-label="{badge.unread} non lues">{badge.unread}</span>{/if}
       </a>
       <nav class="threads" aria-label="Conversations">
         {#each groups as [label, list]}
@@ -132,7 +137,7 @@
     <button class="scrim" aria-label="Fermer le menu" onclick={() => (app.side = false)}></button>
     <main class="main">
       <header class="top">
-        <button class="icon menu only-mobile" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" />{#if badge.waiting + badge.unseen}<span class="dot-badge"></span>{/if}</button>
+        <button class="icon menu only-mobile" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" />{#if badge.waiting + badge.unread}<span class="dot-badge"></span>{/if}</button>
         <h2 class="t" title={heading}>{heading}</h2>
         {#if app.me?.code}<button class="icon only-mobile" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
         {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" title="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}

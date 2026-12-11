@@ -118,6 +118,11 @@ impl Tasks {
         let _ = self.tx.send((owner.to_string(), name, data));
     }
 
+    /// An event for the member (notify.rs).
+    pub fn send_to(&self, owner: &str, name: &'static str, data: Value) {
+        self.send(owner, name, data);
+    }
+
     /// A thread's status changed outside a run (a waiting sub-agent
     /// stopped by its parent: subtasks.rs).
     pub fn changed(&self, owner: &str, thread: Uuid, title: &str, kind: &str, status: &str, summary: Option<&str>) {
@@ -296,6 +301,9 @@ impl Run {
         s.status = o.status;
         s.tool = None;
         app.tasks.send(&self.owner, "task", json!({ "id": self.thread, "title": s.title, "kind": s.kind, "status": o.status, "summary": summary, "reason": o.reason, "run": s.run_json() }));
+        // Its owner told (notify.rs), what it came to or why it stopped.
+        let told = if o.status == "failed" { o.reason.as_deref().or(summary.as_deref()) } else { summary.as_deref() };
+        crate::notify::on_finish(app, &self.owner, self.thread, self.id, o.status, s.title.as_deref(), &s.kind, told).await;
         if o.status == "waiting" {
             app.tasks.send(&self.owner, "gate", json!({ "thread": self.thread, "title": s.title, "gates": o.gates }));
         }

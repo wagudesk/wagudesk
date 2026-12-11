@@ -1,0 +1,86 @@
+<script>
+  // « Notifications » (docs/BACKLOG.md 01, agent/src/notify.rs): a task of
+  // mine ended, failed or waits for my confirmation. Each opens its thread
+  // (read then); kept 30 days. In this page only: nothing leaves wagudesk.
+  import { onMount } from 'svelte'
+  import { goto } from '$app/navigation'
+  import { base } from './base.js'
+  import { notes, loadNotes, readNotes } from './tasks.svelte.js'
+  import Icon from './Icon.svelte'
+
+  let now = $state(Date.now())
+  onMount(() => {
+    loadNotes()
+    const t = setInterval(() => (now = Date.now()), 30000)
+    return () => clearInterval(t)
+  })
+
+  const WHAT = { done: 'Finie', failed: 'Échec', waiting: 'Attend ta confirmation', interrupted: 'Interrompue' }
+  const ICON = { done: 'check', failed: 'alert', waiting: 'shield', interrupted: 'alert' }
+  const KIND = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent' }
+  const when = (d) => {
+    const t = new Date(d), s = Math.round((now - t.getTime()) / 1000)
+    if (s < 60) return 'à l’instant'
+    if (s < 3600) return `il y a ${Math.floor(s / 60)} min`
+    if (s < 86400) return t.toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' })
+    return t.toLocaleDateString('fr-CH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  }
+
+  async function open(n) {
+    if (!n.read) await readNotes([n.id])
+    goto(`${base}/t/${n.thread}`)
+  }
+</script>
+
+<div class="notes">
+  <div class="top">
+    <h1>Notifications</h1>
+    {#if notes.unread}<button class="btn ghost small" onclick={() => readNotes()}>Tout marquer comme lu</button>{/if}
+  </div>
+  <p class="hint">Quand une de vos tâches finit, échoue ou attend votre confirmation. Gardées 30 jours.</p>
+  {#if notes.loaded && !notes.list.length}
+    <p class="empty">Rien pour l'instant.</p>
+  {/if}
+  <ul>
+    {#each notes.list as n (n.id)}
+      <li>
+        <button class="note" class:unread={!n.read} data-status={n.status} onclick={() => open(n)}>
+          <span class="ic"><Icon name={ICON[n.status] ?? 'info'} size={16} /></span>
+          <span class="body">
+            <span class="head">
+              <span class="title">{n.title || 'Sans titre'}</span>
+              <span class="when">{when(n.at)}</span>
+            </span>
+            <span class="meta">{WHAT[n.status] ?? n.status} · {KIND[n.kind] ?? n.kind}</span>
+            {#if n.summary}<span class="summary">{n.summary}</span>{/if}
+          </span>
+        </button>
+      </li>
+    {/each}
+  </ul>
+</div>
+
+<style>
+  .notes { width: 100%; max-width: 780px; margin: 0 auto; padding: 24px 20px; overflow-y: auto; }
+  .top { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+  h1 { font: 600 24px var(--title); margin: 0; }
+  .hint { font-size: 13px; color: var(--faint); margin: 6px 0 16px; }
+  .empty { color: var(--muted); }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .note { width: 100%; display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
+  .note:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  .note.unread { border-left: 3px solid var(--accent); }
+  .note:not(.unread) { opacity: .78; }
+  .ic { flex: none; width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--sand); color: var(--muted); }
+  [data-status='done'] .ic { background: var(--ok-soft); color: var(--ok); }
+  [data-status='failed'] .ic, [data-status='interrupted'] .ic { background: var(--danger-soft); color: var(--danger); }
+  [data-status='waiting'] .ic { background: var(--accent-soft); color: var(--accent-text); }
+  .body { flex: 1; min-width: 0; display: grid; gap: 2px; }
+  .head { display: flex; gap: 8px; align-items: baseline; }
+  .title { flex: 1; min-width: 0; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .unread .title { font-weight: 650; }
+  .when { flex: none; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .meta { font-size: 13px; color: var(--muted); }
+  .summary { font-size: 13px; color: var(--faint); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .small { height: 28px; padding: 0 10px; font-size: 13px; }
+</style>
