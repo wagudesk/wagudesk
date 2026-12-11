@@ -1,0 +1,240 @@
+# wagudesk — Backlog fonctionnel et spécifications MVP
+
+Ajouté le 2026-12-12. Le suivi (ce qui existe déjà, ce qui est fait) est
+dans TODO.md, section « Backlog ».
+
+Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, OpenClaw et Hermes Agent. Un écart peut être une fonction absente ou une extension d’une fonction déjà disponible. Ce n’est ni un audit du code de wagudesk ni un engagement de livraison.
+
+**Ordre de priorité :** utilité pour une petite équipe, rapportée à l’effort et à la charge de maintenance.
+
+- **S** : extension d’un flux existant.
+- **M** : intégration ou interface dédiée.
+- **L** : nouveau service, modèle de permissions ou charge d’exploitation importante.
+- Les tailles sont relatives et incluent les permissions, les cas d’échec et les tests. Elles ne sont pas des estimations de délai.
+
+**Règle commune :** une automatisation ne donne jamais plus de droits que l’action manuelle équivalente. Les actions sensibles conservent leur confirmation habituelle, dans wagudesk, sur le contenu exact qui sera exécuté.
+
+## P0 — À faire en premier
+
+### 01. Notifications de tâches
+
+**Effort :** S–M · **Utilité :** très forte · **Références :** OpenClaw, Hermes
+
+- **Objectif :** savoir qu’une tâche est terminée, a échoué ou attend une décision sans rouvrir chaque conversation.
+- **MVP :** un centre de notifications dans wagudesk. Chaque notification indique le statut, le titre de la tâche et un lien vers le résultat ou la confirmation. Le propriétaire reçoit les résultats ; seules les personnes habilitées voient les validations qui leur sont destinées.
+- **Acceptation :** une tâche qui échoue produit une notification lisible ; un même changement d’état signalé deux fois ne crée pas de doublon ; un clic ouvre la bonne tâche sans donner accès à une personne non autorisée.
+- **Hors MVP :** notifications push, Slack, Telegram et règles de routage personnalisées.
+
+### 02. Interface de gestion des tâches planifiées
+
+**Effort :** M · **Utilité :** forte · **Références :** OpenClaw, ZeroClaw
+
+- **Objectif :** gérer les tâches récurrentes sans éditer le fichier de configuration ni repasser par le chat.
+- **MVP :** lister les tâches personnelles et d’équipe ; afficher le propriétaire, la prochaine exécution et les derniers résultats ; modifier l’horaire ; suspendre, réactiver ou lancer maintenant.
+- **Acceptation :** suspendre une tâche empêche son prochain lancement sans effacer son historique ni interrompre un passage déjà lancé. Un lancement manuel ne change pas l’horaire récurrent et ne crée pas de deuxième passage si un est déjà en cours. L’interface indique qu’un passage consomme du crédit IA.
+
+### 03. Suggestion de skill après une tâche réussie
+
+**Effort :** S–M · **Utilité :** forte · **Référence :** Hermes
+
+- **Objectif :** retenir une méthode réutilisable sans transformer chaque conversation en documentation.
+- **MVP :** après une tâche réussie qui semble répétable, proposer une fiche avec les conditions de départ, les étapes, les contrôles et les cas où s’arrêter. La personne peut modifier, ignorer ou enregistrer la proposition pour elle-même, ou la proposer à l’équipe.
+- **Acceptation :** aucune écriture sans décision explicite depuis cette interface. La suggestion ne reprend ni secrets ni données client inutiles. Si un skill similaire existe, proposer sa mise à jour plutôt qu’un doublon. Le partage suit le circuit de validation existant.
+
+### 04. Déclencheurs sur événement métier
+
+**Effort :** M–L · **Utilité :** très forte · **Références :** OpenClaw, ZeroClaw
+
+- **Objectif :** lancer un travail au bon moment sans demander à l’équipe de surveiller ses outils.
+- **MVP :** un seul événement : facture Dolibarr arrivée à échéance avec un reste à payer. Le planificateur existant peut détecter l’événement. Wagudesk prépare un brouillon de relance dans une boîte configurée et notifie la personne responsable.
+- **Acceptation :** une facture déjà réglée ou annulée ne déclenche rien ; une facture détectée plusieurs fois ne produit qu’un brouillon pour ce premier rappel ; si elle est réglée avant la préparation, le brouillon n’est pas créé. Aucun envoi automatique. Si la boîte ou le destinataire manque, la tâche signale le blocage plutôt que de deviner.
+- **Hors MVP :** déclencheurs sur nouveau mail, webhooks génériques et relances multiples.
+
+### 05. Planification ponctuelle et fuseau horaire
+
+**Effort :** S–M · **Utilité :** moyenne à forte · **Référence :** OpenClaw
+
+- **Objectif :** accepter « vendredi à 9 h » sans obliger la personne à convertir l’heure en UTC.
+- **MVP :** ajouter les exécutions uniques et le choix d’un fuseau nommé, par exemple `Europe/Zurich`. Afficher la date et l’heure locales avant d’enregistrer. Appliquer le fuseau choisi aux nouveaux horaires récurrents également.
+- **Acceptation :** une tâche ponctuelle ne s’exécute qu’une fois et reste visible dans l’historique. Une tâche à 9 h heure suisse reste à 9 h après un changement d’heure. Une heure ambiguë ou inexistante ne doit pas être interprétée silencieusement. Les tâches existantes gardent leur horaire tant qu’elles ne sont pas modifiées.
+
+## P1 — Fort potentiel après validation terrain
+
+### 06. Procédures en plusieurs étapes, avec pause et reprise
+
+**Effort :** L · **Utilité :** très forte · **Référence :** ZeroClaw
+
+- **Objectif :** reprendre une procédure exactement là où elle attend une décision, même si le chat a été fermé.
+- **MVP :** un modèle métier fixe, par exemple vérifier une facture → préparer un mail → demander l’autorisation d’envoi → envoyer et consigner le résultat. Enregistrer l’état de chaque étape ainsi que les données soumises à validation.
+- **Acceptation :** un redémarrage ne perd pas l’étape en attente. Un refus arrête la procédure sans envoi. Si le message change, l’ancienne confirmation ne vaut plus. Si le résultat d’un envoi est incertain, la procédure signale le doute au lieu de réessayer aveuglément.
+- **Hors MVP :** éditeur visuel de procédures et exécution de scripts arbitraires.
+
+### 07. Messagerie bidirectionnelle
+
+**Effort :** M par canal · **Utilité :** forte si le canal est déjà utilisé · **Références :** OpenClaw, Hermes, ZeroClaw
+
+- **Objectif :** consulter un résultat ou demander un brouillon depuis la messagerie du quotidien.
+- **MVP :** un canal pilote, Slack ou Telegram selon les équipes intéressées. Associer explicitement l’identité externe au compte wagudesk. Autoriser en message privé quelques cas simples : statut d’une tâche, lien vers un résultat, préparation d’un brouillon.
+- **Acceptation :** un compte non lié ou révoqué ne peut ni lancer ni consulter une tâche. La réponse externe ne révèle pas de données sensibles par défaut. Une action sensible ouvre la confirmation dans wagudesk plutôt que de s’exécuter depuis la messagerie.
+
+### 08. Recherche plein texte des conversations
+
+**Effort :** M · **Utilité :** forte · **Référence :** Hermes
+
+- **Objectif :** retrouver une décision ou une instruction même si elle n’apparaît ni dans le titre ni dans le résumé.
+- **MVP :** indexer le texte des messages accessibles, prendre en charge les mots et expressions exactes, afficher les extraits et ouvrir directement le message trouvé. L’assistant peut s’appuyer sur ces extraits en citant le fil d’origine.
+- **Acceptation :** une phrase présente seulement dans le corps d’un ancien message est retrouvable. Une conversation supprimée ou dont l’accès est révoqué ne ressort plus, pas même sous forme d’extrait.
+
+### 09. Sessions collaboratives
+
+**Effort :** M–L · **Utilité :** forte en équipe · **Référence :** OpenClaw
+
+- **Objectif :** passer la main à un collègue sans recopier tout le contexte.
+- **MVP :** inviter un membre de l’équipe dans une conversation sélectionnée, avec un droit « lire » ou « participer » ; attribuer le suivi ; identifier l’auteur des interventions. Avant le partage, indiquer que le fil et les résultats d’outils qu’il contient seront visibles.
+- **Acceptation :** la personne invitée ne voit aucun autre fil privé. Participer ne donne pas les droits du créateur. Révoquer l’invitation retire l’accès au fil et à ses résultats, y compris depuis la recherche.
+
+### 10. Journal transversal des actions sensibles
+
+**Effort :** M–L · **Utilité :** forte · **Référence :** ZeroClaw
+
+- **Objectif :** répondre au même endroit à « qui a demandé, qui a approuvé et qu’est-ce qui s’est passé ? ».
+- **MVP :** journal filtrable pour les publications du site, envois de mail, changements DNS et écritures comptables. Consigner date, demandeur, approbateur, type d’action, cible, résultat et référence à l’objet concerné. Masquer les données inutiles au suivi.
+- **Acceptation :** les états « refusé », « exécuté », « échoué » et « résultat inconnu » sont distincts. Une action qui échoue après approbation n’apparaît pas comme réussie. Le journal ne contient ni secrets ni corps de mail complet par défaut.
+
+### 11. Connecteurs administrables, dont MCP
+
+**Effort :** L · **Utilité :** forte à terme · **Références :** Hermes, ZeroClaw
+
+- **Objectif :** ajouter des outils tiers sans développer une intégration sur mesure à chaque fois. MCP est un standard pour présenter des outils à un assistant.
+- **MVP :** catalogue restreint de connecteurs approuvés ; activation par un admin ; permissions et données accessibles affichées ; premier connecteur en lecture seule. Les identifiants restent hors du contexte du modèle.
+- **Acceptation :** un outil non approuvé n’est jamais exposé à l’assistant. Révoquer un connecteur empêche les nouveaux appels. Une panne du connecteur produit un statut clair et ne bloque pas les opérations sans rapport.
+- **Hors MVP :** installation libre de serveurs MCP et connecteurs tiers en écriture.
+
+### 12. Navigateur interactif avec reprise en main
+
+**Effort :** L · **Utilité :** moyenne à forte · **Références :** OpenClaw, Hermes, ZeroClaw
+
+- **Objectif :** consulter un portail sans API quand la simple lecture d’une page publique ne suffit pas.
+- **MVP :** navigateur isolé sur un portail pilote autorisé. L’assistant peut naviguer et extraire des informations ; la personne peut prendre la main pour se connecter. La première version ne soumet pas de formulaire métier.
+- **Acceptation :** pendant la reprise en main, l’assistant cesse d’agir et n’enregistre pas la saisie des identifiants. Les sessions d’équipes différentes ne partagent ni cookies ni fichiers. La session expire et ses données sont supprimées selon une règle affichée.
+
+### 13. Ouverture et suivi de pull requests externes
+
+**Effort :** M–L · **Utilité :** forte pour les équipes dev, faible sinon · **Référence :** OpenClaw
+
+- **Objectif :** prolonger le travail en branche par une revue externe et rendre les résultats des tests visibles.
+- **MVP :** connecter un dépôt GitHub autorisé, montrer les différences et la branche cible, ouvrir une pull request en brouillon après confirmation, puis afficher son lien et l’état des tests.
+- **Acceptation :** l’appel ne pousse pas directement sur la branche protégée et ne fusionne rien. Répéter l’opération sur la même branche retrouve la pull request existante. Un test en échec est distinct d’un test qui n’a pas encore tourné.
+
+## P2 — En réserve, à lancer si la demande se confirme
+
+### 14. Modèle par tâche ou sous-agent et fournisseur de secours
+
+**Effort :** M–L · **Utilité :** moyenne · **Références :** Hermes, ZeroClaw
+
+- **Objectif :** adapter le coût et les capacités à la tâche sans changer le modèle de toute l’équipe.
+- **MVP :** sur une tâche ou un sous-agent, choisir parmi les modèles autorisés. Permettre à un admin de définir un modèle de secours pour une indisponibilité identifiée. Afficher le modèle réellement utilisé et la consommation.
+- **Acceptation :** un modèle non autorisé ne peut pas être sélectionné. Un secours n’est utilisé que s’il respecte les règles d’envoi de données et les limites de crédit de l’équipe. Il ne rejoue pas une écriture dont l’issue est inconnue.
+
+### 15. Catalogue et import de skills ou plugins tiers
+
+**Effort :** M–L · **Utilité :** moyenne · **Références :** OpenClaw, Hermes
+
+- **Objectif :** diffuser des méthodes utiles sans demander à chaque équipe de les réinventer.
+- **MVP :** catalogue éditorial de skills métier textuels, avec aperçu, auteur et version. Installer une version précise par le circuit de validation de la mémoire d’équipe.
+- **Acceptation :** un skill importé ne gagne aucun droit et ne déclenche aucun appel à son installation. Les mises à jour ne s’appliquent pas silencieusement ; l’équipe peut revenir à la version précédente.
+- **Hors MVP :** plugins exécutables tiers. Ils demanderaient une spécification distincte pour l’isolation et les permissions.
+
+### 16. Import depuis un autre assistant
+
+**Effort :** M · **Utilité :** moyenne si l’acquisition passe par des migrations · **Référence :** Hermes
+
+- **Objectif :** garder ses notes et méthodes lorsqu’on change d’assistant.
+- **MVP :** importer depuis une archive OpenClaw ou Hermes les mémoires textuelles et les skills reconnus. Montrer les éléments retenus, ignorés et en conflit avant l’écriture.
+- **Acceptation :** l’import n’emporte ni clés API, ni identifiants, ni permissions. Il ne remplace pas un fichier existant sans choix explicite. Les réglages opérationnels et les historiques de conversation restent hors MVP.
+
+### 17. Exécution de code persistante hors du navigateur
+
+**Effort :** L · **Utilité :** moyenne, surtout pour les devs · **Références :** Hermes, OpenClaw
+
+- **Objectif :** laisser un build ou un export se terminer après fermeture du chat.
+- **MVP :** lancer des jobs de durée limitée sur un environnement distant isolé, avec entrée explicite, suivi, arrêt, journaux et téléchargement du résultat. Premier cas : build ou export sur un dépôt autorisé.
+- **Acceptation :** fermer le chat ne stoppe pas le job ; une limite de durée ou une annulation l’arrête réellement. Les équipes ne partagent ni fichiers ni identifiants. La durée de conservation des journaux et fichiers est affichée.
+- **Hors MVP :** terminal distant permanent et accès réseau arbitraire.
+
+### 18. Actions composées sans repasser par le modèle à chaque étape
+
+**Effort :** L · **Utilité :** moyenne · **Référence :** Hermes
+
+- **Objectif :** accélérer un traitement répétitif dont les étapes sont déjà connues.
+- **MVP :** routines versionnées et fournies par wagudesk, en lecture seule au départ. Exemple : lister les factures, calculer les totaux par échéance, puis produire un CSV sans appel au modèle entre les étapes.
+- **Acceptation :** le résultat et les erreurs sont compréhensibles sans reconstitution par le modèle. Chaque étape respecte les droits de la personne. Une routine non autorisée ou dépassant ses limites s’arrête sans produire un résultat présenté comme complet.
+- **Différence avec la fiche 06 :** ici, le gain est une exécution déterministe ; la fiche 06 traite de la reprise après une décision humaine.
+
+### 19. Interface terminal, API de pilotage et intégration IDE
+
+**Effort :** M–L · **Utilité :** faible pour la cible PME, forte pour une offre dev · **Références :** OpenClaw, Hermes, ZeroClaw
+
+- **Objectif :** consulter ou piloter wagudesk depuis un outil développeur.
+- **MVP :** commencer par une petite API et une CLI pour lister les tâches, lire un statut et récupérer un résultat accessible. Reporter l’intégration IDE via ACP et le lancement de tâches à une deuxième étape.
+- **Acceptation :** l’accès est limité à une équipe et aux droits du compte ; un accès révoqué ne fonctionne plus. Les commandes n’exposent pas une action que le compte ne peut pas faire dans wagudesk.
+
+### 20. Voix, transcription et réponses audio
+
+**Effort :** M · **Utilité :** moyenne · **Références :** Hermes, OpenClaw
+
+- **Objectif :** dicter une demande sur mobile au lieu de la taper.
+- **MVP :** joindre ou enregistrer une note vocale dans le chat, la transcrire et afficher un texte modifiable avant de le soumettre comme demande.
+- **Acceptation :** une transcription erronée peut être corrigée et ne déclenche rien avant l’envoi du texte. La conservation de l’audio est indiquée. Une demande vocale ne vaut jamais confirmation d’une action sensible.
+- **Hors MVP :** réponses audio et conversation vocale en direct.
+
+### 21. Application native et accès aux capacités de l’appareil
+
+**Effort :** L · **Utilité :** faible tant que le web suffit · **Références :** OpenClaw, Hermes pour l’application de bureau
+
+- **Objectif :** rendre le partage depuis l’appareil plus simple là où le chat web freine un usage fréquent.
+- **MVP :** une application compagnon sur une seule plateforme, avec partage d’une photo ou d’un fichier vers un brouillon dans le chat. Choisir la plateforme après avoir vérifié l’usage.
+- **Acceptation :** ouvrir le brouillon ne transmet pas automatiquement le fichier. Refuser l’accès à la caméra ou aux fichiers n’empêche pas d’utiliser le chat.
+- **Hors MVP :** contrôle du bureau, capture continue de l’écran et actions locales arbitraires. Ce sont des chantiers séparés.
+
+### 22. Auto-hébergement, fournisseurs libres et modèles locaux
+
+**Effort :** L · **Utilité :** faible pour l’offre gérée, forte si c’est une exigence client · **Références :** ZeroClaw, OpenClaw, Hermes
+
+- **Objectif :** laisser une organisation maîtriser son déploiement et choisir où partent les requêtes vers le modèle.
+- **MVP :** choisir d’abord l’un des deux besoins. Pour le choix du modèle : un fournisseur ou point d’accès approuvé par l’admin avec vérification de compatibilité. Pour l’auto-hébergement : pilote sur un profil de déploiement documenté, avec mises à jour et sauvegarde/restauration testées.
+- **Acceptation :** l’interface indique où les données sont envoyées ; une indisponibilité ne déclenche pas de redirection vers un fournisseur non approuvé. Pour le pilote auto-hébergé, une restauration sur une instance neuve doit être démontrée avant de promettre le support.
+- **Hors MVP :** support universel de tous les fournisseurs et environnements. Un modèle local et un produit entièrement auto-hébergé sont deux décisions distinctes.
+
+### 23. Matériel et événements MQTT
+
+**Effort :** L · **Utilité :** faible hors offre dédiée · **Référence :** ZeroClaw
+
+- **Objectif :** transformer un signal d’un appareil en alerte ou en tâche.
+- **MVP :** en partenariat avec un client pilote, lire un sujet MQTT autorisé en lecture seule, reconnaître un événement simple et créer une notification dans wagudesk.
+- **Acceptation :** un message inattendu est ignoré et signalé sans lancer de tâche. Les événements répétés ne créent pas une rafale de notifications. Aucun accès en écriture aux appareils.
+- **Hors MVP :** pilotage matériel direct, actions critiques et prise en charge de protocoles périphériques multiples.
+
+### 24. Export de trajectoires pour l’évaluation des modèles
+
+**Effort :** M–L · **Utilité :** faible côté clients, utile côté produit et recherche · **Référence :** Hermes
+
+- **Objectif :** rejouer un ensemble de cas pour comparer le comportement de modèles ou de versions de wagudesk.
+- **MVP :** exporter un jeu de cas de test synthétiques ou explicitement sélectionnés, dans un format versionné contenant la demande, les outils appelés, les résultats expurgés et l’issue attendue.
+- **Acceptation :** les cas standards n’embarquent aucune donnée réelle d’équipe ; un export issu d’une conversation réelle exige une revue avant téléchargement. Le corpus peut être rejoué sans déclencher d’actions réelles.
+- **Hors MVP :** export automatique des conversations clients et entraînement de modèles.
+
+## Premier lot recommandé
+
+1. **Livrer les notifications et la gestion des tâches** : l’équipe doit voir ce qui tourne, ce qui a échoué et ce qui attend son attention.
+2. **Tester la suggestion de skill** sur quelques tâches répétées, sans créer automatiquement de mémoire d’équipe.
+3. **Piloter le déclencheur Dolibarr** : facture échue → brouillon de relance → notification → envoi manuel. Pas besoin d’attendre un moteur de procédures généraliste pour tester ce scénario.
+4. **Investir dans la reprise après confirmation** si le pilote révèle des étapes qui se perdent ou doivent être répétées.
+
+**Mesures du pilote :** brouillons utiles conservés, faux déclenchements, doublons évités et temps nécessaire pour passer d’une facture échue à une relance prête à envoyer.
+
+## Sources du comparatif
+
+- [ZeroClaw — dépôt et documentation](https://github.com/zeroclaw-labs/zeroclaw)
+- [OpenClaw — dépôt](https://github.com/openclaw/openclaw), [mode équipe](https://docs.openclaw.ai/start/multiplayer), [automatisations](https://docs.openclaw.ai/automation/cron-jobs) et [navigateur](https://docs.openclaw.ai/tools/browser)
+- [Hermes Agent — dépôt](https://github.com/NousResearch/hermes-agent) et [documentation](https://hermes-agent.nousresearch.com/docs/)

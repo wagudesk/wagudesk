@@ -68,6 +68,45 @@
 - [x] Choisir : control plane complet (2026-12-10), pas d'agent léger
 - [x] Installer wgd-cp sur quizz-vps (docs/CONTROL-PLANE.md §10, `wgd server install`), 2026-12-10
 
+## Backlog (docs/BACKLOG.md, ajouté le 2026-12-12)
+
+Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où on en est.
+
+### P0 — à faire en premier
+
+- [ ] 01. Notifications de tâches (S–M) — existe : pastille « Tâches » (fins non vues, confirmations en attente) par les événements du membre ; manque : un centre de notifications (statut, titre, lien), sans doublon, gardé après rechargement
+- [ ] 02. Gestion des tâches planifiées (M) — existe : « Planifiées » (propriétaire, prochaine, dernière, lancer maintenant, couper/réactiver, crédit dit) ; manque : modifier l'horaire depuis la page, refuser « lancer maintenant » si un passage tourne déjà
+- [ ] 03. Suggestion de skill après une tâche réussie (S–M) — rien ; les skills s'écrivent aujourd'hui en demandant à l'assistant
+- [ ] 04. Déclencheur Dolibarr : facture échue → brouillon de relance → notification (M–L) — rien ; à bâtir sur le planificateur, un brouillon par facture et par rappel
+- [ ] 05. Tâches ponctuelles et fuseau horaire (S–M) — existe : `AGENT_TZ` pour l'équipe, changement d'heure géré ; manque : exécution unique, fuseau par tâche, heure ambiguë refusée
+
+### P1 — après validation terrain
+
+- [ ] 06. Procédures en plusieurs étapes, avec pause et reprise (L) — existe : gates persistés, reprise après redémarrage ; manque : modèle d'étapes, confirmation liée au contenu exact
+- [ ] 07. Messagerie bidirectionnelle, un canal pilote (M)
+- [ ] 08. Recherche plein texte des conversations (M) — existe : `task_history` sur titre et résumé ; manque : le corps des messages, les extraits
+- [ ] 09. Sessions collaboratives (M–L) — existe : une admin lit le fil d'une tâche d'équipe ; manque : inviter, lire/participer, révoquer
+- [ ] 10. Journal des actions sensibles (M–L) — rien en dehors des logs
+- [ ] 11. Connecteurs administrables, dont MCP (L) — existe : serveurs MCP posés par `wgd` (tools.json) ; manque : catalogue, activation par une admin
+- [ ] 12. Navigateur interactif avec reprise en main (L) — existe : `http_fetch` (pages publiques)
+- [ ] 13. Pull requests externes (M–L) — existe : branches `wagu/…`, synchro GitHub ; manque : ouvrir une PR brouillon, état des tests
+
+### P2 — en réserve
+
+- [ ] 14. Modèle par tâche ou sous-agent, fournisseur de secours (M–L) — existe : modèle de l'équipe, BYOK
+- [ ] 15. Catalogue et import de skills (M–L)
+- [ ] 16. Import depuis un autre assistant (M)
+- [ ] 17. Exécution persistante hors du navigateur (L) — = lot 4 de docs/BACKGROUND.md (VM serveur)
+- [ ] 18. Actions composées sans le modèle (L)
+- [ ] 19. API et CLI de pilotage, IDE (M–L)
+- [ ] 20. Voix et transcription (M)
+- [ ] 21. Application native (L) — existe : manifeste PWA
+- [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
+- [ ] 23. Matériel et MQTT (L)
+- [ ] 24. Export de trajectoires pour l'évaluation (M–L) — existe : faux modèle scripté des tests
+
+Premier lot recommandé : 01 + 02, puis 03 à l'essai, puis le pilote 04 ; 06 si le pilote montre des étapes perdues.
+
 ## Side quest : remplacer IronClaw
 
 IronClaw a peu de chances d'être maintenu : on le réimplémente à notre façon, en Rust, en s'inspirant de la pile de goose (rmcp, agent-client-protocol, axum, tokio, reqwest, schemars, opentelemetry).
