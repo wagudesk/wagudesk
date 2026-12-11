@@ -298,6 +298,26 @@ pub fn set_enabled(text: &str, on: bool) -> Result<String, String> {
     Ok(format!("---\n{}{tail}", lines.join("\n")))
 }
 
+/// The definition with another `schedule` (checked first: one minute, at
+/// most hourly).
+pub fn set_schedule(text: &str, cron: &str) -> Result<String, String> {
+    let cron = cron.trim();
+    if cron.contains(['\n', '"']) {
+        return Err("schedule : une seule ligne, sans guillemets".into());
+    }
+    Cron::parse(cron)?;
+    let Some(rest) = text.strip_prefix("---\n") else { return Err("no header".into()) };
+    let end = rest.find("\n---").ok_or("no header end")?;
+    let (head, tail) = rest.split_at(end);
+    let mut lines: Vec<String> = head.lines().map(str::to_string).collect();
+    let line = format!("schedule: \"{cron}\"");
+    match lines.iter().position(|l| l.trim_start().starts_with("schedule:")) {
+        Some(i) => lines[i] = line,
+        None => lines.insert(0, line),
+    }
+    Ok(format!("---\n{}{tail}", lines.join("\n")))
+}
+
 pub fn tz() -> Tz {
     std::env::var("AGENT_TZ").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(chrono_tz::Europe::Zurich)
 }
@@ -346,14 +366,39 @@ async fn all_defs(app: &App) -> Vec<Result<Def, (String, Option<String>, String)
     out
 }
 
+/// A run of the task is still going (queued, running, or waiting for a
+/// confirmation): no second one (BACKLOG.md 02).
+#[derive(Debug)]
+pub struct Busy(pub Uuid);
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "un passage de cette tâche est déjà en cours")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// Starts a run of `d` (trigger: schedule, manual) once for `due`; None:
-/// already started for it.
+/// already started for it; Err(Busy): a run of it still going.
 pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) -> anyhow::Result<Option<Uuid>> {
     if !app.members.get().iter().any(|m| m.login == d.owner) {
         anyhow::bail!("{} n'est plus membre de l'équipe", d.owner);
     }
     let thread = Uuid::new_v4();
     let mut tx = app.db.pool().begin().await?;
+    // One start of a task at a time (two clicks, the loop and a click).
+    sqlx::query("select pg_advisory_xact_lock(hashtext($1))").bind(d.key()).execute(&mut *tx).await?;
+    let going: Option<Uuid> = sqlx::query_scalar(
+        "select s.thread_id from wgd_agent.schedule_runs s join wgd_agent.threads t on t.id = s.thread_id
+         where s.task = $1 and (t.status is null or t.status in ('queued', 'running', 'waiting')) limit 1",
+    )
+    .bind(d.key())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(t) = going {
+        return Err(Busy(t).into());
+    }
     let r = sqlx::query("insert into wgd_agent.schedule_runs (task, due, owner, trigger) values ($1, $2, $3, $4) on conflict do nothing")
         .bind(d.key())
         .bind(due)
@@ -418,8 +463,10 @@ pub fn spawn(app: Arc<App>) {
             let mut m = from;
             while m <= minute {
                 for d in defs.iter().flatten().filter(|d| d.enabled && d.cron.matches(m)) {
-                    if let Err(e) = start(&app, d, &m.format("%Y-%m-%dT%H:%M").to_string(), "schedule").await {
-                        tracing::warn!(task = d.key(), "scheduled task not started: {e:#}");
+                    match start(&app, d, &m.format("%Y-%m-%dT%H:%M").to_string(), "schedule").await {
+                        Err(e) if e.downcast_ref::<Busy>().is_some() => tracing::info!(task = d.key(), "skipped: its last run is still going"),
+                        Err(e) => tracing::warn!(task = d.key(), "scheduled task not started: {e:#}"),
+                        Ok(_) => {}
                     }
                 }
                 m += Duration::minutes(1);
@@ -428,6 +475,9 @@ pub fn spawn(app: Arc<App>) {
                 purged = Some(std::time::Instant::now());
                 if let Err(e) = departed(&app).await {
                     tracing::warn!("departed members: {e:#}");
+                }
+                if let Err(e) = crate::notify::purge(&app).await {
+                    tracing::warn!("old notifications: {e:#}");
                 }
             }
         }
@@ -465,6 +515,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/schedules", get(list))
         .route("/api/v1/schedules/run", post(run_now))
         .route("/api/v1/schedules/enabled", post(enabled))
+        .route("/api/v1/schedules/schedule", post(reschedule))
+        .route("/api/v1/schedules/preview", get(preview))
         .with_state(app)
 }
 
@@ -546,6 +598,8 @@ struct Which {
     path: String,
     #[serde(default)]
     enabled: Option<bool>,
+    #[serde(default)]
+    schedule: Option<String>,
 }
 
 /// The definition the request names, read now.
@@ -575,7 +629,11 @@ async fn run_now(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Which>
     }
     match start(&app, &d, &format!("manual:{}", Uuid::new_v4()), "manual").await {
         Ok(thread) => Json(json!({ "thread": thread, "mine": d.owner == m.login })).into_response(),
-        Err(e) => err(StatusCode::CONFLICT, &format!("{e:#}")),
+        Err(e) => match e.downcast_ref::<Busy>() {
+            // Its thread: for its owner, and an admin for the team's (read only).
+            Some(Busy(t)) => (StatusCode::CONFLICT, Json(json!({ "error": "un passage de cette tâche est déjà en cours : attendez qu'il finisse", "thread": (d.owner == m.login || (d.repo_login.is_none() && is_admin(&m))).then_some(*t) }))).into_response(),
+            None => err(StatusCode::CONFLICT, &format!("{e:#}")),
+        },
     }
 }
 
@@ -594,6 +652,51 @@ async fn enabled(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Which>
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
         Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     }
+}
+
+/// A new schedule (the page): same rights as turning it off; checked, then
+/// committed (the next run follows it, a run going on is not touched).
+async fn reschedule(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Which>) -> Response {
+    let m = match crate::api::who(&app, &h) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let Some(cron) = w.schedule.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { return err(StatusCode::BAD_REQUEST, "schedule : l'horaire (cron)") };
+    if w.scope == "team" && !is_admin(&m) {
+        return err(StatusCode::FORBIDDEN, "l'horaire d'une tâche de l'équipe se change par une admin (ou demandez à l'assistant : ce sera une proposition)");
+    }
+    let Some(mem) = app.memory.clone() else { return err(StatusCode::CONFLICT, "la mémoire n'est pas joignable") };
+    let scope = if w.scope == "team" { Scope::Team } else { Scope::Me };
+    match mem.set_task_schedule(scope, &m, &w.path, cron).await {
+        Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct Preview {
+    schedule: String,
+}
+
+/// The next runs of a schedule, in the team's time, before saving it (or
+/// why it would not run).
+async fn preview(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Query(p): axum::extract::Query<Preview>) -> Response {
+    if let Err(r) = crate::api::who(&app, &h) {
+        return r;
+    }
+    let c = match Cron::parse(&p.schedule) {
+        Ok(c) => c,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
+    let tz = tz();
+    let mut next = Vec::new();
+    let mut at = Utc::now();
+    while next.len() < 3 {
+        let Some(n) = c.next_after(at, tz) else { break };
+        next.push(when_fr(n, tz));
+        at = n;
+    }
+    Json(json!({ "tz": tz.name(), "next": next })).into_response()
 }
 
 #[cfg(test)]
@@ -663,6 +766,18 @@ mod tests {
         let members = vec![Member { login: "ana".into(), email: String::new(), name: String::new(), role: "member".into(), bearer: String::new() }];
         assert!(check_write("tasks/releve.md", team, None, &members).is_ok());
         assert!(check_write("tasks/releve.md", &team.replace("ana", "zoe"), None, &members).unwrap_err().contains("not a member"));
+    }
+
+    #[test]
+    fn reschedule() {
+        let t = "---\nschedule: 0 8 * * 1\nowner: lea\nenabled: false\n---\nCorps.\n";
+        let n = set_schedule(t, " 30 9 * * fri ").unwrap();
+        assert_eq!(n, "---\nschedule: \"30 9 * * fri\"\nowner: lea\nenabled: false\n---\nCorps.\n");
+        let d = parse("tasks/x.md", &n, None).unwrap();
+        assert_eq!((d.cron.src.as_str(), d.enabled, d.body.trim()), ("30 9 * * fri", false, "Corps."));
+        assert!(set_schedule(t, "* * * * *").unwrap_err().contains("one minute only"));
+        assert!(set_schedule(t, "0 8 * *").is_err());
+        assert!(set_schedule(t, "0 8 * * 1\"\nowner: max").is_err());
     }
 
     #[test]

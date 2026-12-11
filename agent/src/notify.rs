@@ -1,0 +1,152 @@
+//! Notifications (docs/BACKLOG.md 01): when a task's run ends (done,
+//! failed, interrupted) or waits for a confirmation, its owner gets one
+//! line in « Notifications »: status, title, what it came to, a link to
+//! the thread. Only the owner: the thread is theirs, and so are its
+//! confirmations (the gate answers in their name).
+//!
+//! - one per (run, status): the same change told twice is one line; not
+//!   for a conversation someone has on screen (its events listened to);
+//! - read when opened from the list, when the thread is opened (GET
+//!   /threads/{id} by its owner), or all at once;
+//! - gone with the thread (deleted, a departed member's purge), and after
+//!   NOTIFY_DAYS (30) anyway (schedule.rs' hourly purge);
+//! - sent live on the member's events (/api/v1/events: `notification`).
+
+use crate::App;
+use anyhow::Result;
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The statuses told.
+pub const TOLD: &[&str] = &["done", "failed", "waiting", "interrupted"];
+const NOTIFY_DAYS: i32 = 30;
+const LIST_MAX: i64 = 50;
+
+fn row(r: &sqlx::postgres::PgRow) -> Value {
+    json!({
+        "id": r.get::<Uuid, _>("id"), "thread": r.get::<Uuid, _>("thread_id"), "status": r.get::<String, _>("status"),
+        "kind": r.get::<String, _>("kind"), "title": r.get::<Option<String>, _>("title"), "summary": r.get::<Option<String>, _>("summary"),
+        "at": r.get::<DateTime<Utc>, _>("created_at"), "read": r.get::<Option<DateTime<Utc>>, _>("read_at").is_some(),
+    })
+}
+
+/// A run of `thread` ended with `status`: its owner told, once.
+pub async fn on_finish(app: &App, owner: &str, thread: Uuid, run: Uuid, status: &str, title: Option<&str>, kind: &str, summary: Option<&str>) {
+    if !TOLD.contains(&status) {
+        return;
+    }
+    // A conversation someone has on screen: seen there already.
+    if kind == "chat" && app.live(thread).tx.receiver_count() > 0 {
+        return;
+    }
+    let r = sqlx::query(
+        "insert into wgd_agent.notifications (id, login, thread_id, run_id, status, kind, title, summary) values ($1, $2, $3, $4, $5, $6, $7, $8)
+         on conflict (run_id, status) do nothing returning id, thread_id, status, kind, title, summary, created_at, read_at",
+    )
+    .bind(Uuid::new_v4())
+    .bind(owner)
+    .bind(thread)
+    .bind(run)
+    .bind(status)
+    .bind(kind)
+    .bind(title)
+    .bind(summary)
+    .fetch_optional(app.db.pool())
+    .await;
+    match r {
+        Ok(Some(r)) => app.tasks.send_to(owner, "notification", row(&r)),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(%thread, "notification: {e:#}"),
+    }
+}
+
+/// The owner opened the thread: its notifications are read.
+pub async fn read_thread(app: &App, owner: &str, thread: Uuid) {
+    match sqlx::query("update wgd_agent.notifications set read_at = now() where login = $1 and thread_id = $2 and read_at is null").bind(owner).bind(thread).execute(app.db.pool()).await {
+        Ok(r) if r.rows_affected() > 0 => app.tasks.send_to(owner, "notifications_read", json!({ "thread": thread })),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(%thread, "notifications read: {e:#}"),
+    }
+}
+
+/// Older than NOTIFY_DAYS: gone.
+pub async fn purge(app: &App) -> Result<()> {
+    let r = sqlx::query("delete from wgd_agent.notifications where created_at < now() - make_interval(days => $1)").bind(NOTIFY_DAYS).execute(app.db.pool()).await?;
+    if r.rows_affected() > 0 {
+        tracing::info!(notifications = r.rows_affected(), "old notifications deleted");
+    }
+    Ok(())
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new().route("/api/v1/notifications", get(list)).route("/api/v1/notifications/read", post(read)).with_state(app)
+}
+
+fn internal(e: impl std::fmt::Display) -> Response {
+    tracing::error!("notifications: {e}");
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "erreur interne" }))).into_response()
+}
+
+/// GET /api/v1/notifications: the latest, newest first, and how many unread.
+async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
+    let m = match crate::api::who(&app, &h) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let rows = match sqlx::query("select id, thread_id, status, kind, title, summary, created_at, read_at from wgd_agent.notifications where login = $1 order by created_at desc limit $2")
+        .bind(&m.login)
+        .bind(LIST_MAX)
+        .fetch_all(app.db.pool())
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return internal(e),
+    };
+    let unread: i64 = match sqlx::query_scalar("select count(*) from wgd_agent.notifications where login = $1 and read_at is null").bind(&m.login).fetch_one(app.db.pool()).await {
+        Ok(n) => n,
+        Err(e) => return internal(e),
+    };
+    Json(json!({ "notifications": rows.iter().map(row).collect::<Vec<_>>(), "unread": unread })).into_response()
+}
+
+#[derive(Deserialize)]
+struct Read {
+    #[serde(default)]
+    ids: Vec<Uuid>,
+    #[serde(default)]
+    all: bool,
+}
+
+/// POST /api/v1/notifications/read {ids} or {all: true}: the member's own only.
+async fn read(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Read>) -> Response {
+    let m = match crate::api::who(&app, &h) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    if !r.all && r.ids.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "ids, ou all: true" }))).into_response();
+    }
+    let q = if r.all {
+        sqlx::query("update wgd_agent.notifications set read_at = now() where login = $1 and read_at is null").bind(&m.login)
+    } else {
+        sqlx::query("update wgd_agent.notifications set read_at = now() where login = $1 and read_at is null and id = any($2)").bind(&m.login).bind(&r.ids)
+    };
+    match q.execute(app.db.pool()).await {
+        Ok(n) => {
+            app.tasks.send_to(&m.login, "notifications_read", json!({ "ids": r.ids, "all": r.all }));
+            Json(json!({ "read": n.rows_affected() })).into_response()
+        }
+        Err(e) => internal(e),
+    }
+}

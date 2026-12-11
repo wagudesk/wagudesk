@@ -6,7 +6,7 @@
   import { onMount } from 'svelte'
   import { base } from './base.js'
   import { api } from './api.js'
-  import { tasks, answered, seeAll } from './tasks.svelte.js'
+  import { tasks, answered } from './tasks.svelte.js'
   import { toolLabel } from './tools.js'
   import Tool from './Tool.svelte'
   import Schedules from './Schedules.svelte'
@@ -17,10 +17,8 @@
   let now = $state(Date.now())
 
   onMount(() => {
-    seeAll()
-    tasks.onList = true
     const t = setInterval(() => (now = Date.now()), 1000)
-    return () => { clearInterval(t); tasks.onList = false }
+    return () => clearInterval(t)
   })
 
   const waiting = $derived(tasks.list.filter((t) => t.status === 'waiting'))

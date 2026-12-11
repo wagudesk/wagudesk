@@ -4,9 +4,11 @@ import { base } from './base.js'
 // in and adds who speaks; in dev, vite's proxy does (vite.config.js).
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  /** `data`: the whole JSON answer (e.g. the thread of a run already going). */
+  constructor(status, message, data = null) {
     super(message)
     this.status = status
+    this.data = data
   }
 }
 
@@ -19,7 +21,7 @@ async function call(method, path, body) {
   })
   let json = null
   try { json = await res.json() } catch {}
-  if (!res.ok) throw new ApiError(res.status, json?.error || `erreur ${res.status}`)
+  if (!res.ok) throw new ApiError(res.status, json?.error || `erreur ${res.status}`, json)
   return json
 }
 
@@ -35,10 +37,15 @@ export const api = {
   permissions: () => call('GET', '/permissions'),
   setPermissions: (ask) => call('PUT', '/permissions', { ask }),
   tasks: () => call('GET', '/tasks').then((r) => r.tasks),
+  // Notifications (agent/src/notify.rs): {ids} or {all: true}.
+  notifications: () => call('GET', '/notifications'),
+  notificationsRead: (which) => call('POST', '/notifications/read', which),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),
   scheduleEnabled: (scope, path, enabled) => call('POST', '/schedules/enabled', { scope, path, enabled }),
+  scheduleSet: (scope, path, schedule) => call('POST', '/schedules/schedule', { scope, path, schedule }),
+  schedulePreview: (schedule) => call('GET', `/schedules/preview?${new URLSearchParams({ schedule })}`),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".
   memoryFiles: (s) => call('GET', `/memory/${s}/files`),
   memoryFile: (s, p) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}`),

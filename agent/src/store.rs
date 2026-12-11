@@ -111,6 +111,21 @@ create table if not exists wgd_agent.departed (
   login text primary key,
   since timestamptz not null default now()
 );
+-- Notifications (notify.rs): one per (run, status), the owner's.
+create table if not exists wgd_agent.notifications (
+  id uuid primary key,
+  login text not null,
+  thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
+  run_id uuid not null,
+  status text not null,
+  kind text not null,
+  title text,
+  summary text,
+  created_at timestamptz not null default now(),
+  read_at timestamptz,
+  unique (run_id, status)
+);
+create index if not exists notifications_login on wgd_agent.notifications (login, created_at desc);
 -- Lowercase without accents: translated before lower(), which knows only
 -- ASCII under a C locale (both lists the same length, or translate drops).
 create or replace function wgd_agent.fold(t text) returns text language sql immutable parallel safe as $f$
