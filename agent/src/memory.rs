@@ -105,7 +105,8 @@ const INDEX_WIDTH: usize = 160;
 const TRIES: usize = 3;
 /// What the assistant may write in the team's repository (assistant/
 /// holds its notes, assistant/notes/).
-const TEAM_PATHS: [&str; 2] = ["assistant/", "skills/"];
+/// tasks/: scheduled tasks (schedule.rs); scripts/: kept, not run yet.
+const TEAM_PATHS: [&str; 4] = ["assistant/", "skills/", "tasks/", "scripts/"];
 /// A member's proposal for the team's memory: `wagu/memoire-<login>`.
 const PROPOSAL: &str = "wagu/memoire-";
 
@@ -213,6 +214,9 @@ struct Snapshot {
     notes: Vec<Note>,
     /// Notes past NOTES_MAX (not read).
     notes_more: usize,
+    /// tasks/*.md: (path, text), the scheduled tasks (schedule.rs).
+    tasks: Vec<(String, String)>,
+    tasks_more: usize,
     /// assistant.toml (the team's only).
     name: Option<String>,
     tone: Option<String>,
@@ -751,9 +755,50 @@ impl Memory {
                     s.notes.push(Note { path: f.path.clone(), title: note_title(&t) });
                 }
             }
+            // Every .md under tasks/ (a misplaced one is listed as not running).
+            let tasks: Vec<&FileEntry> = all.files.iter().filter(|f| f.path.starts_with("tasks/") && f.path.ends_with(".md")).collect();
+            s.tasks_more = tasks.len().saturating_sub(crate::schedule::TASKS_MAX);
+            for f in tasks.into_iter().take(crate::schedule::TASKS_MAX) {
+                if let Some(t) = self.file(repo, &f.path).await? {
+                    s.tasks.push((f.path.clone(), t));
+                }
+            }
         }
         self.cache.lock().unwrap().insert(repo.to_string(), s.clone());
         Ok(s)
+    }
+
+    /// The scheduled tasks' files (tasks/*.md) on main: the team's (None)
+    /// or a member's own.
+    pub(crate) async fn task_files(&self, login: Option<&str>) -> Result<Vec<(String, String)>, String> {
+        let s = match login {
+            Some(l) => self.snapshot(&personal(l), "context.md", false).await?,
+            None => self.snapshot(&self.org, "assistant/context.md", true).await?,
+        };
+        Ok(s.tasks)
+    }
+
+    /// A task turned on or off (the page): its `enabled` line, committed on
+    /// main if the file did not move meanwhile. The team's: an admin only
+    /// (schedule.rs checks it too).
+    pub(crate) async fn set_task_enabled(&self, scope: Scope, m: &Member, path: &str, on: bool) -> Result<String, String> {
+        if !crate::schedule::task_path(path) {
+            return Err("tâche inconnue".into());
+        }
+        if scope == Scope::Team && !is_admin(m) {
+            return Err("une admin seulement".into());
+        }
+        let repo = if scope == Scope::Team { self.org.clone() } else { personal(&m.login) };
+        let (now, at) = self.read(&repo, "main", path).await?;
+        let now = now.ok_or("tâche inconnue")?;
+        let new = crate::schedule::set_enabled(&now, on)?;
+        let what = if on { "réactivée" } else { "coupée" };
+        let msg = format!("Tâche planifiée {what} : {path}");
+        match self.change_on(&repo, "main", m, &msg, vec![json!({ "path": path, "content": new })], Some(&at)).await {
+            Ok(_) => Ok(format!("{path} {what}")),
+            Err(e) if moved(&e) => Err("la tâche a changé entre-temps : rechargez".into()),
+            Err(e) => Err(e),
+        }
     }
 
     /// A repository's searchable files, from the cache while main has not
@@ -765,7 +810,7 @@ impl Memory {
             c.used = Instant::now();
             return Ok(c.clone());
         }
-        let (picked, skipped) = if commit.is_empty() { (Vec::new(), 0) } else { pick(&all.files, if team { &TEAM_PATHS } else { &[""] }) };
+        let (picked, skipped) = if commit.is_empty() { (Vec::new(), 0) } else { pick(&all.files, if team { &TEAM_PATHS[..] } else { &[""] }) };
         let paths: Vec<String> = picked.into_iter().map(|f| f.path.clone()).collect();
         let at = commit.as_str();
         let read: Vec<_> = futures::stream::iter(paths)
@@ -845,12 +890,27 @@ impl Memory {
                 index(&notes, mine.notes_more + org.notes_more, "memory_list, dossiers notes/ et assistant/notes/")
             ));
         }
+        let (tz, now) = (crate::schedule::tz(), chrono::Utc::now());
+        let tasks: Vec<String> = mine
+            .tasks
+            .iter()
+            .map(|(p, t)| crate::schedule::index_line(p, t, Some(&m.login), &format!("à {who}"), now, tz))
+            .chain(org.tasks.iter().map(|(p, t)| crate::schedule::index_line(p, t, None, "équipe", now, tz)))
+            .collect();
+        if !tasks.is_empty() || mine.tasks_more + org.tasks_more > 0 {
+            mem.push_str(&format!(
+                "# Tes tâches planifiées\n\nElles tournent seules à l'heure dite (heure de l'équipe : {}), au nom de leur propriétaire ; leurs passages sont dans task_history.\n\n{}\n\n",
+                tz.name(),
+                index(&tasks, mine.tasks_more + org.tasks_more, "memory_list, dossier tasks/")
+            ));
+        }
         mem.push_str(&format!(
             "# Ta mémoire\n\n\
              Tu as deux mémoires, des fichiers que tu lis et écris avec memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete :\n\
              - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
              - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise ; assistant/notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
-             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.",
+             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.\n\
+             Une tâche qui doit revenir seule (« chaque lundi matin, fais le relevé ») devient une tâche planifiée : tasks/<nom>.md, dans la mémoire de {who} pour lui, dans celle de l'équipe pour l'équipe (owner obligatoire : au nom de qui elle tourne). En-tête entre deux lignes `---` : `schedule: 0 8 * * 1` (cron à cinq champs : minute heure jour mois jour-de-semaine, une seule minute : au plus une fois par heure), `owner: <login>` (équipe seulement), `enabled: true`, `max_turns: 20` au besoin ; puis les instructions, écrites comme une demande. Chaque passage coûte du crédit à l'équipe : propose un rythme raisonnable et fais confirmer l'horaire. Pour la couper, `enabled: false`. scripts/ garde des scripts, mais rien ne les exécute seul pour l'instant.",
             team_rule = if is_admin(m) {
                 "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
                     .replace("{who}", &who)
@@ -1451,6 +1511,7 @@ impl Tools {
             if content.len() > FILE_MAX {
                 return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
             }
+            self.task_ok(scope, m, p, &content)?;
             match self.mem.change_on(&repo, &branch, m, msg, vec![json!({ "path": p, "content": content })], Some(&at)).await {
                 Ok(r) => return Ok(format!("{p}: {r}{}", budget(scope, p, content.len()).unwrap_or_default())),
                 Err(e) if moved(&e) => last = e,
@@ -1458,6 +1519,16 @@ impl Tools {
             }
         }
         Err(last)
+    }
+
+    /// A scheduled task's file as it will be: a definition that runs
+    /// (schedule.rs), its owner a member.
+    fn task_ok(&self, scope: Scope, m: &Member, p: &str, content: &str) -> Result<(), String> {
+        if !p.starts_with("tasks/") {
+            return Ok(());
+        }
+        let login = (scope == Scope::Me).then_some(m.login.as_str());
+        crate::schedule::check_write(p, content, login, &self.app.members.get())
     }
 
     fn repo(&self, scope: Scope, m: &Member) -> String {
@@ -1472,6 +1543,9 @@ impl Tools {
         let p = clean(path)?;
         if scope == Scope::Team && !TEAM_PATHS.iter().any(|t| p.starts_with(t)) {
             return Err(format!("in the team's memory, only {} can change (the rest is the website and the team's settings)", TEAM_PATHS.join(" and ")));
+        }
+        if p.starts_with("tasks/") && !crate::schedule::task_path(&p) {
+            return Err(format!("{p}: a scheduled task is tasks/<name>.md (letters, digits, - and _), nothing else under tasks/"));
         }
         if scope == Scope::Team && p == PERMISSIONS {
             return Err(format!("{PERMISSIONS} (what asks for confirmation) is changed by an admin on the page « Confirmations », not by you"));
@@ -1571,6 +1645,7 @@ impl Tools {
         }
         no_secret(&a.content)?;
         no_secret(a.message.as_deref().unwrap_or_default())?;
+        self.task_ok(a.scope, &m, &p, &a.content)?;
         let (repo, branch) = self.mem.target(a.scope, &m).await?;
         let (now, at) = self.mem.read(&repo, &branch, &p).await?;
         let reread = || {

@@ -109,9 +109,11 @@ wgd-agent. Elle est simple et marche (`tests/agent.mjs:780-920`).
    laisser une consigne durable (empoisonnement de mémoire).
 6. **Tâches planifiées et scripts** (BACKGROUND.md §5, D5) : `tasks/` et
    `scripts/` ne sont pas encore écrivables (`TEAM_PATHS`) ni montrés.
+   *Lot 6 (2026-12-11) : écrivables, `tasks/` tourne (planificateur) ;
+   `scripts/` gardé seulement.*
 7. **Départ d'un membre** : `wgd member remove` retire ses accès, pas son
    dépôt `user-<login>` (il reste, sans propriétaire). *Lot 5 : archivé
-   (§9) ; la purge à 30 jours et ses fils en base restent à faire.*
+   (§9) ; purge à 30 jours (dépôt et fils en base) faite au lot 6.*
 8. **Pas de page pour inspecter** (TODO « interface qui permet
    d'inspecter la config workspace et user »).
 
@@ -709,6 +711,21 @@ docs (PROJECT.md §4/§11b, ce document) dans le même changement.
 6. **Avec le lot 3 de BACKGROUND.md** : `tasks/` et `scripts/` dans
    `TEAM_PATHS` (et perso), validation des en-têtes, index des tâches dans
    le prompt. *Tests* : avec ceux du planificateur.
+
+   **Fait (2026-12-11).** `TEAM_PATHS` = `assistant/`, `skills/`, `tasks/`,
+   `scripts/` (la page « Mémoire » les montre ; mcp-git les garde contre un
+   push direct sur GitHub, §7) ; chaque écriture d'un `tasks/*.md` est
+   vérifiée (`schedule::check_write`) ; le prompt a « Tes tâches
+   planifiées » (un ligne par tâche : à qui, cron, prochain passage, ou
+   « NE TOURNE PAS : raison ») et « Ta mémoire » dit comment en écrire une.
+   Le planificateur, l'API et la page : BACKGROUND.md §5. La purge M6 :
+   mcp-git efface `users/.departed/<login>-<date>.git` 30 jours après sa
+   date (`MCP_GIT_DEPARTED_DAYS`, dans sa boucle de 10 minutes, pas de
+   cron à part) ; l'agent efface les fils d'un login sorti des membres
+   depuis 30 jours (`AGENT_DEPARTED_DAYS`, `wgd_agent.departed` : la date
+   où il l'a vu partir ; s'il revient, la ligne s'efface). Tests :
+   `cargo test` agent 39/39, mcp-git `archive_dates`, `tests/agent.mjs`
+   316/316 (avec le navigateur), `tests/git-mcp.mjs` 93/93.
 
 **Revue des lots 1 à 5 (2026-12-10).** Corrigé après une relecture :
 - `memory_write` : `expect` doit être un id de commit (7 à 40 chiffres

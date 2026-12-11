@@ -229,8 +229,8 @@ CLI et en service.
   information ; commit dans `customer.toml`, auteur = qui agit, puis sync-users +
   connect-mcp ; le bearer MCP d'un membre retiré est supprimé, et sa
   mémoire perso `repos/users/<login>.git` déplacée dans
-  `repos/users/.departed/<login>-<date>.git`, purge à 30 jours à faire par
-  le planificateur : docs/MEMORY.md lot 5),
+  `repos/users/.departed/<login>-<date>.git`, effacée après 30 jours par
+  mcp-git, ses fils par l'agent : docs/MEMORY.md lots 5 et 6),
   `wgd byok <id> set|remove` (clé vérifiée chez OpenRouter, `secrets.env` et
   le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si
   l'application échoue). `wgd byok <id> set-endpoint` (stdin : la clé, puis

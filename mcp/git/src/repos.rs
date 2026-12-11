@@ -881,3 +881,77 @@ fn token(cfg: &RepoCfg) -> Option<String> {
     let t = t.trim();
     (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')).then(|| t.to_string())
 }
+
+// ------------------------------------------------- departed members (M6)
+
+/// Days since 1970-01-01 of a civil date (proleptic Gregorian).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// The day (since 1970) an archive `<login>-<YYYY-MM-DD>[-n].git` was made:
+/// the last date in its name (a login may hold digits and hyphens).
+pub fn archived_on(name: &str) -> Option<i64> {
+    let s = name.strip_suffix(".git")?.as_bytes();
+    (0..s.len().saturating_sub(9)).rev().find_map(|i| {
+        let w = &s[i..i + 10];
+        let digit = |r: std::ops::Range<usize>| w[r].iter().all(u8::is_ascii_digit);
+        if i == 0 || s[i - 1] != b'-' || !(digit(0..4) && w[4] == b'-' && digit(5..7) && w[7] == b'-' && digit(8..10)) {
+            return None;
+        }
+        let rest = &s[i + 10..];
+        if !(rest.is_empty() || (rest[0] == b'-' && rest.len() > 1 && rest[1..].iter().all(u8::is_ascii_digit))) {
+            return None;
+        }
+        let n = |r: std::ops::Range<usize>| std::str::from_utf8(&w[r]).ok()?.parse::<i64>().ok();
+        let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+        ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| days_from_civil(y, m, d))
+    })
+}
+
+impl Repos {
+    /// A departed member's archived memory (`users/.departed/`, made by
+    /// `wgd member remove`) is erased `days` days after it was archived
+    /// (docs/MEMORY.md M6; backups keep it for their own retention).
+    pub fn purge_departed(&self, days: i64) -> Vec<String> {
+        let dir = self.root.join("users").join(".departed");
+        let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 / 86400).unwrap_or(0);
+        let mut gone = Vec::new();
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            match archived_on(&name) {
+                Some(day) if today - day >= days => match fs::remove_dir_all(e.path()) {
+                    Ok(()) => gone.push(name),
+                    Err(x) => tracing::warn!("purge {name}: {x}"),
+                },
+                Some(_) => {}
+                None => tracing::warn!("users/.departed/{name}: no date in its name, kept"),
+            }
+        }
+        gone
+    }
+}
+
+#[cfg(test)]
+mod departed_tests {
+    use super::*;
+
+    #[test]
+    fn archive_dates() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2026, 12, 11) - days_from_civil(2026, 11, 11), 30);
+        let d = days_from_civil(2026, 12, 10);
+        assert_eq!(archived_on("ana-2026-12-10.git"), Some(d));
+        assert_eq!(archived_on("ana-2026-12-10-3.git"), Some(d));
+        assert_eq!(archived_on("jean-2000-2026-12-10.git"), Some(d));
+        assert_eq!(archived_on("x-1-2026-12-10-12.git"), Some(d));
+        assert_eq!(archived_on("ana.git"), None);
+        assert_eq!(archived_on("ana-2026-13-10.git"), None);
+        assert_eq!(archived_on("2026-12-10.git"), None);
+    }
+}

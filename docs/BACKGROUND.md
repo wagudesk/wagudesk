@@ -2,7 +2,9 @@
 
 État : **conception validée le 2026-12-10** (D1 à D6, §8) ; **lot 1 codé**
 (runs durables, « Tâches », événements par membre : `agent/src/tasks.rs`),
-lots 2 à 4 à faire. La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
+**lot 3 codé le 2026-12-11** sans les scripts (planificateur, définitions
+`tasks/*.md` en mémoire, « Planifiées » dans « Tâches » :
+`agent/src/schedule.rs`, docs/PROJECT.md §4), lots 2 et 4 à faire. La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
 « laisser tourner en fond », « background agents », « exécuter un agent via
 bun run (schedules, VM dispo) », « Workspace : mémoire complète, tâches
 passées et récurrentes, scripts, scheduler », « Lot 3 : mémoire » (la part
@@ -115,6 +117,28 @@ définitions planifiées vivent en mémoire git (§5).
   perso) ; modifier = passer par l'agent ou par une proposition (comme la
   mémoire), pas un deuxième éditeur. La vue « Configuration » est la page
   « Mémoire » (MEMORY.md lot 4) ; les tâches y viendront avec le lot 3.
+
+**Fait (2026-12-11).** Tel que codé (`agent/src/schedule.rs`) :
+- en-tête entre deux lignes `---` : `schedule` (cron à cinq champs, noms
+  `mon`/`jan` acceptés, `@daily`…), `owner` (obligatoire pour l'équipe,
+  absent ou égal au membre pour la sienne), `title`, `enabled`,
+  `max_turns` (1 à 200). **Une seule minute** dans le champ minute : au
+  plus une fois par heure (chaque passage coûte du crédit). `notify` n'est
+  pas là : la pastille « Tâches » prévient (D1, in-app d'abord) ;
+- vérifié à chaque écriture de mémoire (refus clair si la définition ne
+  tournerait pas, ou si `owner` n'est pas membre) ; une définition
+  invalide arrivée autrement (GitHub, espace de code) est montrée « ne
+  tourne pas » dans le prompt et la page ;
+- heure de l'équipe : `AGENT_TZ` (défaut Europe/Zurich) ; une minute que
+  le changement d'heure saute est sautée ; une minute ratée pendant un
+  arrêt n'est pas rattrapée (au plus 4 minutes de retard de la boucle) ;
+- « Lancer maintenant » : un passage tout de suite (`trigger` `manual`) ;
+  « Couper / Réactiver » : un commit sur la ligne `enabled` (les siennes ;
+  celles de l'équipe : une admin) ;
+- pas encore : les scripts (`scripts/` est écrivable, rien ne l'exécute :
+  lot 4), D2 (actions pré-approuvées), l'admin qui **ouvre** le fil d'une
+  tâche d'équipe qui tourne au nom d'un membre (elle voit le dernier
+  passage et son résumé).
 
 ## 6. Lot 4 : une VM sans onglet (« bun run »)
 

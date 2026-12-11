@@ -9,6 +9,7 @@
   import { tasks, answered, seeAll } from './tasks.svelte.js'
   import { toolLabel } from './tools.js'
   import Tool from './Tool.svelte'
+  import Schedules from './Schedules.svelte'
   import Icon from './Icon.svelte'
 
   let { compact = false } = $props()
@@ -108,11 +109,13 @@
       <h2>En cours <span class="n">{going.length}</span></h2>
       <ul>{#each going as t (t.id)}{@render row(t)}{/each}</ul>
     {/if}
+    {#if !compact}<Schedules />{/if}
     {#if ended.length}
       <h2>Finies</h2>
       <ul>{#each ended as t (t.id)}{@render row(t)}{/each}</ul>
     {/if}
   {/if}
+  {#if !compact && tasks.loaded && !tasks.list.length}<Schedules />{/if}
 </section>
 
 <style>
