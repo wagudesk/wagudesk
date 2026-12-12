@@ -47,6 +47,8 @@ export const api = {
   scheduleSet: (scope, path, schedule) => call('POST', '/schedules/schedule', { scope, path, schedule }),
   schedulePreview: (schedule) => call('GET', `/schedules/preview?${new URLSearchParams({ schedule })}`),
   // The member's server machine (vm-runner): state, disk, background commands; reset.
+  scheduleTask: (scope, path) => call('GET', `/schedules/task?${new URLSearchParams({ scope, path })}`),
+  scheduleBody: (scope, path, body, expect) => call('POST', '/schedules/body', { scope, path, body, expect }),
   serverVm: () => call('GET', '/vm/server'),
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".

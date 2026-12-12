@@ -1548,6 +1548,24 @@ try {
   nx = await call('GET', '/api/v1/notifications')
   check(!nOf(nx.json, TF), 'a deleted thread: its notifications gone', nOf(nx.json, TF))
 
+  // ---------- Audit 3C: a page per scheduled task ----------
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/releve.md' })}`)
+  check(x.status === 200 && x.json.title === 'Relevé du lundi' && x.json.schedule_text === 'chaque vendredi à 09:30' && /RELEVE-BODY/.test(x.json.body) && x.json.commit && x.json.edit === 'direct' && x.json.runs.length >= 3 && x.json.runs.some((r) => r.thread === TBUSY2 && r.status === 'done' && r.trigger === 'manual' && typeof r.seconds === 'number'), 'GET /schedules/task: its definition, instructions, commit and every run (state, duration, thread)', { ...x.json, runs: x.json?.runs?.slice(0, 3) })
+  const c0 = x.json.commit
+  x = await call('POST', '/api/v1/schedules/body', 'ana', { scope: 'me', path: 'tasks/releve.md', body: 'Fais le relevé et envoie-le (RELEVE-BODY-2).', expect: c0 })
+  check(x.status === 200 && x.json.proposal === false && /RELEVE-BODY-2/.test(repos['user-ana'].main.files['tasks/releve.md']) && /^schedule: "30 9 \* \* fri"$/m.test(repos['user-ana'].main.files['tasks/releve.md']) && /max_turns: 5/.test(repos['user-ana'].main.files['tasks/releve.md']), 'POST /schedules/body: one\'s own task, new instructions on main, its header kept', [x.json, repos['user-ana'].main.files['tasks/releve.md']])
+  x = await call('POST', '/api/v1/schedules/body', 'ana', { scope: 'me', path: 'tasks/releve.md', body: 'Autre chose.', expect: c0 })
+  check(x.status === 422 && /changé entre-temps/.test(x.json?.error || '') && !/Autre chose/.test(repos['user-ana'].main.files['tasks/releve.md']), `a page shown before a change: refused (${x.status})`, x.json)
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path: 'tasks/stock.md' })}`, 'max')
+  check(x.status === 200 && x.json.can_run === false && x.json.runs.length === 0 && x.json.edit === 'proposal', 'a member on a team task: its definition, no runs, edits as a proposal', x.json)
+  x = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: 'Compte le stock et le café (STOCK-PROP).', expect: '' })
+  check(x.status === 200 && x.json.proposal === true && !/STOCK-PROP/.test(repos.workspace.main.files['tasks/stock.md']) && /STOCK-PROP/.test(repos.workspace['wagu/memoire-max']?.files?.['tasks/stock.md'] || ''), 'a member\'s change to a team task: a proposal (main untouched)', [x.json, Object.keys(repos.workspace)])
+  // Rejected by an admin (the memory page's tests expect Léa's proposal alone).
+  x = await call('GET', '/api/v1/memory/proposals')
+  const pMax = x.json?.proposals?.find((p) => p.login === 'max')
+  x = await call('POST', '/api/v1/memory/proposals/max/reject', 'ana', { expect: pMax?.head })
+  check(x.status === 200 && !repos.workspace['wagu/memoire-max'], 'an admin rejects it (the proposal gone)', [x.status, x.json])
+
   // The scheduler: tasks/tic.md fired at its minute, by itself.
   let tic = null
   for (let i = 0; i < 100 && !(tic && ticRequests.length); i++) {
@@ -1741,6 +1759,7 @@ try {
     await shot(c, 'retenu-oublie')
     // « Tâches »: the scheduled ones (lot 6), off and on from the page.
     const tp = await open('ana', 1280, '/activite?vue=planifiees')
+    await tp.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})
     body = await tp.evaluate(() => document.body.innerText)
     check(/Planifiées/.test(body) && /Relevé du lundi/.test(body) && /Stock du mois/.test(body) && /au nom de lea/.test(body) && /Lancer maintenant/.test(body), 'browser: /tasks lists the scheduled tasks', body.slice(0, 800))
     await shot(tp, 'tasks-scheduled')
@@ -1785,6 +1804,19 @@ try {
     const tphone = await open('ana', 390, '/activite?vue=planifiees')
     check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
     await shot(tphone, 'tasks-scheduled-phone')
+    // 3C: a task's page, from its title in « Planifiées »: instructions, next runs, every run; instructions edited there.
+    const pl = await open('ana', 1280, '/activite?vue=planifiees')
+    await pl.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})
+    await pl.evaluate(() => [...document.querySelectorAll('.sched a.title')].find((a) => /Relevé du lundi/.test(a.textContent))?.click())
+    await sleep(1500)
+    body = await pl.evaluate(() => document.body.innerText)
+    check(/\/activite\/tache\?scope=me&path=tasks%2Freleve\.md$/.test(pl.url()) && /Ce qu'elle fait/.test(body) && /RELEVE-BODY-2/.test(body) && /Passages/.test(body) && /à la main/.test(body) && /finie/.test(body), 'browser: a scheduled task\'s page (instructions, runs with state and trigger)', [pl.url(), body.slice(0, 700)])
+    await shot(pl, 'task-page')
+    check(await click(pl, 'Modifier'), 'browser: « Modifier » its instructions')
+    await pl.waitForSelector('#task-body', { timeout: 10_000 }).catch(() => {})
+    await pl.evaluate(() => { const t = document.querySelector('#task-body'); t.value = 'Relevé du vendredi, puis un mail (RELEVE-BODY-3).'; t.dispatchEvent(new Event('input', { bubbles: true })) })
+    await sleep(200)
+    check(await click(pl, 'Enregistrer') && (await sleep(1200), /RELEVE-BODY-3/.test(repos['user-ana'].main.files['tasks/releve.md'])) && /Instructions enregistrées/.test(await pl.evaluate(() => document.body.innerText)), 'browser: new instructions saved from the page', repos['user-ana'].main.files['tasks/releve.md'])
     // Sub-agents: one card per answer (how many, how far, each one's state, step, cost, link); its wait and status calls folded in.
     const sp2 = await open('ana', 1280, `/t/${TP}`)
     body = await sp2.evaluate(() => document.body.innerText)

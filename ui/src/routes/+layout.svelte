@@ -65,6 +65,7 @@
     if (current) return app.threads.find((t) => t.id === current)?.title || (app.view?.id === current ? app.view.title : null) || 'Sans titre'
     const p = page.url.pathname
     if (p.endsWith('/activite')) return 'Activité'
+    if (p.endsWith('/activite/tache')) return 'Tâche planifiée'
     if (p.endsWith('/confirmations')) return 'Confirmations'
     if (p.endsWith('/memoire')) return 'Mémoire'
     return 'Nouvelle conversation'

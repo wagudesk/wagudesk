@@ -770,6 +770,16 @@ impl Memory {
 
     /// The scheduled tasks' files (tasks/*.md) on main: the team's (None)
     /// or a member's own.
+    /// One task's definition on main, with the commit it was read at (its page).
+    pub(crate) async fn task_file(&self, login: Option<&str>, path: &str) -> Result<(String, String), String> {
+        let repo = match login {
+            Some(l) => personal(l),
+            None => self.org.clone(),
+        };
+        let (t, at) = self.read(&repo, "main", path).await?;
+        Ok((t.ok_or("tâche inconnue")?, at))
+    }
+
     pub(crate) async fn task_files(&self, login: Option<&str>) -> Result<Vec<(String, String)>, String> {
         let s = match login {
             Some(l) => self.snapshot(&personal(l), "context.md", false).await?,
@@ -782,6 +792,47 @@ impl Memory {
     pub(crate) async fn set_task_enabled(&self, scope: Scope, m: &Member, path: &str, on: bool) -> Result<String, String> {
         let what = if on { "réactivée" } else { "coupée" };
         self.set_task_header(scope, m, path, what, |t| crate::schedule::set_enabled(t, on)).await
+    }
+
+    /// A task's instructions changed from its page (audit 3C): the header
+    /// kept, the body replaced, checked (it still runs, no secret), where
+    /// the member may write (`target`: main for theirs and an admin's, a
+    /// proposal for a member on the team's). `expect`: the commit the page
+    /// showed (a change meanwhile is refused). Ok((message, proposal)).
+    pub(crate) async fn set_task_body(&self, scope: Scope, m: &Member, members: &[Member], path: &str, body: &str, expect: &str) -> Result<(String, bool), String> {
+        if !crate::schedule::task_path(path) {
+            return Err("tâche inconnue".into());
+        }
+        no_secret(body)?;
+        let (repo, branch) = self.target(scope, m).await?;
+        // Read where it will be written (a proposal starts from main).
+        let (now, at) = self.read(&repo, &branch, path).await?;
+        let (now, at) = match now {
+            Some(t) => (t, at),
+            None => {
+                let (t, a) = self.read(&repo, "main", path).await?;
+                (t.ok_or("tâche inconnue")?, a)
+            }
+        };
+        let e = expect.trim();
+        if !e.is_empty() && !at.starts_with(e) {
+            match self.file_at(&repo, e, path).await {
+                Ok(Some(then)) if then == now => {}
+                _ => return Err("la tâche a changé entre-temps : rechargez la page".into()),
+            }
+        }
+        let new = crate::schedule::with_body(&now, body)?;
+        let login = (scope == Scope::Me).then_some(m.login.as_str());
+        crate::schedule::parse(path, &new, login)?;
+        crate::schedule::check_write(path, &new, login, members)?;
+        let proposal = branch != "main";
+        let msg = format!("Tâche planifiée, instructions : {path}");
+        match self.change_on(&repo, &branch, m, &msg, vec![json!({ "path": path, "content": new })], Some(&at)).await {
+            Ok(_) if proposal => Ok((format!("Proposé aux admins : {path} (proposition {branch})"), true)),
+            Ok(_) => Ok((format!("{path} : instructions changées"), false)),
+            Err(e) if moved(&e) => Err("la tâche a changé entre-temps : rechargez la page".into()),
+            Err(e) => Err(e),
+        }
     }
 
     /// A task's schedule changed (the page): its `schedule` line, checked.

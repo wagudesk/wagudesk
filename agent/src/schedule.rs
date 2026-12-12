@@ -378,6 +378,27 @@ pub fn set_schedule(text: &str, cron: &str) -> Result<String, String> {
     Ok(format!("---\n{}{tail}", lines.join("\n")))
 }
 
+/// The definition with other instructions (its body); the header kept.
+pub fn with_body(text: &str, body: &str) -> Result<String, String> {
+    let Some(rest) = text.strip_prefix("---\n") else { return Err("no header".into()) };
+    let end = rest.find("\n---").ok_or("no header end")?;
+    let head = &rest[..end];
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("les instructions : ce que l'assistant doit faire".into());
+    }
+    // A title taken from the old body's first heading (no `title:`) stays
+    // the task's title: written in the header when the new body has none.
+    let old_body = rest[end..].trim_start_matches('\n').trim_start_matches("---").trim_start();
+    let has_title = head.lines().any(|l| l.trim_start().starts_with("title:"));
+    let heading = |b: &str| b.lines().map(str::trim).find(|l| !l.is_empty()).and_then(|l| l.strip_prefix("# ")).map(|t| t.trim().to_string());
+    let head = match (has_title, heading(old_body), heading(body)) {
+        (false, Some(t), None) => format!("{head}\ntitle: {t}"),
+        _ => head.to_string(),
+    };
+    Ok(format!("---\n{head}\n---\n{body}\n"))
+}
+
 pub fn tz() -> Tz {
     std::env::var("AGENT_TZ").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(chrono_tz::Europe::Zurich)
 }
@@ -577,6 +598,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/schedules/enabled", post(enabled))
         .route("/api/v1/schedules/schedule", post(reschedule))
         .route("/api/v1/schedules/preview", get(preview))
+        .route("/api/v1/schedules/task", get(task_page))
+        .route("/api/v1/schedules/body", post(set_body))
         .with_state(app)
 }
 
@@ -759,6 +782,108 @@ async fn preview(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Query
     Json(json!({ "tz": tz.name(), "next": next, "text": c.describe() })).into_response()
 }
 
+#[derive(Deserialize)]
+struct TaskQuery {
+    scope: String,
+    path: String,
+}
+
+/// GET /api/v1/schedules/task?scope=&path= (audit 3C): one task's page:
+/// its definition and instructions (with the commit they were read at),
+/// its next runs, and its runs (for whoever may see them: may_run), each
+/// with its state, cost, duration, and its thread for its owner (an admin
+/// too for the team's: read only).
+async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Query(q): axum::extract::Query<TaskQuery>) -> Response {
+    let m = match crate::api::who(&app, &h) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let Some(mem) = app.memory.clone() else { return err(StatusCode::CONFLICT, "la mémoire n'est pas joignable") };
+    let login = match q.scope.as_str() {
+        "me" => Some(m.login.as_str()),
+        "team" => None,
+        _ => return err(StatusCode::NOT_FOUND, "mémoire inconnue (me ou team)"),
+    };
+    let (text, commit) = match mem.task_file(login, &q.path).await {
+        Ok(x) => x,
+        Err(e) => return err(StatusCode::NOT_FOUND, &e),
+    };
+    let d = match parse(&q.path, &text, login) {
+        Ok(d) => d,
+        Err(e) => return Json(json!({ "scope": q.scope, "path": q.path, "error": e, "commit": commit, "text": text })).into_response(),
+    };
+    let tz = tz();
+    let mut next = Vec::new();
+    let mut at = Utc::now();
+    while d.enabled && next.len() < 5 {
+        let Some(n) = d.cron.next_after(at, tz) else { break };
+        next.push(json!({ "at": n, "text": when_fr(n, tz) }));
+        at = n;
+    }
+    let see = may_run(&m, &d);
+    let mut runs = Vec::new();
+    if see {
+        let rows = sqlx::query(
+            "select s.created_at, s.trigger, s.thread_id, t.status, t.summary, t.owner,
+                    (select coalesce(sum(r.cost), 0) from wgd_agent.runs r where r.thread_id = s.thread_id) as cost,
+                    (select extract(epoch from max(coalesce(r.ended_at, now())) - min(r.started_at)) from wgd_agent.runs r where r.thread_id = s.thread_id)::float8 as seconds
+             from wgd_agent.schedule_runs s left join wgd_agent.threads t on t.id = s.thread_id
+             where s.task = $1 order by s.created_at desc limit 30",
+        )
+        .bind(d.key())
+        .fetch_all(app.db.pool())
+        .await
+        .unwrap_or_default();
+        let open = |owner: Option<&str>| owner == Some(m.login.as_str()) || (d.repo_login.is_none() && is_admin(&m));
+        for r in rows {
+            let owner: Option<String> = r.get("owner");
+            runs.push(json!({
+                "at": r.get::<DateTime<Utc>, _>("created_at"), "at_text": when_fr(r.get::<DateTime<Utc>, _>("created_at"), tz),
+                "trigger": r.get::<String, _>("trigger"), "status": r.get::<Option<String>, _>("status"), "summary": r.get::<Option<String>, _>("summary"),
+                "cost": r.get::<f64, _>("cost"), "seconds": r.get::<Option<f64>, _>("seconds"),
+                "thread": if open(owner.as_deref()) { json!(r.get::<Option<Uuid>, _>("thread_id")) } else { Value::Null },
+            }));
+        }
+    }
+    // Who may change its instructions here: one's own; the team's, an admin
+    // (on main) or a member (as a proposal).
+    let edit = if q.scope == "me" { "direct" } else if is_admin(&m) { "direct" } else { "proposal" };
+    Json(json!({
+        "scope": q.scope, "path": d.path, "title": d.title, "schedule": d.cron.src, "schedule_text": d.cron.describe(), "owner": d.owner,
+        "enabled": d.enabled, "max_turns": d.max_turns, "body": d.body.trim(), "commit": commit, "tz": tz.name(),
+        "next": next, "runs": runs, "can_run": see, "can_toggle": q.scope == "me" || is_admin(&m), "edit": edit,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct BodyChange {
+    scope: String,
+    path: String,
+    body: String,
+    #[serde(default)]
+    expect: String,
+}
+
+/// POST /api/v1/schedules/body: the task's new instructions, from its page.
+async fn set_body(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<BodyChange>) -> Response {
+    let m = match crate::api::who(&app, &h) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let Some(mem) = app.memory.clone() else { return err(StatusCode::CONFLICT, "la mémoire n'est pas joignable") };
+    let scope = match b.scope.as_str() {
+        "me" => Scope::Me,
+        "team" => Scope::Team,
+        _ => return err(StatusCode::NOT_FOUND, "mémoire inconnue (me ou team)"),
+    };
+    let members = app.members.get();
+    match mem.set_task_body(scope, &m, &members, &b.path, &b.body, &b.expect).await {
+        Ok((message, proposal)) => Json(json!({ "ok": true, "message": message, "proposal": proposal })).into_response(),
+        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,6 +968,19 @@ mod tests {
         assert_eq!(d("0 9 * dec *"), "tous les jours en décembre à 09:00");
         assert_eq!(d("0 9 1 * fri"), "0 9 1 * fri", "both day fields: the cron itself");
         assert_eq!(d("0 */2 * * *"), "0 */2 * * *", "too many hours: the cron itself");
+    }
+
+    #[test]
+    fn new_instructions_keep_the_title() {
+        let t = "---\nschedule: 0 8 * * 1\n---\n# Relevé du lundi\nFais le relevé.\n";
+        let n = with_body(t, "Fais le relevé et envoie-le.").unwrap();
+        assert_eq!(n, "---\nschedule: 0 8 * * 1\ntitle: Relevé du lundi\n---\nFais le relevé et envoie-le.\n");
+        assert_eq!(parse("tasks/releve.md", &n, Some("ana")).unwrap().title, "Relevé du lundi");
+        // Its own heading, or a title in the header: kept as they are.
+        assert_eq!(with_body(t, "# Relevé\nAutre.").unwrap(), "---\nschedule: 0 8 * * 1\n---\n# Relevé\nAutre.\n");
+        let h = "---\nschedule: 0 8 * * 1\ntitle: Stock\n---\nCompte.\n";
+        assert_eq!(with_body(h, "Recompte.").unwrap(), "---\nschedule: 0 8 * * 1\ntitle: Stock\n---\nRecompte.\n");
+        assert!(with_body(h, "  ").is_err());
     }
 
     #[test]

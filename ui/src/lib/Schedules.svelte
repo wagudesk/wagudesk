@@ -169,7 +169,7 @@
             <div class="head">
               <span class="chip" class:on={s.enabled}>{s.enabled ? 'Active' : 'Coupée'}</span>
               {#if going(s)}<span class="chip run">En cours</span>{/if}
-              <span class="title" title={s.path}>{s.title}</span>
+              <a class="title" title={s.path} href="{base}/activite/tache?scope={s.scope}&path={encodeURIComponent(s.path)}">{s.title}</a>
               <span class="whose">{s.scope === 'team' ? `équipe · au nom de ${s.owner}` : 'à moi'}</span>
             </div>
             <div class="meta">
@@ -252,7 +252,8 @@
   .sched { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 10px 12px; display: grid; gap: 6px; }
   .sched.off { opacity: .75; }
   .head { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
-  .title { flex: 1; min-width: 0; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title { flex: 1; min-width: 0; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); text-decoration: none; }
+  a.title:hover { text-decoration: underline; }
   .whose { font-size: 12px; color: var(--faint); }
   .chip { flex: none; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--sand-2); color: var(--muted); }
   .chip.on { background: var(--ok-soft); color: var(--ok); }
