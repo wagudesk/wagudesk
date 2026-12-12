@@ -62,6 +62,9 @@ export const api = {
   memoryFile: (s, p) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}`),
   memoryLog: (s, p) => call('GET', `/memory/${s}/log${p ? `?path=${encodeURIComponent(p)}` : ''}`).then((r) => r.entries),
   memoryRevert: (s, commit) => call('POST', `/memory/${s}/revert`, { commit }),
+  // Memory as cards (docs/MEMORY.md §12; 404 without AGENT_MEMORY_CARDS).
+  memoryCards: (s) => call('GET', `/memory/${s}/cards`),
+  memoryUnmigrate: (s) => call('POST', `/memory/${s}/migrate/undo`, {}),
   proposals: () => call('GET', '/memory/proposals'),
   // card: a card's proposal (wagu/fiche-<login>/<id>, docs/MEMORY.md §12.4); its id may hold a /.
   decide: (login, accept, expect, card) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${card ? `cards/${card.split('/').map(encodeURIComponent).join('/')}/` : ''}${accept ? 'accept' : 'reject'}`, { expect }),

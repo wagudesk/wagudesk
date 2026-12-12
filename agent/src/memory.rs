@@ -934,7 +934,9 @@ impl Memory {
 
     /// The persona template with the memory in it, for this member.
     pub async fn render(&self, template: &str, default_name: &str, m: &Member) -> String {
-        let org = self.snapshot(&self.org, "assistant/context.md", true).await.unwrap_or_else(|e| {
+        // Q4 (cards.rs): her own memory in cards first, once the team's is.
+        self.auto_migrate(m).await;
+        let org =self.snapshot(&self.org, "assistant/context.md", true).await.unwrap_or_else(|e| {
             tracing::warn!("team memory: {e}");
             Snapshot::default()
         });

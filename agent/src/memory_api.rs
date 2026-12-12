@@ -12,7 +12,15 @@
 //! GET  /api/v1/memory/{scope}/log[?path=&n=] -> {entries:[{commit, short, date, author, subject, thread, other_thread, task, reverts, undone}]}
 //! POST /api/v1/memory/{scope}/revert {commit} -> {commit, reverted, files}
 //! GET  /api/v1/memory/{scope}/cards          -> {scope, commit, in_cards, cards:[{id, path, kind, title, tags, pin, body?, source, thread, other_thread, created, updated, broken?}], more, legacy}
-//!      (only with AGENT_MEMORY_CARDS, else 404: docs/MEMORY.md §12)
+//!      (only with AGENT_MEMORY_CARDS, else 404: docs/MEMORY.md §12; and
+//!      migration: {commit, date, auto, undone} | null, the latest one)
+//! POST /api/v1/memory/{scope}/migrate {dry_run, expect} -> preview {commit, cards, removed, kept, blocked}
+//!      or {commit, cards, message} (one commit `Wagu-Migration: 1`; the
+//!      team's by an admin, 409 while a `wagu/memoire-<login>` proposal
+//!      touches its context.md or notes; §12.5, lot 3)
+//! POST /api/v1/memory/{scope}/migrate/undo {} -> {how: revert|rewrite, commit, message}
+//!      (« Revenir aux fichiers »; a member's own memory then holds
+//!      `.fiches-annule`: not migrated again by itself)
 //! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, card, head, mine, files, log, diff}], can_decide}
 //!      (card: the card's id for a card's proposal `wagu/fiche-<login>/<id>`, else null)
 //! POST /api/v1/memory/proposals/{login}/{accept|reject} {expect} -> {ok, message}
@@ -49,6 +57,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/memory/{scope}/log", get(log))
         .route("/api/v1/memory/{scope}/revert", post(revert))
         .route("/api/v1/memory/{scope}/cards", get(cards))
+        .route("/api/v1/memory/{scope}/migrate", post(migrate))
+        .route("/api/v1/memory/{scope}/migrate/undo", post(unmigrate))
         .with_state(app)
 }
 
@@ -282,6 +292,11 @@ async fn cards(State(app): St, Path(scope): Path<String>, h: HeaderMap) -> Respo
             v
         })
         .collect();
+    // The latest migration (lot 3): the page's notice and « Annuler ».
+    let migration = match mem.last_migration(scope, &m).await {
+        Ok(l) => json!(l),
+        Err(e) => return page(e),
+    };
     Json(json!({
         "scope": if scope == Scope::Me { "me" } else { "team" },
         "commit": Some(commit).filter(|c| !c.is_empty()),
@@ -289,6 +304,45 @@ async fn cards(State(app): St, Path(scope): Path<String>, h: HeaderMap) -> Respo
         "cards": cards,
         "more": more,
         "legacy": legacy,
+        "migration": migration,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct MigrateReq {
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    expect: Option<String>,
+}
+
+/// POST /api/v1/memory/{scope}/migrate (docs/MEMORY.md §12.5, lot 3): the
+/// preview (`dry_run`), or the one commit `Wagu-Migration: 1` on main as
+/// the preview showed it (`expect`). With AGENT_MEMORY_CARDS only.
+async fn migrate(State(app): St, Path(scope): Path<String>, h: HeaderMap, Json(req): Json<MigrateReq>) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    if !crate::memory::cards::enabled() {
+        return err(StatusCode::NOT_FOUND, "la mémoire en fiches n'est pas activée pour cette équipe");
+    }
+    match mem.page_migrate(scope, &m, req.dry_run, req.expect.as_deref()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => page(e),
+    }
+}
+
+/// POST /api/v1/memory/{scope}/migrate/undo: « Revenir aux fichiers » (and
+/// the notice's « Annuler » for a member's own memory).
+async fn unmigrate(State(app): St, Path(scope): Path<String>, h: HeaderMap, Json(_): Json<Value>) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    if !crate::memory::cards::enabled() {
+        return err(StatusCode::NOT_FOUND, "la mémoire en fiches n'est pas activée pour cette équipe");
+    }
+    match mem.page_unmigrate(scope, &m).await {
+        Ok(v) => {
+            tracing::info!(login = m.login, scope = ?scope, "memory back to files");
+            Json(v).into_response()
+        }
+        Err(e) => page(e),
+    }
 }

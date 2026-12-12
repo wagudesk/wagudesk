@@ -2109,6 +2109,9 @@ try {
   x = await call('GET', '/api/v1/memory/team/cards')
   check(s.includes(orgCtx) && !/CARD-|\[horaires-boutique\]|ses fiches/.test(s) && x.status === 404, `cards without AGENT_MEMORY_CARDS: the prompt as before, no route (${x.status})`, s)
 
+  // Ana undid her own migration (lot 3, `.fiches-annule`): her files stay.
+  repos['user-ana'].main.files['.fiches-annule'] = ''
+  repos['user-ana'].main.commit = newId()
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
   script.push({ text: 'Avec fiches.' })
@@ -2151,6 +2154,7 @@ try {
   repos.workspace.main.commit = newId()
   delete repos['user-ana'].main.files['fiches/rdv-matin.md']
   delete repos['user-ana'].main.files['fiches/idees.md']
+  delete repos['user-ana'].main.files['.fiches-annule']
   repos['user-ana'].main.commit = newId()
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
@@ -2162,7 +2166,8 @@ try {
   // folder): card_add/edit/delete by Ana (admin: main) and by Léa (member:
   // one branch per card), the gate on the team's, memory_* refused on a
   // card's path, proposals per card accepted or rejected through the API.
-  const cardsWs = { ...repos.workspace.main.files }, cardsAna = { ...repos['user-ana'].main.files }
+  // (Léa's own memory passes in cards at her first message there, lot 3: put back too.)
+  const cardsWs = { ...repos.workspace.main.files }, cardsAna = { ...repos['user-ana'].main.files }, cardsLea = { ...repoOf('user-lea').main.files }
   const CT1 = randomUUID(), CT2 = randomUUID(), CTL = randomUUID()
   await call('PUT', `/api/v1/threads/${CT1}`)
   await call('PUT', `/api/v1/threads/${CT2}`)
@@ -2300,7 +2305,163 @@ try {
   repos.workspace.main.commit = newId()
   repos['user-ana'].main.files = cardsAna
   repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files = cardsLea
+  repos['user-lea'].main.commit = newId()
   for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/fiche-')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
+  // ---------- Memory cards, lot 3 ----------
+  // docs/MEMORY.md §12.5 (cards.rs `migrate`): the migration. The team's by
+  // an admin from the page (preview, one commit `Wagu-Migration: 1`,
+  // refused while a proposal touches its context.md), the prompt then in
+  // cards, back to the files (revert, byte for byte; else rewritten from
+  // the cards); a member's own memory passed in cards by itself at her
+  // first message, « Annuler » not redone by itself; without the flag,
+  // nothing. Taken out at the end.
+  const m3Ws = { ...repos.workspace.main.files }, m3Ana = { ...repoOf('user-ana').main.files }, m3Lea = { ...repoOf('user-lea').main.files }, m3Max = { ...repoOf('user-max').main.files }
+  Object.assign(repos.workspace.main.files, {
+    'assistant/context.md': '# Contexte\n\nL\'Atelier fait des bijoux (M3-ORG).\n\n- Toujours vouvoyer les clients (M3-VOUS).\n- Livraison le vendredi.\n\n## Horaires\n\nDu mardi au samedi (M3-H).\n',
+    'assistant/notes/fournisseurs.md': '# Fournisseurs d\'argent\nVoir [le plan](plan.pdf) (M3-NOTE).\n',
+    'assistant/notes/plan.pdf': 'PDF',
+    'assistant/logo.svg': '<svg/>',
+  })
+  repos.workspace.main.commit = newId()
+  Object.assign(repos['user-ana'].main.files, { 'context.md': 'Ana aime le vert (M3-ANA).\n', 'notes/cadeaux.md': '# Idées cadeaux\nUn livre (M3-ANA-NOTE).\n' })
+  repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files['context.md'] = 'Léa aime le thé (M3-LEA).\n'
+  repos['user-lea'].main.commit = newId()
+  const m3Org = { ...repos.workspace.main.files }, m3AnaFiles = { ...repos['user-ana'].main.files }
+  const m3Cards = (r, d) => Object.keys(repos[r].main.files).filter((p) => p.startsWith(d) && p.endsWith('.md'))
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  // The preview: nothing written; an admin's only.
+  let m3Ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  const m3Prev = x.json
+  const m3ById = Object.fromEntries((m3Prev?.cards || []).map((c) => [c.id, c]))
+  check(x.status === 200 && m3Prev.commit === repos.workspace.main.commit && m3Prev.blocked === null && gitOps.length === m3Ops && m3ById.horaires?.kind === 'fait' && m3ById.horaires.body === 'Du mardi au samedi (M3-H).' && m3ById['toujours-vouvoyer-les-clients-m3-vous']?.kind === 'preference' && m3ById.fournisseurs?.kind === 'note' && m3ById.fournisseurs.source === 'migration',
+    'migrate (team) dry_run: the cards it would write (sections, list items, a note), nothing written', m3Prev)
+  check(['assistant/notes/fournisseurs.md', 'assistant/context.md'].every((p) => m3Prev?.removed?.includes(p)) && ['assistant/logo.svg', 'assistant/notes/plan.pdf'].every((p) => m3Prev.kept.includes(p)) && !m3Prev.kept.some((p) => /README|assistant\.toml|^sites\//.test(p)), 'migrate dry_run: the files it removes, the ones it leaves (an attachment, an unknown file)', [m3Prev?.removed, m3Prev?.kept])
+  x = await call('POST', '/api/v1/memory/team/migrate', 'lea', { dry_run: true })
+  check(x.status === 403, `migrate (team) by a member: 403 (${x.status})`)
+  // Refused while a member's proposal touches the context.md.
+  await propose('- Fermé en août (M3-PROP).')
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  const m3Blocked = x.json?.blocked
+  m3Ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: repos.workspace.main.commit })
+  check(/proposition de lea touche assistant\/context\.md/.test(m3Blocked || '') && x.status === 409 && /tranchez-la d'abord/.test(x.json?.error || '') && gitOps.length === m3Ops && 'assistant/context.md' in repos.workspace.main.files,
+    `migrate (team) while Léa's proposal touches the context: said in the preview, 409, nothing written (${x.status})`, [m3Blocked, x.json])
+  delete repos.workspace['wagu/memoire-lea']
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: 'c0ffee1' })
+  check(x.status === 409 && /a changé depuis l'aperçu/.test(x.json?.error || ''), `migrate at a commit not previewed: 409 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  m3Ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  const m3Mig = gitOps.at(-1), m3MigAt = repos.workspace.main.commit
+  const m3WsF = repos.workspace.main.files
+  check(x.status === 200 && /Mémoire passée en fiches : \d+ fiches/.test(x.json?.message || '') && gitOps.length === m3Ops + 1 && m3Mig?.what === 'commit' && m3Mig.branch === 'main' && m3Mig.who?.login === 'ana' && m3Mig.message === 'Mémoire passée en fiches\n\nWagu-Migration: 1',
+    'migrate (team): one commit on main, `Wagu-Migration: 1`, in the admin\'s name', [x.json, m3Mig?.message])
+  check(!('assistant/context.md' in m3WsF) && !('assistant/notes/fournisseurs.md' in m3WsF) && /^---\nkind: fait\ntitle: Horaires\nsource: migration\n/.test(m3WsF['assistant/fiches/horaires.md'] || '') && (m3WsF['assistant/fiches/horaires.md'] || '').endsWith('---\nDu mardi au samedi (M3-H).\n') && /---\n# Fournisseurs d'argent\nVoir \[le plan\]\(\.\.\/notes\/plan\.pdf\) \(M3-NOTE\)\.\n$/.test(m3WsF['assistant/fiches/fournisseurs.md'] || '') && m3WsF['assistant/notes/plan.pdf'] === 'PDF' && m3WsF['assistant/logo.svg'] === '<svg/>' && /^# Les fiches/.test(m3WsF['assistant/fiches/README.md'] || ''),
+    'migrate: cards written (the text unchanged, a note\'s link to its attachment adjusted), the context.md and the note gone, unknown files untouched, the README', Object.keys(m3WsF).filter((p) => p.startsWith('assistant/')))
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  check(x.status === 409 && /déjà en fiches/.test(x.json?.error || ''), `migrate again: 409 (${x.status})`, x.json)
+  // The prompt in cards; Ana's own memory passed by itself at her first message.
+  const m3T = randomUUID()
+  await call('PUT', `/api/v1/threads/${m3T}`)
+  script.push({ text: 'En fiches.' })
+  reqs0 = requests.length
+  await turn(m3T, { text: 'Bonjour' })
+  s = sysOf(reqs0)
+  check(/# Ce que tu sais de l'équipe \(ses fiches : assistant\/fiches\/\)/.test(s) && /- \[toujours-vouvoyer-les-clients-m3-vous\] \(préférence\) Toujours vouvoyer les clients \(M3-VOUS\)\./.test(s) && /- \[horaires\] Horaires : Du mardi au samedi \(M3-H\)\./.test(s) && /- \[fournisseurs\] \(équipe\) : Fournisseurs d'argent/.test(s) && !/mémoire de l'équipe : assistant\/context\.md/.test(s) && !s.includes('M3-NOTE'),
+    'after the migration: the prompt shows the team\'s cards (facts and preferences in full, the note by title), no context.md', s)
+  const m3Auto = gitOps.filter((o) => o.what === 'commit' && o.repo === 'user-ana').at(-1)
+  check(m3Auto?.message === 'Mémoire passée en fiches (seule, au premier message)\n\nWagu-Migration: 1\nWagu-Migration-Auto: 1' && !('context.md' in repos['user-ana'].main.files) && m3Cards('user-ana', 'fiches/').includes('fiches/cadeaux.md') && /# Ce que tu sais de Ana Lopes \(ses fiches : fiches\/, lui seul les voit\)\n\n- \[ana-aime-le-vert-m3-ana\] Ana aime le vert \(M3-ANA\)\./.test(s) && /- \[cadeaux\] \(à Ana Lopes\) : Idées cadeaux/.test(s),
+    'Ana\'s first message after the team\'s migration: her own memory in cards first (one commit, `Wagu-Migration-Auto`), the prompt shows it', [m3Auto?.message, Object.keys(repos['user-ana'].main.files)])
+  x = await call('GET', '/api/v1/memory/me/cards')
+  check(x.json?.in_cards === true && x.json.migration?.auto === true && x.json.migration.undone === false && x.json.migration.commit === repos['user-ana'].main.commit, 'GET /memory/me/cards: the latest migration, automatic (the page\'s notice)', x.json?.migration)
+  const m3TL = randomUUID()
+  await call('PUT', `/api/v1/threads/${m3TL}`, 'lea')
+  script.push({ text: 'Bonjour Léa.' })
+  await turn(m3TL, { text: 'Bonjour' }, 'lea')
+  check(m3Cards('user-lea', 'fiches/').length >= 2 && !('context.md' in repos['user-lea'].main.files) && Object.values(repos['user-lea'].main.files).some((t) => /M3-LEA/.test(t)), 'Léa\'s first message: her own memory in cards too', Object.keys(repos['user-lea'].main.files))
+  // Without the flag: no route, no migration at a message.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY })
+  const m3TM = randomUUID()
+  await call('PUT', `/api/v1/threads/${m3TM}`, 'max')
+  script.push({ text: 'Bonjour Max.' })
+  await turn(m3TM, { text: 'Bonjour' }, 'max')
+  x = await call('POST', '/api/v1/memory/me/migrate', 'max', { dry_run: true })
+  check(x.status === 404 && m3Cards('user-max', 'fiches/').length === 0 && !gitOps.some((o) => o.repo === 'user-max' && /Wagu-Migration/.test(o.message || '')), `without AGENT_MEMORY_CARDS: no migration at a message, no route (${x.status})`, Object.keys(repos['user-max'].main.files))
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  // « Annuler » (the page's notice): her files back byte for byte, and not redone by itself.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const m3b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const m3p = await m3b.newPage()
+    const m3err = []
+    m3p.on('pageerror', (e) => m3err.push(e.message))
+    m3p.on('dialog', (d) => d.accept())
+    await m3p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await m3p.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+    await m3p.goto(BASE + '/memoire', { waitUntil: 'domcontentloaded' })
+    await m3p.waitForSelector('.passed', { timeout: 10_000 }).catch(() => {})
+    const m3txt = await m3p.evaluate(() => document.querySelector('.passed')?.innerText ?? '')
+    check(/Votre mémoire est passée en fiches/.test(m3txt) && /Annuler/.test(m3txt) && await m3p.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /memoire says my memory passed in cards, with « Annuler » (phone)', m3txt)
+    await m3p.screenshot({ path: join(process.env.SHOTS, 'memoire-fiches-avis.png'), fullPage: true })
+    const m3clicked = await m3p.evaluate(() => { const b = [...document.querySelectorAll('.passed button')].find((e) => e.textContent.trim() === 'Annuler'); b?.click(); return !!b })
+    let m3after = ''
+    for (let i = 0; i < 30 && !/revenue aux fichiers/.test(m3after); i++) { await sleep(200); m3after = await m3p.evaluate(() => document.body.innerText) }
+    check(m3clicked && /revenue aux fichiers/.test(m3after) && !(await m3p.$('.passed')) && m3err.length === 0, 'browser: « Annuler » puts it back in files, the notice gone', [m3after.slice(0, 400), m3err])
+    await m3p.screenshot({ path: join(process.env.SHOTS, 'memoire-fiches-annule.png'), fullPage: true })
+    await m3b.close()
+  } else {
+    x = await call('POST', '/api/v1/memory/me/migrate/undo', 'ana', {})
+  }
+  check(JSON.stringify(Object.entries(repos['user-ana'].main.files).sort()) === JSON.stringify(Object.entries({ ...m3AnaFiles, '.fiches-annule': '' }).sort()) && gitOps.filter((o) => o.repo === 'user-ana').at(-2)?.what === 'revert',
+    'Annuler: the migration reverted, her files back byte for byte, `.fiches-annule` written', Object.keys(repos['user-ana'].main.files))
+  script.push({ text: 'Toujours en fichiers.' })
+  reqs0 = requests.length
+  await turn(m3T, { text: 'Et maintenant ?' })
+  s = sysOf(reqs0)
+  check(m3Cards('user-ana', 'fiches/').length === 0 && /# Ce que tu sais de Ana Lopes \(sa mémoire personnelle : context\.md, lui seul la voit\)\n\nAna aime le vert \(M3-ANA\)\./.test(s), 'after Annuler, her next message: not migrated again, her context.md in the prompt', s.slice(s.indexOf('# Ce que tu sais de Ana')).slice(0, 200))
+  x = await call('GET', '/api/v1/memory/me/cards')
+  check(x.json?.in_cards === false && x.json.migration?.undone === true, 'GET /memory/me/cards: the migration undone', x.json?.migration)
+  // Started again from the page: the marker goes, in cards, not « automatic ».
+  x = await call('POST', '/api/v1/memory/me/migrate', 'ana', { dry_run: true })
+  x = await call('POST', '/api/v1/memory/me/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  const m3Again = await call('GET', '/api/v1/memory/me/cards')
+  check(x.status === 200 && !('.fiches-annule' in repos['user-ana'].main.files) && m3Again.json?.in_cards === true && m3Again.json.migration?.auto === false, 'migrate (me) from the page: in cards again, `.fiches-annule` removed', [x.json, m3Again.json?.migration])
+  // « Revenir aux fichiers » (team): nothing touched the cards since, the revert: byte for byte.
+  x = await call('POST', '/api/v1/memory/team/migrate/undo', 'lea', {})
+  check(x.status === 403, `back to files (team) by a member: 403 (${x.status})`)
+  x = await call('POST', '/api/v1/memory/team/migrate/undo', 'ana', {})
+  check(x.status === 200 && x.json?.how === 'revert' && JSON.stringify(Object.entries(repos.workspace.main.files).sort()) === JSON.stringify(Object.entries(m3Org).sort()) && gitOps.at(-1)?.what === 'revert' && gitOps.at(-1)?.target === m3MigAt,
+    'back to files (team): the migration reverted, the files byte for byte', [x.json, Object.keys(repos.workspace.main.files).filter((p) => p.startsWith('assistant/'))])
+  // Migrated again, a card added since: rewritten from the cards (nothing lost).
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  const m3Mig2 = repos.workspace.main.commit
+  script.push({ tool: 'memory__card_add', args: { scope: 'team', kind: 'fait', title: 'Emballage', body: 'Papier recyclé (M3-ADD).' }, id: 'call_m3_add' }, { text: 'Noté.' })
+  t = await turn(m3T, { text: 'Notre emballage' })
+  t = await turn(m3T, { gate: 'call_m3_add', allow: true })
+  x = await call('POST', '/api/v1/memory/team/migrate/undo', 'ana', {})
+  const m3Ctx = repos.workspace.main.files['assistant/context.md'] || ''
+  check(x.status === 200 && x.json?.how === 'rewrite' && /## Toujours vouvoyer les clients \(M3-VOUS\)\.\n\nToujours vouvoyer/.test(m3Ctx) && /## Horaires\n\nDu mardi au samedi \(M3-H\)\./.test(m3Ctx) && /## Emballage\n\nPapier recyclé \(M3-ADD\)\./.test(m3Ctx) && m3Ctx.indexOf('M3-VOUS') < m3Ctx.indexOf('M3-H') && /M3-NOTE/.test(repos.workspace.main.files['assistant/notes/fournisseurs.md'] || '') && m3Cards('workspace', 'assistant/fiches/').length === 0 && gitOps.at(-1)?.message === `Mémoire revenue aux fichiers (depuis les fiches)\n\nWagu-Revert: ${m3Mig2}`,
+    'back to files after a card was added: a context.md (preferences, then facts, a section each) and the notes rewritten from the cards, the folder emptied', [x.json, m3Ctx, gitOps.at(-1)?.message])
+  // Taken out: the next tests see the memory as it was.
+  repos.workspace.main.files = m3Ws
+  repos.workspace.main.commit = newId()
+  repos['user-ana'].main.files = m3Ana
+  repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files = m3Lea
+  repos['user-lea'].main.commit = newId()
+  repos['user-max'].main.files = m3Max
+  repos['user-max'].main.commit = newId()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/')) delete repos.workspace[b]
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
 

@@ -845,8 +845,8 @@ l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
 
 ## 12. La mémoire en fiches (audit 10C) : décidé
 
-État : **décidé le 2026-12-12** ; les lots 1 (format et lecture) et 2 (outils de fiche) sont codés,
-les lots 3 à 6 restent (§12.8).
+État : **décidé le 2026-12-12** ; les lots 1 (format et lecture), 2 (outils de fiche) et 3
+(migration) sont codés, les lots 4 à 6 restent (§12.8).
 Les réponses de l'utilisateur aux questions du §12.9 :
 
 - **Q1** : **une branche par fiche** pour les propositions d'un membre
@@ -1529,6 +1529,125 @@ changement ; déploiement seulement avec accord.
    `context.md` types (sections, listes, prose, très long), une note
    avec pièce jointe, fichiers inconnus intacts, le texte retrouvé à
    l'identique, le revert qui redonne les fichiers octet pour octet.
+
+   **Fait (2026-12-12).** Toujours derrière `AGENT_MEMORY_CARDS` : sans
+   lui, pas de route `migrate` (404) et aucune migration au premier
+   message. Ce qui est codé (`agent/src/cards.rs`, un crochet d'une ligne
+   dans `Memory::render`, deux routes dans `memory_api.rs`, un avis dans
+   la page « Mémoire ») :
+   - `split_context` (pur, sans modèle) : une section `## Titre` → une
+     fiche titrée par son titre ; `# Titre` ne fait des sections que dans
+     un fichier sans `##` qui en a au moins deux (un `# ` seul est le
+     titre du fichier : il devient une petite fiche à lui, le texte
+     d'abord) ; hors section, chaque élément de liste de premier niveau
+     (avec ses lignes de suite), sinon chaque paragraphe ; un bloc de
+     code n'est jamais coupé ; titre = le début de la première ligne, sans
+     marques Markdown, coupé à un mot vers 60 caractères (« … ») ; plus de
+     600 caractères → `note`, plus de 64 Kio → coupé à une ligne en notes
+     « Titre (2) », « (3) » ; commence par un mot de la liste fermée
+     (`préfér…`, toujours, jamais, ne pas, ne jamais, ne plus, tutoi…,
+     vouvoi…, on tutoie, on vouvoie) → `preference`, sinon `fait`. Le
+     texte n'est jamais réécrit : ce qui précède chaque morceau (sa ligne
+     de titre, la marque de liste) puis son corps, dans l'ordre, redonnent
+     le fichier aux espaces près (testé) ;
+   - `migrate` (pur) : chaque note `notes/<x>.md` → `fiches/<x>.md` sous
+     son nom quand il est sûr (sinon `slug`, `notes/sous/x.md` →
+     `sous-x`), genre `note`, son texte tel quel sous un en-tête
+     (`source: migration`, dates ; git y voit un renommage) ; une note qui
+     a déjà un en-tête est déplacée telle quelle ; ses liens relatifs
+     suivent (une pièce jointe restée dans `notes/` → `../notes/<f>`, une
+     autre note → sa fiche) ; puis les morceaux du `context.md`, une
+     fiche chacun, ids par `slug` (pris : les fiches et notes déjà là) ;
+     `fiches/README.md` (le mode d'emploi) s'il manque : une mémoire vide
+     passe aussi en fiches ; le `.fiches-annule` d'un membre s'en va. Les
+     fichiers inconnus et les pièces jointes ne bougent pas et sont
+     listés (`kept`) ;
+   - `POST /{scope}/migrate {dry_run, expect}` : l'aperçu (`commit`, les
+     `cards` qui seraient écrites avec leur corps, `removed`, `kept`,
+     `blocked`) sans rien écrire ; puis **un** commit « Mémoire passée en
+     fiches » avec `Wagu-Migration: 1`, sur `main` tel que l'aperçu l'a
+     lu (`expect` ; sinon 409 « a changé depuis l'aperçu »). L'équipe : une
+     admin seulement (403) ; refusé (409, et dit dans l'aperçu par
+     `blocked`) tant qu'une proposition `wagu/memoire-<login>` touche
+     `assistant/context.md` ou `assistant/notes/` ; déjà en fiches : 409 ;
+   - `POST /{scope}/migrate/undo` (« Revenir aux fichiers », et
+     « Annuler » de l'avis) : si rien n'a touché le dossier des fiches
+     depuis la dernière migration (son historique), le `revert` de son
+     commit (le même `undo` que la page) : les fichiers octet pour octet ;
+     sinon (ou si le revert bute), `unmigrate` réécrit en un commit un
+     `context.md` depuis les faits et préférences (l'ordre du prompt, une
+     section `## Titre` chacun, après ce qu'un `context.md` resté là
+     contient), remet chaque note (et une fiche « à réparer ») dans
+     `notes/<id>.md` (`# Titre` devant si son texte ne commence pas par
+     lui), vide le dossier de ses `.md` ; message « Mémoire revenue aux
+     fichiers (depuis les fiches) » avec `Wagu-Revert: <migration>`. La
+     mémoire perso reçoit alors `.fiches-annule` (vide) ;
+   - Q4, `Memory::auto_migrate`, appelé en tête de `render` (donc avant
+     chaque prompt, d'une conversation comme d'une tâche de fond) : si
+     l'équipe est en fiches (`Snapshot.cards`), le membre pas encore et
+     sans `.fiches-annule`, sa migration (déterministe, sans aperçu, le
+     même commit unique, plus le trailer `Wagu-Migration-Auto: 1`, en son
+     nom) ; un échec est journalisé et retenté au message suivant, jamais
+     l'échec de la réponse. Le fil n'en dit rien ;
+   - l'avis : `GET /{scope}/cards` gagne `migration` (`{commit, date,
+     auto, undone}` de la dernière, lue dans l'historique du dossier des
+     fiches) ; la page « Mémoire » (onglet « Ma mémoire ») montre « Votre
+     mémoire est passée en fiches » avec **« Annuler »** (la route
+     `migrate/undo`) et « Fermer » (retenu dans le navigateur) quand la
+     dernière est automatique et pas défaite. Le reste de la page en
+     fiches (aperçu et bouton de migration pour l'admin, liste) : lot 4.
+
+   **Choix et écarts** :
+   - le bouton « Ranger avec l'assistant » (facultatif, coûte du crédit)
+     n'est pas fait : laissé pour plus tard (après le lot 4, il lui faut
+     la page en fiches) ;
+   - un `# Titre` seul en tête devient une fiche à lui (« Contexte » :
+     `# Contexte`) plutôt que d'être jeté : rien ne se perd, l'aperçu le
+     montre, on la supprime d'un geste ;
+   - la migration perso se fait aussi au premier passage d'une tâche de
+     fond ou d'un sous-agent du membre (tout ce qui prépare son prompt),
+     pas seulement à un message tapé : c'est le plus simple, et c'est le
+     même membre ;
+   - le `revert` défait la migration tant que **le dossier des fiches**
+     n'a pas bougé depuis ; un `context.md` recréé à la main entre-temps
+     fait buter le revert, et l'on passe à la réécriture ;
+   - un fichier non texte dans `notes/` (pièce jointe) n'est jamais
+     déplacé (l'API de commit de mcp-git n'écrit que du texte) : il reste,
+     et le lien de la note est ajusté ;
+   - les tests du lot 1 posent `.fiches-annule` chez Ana pour garder le
+     cas « membre pas encore en fiches » (sinon Q4 la migre), ceux du
+     lot 2 remettent la mémoire de Léa (migrée à son premier message).
+
+   Tests : `cargo test` de l'agent (5 de plus dans `cards.rs` : découpe
+   d'un `context.md` en morceaux — titre du fichier, paragraphes,
+   éléments de liste, sections, code, CRLF, texte retrouvé —, morceaux
+   longs — note, coupe à 64 Kio, ligne unique —, migration d'une mémoire
+   — noms gardés ou `slug`, liens vers une pièce jointe et une autre
+   note, note à en-tête déplacée telle quelle, fichiers inconnus,
+   README, `.fiches-annule`, l'équipe —, retour aux fichiers, liens et
+   chemins) ; `tests/agent.mjs`, bloc « Memory cards, lot 3 » : l'aperçu
+   (fiches, `removed`, `kept`, rien d'écrit), 403 pour un membre, refusé
+   avec la proposition de Léa ouverte (dit dans l'aperçu, 409), 409 sur un
+   `expect` périmé, le commit unique `Wagu-Migration: 1` (texte gardé,
+   lien de la pièce jointe ajusté, fichiers inconnus intacts, README),
+   409 une seconde fois ; le prompt en fiches ; la mémoire d'Ana puis de
+   Léa passée seule à leur premier message (`Wagu-Migration-Auto`) ; sans
+   le drapeau, rien pour Max et 404 ; « Annuler » depuis la page dans
+   Chromium (téléphone, capture) : ses fichiers octet pour octet et
+   `.fiches-annule`, pas refaite au message suivant ; relancée depuis la
+   page (le marqueur s'en va) ; « Revenir aux fichiers » de l'équipe :
+   403 pour un membre, le revert octet pour octet ; après une fiche
+   ajoutée, la réécriture (préférences puis faits, notes remises, dossier
+   vidé, `Wagu-Revert`).
+
+   **Pour le lot 4** : commencer par la route et la page en lecture —
+   l'onglet « Équipe » qui propose à une admin la migration (l'aperçu de
+   `POST /team/migrate {dry_run: true}` : fiches par genre, `removed`,
+   `kept`, `blocked` affiché tel quel, puis le bouton avec `expect`) et
+   « Revenir aux fichiers » (`migrate/undo`) ; puis la liste des fiches
+   depuis `GET /{scope}/cards` (déjà là, avec `migration`), filtres,
+   recherche, jauge (`budget` et `author` restent à ajouter à la route),
+   l'historique d'une fiche (`log?path=`) et « Revenir à cette version ».
 4. **Page en fiches, en lecture** : liste, filtres, recherche, jauge,
    historique d'une fiche, « Revenir à cette version », aperçu et bouton
    de migration. *Tests* : API dans `tests/agent.mjs`, Chromium

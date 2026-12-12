@@ -42,6 +42,41 @@
     } catch (e) { if (n === seq) { data = null; error = e.message } }
     if (s === 'team') loadProposals()
     else props = null
+    loadPassed(s, n)
+  }
+
+  // Memory as cards (docs/MEMORY.md §12.5, Q4): a member's own memory that
+  // passed in cards by itself says so here, with « Annuler » (the full
+  // page in cards comes later). 404 without cards: nothing to say.
+  let passed = $state(null)
+  const SEEN = 'wgd-fiches-vu'
+  async function loadPassed(s, n) {
+    if (s !== 'me') { passed = null; return }
+    try {
+      const c = await api.memoryCards('me')
+      let seen = ''
+      try { seen = localStorage.getItem(SEEN) || '' } catch {}
+      if (n === seq) passed = c.in_cards && c.migration?.auto && !c.migration.undone && c.migration.commit !== seen ? c.migration : null
+    } catch { if (n === seq) passed = null }
+  }
+
+  function dismiss() {
+    try { localStorage.setItem(SEEN, passed.commit) } catch {}
+    passed = null
+  }
+
+  async function unmigrate() {
+    if (!confirm('Remettre votre mémoire en fichiers, comme avant ? Elle ne repassera pas en fiches toute seule.')) return
+    busy = true
+    error = ''
+    notice = ''
+    try {
+      await api.memoryUnmigrate('me')
+      notice = 'Votre mémoire est revenue aux fichiers, comme avant. Elle ne repassera pas en fiches toute seule.'
+      passed = null
+      await loadFiles(scope)
+      await loadSel(scope, sel)
+    } catch (err) { error = err.message } finally { busy = false }
   }
 
   async function loadProposals() {
@@ -170,6 +205,16 @@
 
     {#if error}<div class="fail"><Icon name="alert" size={15} /> {error}</div>{/if}
     {#if notice}<div class="done"><Icon name="check" size={15} /> {notice}</div>{/if}
+    {#if scope === 'me' && passed}
+      <div class="passed" role="status">
+        <Icon name="brain" size={16} />
+        <p><strong>Votre mémoire est passée en fiches.</strong> Ce que l'assistant retenait de vous (context.md, notes) est rangé en fiches, une par chose retenue ; le texte n'a pas changé.</p>
+        <div class="pact">
+          <button class="btn ghost sm" disabled={busy} onclick={unmigrate}>Annuler</button>
+          <button class="btn ghost sm" onclick={dismiss}>Fermer</button>
+        </div>
+      </div>
+    {/if}
 
     {#if scope === 'team' && props}
       <section class="props">
@@ -296,6 +341,10 @@
   .fail, .done { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; font-size: 14px; margin-bottom: 14px; }
   .fail { background: var(--danger-soft); color: var(--danger); }
   .done { background: var(--ok-soft); color: var(--ok); }
+  .passed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--accent-soft); color: var(--ink); font-size: 14px; margin-bottom: 14px; }
+  .passed p { flex: 1; min-width: 220px; margin: 0; }
+  .passed .pact { margin: 0; }
+  .passed .btn.sm { margin-left: 0; }
   .panes { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 18px; align-items: start; }
   .files { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 6px; }
   .files a { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; color: var(--ink); text-decoration: none; font-size: 13px; }

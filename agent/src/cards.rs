@@ -50,6 +50,16 @@
 //! the memory_* tools only change plain files (scripts/, the files next
 //! to a SKILL.md) and memory_append is gone (Q6, `plain_only`); in a
 //! memory not in cards yet, card_* refuse and memory_* work as before.
+//!
+//! Lot 3, the migration (§12.5): `migrate` turns a context.md and notes/
+//! into cards, deterministic and without the model (`split_context`: the
+//! text never rewritten); the page previews it, then one commit
+//! `Wagu-Migration: 1` (POST /{scope}/migrate; the team's by an admin,
+//! refused while a member's proposal touches its context.md or notes).
+//! « Revenir aux fichiers » reverts that commit, or rewrites the files from
+//! the cards (`unmigrate`). A member's own memory passes by itself before
+//! her prompt once the team's is in cards (`auto_migrate`, Q4), unless she
+//! undid it (`.fiches-annule`).
 
 use super::*;
 use std::sync::OnceLock;
@@ -859,6 +869,682 @@ impl Memory {
     }
 }
 
+// --------------------------------------------------------------- migration
+
+/// The trailer of the one commit that puts a memory in cards (§12.5).
+pub(crate) const MIGRATION: &str = "Wagu-Migration";
+/// With it: done by itself, at a member's first message (Q4).
+const AUTO: &str = "Wagu-Migration-Auto";
+/// At the root of a member's repository: her migration was undone
+/// (« Annuler »), not redone by itself (Q4); a migration from the page
+/// removes it.
+pub(crate) const ANNULE: &str = ".fiches-annule";
+/// A title taken from a piece of text: at most this many characters.
+const TITLE_CUT: usize = 60;
+/// What makes a piece of a context.md a preference: its first words
+/// (folded), a closed list, no guessing (§12.5).
+const PREFERENCE: [&str; 12] = ["prefer", "toujours", "jamais", "ne pas ", "ne jamais", "ne plus ", "tutoi", "tutoy", "vouvoi", "vouvoy", "on tutoi", "on vouvoi"];
+
+fn context_path(team: bool) -> &'static str {
+    if team { "assistant/context.md" } else { "context.md" }
+}
+
+fn notes_dir(team: bool) -> &'static str {
+    if team { "assistant/notes/" } else { "notes/" }
+}
+
+/// Whether a memory's files make it « in cards »: a `.md` right in its
+/// cards' folder (its README.md too).
+fn has_cards(paths: &[String], team: bool) -> bool {
+    let d = dir(team);
+    paths.iter().any(|p| p.starts_with(d) && p.ends_with(".md") && !p[d.len()..].contains('/'))
+}
+
+/// A piece of a context.md, as `split_context` cuts it: what came before
+/// its text in the file (a section's heading line, a list item's marker),
+/// its title, its text (never rewritten) and its kind.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Piece {
+    pub lead: String,
+    pub title: String,
+    pub body: String,
+    pub kind: Kind,
+}
+
+/// A heading that may start a section (`# ` or `## `): its level, its text.
+fn heading(line: &str) -> Option<(usize, String)> {
+    let t = line.trim_end();
+    let n = t.chars().take_while(|c| *c == '#').count();
+    let rest = &t[n..];
+    ((1..=2).contains(&n) && (rest.is_empty() || rest.starts_with([' ', '\t']))).then(|| (n, rest.trim().trim_end_matches('#').trim().to_string()))
+}
+
+/// A top-level list item (`- `, `* `, `+ `, `1. `, `1) `): its marker.
+fn item(line: &str) -> Option<&str> {
+    let ind = line.len() - line.trim_start_matches(' ').len();
+    if ind > 1 {
+        return None;
+    }
+    let t = &line[ind..];
+    if t.len() >= 2 && t.starts_with(['-', '*', '+']) && t[1..].starts_with(' ') {
+        return Some(&t[..1]);
+    }
+    let d = t.chars().take_while(char::is_ascii_digit).count();
+    ((1..=3).contains(&d) && (t[d..].starts_with(". ") || t[d..].starts_with(") "))).then(|| &t[..d + 1])
+}
+
+fn fence(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("```") || t.starts_with("~~~")
+}
+
+/// A title from a piece's text: its first line without Markdown marks, cut
+/// at a word near TITLE_CUT characters.
+fn title_of(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let clean = line.trim_start_matches('#').replace(['*', '`'], "").replace("__", "");
+    let clean = clean.trim().trim_end_matches(':').trim();
+    if clean.is_empty() {
+        return "Sans titre".into();
+    }
+    if clean.chars().count() <= TITLE_CUT {
+        return clean.to_string();
+    }
+    let cut: String = clean.chars().take(TITLE_CUT).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > TITLE_CUT / 3 => &cut[..i],
+        _ => cut.as_str(),
+    };
+    format!("{}…", cut.trim_end_matches([',', ';', ':', '.', ' ']))
+}
+
+fn preference(text: &str) -> bool {
+    let f = fold(text.trim_start_matches(|c: char| !c.is_alphanumeric()));
+    PREFERENCE.iter().any(|w| f.starts_with(w))
+}
+
+/// Lines without the blank ones at both ends, joined.
+fn joined(lines: &[&str]) -> String {
+    let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(lines.len());
+    let end = lines.iter().rposition(|l| !l.trim().is_empty()).map_or(start, |i| i + 1);
+    lines[start..end].join("\n").trim_end().to_string()
+}
+
+fn piece(lead: &str, title: &str, body: String) -> Piece {
+    let title = if title.trim().is_empty() { title_of(&body) } else { title.chars().take(TITLE_MAX).collect::<String>().trim().to_string() };
+    let kind = if body.chars().count() > SHORT_ADVISED {
+        Kind::Note
+    } else if preference(&title) || preference(&body) {
+        Kind::Preference
+    } else {
+        Kind::Fait
+    };
+    Piece { lead: lead.to_string(), title, body, kind }
+}
+
+/// A paragraph outside any section: its top-level list items one by one
+/// (a paragraph that starts with one), or the whole paragraph.
+fn paragraph(lines: &[&str], out: &mut Vec<Piece>) {
+    let text = joined(lines);
+    if text.is_empty() {
+        return;
+    }
+    if lines.first().and_then(|l| item(l)).is_none() {
+        out.push(piece("", "", text));
+        return;
+    }
+    let mut items: Vec<(String, Vec<String>)> = Vec::new();
+    let mut code = false;
+    for l in lines {
+        match item(l).filter(|_| !code) {
+            Some(marker) => {
+                let at = l.find(marker).unwrap_or(0) + marker.len();
+                items.push((marker.to_string(), vec![l[at..].trim_start().to_string()]));
+            }
+            None => items.last_mut().map(|(_, b)| b.push(l.to_string())).unwrap_or_default(),
+        }
+        if fence(l) {
+            code = !code;
+        }
+    }
+    for (marker, body) in items {
+        let body: Vec<&str> = body.iter().map(String::as_str).collect();
+        let body = joined(&body);
+        if !body.is_empty() {
+            out.push(piece(&marker, "", body));
+        }
+    }
+}
+
+/// A context.md cut in pieces, deterministic and without the model
+/// (§12.5, Q3): a section (`## Titre`; `# Titre` in a file without `##`
+/// that has two of them or more: a lone `# ` is the file's title) is one
+/// piece titled by its heading; outside a section, each top-level list
+/// item, or each paragraph. A piece over SHORT_ADVISED characters is a
+/// note, one over NOTE_MAX is cut at a line into notes « (2) », « (3) »…;
+/// one that starts with a word of PREFERENCE is a preference, else a fact.
+/// The text is never rewritten: each piece's lead then its body, in order,
+/// give the file back (but for blank space). Code blocks are never cut.
+pub(crate) fn split_context(text: &str) -> Vec<Piece> {
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    // The sections' level (0: none).
+    let (mut code, mut ones, mut twos) = (false, 0, 0);
+    for line in text.lines() {
+        if fence(line) {
+            code = !code;
+        } else if !code {
+            match heading(line) {
+                Some((1, _)) => ones += 1,
+                Some(_) => twos += 1,
+                None => {}
+            }
+        }
+    }
+    let level = if twos > 0 { 2 } else if ones > 1 { 1 } else { 0 };
+    // (its heading line and title; None before the first heading), its lines.
+    let mut sections: Vec<(Option<(String, String)>, Vec<&str>)> = vec![(None, Vec::new())];
+    let mut code = false;
+    for line in text.lines() {
+        if fence(line) {
+            code = !code;
+        } else if !code {
+            if let Some((_, h)) = heading(line).filter(|(n, _)| *n == level) {
+                sections.push((Some((line.trim_end().to_string(), h)), Vec::new()));
+                continue;
+            }
+        }
+        sections.last_mut().map(|s| s.1.push(line)).unwrap_or_default();
+    }
+    let mut out = Vec::new();
+    for (head, lines) in sections {
+        match head {
+            Some((line, title)) => {
+                let body = joined(&lines);
+                // A heading with nothing under it (a file's title): its line is the text.
+                out.push(if body.is_empty() { piece("", &title, line) } else { piece(&line, &title, body) });
+            }
+            None => {
+                let (mut para, mut code) = (Vec::new(), false);
+                for l in lines {
+                    if !code && l.trim().is_empty() {
+                        paragraph(&para, &mut out);
+                        para.clear();
+                    } else if !code && heading(l).is_some() {
+                        // A heading that starts no section (a file's title): alone.
+                        paragraph(&para, &mut out);
+                        paragraph(&[l], &mut out);
+                        para.clear();
+                    } else {
+                        para.push(l);
+                    }
+                    if fence(l) {
+                        code = !code;
+                    }
+                }
+                paragraph(&para, &mut out);
+            }
+        }
+    }
+    // A piece too long even for a note: cut at a line (at a character for
+    // a single line that long).
+    out.into_iter()
+        .flat_map(|p| {
+            if p.body.len() <= NOTE_MAX {
+                return vec![p];
+            }
+            let mut parts: Vec<String> = vec![String::new()];
+            for l in p.body.split_inclusive('\n') {
+                let mut l = l;
+                while !l.is_empty() {
+                    let last = parts.last_mut().expect("one part");
+                    let room = NOTE_MAX - last.len();
+                    if l.len() <= room {
+                        last.push_str(l);
+                        break;
+                    }
+                    if !last.is_empty() && l.len() <= NOTE_MAX {
+                        parts.push(String::new());
+                        continue;
+                    }
+                    let mut cut = room;
+                    while !l.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    last.push_str(&l[..cut]);
+                    parts.push(String::new());
+                    l = &l[cut..];
+                }
+            }
+            parts
+                .into_iter()
+                .filter(|b| !b.trim().is_empty())
+                .enumerate()
+                .map(|(i, b)| Piece { lead: if i == 0 { p.lead.clone() } else { String::new() }, title: if i == 0 { p.title.clone() } else { format!("{} ({})", p.title, i + 1) }, body: b.trim_end().to_string(), kind: Kind::Note })
+                .collect()
+        })
+        .collect()
+}
+
+/// `target` (a link's) from the folder `from`: a path of the repository
+/// (None: it climbs out of it).
+fn resolve(from: &str, target: &str) -> Option<String> {
+    let mut parts: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
+    for s in target.split('/') {
+        match s {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            x => parts.push(x),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// `to` (a path of the repository) as a relative link from the folder `from`.
+fn relative(from: &str, to: &str) -> String {
+    let a: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
+    let b: Vec<&str> = to.split('/').collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts = vec![".."; a.len() - common];
+    parts.extend(&b[common..]);
+    parts.join("/")
+}
+
+/// A note's relative links (`](target)`), from its old folder to its new
+/// one: `moved` says where a target is now (an attachment left in notes/:
+/// where it was; another note: its card), None leaves the link as it is.
+fn relink(text: &str, from: &str, to: &str, moved: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("](") {
+        out.push_str(&rest[..i + 2]);
+        rest = &rest[i + 2..];
+        let Some(end) = rest.find(')') else { break };
+        let inner = &rest[..end];
+        let (target, tail) = inner.split_at(inner.find(' ').unwrap_or(inner.len()));
+        let (path, anchor) = target.split_at(target.find('#').unwrap_or(target.len()));
+        let external = path.is_empty() || path.contains("://") || path.starts_with(['/', '<']) || path.starts_with("mailto:") || path.starts_with("tel:");
+        match (!external).then(|| resolve(from, path)).flatten().and_then(|p| moved(&p)) {
+            Some(new) => out.push_str(&format!("{}{anchor}{tail}", relative(to, &new))),
+            None => out.push_str(inner),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What a migration does (§12.5): the cards it writes, its changes for the
+/// one commit (a path, its new text or None: removed), the files it
+/// removes, the files it leaves as they are (« Autres fichiers »: unknown
+/// files, an attachment in notes/).
+#[derive(Debug, Default)]
+pub(crate) struct Migration {
+    pub cards: Vec<Card>,
+    pub changes: Vec<(String, Option<String>)>,
+    pub removed: Vec<String>,
+    pub kept: Vec<String>,
+}
+
+/// The how-to of a cards' folder (not a card).
+fn readme(team: bool) -> String {
+    let whom = if team { "de l'équipe" } else { "de vous (vous seul les voyez)" };
+    format!(
+        "# Les fiches\n\nCe que l'assistant sait {whom}, une chose par fichier : une fiche. En tête de chaque fiche, entre deux lignes `---` : `kind` (fait, preference ou note), `title`, au besoin `tags` et `pin` ; puis le texte, en Markdown.\n\nL'assistant les écrit avec ses outils de fiche ; on peut aussi en écrire une à la main. Ce fichier-ci n'est pas une fiche.\n"
+    )
+}
+
+/// A memory's files as cards (§12.5, deterministic, without the model):
+/// each note of `notes` (path, text) becomes a `note` card under its own
+/// name when it can (same text under another path, a header added: git
+/// sees a rename, history follows), its relative links adjusted; the
+/// `context` is cut by `split_context`, one card per piece; `files` (the
+/// repository's paths) say which ids are taken and what is left as it is.
+/// The cards' folder gets its README.md; a member's ANNULE goes.
+pub(crate) fn migrate(team: bool, context: Option<&str>, notes: &[(String, String)], files: &[String], today: &str) -> Migration {
+    let (d, nd) = (dir(team), notes_dir(team));
+    let mut taken: Vec<String> = files.iter().filter_map(|p| id_of(p, d)).collect();
+    let free = |taken: &[String], id: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(id));
+    let mut m = Migration::default();
+    let stamp = |c: &mut Card| {
+        c.source = Some("migration".into());
+        c.created = Some(today.to_string());
+        c.updated = c.created.clone();
+    };
+    // Notes first: they keep their names (where each one goes).
+    let mut notes = notes.to_vec();
+    notes.sort();
+    let mut moves: Vec<(String, String)> = Vec::new();
+    for (path, _) in &notes {
+        let stem = path.strip_prefix(nd).unwrap_or(path).trim_end_matches(".md").replace('/', "-");
+        let id = if plain_name(&stem, ID_MAX) && !RESERVED.contains(&stem.to_ascii_lowercase().as_str()) && free(&taken, &stem) { stem } else { slug(&stem, |x| !free(&taken, x)) };
+        taken.push(id.clone());
+        moves.push((path.clone(), format!("{d}{id}.md")));
+    }
+    for ((path, text), (_, new)) in notes.iter().zip(&moves) {
+        let id = id_of(new, d).unwrap_or_default();
+        let from = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+        let text = relink(text, from, d, |p| moves.iter().find(|(o, _)| o == p).map(|(_, n)| n.clone()).or_else(|| files.iter().any(|f| f == p).then(|| p.to_string())));
+        let content = match frontmatter(&text) {
+            Ok(None) => {
+                let mut c = parse(new, &id, &text);
+                stamp(&mut c);
+                c.body = Some(text.trim_start_matches(['\r', '\n']).to_string());
+                to_text(&c)
+            }
+            // Already a card's header (written by hand), or a broken one: as it is.
+            _ => text,
+        };
+        m.cards.push(parse(new, &id, &content));
+        m.changes.push((path.clone(), None));
+        m.changes.push((new.clone(), Some(content)));
+        m.removed.push(path.clone());
+    }
+    if let Some(ctx) = context {
+        for p in split_context(ctx) {
+            let id = slug(&p.title, |x| !free(&taken, x));
+            taken.push(id.clone());
+            let path = format!("{d}{id}.md");
+            let mut c = Card::new(&id, &path, p.kind, &p.title, &p.body);
+            stamp(&mut c);
+            m.changes.push((path, Some(to_text(&c))));
+            m.cards.push(c);
+        }
+        m.changes.push((context_path(team).to_string(), None));
+        m.removed.push(context_path(team).to_string());
+    }
+    if !files.iter().any(|p| p.eq_ignore_ascii_case(&format!("{d}README.md"))) {
+        m.changes.push((format!("{d}README.md"), Some(readme(team))));
+    }
+    if !team && files.iter().any(|p| p == ANNULE) {
+        m.changes.push((ANNULE.to_string(), None));
+    }
+    // What stays as it is: in the memory (the team's: assistant/), neither
+    // moved nor of a known kind (settings, cards, skills, tasks, scripts, a README).
+    let known = |p: &str| {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        name.eq_ignore_ascii_case("README.md")
+            || p.starts_with(d)
+            || p == ANNULE
+            || (team && (p == "assistant/assistant.toml" || p == PERMISSIONS))
+            || (!team && ["skills/", "tasks/", "scripts/"].iter().any(|k| p.starts_with(k)))
+    };
+    m.kept = files.iter().filter(|p| (!team || p.starts_with("assistant/")) && !m.removed.contains(p) && !known(p)).cloned().collect();
+    m.kept.sort();
+    m
+}
+
+/// « Revenir aux fichiers » when the migration's commit cannot simply be
+/// reverted (§12.5): a context.md from the facts and preferences (the
+/// prompt's order, a section each, after what a context.md there holds),
+/// each note (and a card « à réparer ») back in notes/ (a `# Titre` first
+/// when its text does not start with it), the cards' folder emptied of its
+/// `.md` files. Nothing is lost; the shape may change.
+pub(crate) fn unmigrate(team: bool, cards: &[Card], context: Option<&str>, files: &[String]) -> Vec<(String, Option<String>)> {
+    let (d, nd) = (dir(team), notes_dir(team));
+    let short = |c: &Card| c.broken.is_none() && matches!(c.kind, Kind::Fait | Kind::Preference);
+    let mut full: Vec<&Card> = cards.iter().filter(|c| short(c)).collect();
+    let rank = |c: &Card| if c.pin { 0 } else if c.kind == Kind::Preference { 1 } else { 2 };
+    full.sort_by(|a, b| (rank(a), &a.id).cmp(&(rank(b), &b.id)));
+    let mut out = Vec::new();
+    let mut ctx = context.unwrap_or_default().trim_end().to_string();
+    for c in full {
+        if !ctx.is_empty() {
+            ctx.push_str("\n\n");
+        }
+        ctx.push_str(&format!("## {}\n\n{}", c.title.trim(), c.body.as_deref().unwrap_or_default().trim()));
+    }
+    if !ctx.is_empty() {
+        ctx.push('\n');
+        out.push((context_path(team).to_string(), Some(ctx)));
+    }
+    let mut taken: Vec<String> = files.iter().filter(|p| p.starts_with(nd)).cloned().collect();
+    for c in cards.iter().filter(|c| !short(c)) {
+        let mut p = format!("{nd}{}.md", c.id);
+        let mut n = 2;
+        while taken.contains(&p) {
+            p = format!("{nd}{}-{n}.md", c.id);
+            n += 1;
+        }
+        taken.push(p.clone());
+        let body = c.body.as_deref().unwrap_or_default();
+        let mut text = if c.broken.is_none() && first_line(body).as_deref() != Some(c.title.trim()) { format!("# {}\n\n{}", c.title.trim(), body.trim_start_matches(['\r', '\n'])) } else { body.to_string() };
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        out.push((p, Some(text)));
+    }
+    out.extend(files.iter().filter(|p| p.starts_with(d) && p.ends_with(".md") && !p[d.len()..].contains('/')).map(|p| (p.clone(), None)));
+    out
+}
+
+/// A memory's latest migration (from its main's history).
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct Migrated {
+    pub commit: String,
+    pub date: String,
+    /// Done by itself at a member's first message (Q4).
+    pub auto: bool,
+    /// Reverted or turned back into files since.
+    pub undone: bool,
+}
+
+/// A migration's plan, at the commit of main it was read at.
+pub(crate) struct Plan {
+    pub commit: String,
+    pub m: Migration,
+}
+
+impl Memory {
+    /// What a migration of this repository would do now (Err: it is in
+    /// cards already, or mcp-git failed).
+    async fn migration_plan(&self, repo: &str, team: bool) -> Result<Plan, String> {
+        let all = self.files(repo, "").await?;
+        let commit = all.commit.clone().unwrap_or_default();
+        let paths: Vec<String> = all.files.iter().map(|f| f.path.clone()).collect();
+        if has_cards(&paths, team) {
+            return Err("already in cards".into());
+        }
+        let ctx = context_path(team);
+        let context = if paths.iter().any(|p| p == ctx) { self.file_at(repo, &commit, ctx).await? } else { None };
+        // The notes as text (a binary one stays where it is, with the attachments).
+        let nd = notes_dir(team);
+        let list: Vec<String> = all.files.iter().filter(|f| is_note(&f.path, nd) && f.size <= FILE_MAX as u64).map(|f| f.path.clone()).collect();
+        let at = commit.as_str();
+        let read: Vec<_> = futures::stream::iter(list)
+            .map(|p| async move {
+                let r = self.read(repo, at, &p).await;
+                (p, r)
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+        let mut notes = Vec::new();
+        for (p, r) in read {
+            match r {
+                Ok((Some(t), _)) => notes.push((p, t)),
+                Ok((None, _)) => {}
+                Err(e) if e.ends_with("is not a text file") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Plan { m: migrate(team, context.as_deref(), &notes, &paths, &today()), commit })
+    }
+
+    /// The one commit of a migration, on main as the plan read it.
+    async fn migration_commit(&self, repo: &str, m: &Member, plan: &Plan, auto: bool) -> Result<String, String> {
+        let changes = plan.m.changes.iter().map(|(p, c)| json!({ "path": p, "content": c })).collect();
+        let msg = if auto { format!("Mémoire passée en fiches (seule, au premier message)\n\n{MIGRATION}: 1\n{AUTO}: 1") } else { format!("Mémoire passée en fiches\n\n{MIGRATION}: 1") };
+        self.commit(repo, "main", m, &msg, changes, Some(&plan.commit)).await?.ok_or_else(|| "nothing to change".to_string())
+    }
+
+    /// An open proposal of files (`wagu/memoire-<login>`) that touches the
+    /// team's context.md or notes: the team's migration waits until it is
+    /// decided (§12.4). The message for the page.
+    async fn migration_blocked(&self, m: &Member) -> Result<Option<String>, String> {
+        let nd = notes_dir(true);
+        Ok(self.proposals(m, true).await?.iter().filter(|p| p.card.is_none()).find_map(|p| {
+            p.changes
+                .iter()
+                .find(|(_, path)| path == context_path(true) || path.starts_with(nd))
+                .map(|(_, path)| format!("une proposition de {} touche {path} : tranchez-la d'abord (Propositions), puis passez la mémoire de l'équipe en fiches", p.login))
+        }))
+    }
+
+    /// Q4: a member's own memory passes in cards by itself, at her first
+    /// message once the team's is in cards (before the prompt is made),
+    /// unless she undid it (ANNULE). Never fails the answer: a problem is
+    /// logged, and tried again at the next message.
+    pub(super) async fn auto_migrate(&self, m: &Member) {
+        if !enabled() {
+            return;
+        }
+        let repo = personal(&m.login);
+        let r: Result<Option<String>, String> = async {
+            if self.snapshot(&self.org, context_path(true), true).await?.cards.is_none() {
+                return Ok(None);
+            }
+            let mine = self.snapshot(&repo, context_path(false), false).await?;
+            if mine.cards.is_some() || mine.commit.is_empty() || self.file(&repo, ANNULE).await?.is_some() {
+                return Ok(None);
+            }
+            let plan = self.migration_plan(&repo, false).await?;
+            self.migration_commit(&repo, m, &plan, true).await.map(Some)
+        }
+        .await;
+        match r {
+            Ok(Some(c)) => tracing::info!(login = m.login, commit = c, "personal memory passed in cards"),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(login = m.login, "personal memory to cards: {e}"),
+        }
+    }
+
+    /// A memory's latest migration: the newest commit with MIGRATION in
+    /// the history of its cards' folder, undone when a later one reverts it.
+    pub(crate) async fn last_migration(&self, scope: Scope, m: &Member) -> Result<Option<Migrated>, PageError> {
+        let team = scope == Scope::Team;
+        let repo = self.page_repo(scope, m);
+        let log = self.log(&[("repo", &repo), ("rev", "main"), ("n", "100"), ("path", dir(team).trim_end_matches('/'))]).await?.unwrap_or_default();
+        let t = |v: &Value, k: &str| v.get("trailers").and_then(|t| t.get(k)).and_then(Value::as_str).map(|s| s.trim().to_string());
+        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let Some(v) = log.iter().find(|v| t(v, MIGRATION).is_some()) else { return Ok(None) };
+        let commit = s(v, "commit");
+        let undone = log.iter().any(|x| t(x, "Wagu-Revert").is_some_and(|r| !r.is_empty() && commit.starts_with(&r)));
+        Ok(Some(Migrated { date: s(v, "date"), auto: t(v, AUTO).is_some(), undone, commit }))
+    }
+
+    /// POST /{scope}/migrate (§12.5): the preview (`dry_run`: the cards it
+    /// would write, the files it removes and keeps, what blocks it), or the
+    /// one commit, on main as the preview showed it (`expect`). The team's
+    /// by an admin, refused while a member's proposal of files touches its
+    /// context.md or notes; a member's own by herself (ANNULE removed).
+    pub(crate) async fn page_migrate(&self, scope: Scope, m: &Member, dry_run: bool, expect: Option<&str>) -> Result<Value, PageError> {
+        let team = scope == Scope::Team;
+        if team && !is_admin(m) {
+            return Err((StatusCode::FORBIDDEN, "réservé aux admins de l'équipe".into()));
+        }
+        let repo = self.page_repo(scope, m);
+        let plan = match self.migration_plan(&repo, team).await {
+            Ok(p) => p,
+            Err(e) if e == "already in cards" => return Err((StatusCode::CONFLICT, "cette mémoire est déjà en fiches".into())),
+            Err(e) => return Err(unreachable(e)),
+        };
+        let blocked = if team { self.migration_blocked(m).await.map_err(unreachable)? } else { None };
+        if dry_run {
+            return Ok(json!({
+                "scope": if team { "team" } else { "me" },
+                "commit": plan.commit,
+                "cards": plan.m.cards,
+                "removed": plan.m.removed,
+                "kept": plan.m.kept,
+                "blocked": blocked,
+            }));
+        }
+        if let Some(b) = blocked {
+            return Err((StatusCode::CONFLICT, format!("Pas encore : {b}.")));
+        }
+        let e = expect.map(str::trim).unwrap_or_default();
+        if !commit_id(e) {
+            return Err((StatusCode::BAD_REQUEST, "expect : le commit de l'aperçu".into()));
+        }
+        let stale = || (StatusCode::CONFLICT, "la mémoire a changé depuis l'aperçu : rechargez pour voir le nouvel aperçu".to_string());
+        if !plan.commit.starts_with(e) {
+            return Err(stale());
+        }
+        let c = self.migration_commit(&repo, m, &plan, false).await.map_err(|e| if moved(&e) { stale() } else { unreachable(e) })?;
+        tracing::info!(login = m.login, scope = ?scope, commit = c, cards = plan.m.cards.len(), "memory passed in cards");
+        let n = plan.m.cards.len();
+        Ok(json!({
+            "commit": c,
+            "cards": n,
+            "message": format!("Mémoire passée en fiches : {n} fiche{}. « Revenir aux fichiers » la remet comme avant.", if n > 1 { "s" } else { "" }),
+        }))
+    }
+
+    /// POST /{scope}/migrate/undo, « Revenir aux fichiers » (and the
+    /// notice's « Annuler », §12.5): the migration's commit reverted when
+    /// nothing touched the cards since (the files back byte for byte),
+    /// else a context.md and notes rewritten from the cards as they are
+    /// (`unmigrate`). A member's own memory then holds ANNULE: not redone
+    /// by itself. The team's by an admin.
+    pub(crate) async fn page_unmigrate(&self, scope: Scope, m: &Member) -> Result<Value, PageError> {
+        let team = scope == Scope::Team;
+        if team && !is_admin(m) {
+            return Err((StatusCode::FORBIDDEN, "réservé aux admins de l'équipe".into()));
+        }
+        let repo = self.page_repo(scope, m);
+        let d = dir(team);
+        let last = self.last_migration(scope, m).await?.filter(|l| !l.undone);
+        let all = self.files(&repo, "").await.map_err(unreachable)?;
+        if !has_cards(&all.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), team) {
+            return Err((StatusCode::CONFLICT, "cette mémoire n'est pas en fiches".into()));
+        }
+        // Untouched since: the revert gives the files back as they were.
+        if let Some(l) = &last {
+            let since = self.log(&[("repo", &repo), ("range", &format!("{}..main", l.commit)), ("n", "1"), ("path", d.trim_end_matches('/'))]).await?.unwrap_or_default();
+            if since.is_empty() {
+                match self.undo(scope, m, &l.commit).await {
+                    Ok((new, _, _)) => {
+                        if !team {
+                            self.commit(&repo, "main", m, "Mémoire : revenue aux fichiers, pas repassée en fiches toute seule", vec![json!({ "path": ANNULE, "content": "" })], Some(&new))
+                                .await
+                                .map_err(unreachable)?;
+                        }
+                        return Ok(json!({ "how": "revert", "commit": new, "message": "Revenue aux fichiers, comme avant le passage en fiches." }));
+                    }
+                    Err((StatusCode::CONFLICT, _)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        let all = self.files(&repo, "").await.map_err(unreachable)?;
+        let commit = all.commit.clone().unwrap_or_default();
+        let paths: Vec<String> = all.files.iter().map(|f| f.path.clone()).collect();
+        let mut cards = Vec::new();
+        for p in paths.iter().filter(|p| p.starts_with(d)) {
+            let Some(id) = id_of(p, d) else { continue };
+            match self.read(&repo, &commit, p).await {
+                Ok((Some(t), _)) => cards.push(parse(p, &id, &t)),
+                Ok((None, _)) | Err(_) => {}
+            }
+        }
+        let ctx = context_path(team);
+        let context = if paths.iter().any(|p| p == ctx) { self.file_at(&repo, &commit, ctx).await.map_err(unreachable)? } else { None };
+        let mut changes: Vec<Value> = unmigrate(team, &cards, context.as_deref(), &paths).into_iter().map(|(p, c)| json!({ "path": p, "content": c })).collect();
+        if !team && !paths.iter().any(|p| p == ANNULE) {
+            changes.push(json!({ "path": ANNULE, "content": "" }));
+        }
+        let revert = last.map(|l| format!("\n\nWagu-Revert: {}", l.commit)).unwrap_or_default();
+        let new = self
+            .commit(&repo, "main", m, &format!("Mémoire revenue aux fichiers (depuis les fiches){revert}"), changes, Some(&commit))
+            .await
+            .map_err(|e| if moved(&e) { (StatusCode::CONFLICT, "la mémoire a changé entre-temps : réessayez".to_string()) } else { unreachable(e) })?
+            .unwrap_or_default();
+        Ok(json!({ "how": "rewrite", "commit": new, "message": "Revenue aux fichiers : un context.md et des notes refaits depuis les fiches (rien n'est perdu, la forme peut changer)." }))
+    }
+}
+
 // ------------------------------------------------------------------- tools
 
 #[derive(Deserialize, JsonSchema)]
@@ -1490,5 +2176,175 @@ mod tests {
         // The team's not in cards yet: its files and the memory_* tools.
         let mixed = howto("Ana", false, true, "Ana n'est pas admin.");
         assert!(mixed.contains("encore en fichiers : assistant/context.md") && mixed.contains("memory_append") && mixed.contains("en fiches (fiches/<id>.md)"), "{mixed}");
+    }
+
+    /// The pieces, lead then body, give the text back (but for blank space).
+    fn recovered(pieces: &[Piece], text: &str) {
+        let back = pieces.iter().map(|p| format!("{} {}", p.lead, p.body)).collect::<Vec<_>>().join(" ");
+        assert_eq!(collapse(&back), collapse(text));
+    }
+
+    const CONTEXT: &str = "# Contexte de l'atelier\n\nL'Atelier fait des bijoux en argent,\nà Genève.\n\n- Tutoie Ana, toujours.\n- Livraison le vendredi\n  (sauf en août).\n1. Préfère les mails courts.\n\n## Horaires\n\nDu mardi au samedi.\n\n```\n# pas un titre\n\n- pas un élément\n```\n\n## Préférences\n\n- Jamais de démarchage.\n##Pas-un-titre\n";
+
+    #[test]
+    fn context_split_in_pieces() {
+        let p = split_context(CONTEXT);
+        let got: Vec<(&str, &str, Kind)> = p.iter().map(|p| (p.lead.as_str(), p.title.as_str(), p.kind)).collect();
+        // Before the first section: the file's title, each paragraph, each
+        // top-level item (with its continuation lines); then the sections.
+        assert_eq!(
+            got,
+            vec![
+                ("", "Contexte de l'atelier", Kind::Fait),
+                ("", "L'Atelier fait des bijoux en argent,", Kind::Fait),
+                ("-", "Tutoie Ana, toujours.", Kind::Preference),
+                ("-", "Livraison le vendredi", Kind::Fait),
+                ("1.", "Préfère les mails courts.", Kind::Preference),
+                ("## Horaires", "Horaires", Kind::Fait),
+                ("## Préférences", "Préférences", Kind::Preference),
+            ]
+        );
+        assert_eq!((p[0].body.as_str(), p[1].body.as_str(), p[3].body.as_str()), ("# Contexte de l'atelier", "L'Atelier fait des bijoux en argent,\nà Genève.", "Livraison le vendredi\n  (sauf en août)."));
+        // A code block is never cut, a heading in it not one; `##x` is no heading.
+        assert!(p[5].body.contains("```\n# pas un titre\n\n- pas un élément\n```"), "{:?}", p[5]);
+        assert_eq!(p[6].body, "- Jamais de démarchage.\n##Pas-un-titre");
+        recovered(&p, CONTEXT);
+        // A lone `# ` is a title: the list under it cut item by item; two
+        // of them (and no `##`): sections.
+        let p = split_context("# Ana\n- Préfère le matin.\n- Habite Genève.\n");
+        assert_eq!(p.iter().map(|p| (p.lead.as_str(), p.body.as_str())).collect::<Vec<_>>(), [("", "# Ana"), ("-", "Préfère le matin."), ("-", "Habite Genève.")]);
+        let p = split_context("# Horaires\nLe matin.\n# Ventes\n- Beaucoup.\n- En ligne.\n");
+        assert_eq!(p.iter().map(|p| (p.title.as_str(), p.body.as_str())).collect::<Vec<_>>(), [("Horaires", "Le matin."), ("Ventes", "- Beaucoup.\n- En ligne.")]);
+        // A heading with nothing under it: its line is the text. Empty, CRLF, BOM.
+        let p = split_context("\u{feff}## Titre seul\r\n## Ventes\r\nBeaucoup.\r\n");
+        assert_eq!((p[0].title.as_str(), p[0].body.as_str(), p[1].body.as_str()), ("Titre seul", "## Titre seul", "Beaucoup."));
+        assert!(split_context(" \n\n").is_empty());
+    }
+
+    #[test]
+    fn context_long_pieces() {
+        // Over 600 characters: a note; a long first line: a title cut at a word.
+        let long = format!("Les fournisseurs habituels de l'atelier, avec leurs délais et leurs conditions : {}", "argent, ".repeat(80));
+        let p = split_context(&format!("{long}\n\nCourt.\n"));
+        assert_eq!((p[0].kind, p[1].kind), (Kind::Note, Kind::Fait));
+        assert_eq!(p[0].title, "Les fournisseurs habituels de l'atelier, avec leurs délais…");
+        assert!(p[0].title.chars().count() <= TITLE_CUT + 1);
+        // Over NOTE_MAX: cut at a line, « (2) »…, nothing lost.
+        let line = format!("{}\n", "x".repeat(1000));
+        let huge = format!("## Archives\n{}", line.repeat(150));
+        let p = split_context(&huge);
+        assert_eq!(p.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Archives", "Archives (2)", "Archives (3)"]);
+        assert!(p.iter().all(|p| p.body.len() <= NOTE_MAX && p.kind == Kind::Note && p.body.lines().all(|l| l.len() == 1000)));
+        recovered(&p, &huge);
+        // One line longer than a note: cut at a character.
+        let one = "é".repeat(NOTE_MAX);
+        let p = split_context(&one);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p.iter().map(|p| p.body.as_str()).collect::<String>(), one);
+        // Every card it gives may be written.
+        for p in split_context(CONTEXT) {
+            assert!(validate(&Card::new("x", "fiches/x.md", p.kind, &p.title, &p.body)).is_ok(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn migration_of_a_memory() {
+        let files: Vec<String> = ["context.md", "notes/fournisseurs.md", "notes/Idées-2.md", "notes/sous/skill.md", "notes/README.md", "notes/plan.pdf", "skills/devis/SKILL.md", "tasks/stock.md", "scripts/x.sh", "photo.jpg", "fiches/tutoyer-ana.md.bak", ".fiches-annule"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let notes = vec![
+            ("notes/fournisseurs.md".to_string(), "# Fournisseurs\nVoir [le plan](plan.pdf \"Plan\"), [les idées](./Idées-2.md#haut), [ailleurs](https://x.ch/a.md) et [le devis](../skills/devis/SKILL.md).\n".to_string()),
+            ("notes/Idées-2.md".to_string(), "\n## Idées\nUn livre.\n".to_string()),
+            ("notes/sous/skill.md".to_string(), "---\nkind: note\ntitle: Déjà une fiche\ncouleur: bleu\n---\nTexte.\n".to_string()),
+        ];
+        let m = migrate(false, Some("- Tutoie Ana.\n- Tutoie Ana.\n"), &notes, &files, "2026-12-12");
+        let ids: Vec<&str> = m.cards.iter().map(|c| c.id.as_str()).collect();
+        // Notes keep their names (a reserved or unsafe one gets a slug), then the context's pieces.
+        assert_eq!(ids, ["idees-2", "fournisseurs", "sous-skill", "tutoie-ana", "tutoie-ana-2"]);
+        let text = |p: &str| m.changes.iter().find(|(x, _)| x == p).and_then(|(_, t)| t.clone()).unwrap_or_else(|| panic!("{p}"));
+        // A note: its text unchanged under a header, its links from its new folder.
+        assert_eq!(
+            text("fiches/fournisseurs.md"),
+            "---\nkind: note\ntitle: Fournisseurs\nsource: migration\ncreated: 2026-12-12\nupdated: 2026-12-12\n---\n# Fournisseurs\nVoir [le plan](../notes/plan.pdf \"Plan\"), [les idées](idees-2.md#haut), [ailleurs](https://x.ch/a.md) et [le devis](../skills/devis/SKILL.md).\n"
+        );
+        assert_eq!(text("fiches/idees-2.md"), "---\nkind: note\ntitle: Idées\nsource: migration\ncreated: 2026-12-12\nupdated: 2026-12-12\n---\n## Idées\nUn livre.\n");
+        // One with a header already: moved as it is (its unknown key too).
+        assert_eq!(text("fiches/sous-skill.md"), notes[2].1);
+        assert_eq!(text("fiches/tutoie-ana.md"), "---\nkind: preference\ntitle: Tutoie Ana.\nsource: migration\ncreated: 2026-12-12\nupdated: 2026-12-12\n---\nTutoie Ana.\n");
+        assert!(m.cards.iter().all(|c| c.source.as_deref() == Some("migration") || c.id == "sous-skill"));
+        // Read back as written; the context's pieces valid.
+        for c in &m.cards {
+            let back = parse(&c.path, &c.id, &text(&c.path));
+            assert_eq!((back.kind, &back.title, back.broken.as_deref()), (c.kind, &c.title, None));
+            if c.kind != Kind::Note {
+                assert!(validate(c).is_ok());
+            }
+        }
+        // Removed: the context and the notes; the README written; ANNULE gone.
+        assert_eq!(m.removed, ["notes/Idées-2.md", "notes/fournisseurs.md", "notes/sous/skill.md", "context.md"]);
+        assert!(m.changes.contains(&("context.md".into(), None)) && m.changes.contains(&(ANNULE.into(), None)));
+        assert!(text("fiches/README.md").starts_with("# Les fiches\n"));
+        assert!(has_cards(&m.changes.iter().filter(|(_, t)| t.is_some()).map(|(p, _)| p.clone()).collect::<Vec<_>>(), false));
+        // Untouched and listed: the attachment, an unknown file, an odd one in fiches/ not.
+        assert_eq!(m.kept, ["notes/plan.pdf", "photo.jpg"]);
+        // The team's: under assistant/, the website not listed; a README there already kept.
+        let tf: Vec<String> = ["assistant/context.md", "assistant/assistant.toml", "assistant/permissions.toml", "assistant/notes/a.md", "assistant/fiches/README.md", "assistant/logo.svg", "sites/main/hugo.toml"].iter().map(|s| s.to_string()).collect();
+        let t = migrate(true, Some("Une boutique.\n"), &[("assistant/notes/a.md".into(), "# A\n".into())], &tf, "2026-12-12");
+        assert_eq!(t.cards.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["assistant/fiches/a.md", "assistant/fiches/une-boutique.md"]);
+        assert!(!t.changes.iter().any(|(p, _)| p.ends_with("README.md")));
+        assert_eq!(t.kept, ["assistant/logo.svg"]);
+        // Nothing to migrate: the folder's README alone (a memory in cards).
+        let e = migrate(false, None, &[], &[], "2026-12-12");
+        assert_eq!(e.changes.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["fiches/README.md"]);
+    }
+
+    #[test]
+    fn back_to_files() {
+        let mut fact = Card::new("horaires", "fiches/horaires.md", Kind::Fait, "Horaires", "Du mardi au samedi.\n");
+        fact.source = Some("migration".into());
+        let pref = Card::new("vous", "fiches/vous.md", Kind::Preference, "Vouvoyer", "On vouvoie.");
+        let note = Card::new("fournisseurs", "fiches/fournisseurs.md", Kind::Note, "Fournisseurs", "# Fournisseurs\nArgent.\n");
+        let added = Card::new("tva", "fiches/tva.md", Kind::Note, "TVA", "8,1 %");
+        let broken = parse("fiches/paul.md", "paul", "---\nkind: contact\ntitle: Paul\n---\nTél.\n");
+        let files: Vec<String> = ["fiches/horaires.md", "fiches/vous.md", "fiches/fournisseurs.md", "fiches/tva.md", "fiches/paul.md", "fiches/README.md", "fiches/img/x.png", "notes/tva.md"].iter().map(|s| s.to_string()).collect();
+        let ch = unmigrate(false, &[fact, pref, note, added, broken.clone()], Some("Déjà là.\n"), &files);
+        let get = |p: &str| ch.iter().find(|(x, _)| x == p).map(|(_, t)| t.clone());
+        // Preferences then facts, a section each, after what was there.
+        assert_eq!(get("context.md"), Some(Some("Déjà là.\n\n## Vouvoyer\n\nOn vouvoie.\n\n## Horaires\n\nDu mardi au samedi.\n".into())));
+        assert_eq!(get("notes/fournisseurs.md"), Some(Some("# Fournisseurs\nArgent.\n".into())));
+        // A title first when the text does not start with it; a name taken: -2.
+        assert_eq!(get("notes/tva-2.md"), Some(Some("# TVA\n\n8,1 %\n".into())));
+        assert_eq!(get("notes/paul.md"), Some(Some(broken.body.clone().unwrap())));
+        // Every card's file goes, the README too; a file in a sub-folder stays.
+        for p in ["fiches/horaires.md", "fiches/vous.md", "fiches/fournisseurs.md", "fiches/tva.md", "fiches/paul.md", "fiches/README.md"] {
+            assert_eq!(get(p), Some(None), "{p}");
+        }
+        assert_eq!(get("fiches/img/x.png"), None);
+        // A migration then back: the same facts and notes.
+        let m = migrate(false, Some(CONTEXT), &[("notes/a.md".into(), "# A\nTexte A.\n".into())], &["context.md".into(), "notes/a.md".into()], "2026-12-12");
+        let after: Vec<String> = m.changes.iter().filter(|(_, t)| t.is_some()).map(|(p, _)| p.clone()).collect();
+        let cards: Vec<Card> = m.changes.iter().filter_map(|(p, t)| Some(parse(p, &id_of(p, "fiches/")?, t.as_ref()?))).collect();
+        let back = unmigrate(false, &cards, None, &after);
+        let ctx = back.iter().find(|(p, _)| p == "context.md").and_then(|(_, t)| t.clone()).unwrap();
+        for w in ["Tutoie Ana, toujours.", "Du mardi au samedi.", "# pas un titre", "Jamais de démarchage."] {
+            assert!(ctx.contains(w), "{w}: {ctx}");
+        }
+        assert!(back.contains(&("notes/a.md".into(), Some("# A\nTexte A.\n".into()))));
+    }
+
+    #[test]
+    fn links_and_paths() {
+        assert_eq!(resolve("notes/sous/", "../plan.pdf").as_deref(), Some("notes/plan.pdf"));
+        assert_eq!(resolve("notes/", "../../x"), None);
+        assert_eq!(relative("assistant/fiches/", "assistant/notes/plan.pdf"), "../notes/plan.pdf");
+        assert_eq!(relative("fiches/", "fiches/b.md"), "b.md");
+        // An unknown target, an unclosed link: as they are.
+        let t = "[a](nope.md) [b](plan.pdf) [c](";
+        assert_eq!(relink(t, "notes/", "fiches/", |p| (p == "notes/plan.pdf").then(|| p.to_string())), "[a](nope.md) [b](../notes/plan.pdf) [c](");
+        assert_eq!(item("- a"), Some("-"));
+        assert_eq!(item("12) a"), Some("12)"));
+        assert_eq!((item("  - a"), item("---"), item("**gras**"), item("2026. an")), (None, None, None, None));
+        assert_eq!((heading("## A ##"), heading("### B"), heading("#tag")), (Some((2, "A".into())), None, None));
     }
 }
