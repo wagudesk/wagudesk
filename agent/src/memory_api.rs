@@ -13,8 +13,12 @@
 //! POST /api/v1/memory/{scope}/revert {commit} -> {commit, reverted, files}
 //! GET  /api/v1/memory/{scope}/cards          -> {scope, commit, in_cards, cards:[{id, path, kind, title, tags, pin, body?, source, thread, other_thread, created, updated, broken?}], more, legacy}
 //!      (only with AGENT_MEMORY_CARDS, else 404: docs/MEMORY.md §12)
-//! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, head, mine, files, log, diff}], can_decide}
+//! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, card, head, mine, files, log, diff}], can_decide}
+//!      (card: the card's id for a card's proposal `wagu/fiche-<login>/<id>`, else null)
 //! POST /api/v1/memory/proposals/{login}/{accept|reject} {expect} -> {ok, message}
+//! POST /api/v1/memory/proposals/{login}/cards/{id}/{accept|reject} {expect} -> {ok, message}
+//!      (a card's proposal, docs/MEMORY.md §12.4: merged at the head shown,
+//!      or its branch deleted; an id may be `skill/<name>` or `tache/<name>`)
 //!      (expect: the head shown; 409 when the proposal changed since)
 //!
 //! The POSTs take a JSON body (application/json): a form from another
@@ -39,6 +43,7 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/api/v1/memory/proposals", get(proposals))
         .route("/api/v1/memory/proposals/{login}/{action}", post(decide))
+        .route("/api/v1/memory/proposals/{login}/cards/{*rest}", post(decide_card))
         .route("/api/v1/memory/{scope}/files", get(files))
         .route("/api/v1/memory/{scope}/file", get(file))
         .route("/api/v1/memory/{scope}/log", get(log))
@@ -179,6 +184,7 @@ async fn proposals(State(app): St, h: HeaderMap) -> Response {
         out.push(json!({
             "login": p.login,
             "branch": p.branch,
+            "card": p.card,
             "head": p.head,
             "mine": p.login == m.login,
             "files": p.changes.iter().map(|(s, path)| json!({ "status": s, "path": path })).collect::<Vec<_>>(),
@@ -190,10 +196,26 @@ async fn proposals(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h: HeaderMap, Json(body): Json<Value>) -> Response {
+    decide_on(app, h, login, None, action, body).await
+}
+
+/// A card's proposal (`wagu/fiche-<login>/<id>`): `rest` is `<id>/<action>`
+/// (an id may hold a `/`: `skill/devis`).
+async fn decide_card(State(app): St, Path((login, rest)): Path<(String, String)>, h: HeaderMap, Json(body): Json<Value>) -> Response {
+    let Some((id, action)) = rest.rsplit_once('/') else { return err(StatusCode::NOT_FOUND, "accept ou reject") };
+    decide_on(app, h, login, Some(id.to_string()), action.to_string(), body).await
+}
+
+async fn decide_on(app: Arc<App>, h: HeaderMap, login: String, card: Option<String>, action: String, body: Value) -> Response {
     let (m, mem, _) = open!(app, h, None);
     if action != "accept" && action != "reject" {
         return err(StatusCode::NOT_FOUND, "accept ou reject");
     }
+    // What memory.rs decides on: the member's batch, or one card's branch.
+    let (what, whose) = match &card {
+        Some(id) => (format!("{}{login}/{id}", crate::memory::cards::PROPOSAL), format!("Fiche « {id} » proposée par {login}")),
+        None => (login.clone(), format!("Proposition de {login}")),
+    };
     if !is_admin(&m) {
         return err(StatusCode::FORBIDDEN, "réservé aux admins de l'équipe");
     }
@@ -201,16 +223,16 @@ async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h
     let Some(expect) = body.get("expect").and_then(Value::as_str) else {
         return err(StatusCode::BAD_REQUEST, "expect : la version montrée de la proposition");
     };
-    let r = if action == "accept" { mem.accept(&m, &login, expect, &Trace::default()).await } else { mem.reject(&m, &login, expect).await };
+    let r = if action == "accept" { mem.accept(&m, &what, expect, &Trace::default()).await } else { mem.reject(&m, &what, expect).await };
     match r {
         Ok(r) => {
-            tracing::info!(login = m.login, proposal = login, action, "memory proposal decided");
+            tracing::info!(login = m.login, proposal = what, action, "memory proposal decided");
             let message = if action == "reject" {
-                format!("Proposition de {login} refusée.")
+                format!("{whose} refusée.")
             } else if r.contains("stay proposed") {
-                format!("Proposition de {login} acceptée telle que montrée : elle est dans la mémoire de l'équipe. Elle a reçu d'autres changements depuis : ils restent proposés.")
+                format!("{whose} acceptée telle que montrée : elle est dans la mémoire de l'équipe. Elle a reçu d'autres changements depuis : ils restent proposés.")
             } else {
-                format!("Proposition de {login} acceptée : elle est dans la mémoire de l'équipe.")
+                format!("{whose} acceptée : elle est dans la mémoire de l'équipe.")
             };
             Json(json!({ "ok": true, "message": message })).into_response()
         }
@@ -218,7 +240,7 @@ async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h
         Err(e) if e.starts_with("changed:") => err(StatusCode::CONFLICT, "la proposition a changé depuis : rechargez pour voir la nouvelle version"),
         Err(e) if e.starts_with("no proposal") => err(StatusCode::NOT_FOUND, "proposition inconnue (déjà tranchée ?)"),
         Err(e) => {
-            tracing::warn!(proposal = login, "memory proposal: {e}");
+            tracing::warn!(proposal = what, "memory proposal: {e}");
             err(StatusCode::CONFLICT, "la mémoire de l'équipe n'a pas pu changer (elle a peut-être bougé entre-temps) : rechargez et réessayez")
         }
     }

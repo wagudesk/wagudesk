@@ -36,12 +36,20 @@
 //! cards folder holds a `.md` file is « in cards »: the prompt shows its
 //! facts and preferences in full within the context budget (stable order:
 //! pinned, preferences, facts, then by id), the rest by title, and its notes
-//! in the notes' index (`render`). Writing cards (tools, page) is lot 2;
-//! `validate`, `slug` and `to_text` are ready for it.
-
-// The writing half (validate, slug, to_text, advice) has its callers in
-// lot 2; tested here.
-#![allow(dead_code)]
+//! in the notes' index (`render`).
+//!
+//! Lot 2, the card tools (server `memory`, with the flag only): card_list,
+//! card_read (reads; a sub-agent's too), card_add, card_edit, card_delete
+//! (writes; the team's behind the gate, tools.rs ALWAYS_ASK). They speak
+//! in (scope, id) and the server writes the header (`source`, `thread`,
+//! dates). Mine, or the team's by an admin: on main. The team's by a
+//! member: one branch per card, `wagu/fiche-<login>/<id>` (Q1, §12.4),
+//! made from main at her first write on that card and holding only it;
+//! an admin accepts it (memory_accept, or the page's API: merged at the
+//! head shown) or rejects it (the branch deleted). In a memory in cards
+//! the memory_* tools only change plain files (scripts/, the files next
+//! to a SKILL.md) and memory_append is gone (Q6, `plain_only`); in a
+//! memory not in cards yet, card_* refuse and memory_* work as before.
 
 use super::*;
 use std::sync::OnceLock;
@@ -190,7 +198,7 @@ pub(crate) struct CardSet {
 /// The header and the body of a text that starts with a `---` line (a
 /// byte-order mark and blank lines before it ignored): Ok(None) without
 /// one, Err when it is never closed. Shared by cards and SKILL.md
-/// (`skill_meta`); `schedule::parse` has its own, stricter reader.
+/// (`skill_meta`) and the scheduled tasks (`schedule::parse`, stricter: its `---` first).
 pub(crate) fn frontmatter(text: &str) -> Result<Option<(&str, &str)>, &'static str> {
     let t = text.trim_start_matches('\u{feff}').trim_start_matches(['\n', '\r']);
     let (first, rest) = t.split_once('\n').unwrap_or((t, ""));
@@ -401,6 +409,7 @@ pub(crate) fn advice(c: &Card) -> Option<String> {
 
 /// A card's id as it may be written: [a-z0-9-], ID_MAX at most, no `-` at
 /// its ends, not reserved.
+#[allow(dead_code)] // the page's card routes (lot 5); slug gives one.
 pub(crate) fn valid_id(id: &str) -> bool {
     (1..=ID_MAX).contains(&id.len())
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
@@ -476,9 +485,9 @@ pub(crate) fn render(set: &CardSet, whose: &str, team: bool, budget: usize) -> (
     if !titles.is_empty() {
         let d = dir(team);
         block.push_str(&format!(
-            "{}Titre seulement (le budget du prompt est plein ; le détail avec memory_read, fichier {d}<id>.md) :\n{}",
+            "{}Titre seulement (le budget du prompt est plein ; le détail avec card_read, son id) :\n{}",
             if block.is_empty() { "" } else { "\n\n" },
-            index(&titles, 0, &format!("memory_list, dossier {d}"))
+            index(&titles, 0, &format!("card_list, dossier {d}"))
         ));
     }
     let notes = set
@@ -491,6 +500,32 @@ pub(crate) fn render(set: &CardSet, whose: &str, team: bool, budget: usize) -> (
         })
         .collect();
     (block, notes)
+}
+
+/// How to use the memory (`render`'s « Ta mémoire ») when one of them is
+/// in cards (`team`, `me`): the card tools; a memory not in cards yet
+/// keeps its files and the memory_* tools (§12.3: per memory).
+pub(crate) fn howto(who: &str, team: bool, me: bool, team_rule: &str) -> String {
+    let me_line = if me {
+        format!("- celle de {who} (scope \"me\"), en fiches (fiches/<id>.md) : ce que tu sais de lui, ses préférences, le détail de ses sujets, plus ses skills et ses tâches planifiées. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).")
+    } else {
+        format!("- celle de {who} (scope \"me\"), encore en fichiers : context.md, notes/<sujet>.md, skills/<nom>/SKILL.md, avec les outils memory_*. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).")
+    };
+    let team_line = if team {
+        format!("- celle de l'équipe (scope \"team\"), en fiches (assistant/fiches/<id>.md) : ce que tu sais de l'entreprise, ses règles, le détail de ses sujets, plus ses skills et ses tâches planifiées. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule} Une proposition porte sur une seule fiche.")
+    } else {
+        format!("- celle de l'équipe (scope \"team\"), encore en fichiers : assistant/context.md, assistant/notes/<sujet>.md, skills/<nom>/SKILL.md, avec les outils memory_*. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}")
+    };
+    let files = if team && me {
+        String::new()
+    } else {
+        " Dans une mémoire encore en fichiers : un context.md reste court (ce qui sert à chaque fois), le détail va dans une note (un sujet par fichier, première ligne `# Titre`) ; pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier (memory_read donne le commit à passer en expect).".to_string()
+    };
+    format!(
+        "Tu as deux mémoires :\n{me_line}\n{team_line}\n\
+         Une fiche est une chose retenue, d'un genre : fait (ce qui est vrai : horaires, offre, qui fait quoi), preference (comment faire : le ton, un format aimé, une règle de la maison) ou note (le détail d'un sujet) ; un skill (une façon de faire) et une tâche planifiée sont des fiches aussi (genres skill et tache). card_list les liste, card_read en lit une (par son id, [id] ci-dessus). Pour retenir, card_add (kind, title, body : un fait ou une préférence en une ou deux phrases, le détail dans une note ; un skill : fields.description et ses étapes en body ; une tâche : fields schedule ou at, tz, owner, enabled, max_turns, ses instructions en body, règles ci-dessous) ; pour changer un passage, card_edit avec old et new ; pour réécrire le corps, card_edit avec body et expect (le commit que card_read donne) ; pour oublier, card_delete. Le serveur pose l'id, les dates et d'où vient la fiche. Dans une mémoire en fiches, les outils memory_* ne servent plus qu'aux fichiers simples (scripts/, les fichiers à côté d'un SKILL.md) et refusent une fiche.{files}\n\
+         Dans l'ordre : un skill qui correspond, puis tes fiches et tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill : quand une tâche en plusieurs étapes vient de réussir, qu'elle reviendra et qu'aucun skill ne la couvre, propose-la une fois, à la fin, avec skill_suggest (rien n'est enregistré sans {who}) ; si {who} demande lui-même un skill, card_add. Quand une écriture t'avertit qu'une fiche est trop longue pour son genre, ou qu'une fiche est en « titre seulement » ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire."
+    )
 }
 
 // ----------------------------------------------------------------- reading
@@ -564,6 +599,644 @@ impl Memory {
         }
         legacy.extend(s.notes.iter().map(|n| n.path.clone()));
         Ok((s.commit.clone(), s.cards.is_some(), out, legacy, s.cards.as_ref().map_or(0, |c| c.more)))
+    }
+}
+
+// ------------------------------------------------------------------ writing
+
+/// A member's proposal for one card of the team's memory (Q1, §12.4):
+/// `wagu/fiche-<login>/<id>` (a skill `…/skill/<name>`, a task
+/// `…/tache/<name>`), made from main at her first write on that card.
+pub(crate) const PROPOSAL: &str = "wagu/fiche-";
+
+/// A card as the tools name it: one of the cards' folder (`horaires`), a
+/// skill (`skill/devis`) or a scheduled task (`tache/stock`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Ref {
+    Card(String),
+    Skill(String),
+    Tache(String),
+}
+
+/// A name as a file or a branch may carry it: letters, digits, `.`, `-`
+/// and `_`, not starting with a dot.
+fn plain_name(n: &str, max: usize) -> bool {
+    (1..=max).contains(&n.len()) && !n.starts_with('.') && !n.contains("..") && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+impl Ref {
+    /// From what the model gives (a card's id as listed). A card written by
+    /// hand may have another spelling than `slug` gives: any plain name.
+    pub(crate) fn parse(id: &str) -> Result<Ref, String> {
+        let id = id.trim().trim_end_matches(".md");
+        let r = if let Some(n) = id.strip_prefix("skill/") {
+            plain_name(n, 64).then(|| Ref::Skill(n.to_string()))
+        } else if let Some(n) = id.strip_prefix("tache/") {
+            crate::schedule::task_path(&format!("tasks/{n}.md")).then(|| Ref::Tache(n.to_string()))
+        } else {
+            (plain_name(id, 100) && !id.eq_ignore_ascii_case("readme")).then(|| Ref::Card(id.to_string()))
+        };
+        r.ok_or_else(|| format!("no card {id:?}: an id as card_list gives it (e.g. \"horaires-boutique\", \"skill/devis\", \"tache/stock\")"))
+    }
+
+    pub(crate) fn id(&self) -> String {
+        match self {
+            Ref::Card(n) => n.clone(),
+            Ref::Skill(n) => format!("skill/{n}"),
+            Ref::Tache(n) => format!("tache/{n}"),
+        }
+    }
+
+    /// Its file (a skill: its SKILL.md, its folder goes with it).
+    pub(crate) fn path(&self, team: bool) -> String {
+        match self {
+            Ref::Card(n) => format!("{}{n}.md", dir(team)),
+            Ref::Skill(n) => format!("skills/{n}/SKILL.md"),
+            Ref::Tache(n) => format!("tasks/{n}.md"),
+        }
+    }
+}
+
+/// A card's proposal branch ("wagu/fiche-ana/tva"): its login and its
+/// card, checked (None: not one).
+pub(crate) fn proposal_of(b: &str) -> Option<(String, Ref)> {
+    let (login, id) = b.strip_prefix(PROPOSAL)?.split_once('/')?;
+    if !plain_name(login, 64) {
+        return None;
+    }
+    Some((login.to_string(), Ref::parse(id).ok()?))
+}
+
+/// The paths of a memory that are cards (written with card_* only once it
+/// is in cards, Q6): its cards' folder, a SKILL.md, a task; and for a
+/// write (`write`), a context.md and the notes too (one left there after
+/// the migration is still read by memory_read, never written).
+pub(crate) fn card_path(scope: Scope, p: &str, write: bool) -> bool {
+    let team = scope == Scope::Team;
+    let (ctx, notes) = if team { ("assistant/context.md", "assistant/notes/") } else { ("context.md", "notes/") };
+    let card = p.starts_with(dir(team)) || (p.starts_with("skills/") && p.ends_with("/SKILL.md")) || (p.starts_with("tasks/") && p.ends_with(".md"));
+    card || (write && (p == ctx || p.starts_with(notes)))
+}
+
+/// memory_search's name for a hit: a card of the cards' folder is
+/// `fiche <id>` (with the flag), anything else its path.
+pub(crate) fn search_name(scope: &str, path: &str) -> String {
+    let team = match scope {
+        "me" => false,
+        "team" => true,
+        _ => return path.to_string(),
+    };
+    match id_of(path, dir(team)).filter(|_| enabled()) {
+        Some(id) => format!("fiche {id}"),
+        None => path.to_string(),
+    }
+}
+
+/// Today in the team's zone: a card's `created` and `updated`.
+fn today() -> String {
+    chrono::Utc::now().with_timezone(&crate::schedule::tz()).format("%Y-%m-%d").to_string()
+}
+
+/// A header's `key` set to `value` (None: its line goes), the other lines
+/// kept as they are; added at the end when absent. Err without a header.
+fn set_key(text: &str, key: &str, value: Option<&str>) -> Result<String, String> {
+    let (head, body) = match frontmatter(text) {
+        Ok(Some(x)) => x,
+        _ => return Err("the file has no header between two `---` lines: change it with old/new".into()),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut found = false;
+    for l in head.lines() {
+        if l.split_once(':').is_some_and(|(k, _)| k.trim() == key) {
+            found = true;
+            if let Some(v) = value {
+                lines.push(format!("{key}: {}", quote(v)));
+            }
+        } else {
+            lines.push(l.trim_end_matches('\r').to_string());
+        }
+    }
+    if let (false, Some(v)) = (found, value) {
+        lines.push(format!("{key}: {}", quote(v)));
+    }
+    Ok(format!("---\n{}\n---\n{}", lines.join("\n"), body.trim_start_matches(['\r', '\n'])))
+}
+
+/// A skill's SKILL.md: its name (the folder), its description, its steps.
+fn skill_text(name: &str, description: &str, body: &str) -> Result<String, String> {
+    let d = description.trim();
+    if d.is_empty() || d.contains(['\n', '\r']) || d.chars().count() > 300 {
+        return Err("a skill needs fields.description: one line (at most 300 characters) saying when to use it".into());
+    }
+    if body.trim().is_empty() {
+        return Err("a skill needs a body: its steps".into());
+    }
+    Ok(format!("---\nname: {name}\ndescription: {}\n---\n{}\n", quote(d), body.trim_end()))
+}
+
+/// A task's header keys a card_add or card_edit may set (`fields`).
+const TASK_KEYS: [&str; 6] = ["schedule", "at", "tz", "owner", "enabled", "max_turns"];
+
+/// `fields` as given (strings, or numbers and booleans written as JSON).
+fn field_values(fields: &Option<serde_json::Map<String, Value>>) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| if v.is_null() { String::new() } else { v.to_string() }, str::to_string)))
+        .collect()
+}
+
+/// A task's file from card_add: its title, `fields`, its instructions.
+fn task_text(title: &str, fields: &[(String, String)], body: &str) -> Result<String, String> {
+    let mut head = vec![format!("title: {}", quote(title.trim()))];
+    for (k, v) in fields {
+        if !TASK_KEYS.contains(&k.as_str()) {
+            return Err(format!("fields.{k}: a task takes {}", TASK_KEYS.join(", ")));
+        }
+        if v.contains(['\n', '\r']) {
+            return Err(format!("fields.{k}: one line"));
+        }
+        head.push(format!("{k}: {}", quote(v.trim())));
+    }
+    Ok(format!("---\n{}\n---\n{}\n", head.join("\n"), body.trim_end()))
+}
+
+impl Memory {
+    /// Whether a memory is in cards now (with the flag; the snapshot's).
+    pub(crate) async fn in_cards(&self, scope: Scope, m: &Member) -> Result<bool, String> {
+        if !enabled() {
+            return Ok(false);
+        }
+        let team = scope == Scope::Team;
+        let s = self.snapshot(&self.page_repo(scope, m), if team { "assistant/context.md" } else { "context.md" }, team).await?;
+        Ok(s.cards.is_some())
+    }
+
+    /// Where a card's change goes: mine, or the team's by an admin, main;
+    /// the team's by a member, the card's own branch (§12.4). And whether
+    /// that branch is there already (else it is made from main at commit).
+    async fn card_target(&self, scope: Scope, m: &Member, r: &Ref) -> Result<(String, String, bool), String> {
+        Ok(match scope {
+            Scope::Me => (personal(&m.login), "main".into(), true),
+            Scope::Team if is_admin(m) => (self.org.clone(), "main".into(), true),
+            Scope::Team => {
+                let b = format!("{PROPOSAL}{}/{}", m.login, r.id());
+                let there = self.branches(&self.org).await?.iter().any(|(n, _)| *n == b);
+                (self.org.clone(), b, there)
+            }
+        })
+    }
+
+    /// One change of a card, where `card_target` says, from its file as it
+    /// is there now (`f`: its text now, None when there is none → its new
+    /// text, None: it goes, with the paths `also`). `expect`: the commit
+    /// card_read gave (a change since is refused); without it, tried again
+    /// when the branch moves meanwhile. Ok: `<path>: saved (<12 hex>)` (the
+    /// « Retenu » card's contract, like `change_on`) or `<path>: proposed
+    /// on <branch>…`. The card's branch only ever holds that card.
+    async fn card_change(&self, scope: Scope, m: &Member, r: &Ref, msg: &str, expect: Option<&str>, also: &[String], f: impl Fn(Option<&str>) -> Result<Option<String>, String>) -> Result<String, String> {
+        let path = r.path(scope == Scope::Team);
+        let expect = expect.map(str::trim).filter(|e| !e.is_empty());
+        let reread = || format!("card {} changed since you read it: read it again (card_read) and redo your change on what is there now, or change only your passage (old/new)", r.id());
+        let mut last = String::new();
+        for _ in 0..TRIES {
+            let (repo, branch, there) = self.card_target(scope, m, r).await?;
+            let (now, at) = self.read(&repo, if there { &branch } else { "main" }, &path).await?;
+            if let Some(e) = expect {
+                if !commit_id(e) {
+                    return Err(format!("expect {e:?} is not a commit: read the card again (card_read) and pass the commit it gives"));
+                }
+                if !at.starts_with(e) {
+                    match self.file_at(&repo, e, &path).await {
+                        Ok(then) if then == now => {}
+                        Ok(_) => return Err(reread()),
+                        Err(_) => return Err(format!("unknown commit {e:?}: read the card again (card_read) and pass the commit it gives as expect")),
+                    }
+                }
+            }
+            let new = f(now.as_deref())?;
+            if let Some(t) = &new {
+                // The file as it will be (unless a secret was there already).
+                if now.as_deref().is_none_or(|n| secret(n).is_none()) {
+                    no_secret(t)?;
+                }
+                if t.len() > FILE_MAX {
+                    return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
+                }
+            }
+            let mut changes = vec![json!({ "path": path, "content": new })];
+            if new.is_none() {
+                changes.extend(also.iter().filter(|p| **p != path).map(|p| json!({ "path": p, "content": null })));
+            }
+            if !there {
+                self.post("branch", json!({ "repo": repo, "name": branch, "from": "main" })).await?;
+            }
+            match self.commit(&repo, &branch, m, msg, changes, Some(&at)).await {
+                Ok(None) => return Ok(format!("{path}: unchanged")),
+                Ok(Some(c)) if branch == "main" => return Ok(format!("{path}: saved ({})", &c[..c.len().min(12)])),
+                Ok(Some(_)) => return Ok(format!("{path}: proposed on {branch}: an admin of the team accepts this card (memory_accept, proposal \"{branch}\") before it applies; tell the user")),
+                Err(e) if moved(&e) && expect.is_none() => last = e,
+                Err(e) if moved(&e) => return Err(reread()),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    /// The title and the original thread of a card's proposal (the accept
+    /// commit's message, §12.4): its card at `head`, its log's trailers.
+    pub(super) async fn card_proposal_meta(&self, r: &Ref, head: &str) -> (String, Option<String>) {
+        let path = r.path(true);
+        let title = match (r, self.file_at(&self.org, head, &path).await) {
+            (Ref::Card(id), Ok(Some(t))) => parse(&path, id, &t).title,
+            _ => r.id(),
+        };
+        let thread = match self.get("log", &[("repo", &self.org), ("range", &format!("main..{head}")), ("n", "20")]).await {
+            Ok(res) => res.json::<Vec<Value>>().await.unwrap_or_default().iter().rev().find_map(|l| l.get("trailers")?.get("Wagu-Thread")?.as_str().map(str::to_string)),
+            Err(_) => None,
+        };
+        (title, thread)
+    }
+}
+
+// ------------------------------------------------------------------- tools
+
+#[derive(Deserialize, JsonSchema)]
+struct CardListArgs {
+    /// "me" or "team". Default: both.
+    #[serde(default)]
+    scope: Option<Scope>,
+    /// Only this kind: fait, preference, note, skill or tache.
+    #[serde(default)]
+    kind: Option<String>,
+    /// Only the cards with this tag.
+    #[serde(default)]
+    tag: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CardReadArgs {
+    /// "me" or "team".
+    scope: Scope,
+    /// The card's id, as in your instructions or card_list: "horaires-boutique", "skill/devis", "tache/stock".
+    id: String,
+    /// Team only: read it as a member's proposal has it ("wagu/fiche-ana/<id>", see memory_proposals).
+    #[serde(default)]
+    proposal: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CardAddArgs {
+    /// "me" (this user's, saved at once) or "team" (the whole team's: the user confirms; a member's becomes her proposal).
+    scope: Scope,
+    /// fait (what is true), preference (how to do: tone, format, a house rule), note (the detail of a subject), skill (a procedure) or tache (a scheduled task).
+    kind: String,
+    /// One line, at most 100 characters (a skill's or a task's: its name comes from it).
+    title: String,
+    /// What to remember (Markdown): a fact or a preference in a sentence or two; a note's detail; a skill's steps; a task's instructions.
+    body: String,
+    /// A few words to sort the cards (facts, preferences, notes).
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    /// A note always in the prompt (facts and preferences are already).
+    #[serde(default)]
+    pin: Option<bool>,
+    /// A skill: {"description": "when to use it"}. A task: {"schedule": "0 8 * * 1"} or {"at": "2026-12-18 09:00"}, and tz, owner (team), enabled, max_turns.
+    #[serde(default)]
+    fields: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CardEditArgs {
+    /// "me" or "team" (the user confirms; a member's becomes her proposal for this card).
+    scope: Scope,
+    /// The card's id (card_list).
+    id: String,
+    /// An exact passage of the body (a skill or a task: of its file), found once, replaced by `new`.
+    #[serde(default)]
+    old: Option<String>,
+    /// What replaces `old` (empty: the passage goes).
+    #[serde(default)]
+    new: Option<String>,
+    /// The whole new body: needs expect (the commit card_read gave).
+    #[serde(default)]
+    body: Option<String>,
+    /// A new title (one line).
+    #[serde(default)]
+    title: Option<String>,
+    /// fait, preference or note (a skill or a task stays one).
+    #[serde(default)]
+    kind: Option<String>,
+    /// The tags, all of them ([] removes them).
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    pin: Option<bool>,
+    /// A skill: description. A task: schedule, at, tz, owner, enabled, max_turns ("" removes one).
+    #[serde(default)]
+    fields: Option<serde_json::Map<String, Value>>,
+    /// The commit card_read gave: refused if the card changed since.
+    #[serde(default)]
+    expect: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CardDeleteArgs {
+    /// "me" or "team" (the user confirms; a member's becomes her proposal).
+    scope: Scope,
+    /// The card's id (card_list); a skill's whole folder goes.
+    id: String,
+    /// One line saying why (the history's message).
+    #[serde(default)]
+    message: Option<String>,
+}
+
+impl Tools {
+    /// A card tool's memory must be in cards (§12.3: per memory).
+    async fn cards_only(&self, scope: Scope, m: &Member) -> Result<(), String> {
+        if self.mem.in_cards(scope, m).await? {
+            return Ok(());
+        }
+        Err(match scope {
+            Scope::Team => "the team's memory is not in cards yet: use the memory_* tools on its files (assistant/context.md, assistant/notes/, skills/, tasks/)".into(),
+            Scope::Me => "this user's memory is not in cards yet: use the memory_* tools on its files (context.md, notes/, skills/, tasks/)".into(),
+        })
+    }
+
+    /// The memory_* tools on a memory in cards: plain files only (Q6).
+    pub(super) async fn plain_only(&self, scope: Scope, m: &Member, p: &str, write: bool) -> Result<(), String> {
+        if !enabled() || !card_path(scope, p, write) || !self.mem.in_cards(scope, m).await? {
+            return Ok(());
+        }
+        Err(format!("{p}: this memory is in cards: card_read / card_add / card_edit / card_delete (the memory_* tools only change plain files there: scripts/, the files next to a SKILL.md)"))
+    }
+
+    /// Where a card comes from (`source`, set by the server): a run of a
+    /// background task, or a conversation.
+    fn source(trace: &Trace) -> &'static str {
+        if trace.task.is_some() { "tache" } else { "conversation" }
+    }
+}
+
+#[tool_router(router = card_router, vis = "pub(super)")]
+impl Tools {
+    #[tool(description = "List the cards of a memory in cards (\"me\", \"team\", or both): id, kind, title, tags, last change. Kinds: fait, preference, note, skill, tache.")]
+    async fn card_list(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<CardListArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let mut out = Vec::new();
+        for scope in [Scope::Me, Scope::Team].into_iter().filter(|s| a.scope.is_none_or(|x| x == *s)) {
+            let name = if scope == Scope::Me { "me" } else { "team" };
+            if !self.mem.in_cards(scope, &m).await? {
+                out.push(format!("[{name}] not in cards yet (its files: memory_list)"));
+                continue;
+            }
+            let (_, _, cards, _, more) = self.mem.page_cards(scope, &m).await.map_err(|e| e.1)?;
+            let kind = a.kind.as_deref().map(|k| fold(k.trim()));
+            let tag = a.tag.as_deref().map(|t| fold(t.trim()));
+            let mut n = 0;
+            for c in cards.iter().filter(|c| kind.as_deref().is_none_or(|k| c.kind.as_str() == k)).filter(|c| tag.as_deref().is_none_or(|t| c.tags.iter().any(|x| fold(x) == t))) {
+                n += 1;
+                let tags = if c.tags.is_empty() { String::new() } else { format!(" · {}", c.tags.join(", ")) };
+                let when = c.updated.as_deref().or(c.created.as_deref()).map(|d| format!(" · {d}")).unwrap_or_default();
+                let broken = c.broken.as_deref().map(|b| format!(" (à réparer : {b})")).unwrap_or_default();
+                out.push(format!("[{name}] {} ({}) {}{tags}{when}{broken}", c.id, c.kind.as_str(), c.title));
+            }
+            if n == 0 {
+                out.push(format!("[{name}] no card{}", if kind.is_some() || tag.is_some() { " of that kind or tag" } else { "" }));
+            }
+            if more > 0 {
+                out.push(format!("[{name}] … and {more} cards past {CARDS_MAX}, not read"));
+            }
+        }
+        Ok(out.join("\n"))
+    }
+
+    #[tool(description = "Read a card (\"me\" or \"team\", its id): its header and body, the commit first (pass it to card_edit as expect to replace the body whole). A member's own proposal for a team card is read as proposed.")]
+    async fn card_read(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<CardReadArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        self.cards_only(a.scope, &m).await?;
+        let r = Ref::parse(&a.id)?;
+        let path = r.path(a.scope == Scope::Team);
+        let (repo, rev) = match (a.scope, a.proposal.as_deref().map(str::trim).filter(|p| !p.is_empty())) {
+            (Scope::Team, Some(p)) => (self.mem.org.clone(), proposal_branch(p)?),
+            _ => {
+                let (repo, b, there) = self.mem.card_target(a.scope, &m, &r).await?;
+                (repo, if there { b } else { "main".into() })
+            }
+        };
+        let note = if rev == "main" { String::new() } else { format!(", as proposed on {rev}, not in the team's memory yet") };
+        match self.mem.read(&repo, &rev, &path).await? {
+            (Some(t), _) if t.len() > FILE_MAX => Err(format!("card {} is over {} KiB", r.id(), FILE_MAX / 1024)),
+            (Some(t), at) => Ok(format!("[commit {at}: card {} ({path}){note}; to replace its body whole, give it to card_edit as expect]\n{t}", r.id())),
+            (None, _) => Err(format!("no card {} (card_list)", r.id())),
+        }
+    }
+
+    #[tool(description = "Remember something as a new card. \"me\": what you keep about this user, saved at once, without asking (a preference, a habit, a fact about their work). \"team\": what holds for the whole team, after the user confirms; from a member it becomes her proposal for that card. kind: fait, preference or note (title + body), skill (title: its name, fields.description, body: the steps) or tache (a scheduled task: fields.schedule or fields.at, owner for the team's; body: the instructions). The server sets the id, the dates, the source.")]
+    async fn card_add(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<CardAddArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        self.cards_only(a.scope, &m).await?;
+        let team = a.scope == Scope::Team;
+        let trace = self.trace(&m, &meta);
+        no_secret(&a.title)?;
+        no_secret(&a.body)?;
+        let repo = self.repo(a.scope, &m);
+        let files: Vec<String> = self.mem.files(&repo, "").await?.files.into_iter().map(|f| f.path).collect();
+        // An id another member proposes already is taken too (a branch per card).
+        let proposed: Vec<String> = if team { self.mem.branches(&repo).await?.into_iter().filter_map(|(b, _)| proposal_of(&b).map(|(_, r)| r.id())).collect() } else { Vec::new() };
+        let fields = field_values(&a.fields);
+        let (r, text, card) = match fold(a.kind.trim()).as_str() {
+            "skill" => {
+                if let Some((k, _)) = fields.iter().find(|(k, _)| k != "description") {
+                    return Err(format!("fields.{k}: a skill takes description"));
+                }
+                let name = slug(&a.title, |n| files.iter().any(|p| p.starts_with(&format!("skills/{n}/"))) || proposed.contains(&format!("skill/{n}")));
+                let d = fields.iter().find(|(k, _)| k == "description").map(|(_, v)| v.clone()).unwrap_or_default();
+                let t = skill_text(&name, &d, &a.body)?;
+                (Ref::Skill(name), t, None)
+            }
+            "tache" | "task" => {
+                let name = slug(&a.title, |n| files.iter().any(|p| *p == format!("tasks/{n}.md")) || proposed.contains(&format!("tache/{n}")));
+                let t = task_text(&a.title, &fields, &a.body)?;
+                (Ref::Tache(name), t, None)
+            }
+            k => {
+                let kind = Kind::parse(k).ok_or_else(|| format!("kind {k:?}: fait, preference, note, skill or tache"))?;
+                if !fields.is_empty() {
+                    return Err("fields: for a skill or a task only (a card has title, body, tags, pin)".into());
+                }
+                let d = dir(team);
+                let n = files.iter().filter(|p| id_of(p, d).is_some()).count();
+                if n >= CARDS_MAX {
+                    return Err(format!("{n} cards already (at most {CARDS_MAX}): tidy up or group some (card_edit, card_delete) first"));
+                }
+                let id = slug(&a.title, |n| files.iter().any(|p| *p == format!("{d}{n}.md")) || proposed.iter().any(|p| p == n));
+                let mut c = Card::new(&id, &format!("{d}{id}.md"), kind, a.title.trim(), &a.body);
+                c.tags = a.tags.clone().unwrap_or_default().into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                c.pin = a.pin.unwrap_or(false);
+                c.source = Some(Self::source(&trace).into());
+                c.thread = trace.thread.map(|t| t.to_string());
+                c.created = Some(today());
+                c.updated = c.created.clone();
+                validate(&c)?;
+                (Ref::Card(id), to_text(&c), Some(c))
+            }
+        };
+        if let Ref::Tache(_) = r {
+            let login = (!team).then_some(m.login.as_str());
+            crate::schedule::check_write(&r.path(team), &text, None, login, &self.app.members.get())?;
+        }
+        let msg = message(None, format!("Fiche ajoutée : {}", a.title.trim()), &trace);
+        let res = self
+            .mem
+            .card_change(a.scope, &m, &r, &msg, None, &[], |now| match now {
+                Some(_) => Err(format!("card {} was just written by someone else: card_list, then card_edit", r.id())),
+                None => Ok(Some(text.clone())),
+            })
+            .await?;
+        let advice = card.as_ref().and_then(advice).map(|w| format!("\nwarning: {w}, in this same answer")).unwrap_or_default();
+        Ok(format!("{res}\ncard: {}:{}{advice}", if team { "team" } else { "me" }, r.id()))
+    }
+
+    #[tool(description = "Change a card (\"me\" or \"team\", its id): an exact passage (old → new; the rest kept even if it changed meanwhile), or the whole body (body, with expect: the commit card_read gave), and/or its title, kind (fait, preference, note), tags, pin; a skill's description, a task's schedule/at/tz/owner/enabled/max_turns (fields). \"team\": after the user confirms; from a member it becomes her proposal for that card.")]
+    async fn card_edit(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<CardEditArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        self.cards_only(a.scope, &m).await?;
+        let team = a.scope == Scope::Team;
+        let r = Ref::parse(&a.id)?;
+        let trace = self.trace(&m, &meta);
+        for t in [&a.new, &a.body, &a.title].into_iter().flatten() {
+            no_secret(t)?;
+        }
+        if let Some(t) = &a.tags {
+            no_secret(&t.join(", "))?;
+        }
+        if a.old.is_some() && a.body.is_some() {
+            return Err("old/new or body, not both".into());
+        }
+        if a.body.is_some() && a.expect.as_deref().is_none_or(|e| e.trim().is_empty()) {
+            return Err("body replaces the whole body: read the card first (card_read) and pass the commit it gives as expect, or change a passage with old/new".into());
+        }
+        let fields = field_values(&a.fields);
+        let members = self.app.members.get();
+        let login = (!team).then_some(m.login.as_str());
+        let path = r.path(team);
+        let edit = |now: Option<&str>| -> Result<Option<String>, String> {
+            let now = now.ok_or_else(|| format!("no card {} (card_list)", r.id()))?;
+            let swap = |t: &str| match &a.old {
+                Some(old) => replace_once(t, old, a.new.as_deref().unwrap_or_default()).map_err(|e| e.replace("memory_read", "card_read")),
+                None => Ok(t.to_string()),
+            };
+            match &r {
+                Ref::Card(id) => {
+                    let mut c = parse(&path, id, now);
+                    if let Some(why) = c.broken.clone().filter(|_| a.body.is_none()) {
+                        return Err(format!("card {id} is « à réparer » ({why}): rewrite it whole (title, kind, body with expect)"));
+                    }
+                    if !fields.is_empty() {
+                        return Err("fields: for a skill or a task only".into());
+                    }
+                    c.broken = None;
+                    c.body = Some(match &a.body {
+                        Some(b) => b.clone(),
+                        None => swap(c.body.as_deref().unwrap_or_default())?,
+                    });
+                    if let Some(t) = &a.title {
+                        c.title = t.trim().to_string();
+                    }
+                    if let Some(k) = &a.kind {
+                        c.kind = Kind::parse(k).ok_or_else(|| format!("kind {k:?}: a card stays fait, preference or note (a skill or a task is another card)"))?;
+                    }
+                    if let Some(t) = &a.tags {
+                        c.tags = t.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                    }
+                    if let Some(p) = a.pin {
+                        c.pin = p;
+                    }
+                    c.source.get_or_insert_with(|| Self::source(&trace).into());
+                    if let Some(th) = trace.thread {
+                        c.thread = Some(th.to_string());
+                    }
+                    c.updated = Some(today());
+                    validate(&c)?;
+                    Ok(Some(to_text(&c)))
+                }
+                Ref::Skill(_) => {
+                    if a.title.is_some() || a.kind.is_some() || a.tags.is_some() || a.pin.is_some() {
+                        return Err("a skill's name is its id and its kind stays skill: change its description (fields) or its steps (old/new, body)".into());
+                    }
+                    let mut t = swap(now)?;
+                    if let Some(b) = &a.body {
+                        let head = match frontmatter(&t) {
+                            Ok(Some((h, _))) => format!("---\n{h}---\n"),
+                            _ => String::new(),
+                        };
+                        t = format!("{head}{}\n", b.trim_end());
+                    }
+                    for (k, v) in &fields {
+                        if k != "description" {
+                            return Err(format!("fields.{k}: a skill takes description"));
+                        }
+                        t = set_key(&t, "description", Some(v.trim()).filter(|v| !v.is_empty()))?;
+                    }
+                    Ok(Some(t))
+                }
+                Ref::Tache(_) => {
+                    if a.kind.is_some() || a.tags.is_some() || a.pin.is_some() {
+                        return Err("a task's kind stays tache: change its instructions (old/new, body), title or fields".into());
+                    }
+                    let mut t = swap(now)?;
+                    if let Some(b) = &a.body {
+                        t = crate::schedule::with_body(&t, b)?;
+                    }
+                    if let Some(title) = &a.title {
+                        t = set_key(&t, "title", Some(title.trim()))?;
+                    }
+                    for (k, v) in &fields {
+                        if !TASK_KEYS.contains(&k.as_str()) {
+                            return Err(format!("fields.{k}: a task takes {}", TASK_KEYS.join(", ")));
+                        }
+                        let v = Some(v.trim()).filter(|v| !v.is_empty());
+                        // A recurring schedule or a one-off, not both.
+                        match k.as_str() {
+                            "schedule" if v.is_some() => t = set_key(&t, "at", None)?,
+                            "at" if v.is_some() => t = set_key(&t, "schedule", None)?,
+                            _ => {}
+                        }
+                        t = set_key(&t, k, v)?;
+                    }
+                    crate::schedule::check_write(&path, &t, Some(now), login, &members)?;
+                    Ok(Some(t))
+                }
+            }
+        };
+        let msg = message(None, format!("Fiche modifiée : {}", r.id()), &trace);
+        let res = self.mem.card_change(a.scope, &m, &r, &msg, a.expect.as_deref(), &[], edit).await?;
+        Ok(format!("{res}\ncard: {}:{}", if team { "team" } else { "me" }, r.id()))
+    }
+
+    #[tool(description = "Delete a card (\"me\" or \"team\", its id; a skill: its whole folder). \"team\": after the user confirms; from a member it becomes her proposal for that card.")]
+    async fn card_delete(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<CardDeleteArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        self.cards_only(a.scope, &m).await?;
+        let r = Ref::parse(&a.id)?;
+        // The message stays in the history (and on GitHub for the team's).
+        no_secret(a.message.as_deref().unwrap_or_default())?;
+        let msg = message(a.message.as_deref(), format!("Fiche supprimée : {}", r.id()), &self.trace(&m, &meta));
+        // A skill's folder goes whole (its files on main: a card's branch
+        // only ever changes its SKILL.md).
+        let also: Vec<String> = match &r {
+            Ref::Skill(n) => self.mem.files(&self.repo(a.scope, &m), &format!("skills/{n}")).await?.files.into_iter().map(|f| f.path).collect(),
+            _ => Vec::new(),
+        };
+        let res = self
+            .mem
+            .card_change(a.scope, &m, &r, &msg, None, &also, |now| match now {
+                Some(_) => Ok(None),
+                None => Err(format!("no card {} (card_list)", r.id())),
+            })
+            .await?;
+        Ok(format!("{res}\ncard deleted: {}", r.id()))
     }
 }
 
@@ -729,16 +1402,93 @@ mod tests {
         // Each line is 118 bytes (+1): two fit in 250, the rest by title.
         let (block, _) = render(&set, "à Ana", false, 250);
         assert!(block.starts_with("- [f0] Titre f0 : x") && block.contains("\n- [f1] Titre f1 : x"), "{block}");
-        assert!(block.contains("Titre seulement (le budget du prompt est plein ; le détail avec memory_read, fichier fiches/<id>.md) :\n- [f2] (fait) Titre f2\n- [f3] (fait) Titre f3\n- [f4] (fait) Titre f4"), "{block}");
+        assert!(block.contains("Titre seulement (le budget du prompt est plein ; le détail avec card_read, son id) :\n- [f2] (fait) Titre f2\n- [f3] (fait) Titre f3\n- [f4] (fait) Titre f4"), "{block}");
         assert!(!block.contains("[f2] Titre f2 : "));
         // Nothing fits: titles only. And the index's own cut (60 lines).
         let many = CardSet { cards: (0..70).map(|i| card(&format!("f{i:02}"), Kind::Fait, false, "x")).collect(), more: 0 };
         let (block, _) = render(&many, "à Ana", false, 0);
-        assert!(block.starts_with("Titre seulement") && block.ends_with("- … et 10 de plus (coupé : memory_list, dossier fiches/)"), "{block}");
+        assert!(block.starts_with("Titre seulement") && block.ends_with("- … et 10 de plus (coupé : card_list, dossier fiches/)"), "{block}");
         // A big one first stops the next ones too: a stable cut.
         let mut v = vec![card("a", Kind::Fait, false, &"x".repeat(500))];
         v.push(card("b", Kind::Fait, false, "petit"));
         let (block, _) = render(&CardSet { cards: v, more: 0 }, "à Ana", false, 100);
         assert!(block.contains("- [a] (fait) Titre a\n- [b] (fait) Titre b"), "{block}");
+    }
+
+    #[test]
+    fn refs_and_branches() {
+        assert_eq!(Ref::parse("horaires-boutique").unwrap().path(true), "assistant/fiches/horaires-boutique.md");
+        assert_eq!(Ref::parse("tva.md").unwrap().path(false), "fiches/tva.md");
+        assert_eq!(Ref::parse("skill/devis").unwrap().path(true), "skills/devis/SKILL.md");
+        assert_eq!(Ref::parse(" tache/stock ").unwrap(), Ref::Tache("stock".into()));
+        assert_eq!(Ref::parse("tache/stock").unwrap().path(false), "tasks/stock.md");
+        // A card written by hand keeps its spelling.
+        assert_eq!(Ref::parse("Idees_2").unwrap().id(), "Idees_2");
+        for bad in ["", "README", "a/b", "../x", ".cache", "skill/", "skill/a/b", "tache/a b", "a,b", "x y"] {
+            assert!(Ref::parse(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(proposal_of("wagu/fiche-ana/horaires"), Some(("ana".into(), Ref::Card("horaires".into()))));
+        assert_eq!(proposal_of("wagu/fiche-ana/skill/devis"), Some(("ana".into(), Ref::Skill("devis".into()))));
+        for b in ["wagu/fiche-ana", "wagu/fiche-/x", "wagu/memoire-ana", "wagu/fiche-a b/x", "wagu/fiche-ana/a/b"] {
+            assert_eq!(proposal_of(b), None, "{b}");
+        }
+        // memory.rs: memory_read / memory_accept take a card's branch too.
+        assert_eq!(super::super::proposal_branch(" wagu/fiche-ana/tache/stock ").unwrap(), "wagu/fiche-ana/tache/stock");
+        assert!(super::super::proposal_branch("wagu/fiche-ana/../x").is_err());
+        assert_eq!(super::super::proposal_branch("ana").unwrap(), "wagu/memoire-ana");
+    }
+
+    #[test]
+    fn card_paths_for_memory_tools() {
+        // Q6: in a memory in cards, memory_* write plain files only.
+        for p in ["fiches/x.md", "context.md", "notes/a.md", "skills/devis/SKILL.md", "tasks/stock.md"] {
+            assert!(card_path(Scope::Me, p, true), "{p}");
+        }
+        for p in ["scripts/a.sh", "skills/devis/modele.md", "autre.md", "assistant/context.md"] {
+            assert!(!card_path(Scope::Me, p, true), "{p}");
+        }
+        for p in ["assistant/fiches/x.md", "assistant/context.md", "assistant/notes/a.md", "skills/a/SKILL.md", "tasks/t.md"] {
+            assert!(card_path(Scope::Team, p, true), "{p}");
+        }
+        assert!(!card_path(Scope::Team, "scripts/x.py", true) && !card_path(Scope::Team, "context.md", true));
+        // Read: a context.md or a note left there after the migration is read.
+        assert!(!card_path(Scope::Me, "context.md", false) && !card_path(Scope::Team, "assistant/notes/a.md", false));
+        assert!(card_path(Scope::Me, "fiches/x.md", false) && card_path(Scope::Team, "skills/a/SKILL.md", false));
+        // Without the flag (tests): the path as it is.
+        assert_eq!(search_name("me", "fiches/x.md"), "fiches/x.md");
+        assert_eq!(search_name("common", "devis/SKILL.md"), "devis/SKILL.md");
+    }
+
+    #[test]
+    fn skill_and_task_files() {
+        let s = skill_text("devis", "Faire un devis", "1. Lire.\n2. Écrire.\n\n").unwrap();
+        assert_eq!(s, "---\nname: devis\ndescription: Faire un devis\n---\n1. Lire.\n2. Écrire.\n");
+        assert_eq!(skill_meta("skills/devis/SKILL.md", &s).description, "Faire un devis");
+        assert!(skill_text("devis", "", "x").unwrap_err().contains("description"));
+        assert!(skill_text("devis", "d", " ").unwrap_err().contains("steps"));
+        let f = vec![("schedule".to_string(), "0 8 * * 1".to_string()), ("owner".into(), "ana".into())];
+        let t = task_text("Relevé du lundi", &f, "Lis les mails.").unwrap();
+        assert_eq!(t, "---\ntitle: Relevé du lundi\nschedule: 0 8 * * 1\nowner: ana\n---\nLis les mails.\n");
+        let d = crate::schedule::parse("tasks/releve.md", &t, None).unwrap();
+        assert_eq!((d.title.as_str(), d.owner.as_str()), ("Relevé du lundi", "ana"));
+        assert!(task_text("x", &[("color".into(), "red".into())], "b").unwrap_err().contains("fields.color"));
+        // set_key: replace, add, remove; other lines (a comment) kept.
+        let h = "---\nschedule: 0 8 * * 1\n# note\nowner: ana\n---\nCorps.\n";
+        assert_eq!(set_key(h, "owner", Some("max")).unwrap(), "---\nschedule: 0 8 * * 1\n# note\nowner: max\n---\nCorps.\n");
+        assert_eq!(set_key(h, "enabled", Some("false")).unwrap(), "---\nschedule: 0 8 * * 1\n# note\nowner: ana\nenabled: false\n---\nCorps.\n");
+        assert_eq!(set_key(h, "schedule", None).unwrap(), "---\n# note\nowner: ana\n---\nCorps.\n");
+        assert!(set_key("pas d'en-tête", "a", Some("b")).is_err());
+        let v = field_values(&Some(serde_json::from_value(json!({"enabled": false, "max_turns": 12, "tz": "Europe/Zurich"})).unwrap()));
+        assert!(v.contains(&("enabled".into(), "false".into())) && v.contains(&("max_turns".into(), "12".into())));
+    }
+
+    #[test]
+    fn howto_follows_each_memory() {
+        let both = howto("Ana", true, true, "Ana est admin.");
+        assert!(both.contains("card_add") && both.contains("card_edit") && both.contains("card_read") && !both.contains("memory_append"), "{both}");
+        assert!(both.contains("en fiches (fiches/<id>.md)") && both.contains("en fiches (assistant/fiches/<id>.md)") && both.contains("Ana est admin."));
+        // The team's not in cards yet: its files and the memory_* tools.
+        let mixed = howto("Ana", false, true, "Ana n'est pas admin.");
+        assert!(mixed.contains("encore en fichiers : assistant/context.md") && mixed.contains("memory_append") && mixed.contains("en fiches (fiches/<id>.md)"), "{mixed}");
     }
 }

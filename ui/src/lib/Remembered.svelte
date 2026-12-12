@@ -37,7 +37,7 @@
   <Tool {call} {result} {live} />
 {:else}
   <div class="note" class:gone={phase === 'done'}>
-    <div class="head"><Icon name="brain" size={16} /> <span>Retenu</span> <code>{r.path}</code></div>
+    <div class="head"><Icon name="brain" size={16} /> <span>Retenu</span> {#if r.title}<span class="card">{r.title}{#if r.kind} <em>({r.kind})</em>{/if}</span>{:else}<code>{r.path}</code>{/if}</div>
     {#if r.whole}<div class="lbl">Fichier réécrit</div>{/if}
     <p class="pass">{r.passage}</p>
     {#if r.old}<div class="lbl">à la place de :</div><p class="pass old">{r.old}</p>{/if}
@@ -57,6 +57,8 @@
   .note { margin: 8px 0; padding: 12px 14px; border-radius: 12px; border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); background: var(--surface); font-size: 14px; }
   .note.gone .pass { text-decoration: line-through; color: var(--faint); }
   .head { display: flex; align-items: center; gap: 7px; color: var(--accent-text); font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+  .head .card { text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--wg-text); overflow-wrap: anywhere; }
+  .head .card em { font-style: normal; font-weight: 400; color: var(--muted); }
   .head code { text-transform: none; letter-spacing: 0; font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
   .lbl { margin-top: 8px; font-size: 12px; color: var(--faint); font-weight: 600; }
   .pass { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -63,7 +63,8 @@ export const api = {
   memoryLog: (s, p) => call('GET', `/memory/${s}/log${p ? `?path=${encodeURIComponent(p)}` : ''}`).then((r) => r.entries),
   memoryRevert: (s, commit) => call('POST', `/memory/${s}/revert`, { commit }),
   proposals: () => call('GET', '/memory/proposals'),
-  decide: (login, accept, expect) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${accept ? 'accept' : 'reject'}`, { expect }),
+  // card: a card's proposal (wagu/fiche-<login>/<id>, docs/MEMORY.md §12.4); its id may hold a /.
+  decide: (login, accept, expect, card) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${card ? `cards/${card.split('/').map(encodeURIComponent).join('/')}/` : ''}${accept ? 'accept' : 'reject'}`, { expect }),
   // A skill the assistant suggested (agent/src/suggest.rs): action me, team or ignore.
   skillSuggestion: (id) => call('GET', `/skill-suggestions/${id}`),
   decideSuggestion: (id, action, content) => call('POST', `/skill-suggestions/${id}`, { action, content }),

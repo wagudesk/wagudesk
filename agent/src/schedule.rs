@@ -423,16 +423,21 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         return Err(format!("{path}: a task is tasks/<name>.md (letters, digits, - and _)"));
     }
     let name = &path["tasks/".len()..path.len() - 3];
+    // The header reader shared with the cards and SKILL.md (memory.rs
+    // `cards::frontmatter`); a task starts with its `---` line (only a
+    // byte-order mark before it), as set_enabled/set_when/with_body want.
     let t = text.trim_start_matches('\u{feff}');
-    let rest = t.strip_prefix("---\n").or_else(|| t.strip_prefix("---\r\n")).ok_or_else(|| format!("{path}: starts with a header between two `---` lines (schedule, owner…)"))?;
-    let end = rest.find("\n---").ok_or_else(|| format!("{path}: the header has no closing `---`"))?;
-    let (head, body) = (&rest[..end], rest[end + 4..].trim_start_matches(['-']).trim());
+    let starts = t.strip_prefix("---").is_some_and(|r| r.starts_with('\n') || r.starts_with("\r\n"));
+    let (head, body) = match crate::memory::cards::frontmatter(t) {
+        Ok(Some((h, b))) if starts => (h, b.trim()),
+        Err(_) if starts => return Err(format!("{path}: the header has no closing `---`")),
+        _ => return Err(format!("{path}: starts with a header between two `---` lines (schedule, owner…)")),
+    };
     let (mut schedule, mut owner, mut title, mut enabled, mut max_turns, mut at, mut zone) = (None, None, None, true, None, None, None);
-    for line in head.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let (k, v) = line.split_once(':').ok_or_else(|| format!("{path}: {line:?} is not `key: value`"))?;
+    for f in crate::memory::cards::fields(head) {
+        let (k, v) = f.map_err(|line| format!("{path}: {line:?} is not `key: value`"))?;
         let v = v.trim();
-        let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\''))).unwrap_or(v).trim();
-        match k.trim() {
+        match k.as_str() {
             "schedule" => schedule = Some(Cron::parse(v)?),
             "at" => at = Some(parse_at(v).map_err(|e| format!("{path}: {e}"))?),
             "tz" => zone = Some(parse_tz(v).map_err(|e| format!("{path}: {e}"))?),

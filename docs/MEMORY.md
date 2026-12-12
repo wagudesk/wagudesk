@@ -845,8 +845,8 @@ l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
 
 ## 12. La mémoire en fiches (audit 10C) : décidé
 
-État : **décidé le 2026-12-12** ; le lot 1 (format et lecture) est codé,
-les lots 2 à 6 restent (§12.8).
+État : **décidé le 2026-12-12** ; les lots 1 (format et lecture) et 2 (outils de fiche) sont codés,
+les lots 3 à 6 restent (§12.8).
 Les réponses de l'utilisateur aux questions du §12.9 :
 
 - **Q1** : **une branche par fiche** pour les propositions d'un membre
@@ -1350,7 +1350,7 @@ changement ; déploiement seulement avec accord.
      CRLF et lignes vides devant tolérés) et `fields` (`clé: valeur`, une
      paire de guillemets retirée), partagés avec `skill_meta`.
      `schedule::parse` garde son propre lecteur pour l'instant (un autre
-     chantier y touche, les tâches ponctuelles) : à brancher au lot 2 ;
+     chantier y touche, les tâches ponctuelles) : branché au lot 2 ;
    - `parse` (jamais d'échec) : sans en-tête, une note titrée par sa
      première ligne ; sans `kind`, une note ; une clé inconnue gardée
      (`extra`, réécrite à sa place par `to_text`) ; genre inconnu, titre
@@ -1411,6 +1411,117 @@ changement ; déploiement seulement avec accord.
    d'autre dessus), `card_edit` avec un `expect` périmé refusé, un
    `memory_write` sur `context.md` ou `fiches/` refusé, sur `scripts/`
    accepté, le sous-agent sans `card_add`.
+
+   **Fait (2026-12-12).** Toujours derrière `AGENT_MEMORY_CARDS` : sans
+   lui, aucun outil de fiche, `memory_*` et le prompt inchangés. Ce qui
+   est codé (`agent/src/cards.rs`, petits crochets dans `memory.rs`,
+   `memory_api.rs`, `tools.rs`, `schedule.rs`) :
+   - `schedule::parse` lit l'en-tête avec `cards::frontmatter`/`fields`
+     (le lecteur commun) ; il garde sa règle plus stricte (le `---` en
+     tout premier, seul un BOM devant) ;
+   - les outils `card_list`, `card_read` (lecture, aussi pour un
+     sous-agent), `card_add`, `card_edit`, `card_delete` (écriture), dans
+     `memory::READ_ONLY` / `WRITES`, `card_*+scope=team` dans
+     `ALWAYS_ASK` ; ils parlent en `(scope, id)` (`horaires`,
+     `skill/devis`, `tache/stock`), les cinq genres. Le serveur pose `id`
+     (`slug`, un id déjà proposé par un membre compte comme pris),
+     `source` (`conversation`, ou `tache` pour un run de fond), `thread`,
+     `created`/`updated` (date de l'équipe) ; `validate`, `no_secret` sur
+     le titre, le corps et le fichier entier, 300 fiches au plus,
+     l'avertissement « trop long » d'`advice`, le trailer `Wagu-Thread`,
+     3 essais si la branche bouge ; `card_edit` : `old`/`new`, ou `body`
+     avec `expect` obligatoire (le commit de `card_read`), titre, genre
+     (fait/préférence/note seulement), étiquettes, épingle, `fields` d'un
+     skill (`description`) ou d'une tâche (vérifiée par
+     `schedule::check_write`) ; `card_delete` d'un skill efface son
+     dossier ; messages « Fiche ajoutée / modifiée / supprimée : … » ;
+   - la cible par fiche (`card_target`) : `main` pour sa mémoire et pour
+     une admin ; pour un membre sur l'équipe, `wagu/fiche-<login>/<id>`,
+     faite depuis `main` juste avant son premier commit (pas de branche
+     vide si l'écriture est refusée) ; la branche ne reçoit que le
+     fichier de la fiche (ou le dossier du skill) ;
+   - les propositions : `proposal_branch` accepte `wagu/fiche-<login>/<id>`
+     (login et id vérifiés) ; `Memory::proposals` liste les deux formes
+     (champ `card`), `memory_proposals` les nomme (« fiche <id> ») et dit
+     de lire avec `card_read … proposal` ; accepter une fiche = la fusion
+     à la `head` montrée (avec `expect`), commit « Fiche acceptée :
+     <titre> (proposition de <login>) », trailers `Wagu-Proposal` et le
+     `Wagu-Thread` d'origine ; refuser = effacer la branche. API : `GET
+     /proposals` gagne `card` (null pour `wagu/memoire-*`), `POST
+     /proposals/{login}/cards/{id}/{accept|reject} {expect}` (un id peut
+     contenir `/`) ; la page « Mémoire » appelle cette route pour une
+     entrée `card` et la marque « fiche <id> » (rien d'autre : la page en
+     fiches est le lot 5) ;
+   - Q6 par mémoire : dans une mémoire en fiches, `memory_write`,
+     `memory_edit`, `memory_delete` refusent un chemin de fiche (son
+     dossier, un `SKILL.md`, `tasks/*.md`, `context.md`, `notes/`) ;
+     `memory_read` refuse le dossier des fiches, un `SKILL.md` et une
+     tâche, mais lit un `context.md` ou une note restés là ;
+     `memory_append` y refuse tout ; `memory_search` nomme une fiche
+     `[scope] fiche <id>:ligne` ; dans une mémoire pas encore en fiches,
+     `card_*` refusent et `memory_*` marchent comme avant ;
+   - le prompt : « Ta mémoire » parle fiches (`cards::howto`) dès qu'une
+     des deux mémoires est en fiches (celle qui ne l'est pas garde ses
+     fichiers et ses outils), « Tes notes » dit `card_read` pour une
+     fiche, « Titre seulement » renvoie à `card_read`/`card_list` ; sans
+     fiches, le texte est identique octet pour octet ;
+   - la carte « Retenu » : `card_add`/`card_edit` en scope `me` rendent
+     `<chemin>: saved (<12 hex>)` (puis `card: me:<id>`) ; `remembered()`
+     les reconnaît et la carte montre le titre et le genre au lieu du
+     chemin ; libellés dans `ui/src/lib/tools.js`.
+
+   **Écarts au texte ci-dessus** (et pourquoi) :
+   - `memory_append` n'est pas retiré de la liste des outils, il **refuse**
+     dans une mémoire en fiches (« memory_append is gone there ») : la
+     liste des outils d'un serveur MCP est faite par session, pas par
+     membre ni par mémoire, et la règle vaut par mémoire (§12.3) ; le
+     mode d'emploi ne le nomme plus pour une mémoire en fiches. Le
+     retirer de la liste quand le drapeau devient la règle (lot 6).
+   - `memory_read` lit encore un `context.md` et `notes/` restés dans une
+     mémoire en fiches (le §12.3 le dit pour `context.md` ; les notes de
+     même tant que la migration, lot 3, n'est pas faite).
+   - `card_read` d'un membre sur une fiche de l'équipe lit **sa**
+     proposition si elle existe (le commit qu'il rend est celui de sa
+     branche, celui que `card_edit … expect` vérifie) ; une admin lit une
+     proposition avec `proposal`.
+   - un id écrit à la main hors de `[a-z0-9-]` (une fiche créée dans
+     l'espace de code) se lit, se modifie et s'efface tel quel (lettres,
+     chiffres, `.`, `-`, `_`) ; `slug` ne donne que des ids valides.
+   - la route de décision par fiche est faite dès ce lot (sans
+     `replace`), pour que la page « Mémoire » garde ses boutons avec des
+     propositions par fiche ; le cas « déjà dans la mémoire » (une
+     branche sans différence) et le conflit (base ≠ `main`) restent au
+     lot 5 : une branche vide est sautée comme avant.
+
+   Tests : `cargo test` de l'agent (4 de plus dans `cards.rs` : ids et
+   branches, chemins refusés aux `memory_*`, fichiers de skill et de
+   tâche et `set_key`, mode d'emploi par mémoire ; `tools.rs` : le gate et
+   le jeu lecture seule des outils de fiche ; `memory.rs` : chaque outil
+   de fiche lecture ou écriture ; ceux de `schedule.rs` inchangés) ;
+   `tests/agent.mjs`, bloc « Memory cards, lot 2 » : sans le drapeau,
+   pas d'outil de fiche et rien de changé ; avec : `card_add` perso sans
+   gate (en-tête posé par le serveur, forme « Retenu », trailer), deux
+   `card_add` depuis deux fils (`atelier`, `atelier-2`), un secret
+   refusé, `card_read` puis `card_edit` (`old`/`new` ; `expect` périmé
+   refusé ; genre, titre, étiquettes), `memory_*` refusés sur
+   `context.md`, une fiche, `memory_append`, accepté sur `scripts/`,
+   `memory_search` « fiche <id> », `card_list` par genre, `card_delete` ;
+   l'équipe par Ana (gate puis `main`) ; Léa (gate, sa branche par fiche,
+   deux écritures sur la même, une nouvelle fiche sur une autre branche,
+   rien d'autre dessus), `GET /proposals` par fiche, 403 pour un membre,
+   409 sur une `head` pas montrée, accepter (fusion, message, trailers,
+   l'autre reste proposée), refuser (branche effacée), une suppression
+   proposée acceptée par `memory_accept` (gate) ; le sous-agent avec
+   `card_read`/`card_list` sans `card_add`.
+
+   **Pour le lot 3** : commencer par `cards::migrate` pur (un
+   `context.md` et des `notes/` → des `Card` + `to_text`, testé sans
+   réseau : sections, listes, prose, très long, le texte retrouvé), puis
+   la route `POST /{scope}/migrate {dry_run, expect}` (un seul commit
+   `Wagu-Migration: 1`, refus tant qu'une `wagu/memoire-<login>` touche
+   `context.md` ou `notes/`), puis la migration perso au premier message
+   (avant `render`, `.fiches-annule`). `in_cards` (cards.rs) dit déjà si
+   une mémoire est passée.
 3. **Migration** : `cards::migrate` (aperçu, commit unique, retour
    arrière, « Revenir aux fichiers »), route `migrate`, la migration
    perso au premier message (Q4, `.fiches-annule`), le refus tant qu'une

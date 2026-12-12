@@ -106,12 +106,13 @@
   }
 
   async function decide(p, accept) {
-    if (!confirm(accept ? `Accepter la proposition de ${p.login} ? Elle entre dans la mémoire de l'équipe.` : `Refuser la proposition de ${p.login} ? Elle est abandonnée.`)) return
+    const what = p.card ? `la fiche « ${p.card} » proposée par ${p.login}` : `la proposition de ${p.login}`
+    if (!confirm(accept ? `Accepter ${what} ? Elle entre dans la mémoire de l'équipe.` : `Refuser ${what} ? Elle est abandonnée.`)) return
     busy = true
     error = ''
     notice = ''
     try {
-      notice = (await api.decide(p.login, accept, p.head)).message
+      notice = (await api.decide(p.login, accept, p.head, p.card)).message
       await loadFiles(scope)
       await loadSel(scope, sel)
     } catch (err) { error = err.message } finally { busy = false }
@@ -180,7 +181,7 @@
         {/if}
         {#each props.proposals ?? [] as p (p.branch)}
           <div class="prop">
-            <div class="phead"><strong>{p.mine ? 'Votre proposition' : `Proposition de ${p.login}`}</strong>
+            <div class="phead"><strong>{p.mine ? 'Votre proposition' : `Proposition de ${p.login}`}</strong>{#if p.card} <span class="tag">fiche <code>{p.card}</code></span>{/if}
               {#if !props.can_decide}<span class="tag">Votre proposition attend un admin</span>{/if}
             </div>
             <ul class="pfiles">

@@ -16,6 +16,7 @@ const TOOLS = {
   memory_edit: 'Correction de la mémoire', memory_delete: 'Oubli',
   memory_proposals: 'Propositions pour la mémoire', memory_accept: 'Acceptation d\'une proposition', memory_reject: 'Refus d\'une proposition',
   skill_read: 'Lecture d\'un skill',
+  card_list: 'Fiches de la mémoire', card_read: 'Lecture d\'une fiche', card_add: 'Nouvelle fiche', card_edit: 'Modification d\'une fiche', card_delete: 'Suppression d\'une fiche',
   vm_use: 'Démarrage de l\'espace de code', vm_exec: 'Commande', vm_read: 'Lecture d\'un fichier', vm_write: 'Écriture d\'un fichier',
   vm_replace: 'Modification d\'un fichier', vm_git_clone: 'Clonage d\'un dépôt', vm_stop: 'Arrêt de l\'espace de code', vm_status: 'État de l\'espace de code',
   vm_put: 'Fichier mis dans la machine', vm_get: 'Fichier pour vous', vm_exec_background: 'Commande en arrière-plan', vm_job: 'Suivi d\'une commande',
@@ -55,19 +56,31 @@ export function argLines(args) {
 /** The assistant's improvement note (agent/src/builtin.rs): shown as a card. */
 export const isNote = (name) => name === 'improvement_note' || !!name?.endsWith('__improvement_note')
 
+const KINDS = { fait: 'fait', preference: 'préférence', note: 'note', skill: 'skill', tache: 'tâche' }
+
 /** A write to the member's own memory that went through (docs/MEMORY.md
- *  M3): the « Retenu » card's {path, commit, passage, old, whole}; else
- *  null. Relies on the result's text, `<path>: saved (<commit>)`
- *  (agent/src/memory.rs `change_on`), checked by tests/agent.mjs. */
+ *  M3): the « Retenu » card's {path, commit, passage, old, whole, title,
+ *  kind}; else null. Relies on the result's text, `<path>: saved
+ *  (<commit>)` (agent/src/memory.rs `change_on`, cards.rs `card_change`),
+ *  checked by tests/agent.mjs. A card (card_add, card_edit: §12.3) shows
+ *  its title and kind; its path comes from the result. */
 export function remembered(call, result) {
-  const m = /^(?:memory__)?memory_(append|edit|write)$/.exec(call?.name ?? '')
+  const card = /^(?:memory__)?card_(add|edit)$/.exec(call?.name ?? '')
+  const m = card ?? /^(?:memory__)?memory_(append|edit|write)$/.exec(call?.name ?? '')
   const a = call?.args
-  if (!m || a?.scope !== 'me' || !result?.ok || typeof a.path !== 'string') return null
-  const saved = /: saved \(([0-9a-f]{7,40})\)/.exec(result.text || '')
+  if (!m || a?.scope !== 'me' || !result?.ok || (!card && typeof a.path !== 'string')) return null
+  const saved = /^([^\s:]+): saved \(([0-9a-f]{7,40})\)/m.exec(result.text || '')
   if (!saved) return null
+  const commit = saved[2]
+  if (card) {
+    let passage = String((a.old != null ? a.new : a.body) ?? '').trim()
+    if (passage.length > 600) passage = passage.slice(0, 600) + '…'
+    const kind = KINDS[m[1] === 'add' ? a.kind : a.kind ?? ''] ?? null
+    return { path: saved[1], commit, passage, old: a.old != null ? String(a.old) : null, whole: false, title: a.title ?? (m[1] === 'edit' ? String(a.id ?? '') : null), kind }
+  }
   let passage = String((m[1] === 'append' ? a.text : m[1] === 'edit' ? a.new : a.content) ?? '').trim()
   if (passage.length > 600) passage = passage.slice(0, 600) + '…'
-  return { path: a.path, commit: saved[1], passage, old: m[1] === 'edit' ? String(a.old ?? '') : null, whole: m[1] === 'write' }
+  return { path: a.path, commit, passage, old: m[1] === 'edit' ? String(a.old ?? '') : null, whole: m[1] === 'write' }
 }
 
 /** A gate rule (agent/src/tools.rs) in words: {tool, when, rule}. */

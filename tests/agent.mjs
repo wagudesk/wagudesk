@@ -2045,6 +2045,155 @@ try {
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
 
+  // ---------- Memory cards, lot 2 ----------
+  // docs/MEMORY.md §12.3-12.4 (cards.rs): the card tools. Without the
+  // flag nothing changes (no card tool, memory_append and a fiches/ file
+  // as before); with it, both memories in cards (a README.md in their
+  // folder): card_add/edit/delete by Ana (admin: main) and by Léa (member:
+  // one branch per card), the gate on the team's, memory_* refused on a
+  // card's path, proposals per card accepted or rejected through the API.
+  const cardsWs = { ...repos.workspace.main.files }, cardsAna = { ...repos['user-ana'].main.files }
+  const CT1 = randomUUID(), CT2 = randomUUID(), CTL = randomUUID()
+  await call('PUT', `/api/v1/threads/${CT1}`)
+  await call('PUT', `/api/v1/threads/${CT2}`)
+  await call('PUT', `/api/v1/threads/${CTL}`, 'lea')
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'fiches/libre.md', content: 'Un fichier quelconque (NO-FLAG).\n' } }, { text: 'Noté.' })
+  reqs0 = requests.length
+  t = await turn(CT1, { text: 'Écris un fichier' })
+  let ctools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  check(!ctools.some((n) => /card_/.test(n)) && ctools.includes('memory__memory_append') && result(t)?.ok === true && /NO-FLAG/.test(repos['user-ana'].main.files['fiches/libre.md'] || '') && !/card_add/.test(sysOf(reqs0)),
+    'cards lot 2 without AGENT_MEMORY_CARDS: no card tool, memory_append there, a fiches/ file written as any file', [ctools.filter((n) => /memory__/.test(n)), result(t)])
+  delete repos['user-ana'].main.files['fiches/libre.md']
+  repos['user-ana'].main.files['fiches/README.md'] = '# Mes fiches\n'
+  repos['user-ana'].main.commit = newId()
+  repos.workspace.main.files['assistant/fiches/README.md'] = '# Les fiches de l\'équipe\n'
+  repos.workspace.main.commit = newId()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  const anaFiles = () => repos['user-ana'].main.files, wsFiles = () => repos.workspace.main.files
+  const dateRe = /\ncreated: \d{4}-\d\d-\d\d\nupdated: \d{4}-\d\d-\d\d\n/
+  // Ana's own: saved at once, the header set by the server, the « Retenu » shape.
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'preference', title: 'Rendez-vous le matin', body: 'Ana préfère les rendez-vous le matin (CARD2-RDV).', tags: ['agenda'] } }, { text: 'Noté.' })
+  reqs0 = requests.length
+  t = await turn(CT1, { text: 'Je préfère le matin' })
+  ctools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  s = sysOf(reqs0)
+  check(['card_list', 'card_read', 'card_add', 'card_edit', 'card_delete'].every((n) => ctools.includes(`memory__${n}`)), 'cards lot 2: the card tools advertised (server memory)', ctools.filter((n) => /memory__/.test(n)))
+  check(/card_add \(kind, title, body/.test(s) && /en fiches \(fiches\/<id>\.md\)/.test(s) && /en fiches \(assistant\/fiches\/<id>\.md\)/.test(s) && !/memory_append/.test(s.slice(s.indexOf('# Ta mémoire'))), 'cards lot 2: the how-to speaks cards (card_add, card_edit), no memory_append', s.slice(s.indexOf('# Ta mémoire'), s.indexOf('# Ta mémoire') + 600))
+  const rdv = anaFiles()['fiches/rendez-vous-le-matin.md'] || ''
+  check(t.end?.status === 'done' && /^fiches\/rendez-vous-le-matin\.md: saved \([0-9a-f]{12}\)\ncard: me:rendez-vous-le-matin$/.test(result(t)?.text || '') && rdv.startsWith('---\nkind: preference\ntitle: Rendez-vous le matin\ntags: agenda\nsource: conversation\nthread: ' + CT1) && dateRe.test(rdv) && rdv.endsWith('---\nAna préfère les rendez-vous le matin (CARD2-RDV).\n'),
+    'card_add (me): no gate, the id from the title, kind/title/tags and source/thread/dates by the server; `<path>: saved (<commit>)`', [result(t), rdv])
+  check(gitOps.at(-1)?.branch === 'main' && gitOps.at(-1)?.message === `Fiche ajoutée : Rendez-vous le matin\n\nWagu-Thread: ${CT1}`, 'card_add: a commit on main naming its thread', gitOps.at(-1))
+  // Two runs, two cards: two files, no conflict; the same title again: -2.
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'fait', title: 'Atelier', body: 'Atelier à Genève (CARD2-A).' } }, { text: 'Noté.' })
+  t = await turn(CT1, { text: 'Mon atelier' })
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'fait', title: 'Atelier', body: 'Un second atelier à Lausanne (CARD2-B).' } }, { text: 'Noté.' })
+  const t2 = await turn(CT2, { text: 'Mon autre atelier' })
+  check(result(t)?.ok && result(t2)?.ok && /CARD2-A/.test(anaFiles()['fiches/atelier.md'] || '') && /CARD2-B/.test(anaFiles()['fiches/atelier-2.md'] || '') && new RegExp(`thread: ${CT2}`).test(anaFiles()['fiches/atelier-2.md']),
+    'card_add from two threads: two cards side by side (atelier, atelier-2), each its thread', [result(t), result(t2)])
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'fait', title: 'Clé OpenRouter sk-or-v1-0123456789abcdef0123456789abcdef', body: 'x' } }, { text: 'Non.' })
+  t = await turn(CT1, { text: 'Le wifi' })
+  check(result(t)?.ok === false && /refused: this looks like/.test(result(t)?.text || '') && !Object.keys(anaFiles()).some((p) => /openrouter/.test(p)), 'card_add: a secret in the title refused', result(t))
+  // card_read gives the commit; a whole body from a stale read refused, a passage not.
+  script.push({ tool: 'memory__card_read', args: { scope: 'me', id: 'atelier' } }, { text: 'Lu.' })
+  t = await turn(CT1, { text: 'Lis' })
+  const cardAt = repos['user-ana'].main.commit
+  check(result(t)?.text?.startsWith(`[commit ${cardAt}: card atelier (fiches/atelier.md)`) && /kind: fait\n/.test(result(t)?.text) && /CARD2-A/.test(result(t)?.text), 'card_read: the header and the body, the commit first', result(t))
+  script.push({ tool: 'memory__card_edit', args: { scope: 'me', id: 'atelier', old: 'Genève', new: 'Genève, rue du Rhône' } }, { text: 'Noté.' })
+  t = await turn(CT2, { text: 'Précise' })
+  check(result(t)?.ok === true && /rue du Rhône \(CARD2-A\)/.test(anaFiles()['fiches/atelier.md']) && /^title: Atelier$/m.test(anaFiles()['fiches/atelier.md']), 'card_edit old/new: the passage changed, the header kept', [result(t), anaFiles()['fiches/atelier.md']])
+  script.push({ tool: 'memory__card_edit', args: { scope: 'me', id: 'atelier', body: 'Tout neuf (CARD2-STALE).', expect: cardAt } }, { text: 'Non.' })
+  t = await turn(CT1, { text: 'Réécris' })
+  check(result(t)?.ok === false && /changed since you read it/.test(result(t)?.text || '') && !/CARD2-STALE/.test(anaFiles()['fiches/atelier.md']), 'card_edit with a stale expect: refused, the other change kept', result(t))
+  script.push({ tool: 'memory__card_edit', args: { scope: 'me', id: 'atelier', kind: 'note', title: 'Les ateliers', tags: ['lieux'] } }, { text: 'Noté.' })
+  t = await turn(CT1, { text: 'En note' })
+  check(result(t)?.ok === true && /^kind: note\ntitle: Les ateliers\ntags: lieux\n/m.test(anaFiles()['fiches/atelier.md']) && 'fiches/atelier.md' in anaFiles(), 'card_edit: kind, title, tags changed, the id (its path) kept', anaFiles()['fiches/atelier.md'])
+  // Q6: memory_* on a card's path refused; plain files still written.
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'x\n', expect: repos['user-ana'].main.commit } }, { tool: 'memory__memory_edit', args: { scope: 'me', path: 'fiches/atelier.md', old: 'Les', new: 'Des' } }, { tool: 'memory__memory_append', args: { scope: 'me', path: 'scripts/notes.txt', text: 'x' } }, { tool: 'memory__memory_read', args: { scope: 'me', path: 'fiches/atelier.md' } }, { tool: 'memory__memory_write', args: { scope: 'me', path: 'scripts/rapport.sh', content: 'echo ok (CARD2-SCRIPT)\n' } }, { tool: 'memory__memory_read', args: { scope: 'me', path: 'context.md' } }, { text: 'Fini.' })
+  t = await turn(CT1, { text: 'Les fichiers' })
+  let rs2 = t.parts.filter((p) => p.type === 'tool_result')
+  check(rs2.length === 6 && rs2[0].ok === false && /context\.md: this memory is in cards: card_read/.test(rs2[0].text) && rs2[1].ok === false && /is in cards/.test(rs2[1].text) && rs2[2].ok === false && /memory_append is gone/.test(rs2[2].text) && rs2[3].ok === false && /is in cards/.test(rs2[3].text),
+    'memory in cards: memory_write on context.md, memory_edit on a card, memory_append, memory_read of a card: refused', rs2.map((r) => r.text))
+  check(rs2[4].ok === true && /CARD2-SCRIPT/.test(anaFiles()['scripts/rapport.sh'] || '') && rs2[5].ok === true && /\[commit /.test(rs2[5].text), 'memory in cards: memory_write on scripts/ written, memory_read of the context.md left there read', [rs2[4].text, rs2[5].text?.slice(0, 80)])
+  script.push({ tool: 'memory__memory_search', args: { query: 'Lausanne', scope: 'me' } }, { tool: 'memory__card_list', args: { scope: 'me', kind: 'fait' } }, { text: 'Trouvé.' })
+  t = await turn(CT1, { text: 'Cherche' })
+  rs2 = t.parts.filter((p) => p.type === 'tool_result')
+  check(/^\[me\] fiche atelier-2:\d+: Un second atelier à Lausanne/.test(rs2[0]?.text || '') && /\[me\] atelier-2 \(fait\) Atelier/.test(rs2[1]?.text || '') && !/rendez-vous/.test(rs2[1]?.text || ''), 'memory_search names a card (`fiche <id>`); card_list by kind', rs2.map((r) => r.text))
+  script.push({ tool: 'memory__card_delete', args: { scope: 'me', id: 'atelier-2' } }, { text: 'Oublié.' })
+  t = await turn(CT1, { text: 'Oublie Lausanne' })
+  check(result(t)?.ok === true && !('fiches/atelier-2.md' in anaFiles()) && /deleted/.test(result(t)?.text || ''), 'card_delete (me): the file gone', result(t))
+  // The team's, by Ana (admin): the gate, then main.
+  script.push({ tool: 'memory__card_add', args: { scope: 'team', kind: 'fait', title: 'Horaires', body: 'Du mardi au samedi (CARD2-H).' }, id: 'call_card_team' }, { text: 'Noté.' })
+  t = await turn(CT1, { text: 'Nos horaires' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_card_team' && !('assistant/fiches/horaires.md' in wsFiles()), 'card_add (team): the gate first, nothing written', t.end)
+  t = await turn(CT1, { gate: 'call_card_team', allow: true })
+  check(/^assistant\/fiches\/horaires\.md: saved/.test(result(t)?.text || '') && /CARD2-H/.test(wsFiles()['assistant/fiches/horaires.md'] || ''), 'card_add (team, admin): allowed, on the team\'s main', result(t))
+  script.push({ tool: 'memory__card_read', args: { scope: 'me', id: 'horaires' } }, { text: 'Non.' })
+  t = await turn(CT1, { text: 'Lis' })
+  check(result(t)?.ok === false && /no card horaires/.test(result(t)?.text || ''), 'card_read: each memory its own (the team\'s card not in Ana\'s)', result(t))
+  // Léa (member): one branch per card, main untouched.
+  script.push({ tool: 'memory__card_edit', args: { scope: 'team', id: 'horaires', old: 'samedi', new: 'samedi, 9 h – 18 h' }, id: 'call_lea_c1' }, { text: 'Proposé.' })
+  reqs0 = requests.length
+  t = await turn(CTL, { text: 'Précise les horaires' }, 'lea')
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_lea_c1' && /Une proposition porte sur une seule fiche/.test(sysOf(reqs0)), 'card_edit (team, member): the gate first; her how-to says one proposal per card', t.end)
+  t = await turn(CTL, { gate: 'call_lea_c1', allow: true }, 'lea')
+  const bH = 'wagu/fiche-lea/horaires'
+  check(/proposed on wagu\/fiche-lea\/horaires/.test(result(t)?.text || '') && /9 h – 18 h/.test(repos.workspace[bH]?.files['assistant/fiches/horaires.md'] || '') && !/9 h – 18 h/.test(wsFiles()['assistant/fiches/horaires.md']) && gitOps.at(-1)?.branch === bH,
+    'member: her change on the card\'s own branch (wagu/fiche-lea/horaires), main untouched', [result(t), Object.keys(repos.workspace)])
+  script.push({ tool: 'memory__card_edit', args: { scope: 'team', id: 'horaires', title: 'Horaires de la boutique' }, id: 'call_lea_c2' }, { tool: 'memory__card_add', args: { scope: 'team', kind: 'preference', title: 'Vouvoyer les clients', body: 'On vouvoie (CARD2-VOUS).' }, id: 'call_lea_c3' }, { text: 'Proposé.' })
+  t = await turn(CTL, { text: 'Et le titre, et le vouvoiement' }, 'lea')
+  t = await turn(CTL, { gate: 'call_lea_c2', allow: true }, 'lea')
+  t = await turn(CTL, { gate: 'call_lea_c3', allow: true }, 'lea')
+  const bV = 'wagu/fiche-lea/vouvoyer-les-clients'
+  const diffOf = (b) => Object.keys({ ...repos.workspace[b]?.files, ...wsFiles() }).filter((p) => repos.workspace[b]?.files[p] !== wsFiles()[p])
+  check(/9 h – 18 h/.test(repos.workspace[bH]?.files['assistant/fiches/horaires.md'] || '') && /title: Horaires de la boutique/.test(repos.workspace[bH]?.files['assistant/fiches/horaires.md'] || '') && diffOf(bH).join() === 'assistant/fiches/horaires.md' && diffOf(bV).join() === 'assistant/fiches/vouvoyer-les-clients.md' && !Object.keys(repos.workspace).some((b) => b.startsWith('wagu/memoire-lea') && /CARD2/.test(JSON.stringify(repos.workspace[b].files))),
+    'member: a second change on the same card adds to its branch; a new card, its own branch; each branch holds only its card', [diffOf(bH), diffOf(bV)])
+  // GET /proposals: one entry per card branch; a member sees her own.
+  x = await call('GET', '/api/v1/memory/proposals')
+  const pH = x.json?.proposals?.find((p) => p.branch === bH), pV = x.json?.proposals?.find((p) => p.branch === bV)
+  check(pH?.card === 'horaires' && pH.login === 'lea' && pH.head === repos.workspace[bH].commit && pH.files.map((f) => `${f.status} ${f.path}`).join() === 'M assistant/fiches/horaires.md' && pV?.card === 'vouvoyer-les-clients' && pV.files[0]?.status === 'A' && /CARD2-VOUS/.test(pV.diff),
+    'GET /proposals: each card\'s branch, its card id, its head, its file and diff', x.json?.proposals?.map((p) => [p.branch, p.card, p.files]))
+  x = await call('GET', '/api/v1/memory/proposals', 'lea')
+  check(x.json?.can_decide === false && x.json.proposals.some((p) => p.branch === bH && p.mine), 'GET /proposals (Léa): her card proposals, read only', x.json?.proposals?.map((p) => p.branch))
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'lea', { expect: pH.head })
+  check(x.status === 403, `a member cannot accept (${x.status})`)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: 'c0ffee1' })
+  check(x.status === 409 && 'assistant/fiches/horaires.md' in repos.workspace[bH].files, `accept at a head not shown: 409, nothing merged (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: pH.head })
+  const acc = gitOps.filter((o) => o.what === 'merge').at(-1)
+  check(x.status === 200 && /Fiche « horaires » proposée par lea acceptée/.test(x.json?.message || '') && /9 h – 18 h/.test(wsFiles()['assistant/fiches/horaires.md']) && !repos.workspace[bH] && repos.workspace[bV]?.commit === pV.head,
+    'accept a card: merged into main at the head shown, its branch gone, the other card still proposed', [x.json, Object.keys(repos.workspace)])
+  check(acc?.message === `Fiche acceptée : Horaires de la boutique (proposition de lea)\n\nWagu-Proposal: lea\nWagu-Thread: ${CTL}`, 'the merge: « Fiche acceptée : <titre> », Wagu-Proposal and the original thread', acc?.message)
+  const mainBefore = repos.workspace.main.commit
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/vouvoyer-les-clients/reject', 'ana', { expect: pV.head })
+  check(x.status === 200 && !repos.workspace[bV] && repos.workspace.main.commit === mainBefore && !('assistant/fiches/vouvoyer-les-clients.md' in wsFiles()), 'reject a card: its branch deleted, main untouched', [x.json, Object.keys(repos.workspace)])
+  // Léa proposes a deletion; memory_accept through the model (the gate).
+  script.push({ tool: 'memory__card_delete', args: { scope: 'team', id: 'horaires' }, id: 'call_lea_del' }, { text: 'Proposé.' })
+  t = await turn(CTL, { text: 'Supprime les horaires' }, 'lea')
+  t = await turn(CTL, { gate: 'call_lea_del', allow: true }, 'lea')
+  check(repos.workspace[bH] && !('assistant/fiches/horaires.md' in repos.workspace[bH].files) && 'assistant/fiches/horaires.md' in wsFiles(), 'card_delete (member): proposed on the card\'s branch', result(t))
+  script.push({ tool: 'memory__memory_proposals', args: {} }, { tool: 'memory__memory_accept', args: { proposal: bH, head: repos.workspace[bH]?.commit }, id: 'call_acc_del' }, { text: 'Accepté.' })
+  t = await turn(CT1, { text: 'Les propositions ?' })
+  rs2 = t.parts.filter((p) => p.type === 'tool_result')
+  check(/## wagu\/fiche-lea\/horaires \(fiche horaires, de lea, head [0-9a-f]+\)\n- D assistant\/fiches\/horaires\.md/.test(rs2[0]?.text || '') && /card_read with scope "team", id "horaires" and proposal "wagu\/fiche-lea\/horaires"/.test(rs2[0]?.text || '') && t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_acc_del',
+    'memory_proposals: a card\'s proposal named; memory_accept behind the gate', [rs2[0]?.text, t.end])
+  t = await turn(CT1, { gate: 'call_acc_del', allow: true })
+  check(/accepted: wagu\/fiche-lea\/horaires/.test(result(t)?.text || '') && !('assistant/fiches/horaires.md' in wsFiles()) && !repos.workspace[bH], 'memory_accept on a card\'s branch: the deletion applies, the branch gone', result(t))
+  // A sub-agent reads cards, never writes them (M9).
+  subScripts.K = [{ text: 'K.' }]
+  script.push({ tool: 'agent__task_start', args: { title: 'Fiches', instructions: 'Lis les fiches (SOUS-K).' } }, { tool: 'agent__task_wait', args: {} }, { text: 'Fini.' })
+  t = await turn(CT1, { text: 'Délègue' })
+  const kTools = (subRequests.K?.[0]?.tools || []).map((x) => x.function?.name)
+  check(kTools.includes('memory__card_read') && kTools.includes('memory__card_list') && !kTools.some((n) => /card_(add|edit|delete)/.test(n)), 'sub-agent: card_read and card_list, no card_add/edit/delete', kTools.filter((n) => /memory__/.test(n)))
+  // Taken out: the next tests see the memory as it was.
+  repos.workspace.main.files = cardsWs
+  repos.workspace.main.commit = newId()
+  repos['user-ana'].main.files = cardsAna
+  repos['user-ana'].main.commit = newId()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/fiche-')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.
