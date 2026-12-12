@@ -35,9 +35,14 @@ En prod depuis aujourd'hui :
    d'accueil d'abord).
 3. Fiche 04 en vrai : une boîte avec un dossier Brouillons, une tâche
    `event: facture-echue` ; attention aux échéances stockées à minuit local.
-4. Choisir la suite : 07 messagerie (Slack ou Telegram ?), 11 connecteurs,
-   12 navigateur, 13 pull requests GitHub (tous demandent un compte externe
-   ou un choix) ; P2 en réserve.
+## Prochaines tâches décidées (2026-12-13)
+
+- **11 Connecteurs MCP** et **13 Pull requests GitHub** : à lancer à la reprise.
+- **Partage** : une admin voit toutes les invitations d'une tâche d'équipe,
+  anciens propriétaires compris, et peut les retirer (corrige la limite
+  ci-dessous).
+- **07 Messagerie** : pas maintenant ; le jour venu, canal pilote **Telegram**.
+- 12 navigateur : pas choisi ; P2 en réserve.
 
 ## Décisions prises (2026-12-12)
 
