@@ -255,7 +255,17 @@ before the switch; the code is the reference).
   matches a rule of `DEFAULT_ASK` (the confirming call of the two-call
   tools) or `http_fetch+method!=GET`, whatever the team's rules: a call
   the team stopped asking for is journaled « sans confirmation ». The
-  memory's changes are not (their own history). Hooked at the central
+  memory's changes are not (their own history). A mail draft
+  (`mail_draft`) is journaled too (decided 2026-12-12): « Brouillon de
+  mail », no gate (nothing is sent), « exécuté » once the server says
+  `Draft saved in` (its first line only: the next ones are the
+  message's preview), the same masking (recipients, subject, mailbox,
+  never the body). The reminders' drafts of backlog 04 (`dunning.rs`,
+  without the model) are journaled by the pass itself (`journal::start`
+  / `end`, call id `relance:<invoice>:<reminder>`): « Brouillon de
+  relance », requester the task's owner, origin « tâche planifiée »,
+  reference the invoice; a draft maybe saved (`draft_unsure`) is
+  « résultat inconnu ». Hooked at the central
   points, not per tool: the gate's answer (`api::gate`: refused, or
   approved by whom; `close_gates`: refused, the member wrote instead),
   the call itself (`Source::decorate`: running, then the outcome), the
@@ -275,13 +285,28 @@ before the switch; the code is the reference).
   first line; anything that looks like a secret (`wgd_secrets`) masked.
   Kept 365 days (the hourly purge), also after the thread is deleted or
   the member gone. `GET /api/v1/journal?kind=&state=&person=&from=&to=&before=&limit=`:
-  an admin reads the team's, a member the actions she asked for or
-  approved, and those done in her own threads (a participant's, in a
-  thread she shared); the conversation is linked for who may open it
-  (its owner, its invitees while shared). The requester is the member
+  an admin reads the team's; a member the actions that concern her
+  (`journal::SEES`, decided 2026-12-12): those she asked for or approved;
+  those done in her own threads (her conversations, her tasks' runs,
+  their sub-agents; a participant's, in a thread she shared); those done
+  in a thread shared with her, read or take part, the owner's and the
+  other participants' (and in its sub-agents), only while it is shared
+  (taken back, left, or she leaves the team: gone from her journal, hers
+  stay); those done by a team scheduled task she is in charge of now
+  (its `owner:` in the team's memory), in all its runs, also those run
+  as a former owner. Never what another member did in her own private
+  conversations or her own tasks (`me:`). The conversation is linked
+  for who may open it (its owner, its invitees while shared). `GET
+  /api/v1/journal.csv` (same filters but `limit`, same rules): the
+  10 000 newest as a file, UTF-8 with a BOM, `;` (a French
+  spreadsheet's), French headers, dates in the team's zone, every cell
+  quoted, a cell starting with `=` `+` `-` `@` (or a tab, a CR) prefixed
+  with `'` (no formula runs in a spreadsheet). Kept 365 days, unchanged. The requester is the member
   the run was for (a participant of a shared thread, below). The page:
   « Activité » › « Journal » (filters by type, state, person for admins,
-  dates; kept in the address), linked from « Confirmations ».
+  dates; kept in the address; the person filter also for a member who
+  sees others' actions), « Exporter (CSV) » with the page's filters,
+  linked from « Confirmations ».
 - **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
   `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
   `threads.follow`; `messages.author`): a conversation's owner invites a
@@ -1941,3 +1966,4 @@ Known issues:
 | 2026-12-10 | Chat files: uploaded raw to the thread, then named by the message; kept in the `attach` volume beside image_read's images, path `/workspace/attachments/<thread>/<id>` for the model and the tools | no base64 in the JSON body (20 MB files), one place for every chat attachment, the same path for image_read and the coming vm_put/vm_get |
 | 2026-12-12 | Journal of sensitive actions (backlog 10): one table in the agent, written at the gate's answer and around each call (`Source::decorate`), not per tool; an answer it cannot read as done, or no answer, is « résultat inconnu »; admins read the team's, members what they asked for or approved | one place that sees every tool call and every yes; a failure or a cut after the yes is never shown as a success; the same admin/member split as the rest of the agent (a member's conversation stays hers) |
 | 2026-12-12 | Shared conversations (backlog 09): an invitee's run is hers (her tools, bearer and memory, never the owner's); a gate waits for the member whose run asked, and only her; someone not invited gets 404, an invitee without the right 403; a new invitation needs the warning acknowledged; revoking (or leaving the team) ends her stream, stops her run, refuses her gate | nobody gains a right through a share (a participant can only do what she could already do, the owner's actions stay the owner's); the thread's existence is not told; the search and the journal follow the same access |
+| 2026-12-12 | Journal follow-ups (backlog 10, user decisions): mail drafts journaled (« Brouillon de mail », no gate; the reminders' drafts of 04 as « Brouillon de relance », requester the task's owner); a CSV export (`/api/v1/journal.csv`, same filters and rules, `;`, BOM, formula cells prefixed with `'`); a member reads what concerns her: hers, her threads', a thread shared with her while it is, a team task she is in charge of now; 365 days kept | a draft lands in a mailbox others read, worth tracing though nothing is sent; an export the accountant opens in a French spreadsheet without running anything; an invitee already sees the thread's tool calls, and the person in charge of a team task answers for it, but a private conversation stays private |

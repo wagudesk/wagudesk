@@ -685,6 +685,19 @@ async fn all_defs(app: &App) -> Vec<Result<Def, (String, Option<String>, String)
     out
 }
 
+/// The keys (`team:<path>`) of the team's tasks `login` is in charge of
+/// now (their `owner:`): the journal shows her their runs (journal.rs).
+pub async fn team_tasks_of(app: &App, login: &str) -> Vec<String> {
+    let Some(mem) = app.memory.clone() else { return vec![] };
+    match mem.task_files(None).await {
+        Ok(files) => files.into_iter().filter_map(|(p, t)| parse(&p, &t, None).ok()).filter(|d| d.owner == login).map(|d| d.key()).collect(),
+        Err(e) => {
+            tracing::warn!("scheduled tasks of the team: {e}");
+            vec![]
+        }
+    }
+}
+
 /// A run of the task is still going (queued, running, or waiting for a
 /// confirmation): no second one (BACKLOG.md 02).
 #[derive(Debug)]

@@ -126,7 +126,7 @@ Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, Ope
 - **Auteur** : chaque message porte son auteur (`author`), affiché au-dessus des messages dès que le fil est partagé ; les messages d’avant le partage sont ceux du créateur.
 - **Suivi** : le créateur le confie à lui-même ou à une invitée ; la personne qui suit (sinon le créateur) est prévenue de la fin d’une réponse demandée par quelqu’un d’autre (pas d’une confirmation qui ne lui revient pas). Une invitation et un suivi confiés sont aussi notifiés (sur l’appareil aussi, quel que soit le choix des états).
 - **Recherche (08)** : la recherche de la page et `conversation_search` lisent aussi les fils partagés avec la personne, tant qu’ils le sont (« Partagé par … ») ; `task_history` avec `thread` lit un fil partagé. Rien du fil après révocation.
-- **Journal (10)** : le demandeur est la personne pour qui la réponse tournait (une participante, donc) ; l’approbateur, celle qui a répondu. Le créateur voit dans son journal les actions faites dans ses fils ; le lien vers la conversation est donné à qui peut l’ouvrir.
+- **Journal (10)** : le demandeur est la personne pour qui la réponse tournait (une participante, donc) ; l’approbateur, celle qui a répondu. Le créateur voit dans son journal les actions faites dans ses fils ; une invitée, celles faites dans le fil tant qu’il lui est partagé ; le lien vers la conversation est donné à qui peut l’ouvrir.
 - **Activité** : une confirmation d’une participante est dans ses « Tâches », pas dans celles du créateur.
 - **Révoquer** (ou quitter, ou être retiré de l’équipe : vérifié toutes les 5 s) : l’accès, le suivi et ses notifications du fil partent ; son flux ouvert du fil se ferme ; sa réponse en cours s’arrête ; une confirmation qui l’attendait est refusée (journal : « accès retiré »). Ce qu’elle a écrit reste, avec son nom. Un membre qui revient dans l’équipe ne retrouve pas ses invitations.
 
@@ -137,6 +137,11 @@ Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, Ope
 - **Objectif :** répondre au même endroit à « qui a demandé, qui a approuvé et qu’est-ce qui s’est passé ? ».
 - **MVP :** journal filtrable pour les publications du site, envois de mail, changements DNS et écritures comptables. Consigner date, demandeur, approbateur, type d’action, cible, résultat et référence à l’objet concerné. Masquer les données inutiles au suivi.
 - **Acceptation :** les états « refusé », « exécuté », « échoué » et « résultat inconnu » sont distincts. Une action qui échoue après approbation n’apparaît pas comme réussie. Le journal ne contient ni secrets ni corps de mail complet par défaut.
+- **Suites (décidées le 2026-12-12, codées sur `feat/10-journal-2`) :**
+  - **Brouillons de mail** : consignés aussi, « Brouillon de mail », sans confirmation (un brouillon n’envoie rien), « exécuté » une fois enregistré ; même masquage (destinataires, objet, boîte, jamais le corps). Les brouillons de relance de la 04 (faits sans le modèle) y sont, « Brouillon de relance », demandés par la personne responsable de la tâche, la facture en référence ; un brouillon peut-être enregistré est « résultat inconnu ».
+  - **Export CSV** : bouton « Exporter (CSV) » sur la page, `GET /api/v1/journal.csv` avec les mêmes filtres et les mêmes droits ; en-têtes en français, `;`, UTF-8 avec BOM ; cellules échappées, et une cellule commençant par `=`, `+`, `-` ou `@` précédée d’une apostrophe (pas de formule exécutée par le tableur).
+  - **Ce qui concerne un membre** : ce qu’elle a demandé ou approuvé ; ce qui a été fait dans ses fils (conversations, tâches, sous-agents) ; dans un fil partagé avec elle (lecture ou participation), tant qu’il l’est ; par une tâche planifiée d’équipe dont elle est responsable aujourd’hui (`owner:`), tous ses passages compris. Jamais les actions privées d’un autre membre (ses conversations non partagées, ses propres tâches).
+  - **Conservation** : 365 jours, inchangé.
 
 ### 11. Connecteurs administrables, dont MCP
 

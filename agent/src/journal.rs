@@ -8,7 +8,10 @@
 //! or a web request other than GET, whatever the team's rules say: a team
 //! that stops asking for a tool still has its calls journaled, « sans
 //! confirmation ». The memory's changes are not: they have their own
-//! history (the page « Mémoire »).
+//! history (the page « Mémoire »). A mail draft (`mail_draft`) is
+//! journaled too, « Brouillon de mail »: nothing is sent and nothing asks,
+//! « exécuté » once saved; the reminders' drafts (dunning.rs, without the
+//! model) as « Brouillon de relance », asked by the task's owner.
 //!
 //! Hooked where every call passes, not per tool:
 //! - the gate's answer (api.rs `gate`, `close_gates`): « refusé », or
@@ -27,17 +30,19 @@
 //! of them that looks like a secret (wgd_secrets) is masked. Kept
 //! JOURNAL_DAYS (365), with the thread deleted or the member gone.
 //!
-//! Who reads it (GET /api/v1/journal): an admin, the whole team's; a
-//! member, the actions she asked for or approved, and those of her own
-//! threads (a participant's, in a thread she shared). The conversation is
-//! linked for who may open it (its owner, its invitees while shared).
+//! Who reads it (GET /api/v1/journal, and as a file GET
+//! /api/v1/journal.csv): an admin, the whole team's; a member, the actions
+//! that concern her (SEES): asked for or approved by her, done in her own
+//! threads, in a thread shared with her (while it is), or by a team task
+//! she is in charge of now. The conversation is linked for who may open
+//! it (its owner, its invitees while shared).
 
-use crate::App;
 use crate::tools::{DEFAULT_ASK, asks};
+use crate::{App, Member};
 use axum::{
     Json, Router,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -45,6 +50,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -155,17 +161,19 @@ fn lines_total(a: Option<&Map<String, Value>>) -> Option<(usize, f64)> {
 
 /// Whether this call is journaled, and how it reads.
 pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
-    if !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
+    let tool = short(name).to_string();
+    // A mail draft: nothing is sent and nothing asks, but it lands in a
+    // mailbox, maybe one the team shares (journaled since 2026-12-12).
+    if tool != "mail_draft" && !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
         return None;
     }
-    let tool = short(name).to_string();
     let a = args;
     let s = |k: &str| arg(a, k);
     let or = |k: &str, d: &str| arg(a, k).unwrap_or_else(|| d.to_string());
     let zone = s("zone").map(|z| format!(" ({z})")).unwrap_or_default();
     let (kind, action, target, reference): (&'static str, &str, String, Option<String>) = match tool.as_str() {
         "proposal_publish" => ("site", "Publication du site", format!("proposition {}", or("proposal", "?")), s("proposal")),
-        "mail_send" => {
+        "mail_send" | "mail_draft" => {
             let mut to = list(a, "to");
             let cc = list(a, "cc");
             if to.is_empty() && s("reply_to_uid").is_some() {
@@ -178,10 +186,12 @@ pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
             if let Some(subj) = s("subject") {
                 t.push_str(&format!(" · objet « {} »", cut(&subj, 80)));
             }
+            let draft = tool == "mail_draft";
             if let Some(acc) = s("account") {
-                t.push_str(&format!(" · depuis {acc}"));
+                t.push_str(&format!(" · {} {acc}", if draft { "dans" } else { "depuis" }));
             }
-            ("mail", "Envoi d'un mail", t, s("reply_to_uid").map(|u| format!("réponse au message {u}")))
+            let what = if draft { "Brouillon de mail" } else { "Envoi d'un mail" };
+            ("mail", what, t, s("reply_to_uid").map(|u| format!("réponse au message {u}")))
         }
         "dns_add" => ("dns", "Ajout d'un enregistrement DNS", format!("{} {} → {}{zone}", or("type", "?").to_uppercase(), or("name", "?"), or("target", "?")), s("zone")),
         "dns_update" => {
@@ -247,6 +257,7 @@ fn success_prefixes(tool: &str) -> Option<&'static [&'static str]> {
     Some(match tool {
         "proposal_publish" => &["published "],
         "mail_send" => &["Sent from "],
+        "mail_draft" => &["Draft saved in "],
         "dns_add" => &["Added:"],
         "dns_update" => &["Changed:"],
         "dns_delete" => &["Deleted:"],
@@ -285,7 +296,8 @@ pub fn outcome(tool: &str, result: Result<(bool, &str), (i32, &str)>) -> (&'stat
             match success_prefixes(tool) {
                 // A web answer: its first line only (the page's text follows).
                 None => ("executed", first(text)),
-                Some(p) if p.iter().any(|p| text.starts_with(p)) => ("executed", lines(text, 2)),
+                // A draft's second line is already the message (its preview).
+                Some(p) if p.iter().any(|p| text.starts_with(p)) => ("executed", lines(text, if tool == "mail_draft" { 1 } else { 2 })),
                 Some(_) if NOT_DONE.iter().any(|n| text.starts_with(n)) || text.contains("confirmed: true") => ("failed", format!("Rien n'a été fait : {}", first(text))),
                 Some(_) => ("unknown", format!("Réponse non reconnue : {}", first(text))),
             }
@@ -422,7 +434,7 @@ pub async fn purge(app: &App) -> anyhow::Result<()> {
 }
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new().route("/api/v1/journal", get(list_route)).with_state(app)
+    Router::new().route("/api/v1/journal", get(list_route)).route("/api/v1/journal.csv", get(csv_route)).with_state(app)
 }
 
 #[derive(Deserialize, Default)]
@@ -439,68 +451,125 @@ pub struct Filter {
     limit: Option<i64>,
 }
 
+/// The filters, checked (blank ones dropped).
+struct Checked {
+    kind: Option<String>,
+    state: Option<String>,
+    person: Option<String>,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+    before: Option<DateTime<Utc>>,
+}
+
 fn bad(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
 }
 
-/// GET /api/v1/journal: newest first, with the filters; an admin reads the
-/// team's, a member the actions she asked for or approved.
-async fn list_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<Filter>, axum::extract::rejection::QueryRejection>) -> Response {
-    let m = match crate::api::who(&app, &h) {
-        Ok(m) => m,
-        Err(r) => return r,
-    };
-    let Ok(Query(f)) = q else { return bad("filtres illisibles (dates : RFC 3339)") };
+fn internal(e: sqlx::Error) -> Response {
+    tracing::error!("journal: {e:#}");
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "erreur interne" }))).into_response()
+}
+
+fn checked(q: Result<Query<Filter>, axum::extract::rejection::QueryRejection>) -> Result<(Checked, Option<i64>), Response> {
+    let Ok(Query(f)) = q else { return Err(bad("filtres illisibles (dates : RFC 3339)")) };
     let blank = |o: &Option<String>| o.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let (kind, state, person) = (blank(&f.kind), blank(&f.state), blank(&f.person));
     if kind.as_deref().is_some_and(|k| !KINDS.contains(&k)) {
-        return bad("type inconnu");
+        return Err(bad("type inconnu"));
     }
     if state.as_deref().is_some_and(|s| s != "pending" && !STATES.contains(&s)) {
-        return bad("état inconnu");
+        return Err(bad("état inconnu"));
     }
+    Ok((Checked { kind, state, person, from: f.from, to: f.to, before: f.before }, f.limit))
+}
+
+/// What a reader may read of the journal. An admin: the whole team's. A
+/// member: the actions that concern her (docs/PROJECT.md):
+/// - those she asked for (requester) or answered the gate of (approver);
+/// - those done in her own threads (her conversations, her tasks' runs,
+///   their sub-agents), whoever asked (a participant, in a thread she shared);
+/// - those done in a thread shared with her, while it is (docs/BACKLOG.md
+///   09: the invitation taken back, or her leaving the team, ends it);
+/// - those done by a team scheduled task she is in charge of now (its
+///   `owner:`), in any of its runs, also those that ran as its former owner.
+///
+/// Never what another member did in her own conversations or her own
+/// tasks (`me:`). $1: admin, $2: login, $3: the keys of the team tasks she
+/// is in charge of (schedule.rs `team_tasks_of`). `j`: the journal, `t`
+/// its thread (left join: a thread deleted leaves the first rule only).
+const SEES: &str = "($1 or j.requester = $2 or j.approver = $2 or t.owner = $2
+    or exists (select 1 from wgd_agent.shares s where s.login = $2 and s.thread_id in (j.thread_id, t.parent))
+    or exists (select 1 from wgd_agent.schedule_runs r where r.task = any($3) and r.thread_id in (j.thread_id, t.parent)))";
+
+/// Who reads: the member, whether admin, the team tasks she is in charge of.
+async fn reader(app: &App, h: &HeaderMap) -> Result<(Member, bool, Vec<String>), Response> {
+    let m = crate::api::who(app, h)?;
     let admin = crate::api::is_admin(&m);
-    let limit = f.limit.unwrap_or(LIST_MAX).clamp(1, LIST_MAX);
-    let rows = sqlx::query(
+    let keys = if admin { vec![] } else { crate::schedule::team_tasks_of(app, &m.login).await };
+    Ok((m, admin, keys))
+}
+
+/// The entries `login` may read with the filters, newest first.
+async fn select(app: &App, admin: bool, login: &str, keys: &[String], c: &Checked, limit: i64) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(&format!(
         "select j.*, t.title as thread_title, t.owner as thread_owner,
                 exists (select 1 from wgd_agent.shares s where s.thread_id = j.thread_id and s.login = $2) as shared_with_me
          from wgd_agent.journal j left join wgd_agent.threads t on t.id = j.thread_id
-         where ($1 or j.requester = $2 or j.approver = $2 or t.owner = $2)
-           and ($3::text is null or j.kind = $3)
-           and ($4::text is null or j.state = $4 or ($4 = 'pending' and j.state in ('approved', 'running')))
-           and ($5::text is null or j.requester = $5 or j.approver = $5)
-           and ($6::timestamptz is null or j.created_at >= $6)
-           and ($7::timestamptz is null or j.created_at < $7)
+         where {SEES}
+           and ($4::text is null or j.kind = $4)
+           and ($5::text is null or j.state = $5 or ($5 = 'pending' and j.state in ('approved', 'running')))
+           and ($6::text is null or j.requester = $6 or j.approver = $6)
+           and ($7::timestamptz is null or j.created_at >= $7)
            and ($8::timestamptz is null or j.created_at < $8)
-         order by j.created_at desc limit $9",
-    )
+           and ($9::timestamptz is null or j.created_at < $9)
+         order by j.created_at desc limit $10"
+    ))
     .bind(admin)
-    .bind(&m.login)
-    .bind(&kind)
-    .bind(&state)
-    .bind(&person)
-    .bind(f.from)
-    .bind(f.to)
-    .bind(f.before)
-    .bind(limit + 1)
+    .bind(login)
+    .bind(keys)
+    .bind(&c.kind)
+    .bind(&c.state)
+    .bind(&c.person)
+    .bind(c.from)
+    .bind(c.to)
+    .bind(c.before)
+    .bind(limit)
     .fetch_all(app.db.pool())
-    .await;
-    let rows = match rows {
+    .await
+}
+
+/// The conversation is linked for who may open it (its owner, its
+/// invitees while shared); the others may not.
+fn opens(r: &PgRow, login: &str) -> bool {
+    r.get::<Option<String>, _>("thread_owner").as_deref() == Some(login) || r.get::<bool, _>("shared_with_me")
+}
+
+fn name_of(members: &[Member], login: &str) -> Option<String> {
+    members.iter().find(|x| x.login == login).map(|x| x.name.clone()).filter(|n| !n.is_empty())
+}
+
+/// GET /api/v1/journal: newest first, with the filters; what the reader
+/// may read (SEES).
+async fn list_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<Filter>, axum::extract::rejection::QueryRejection>) -> Response {
+    let (m, admin, keys) = match reader(&app, &h).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let (c, limit) = match checked(q) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let limit = limit.unwrap_or(LIST_MAX).clamp(1, LIST_MAX);
+    let rows = match select(&app, admin, &m.login, &keys, &c, limit + 1).await {
         Ok(r) => r,
-        Err(e) => {
-            tracing::error!("journal: {e:#}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "erreur interne" }))).into_response();
-        }
+        Err(e) => return internal(e),
     };
     let more = rows.len() as i64 > limit;
     let entries: Vec<Value> = rows
         .iter()
         .take(limit as usize)
         .map(|r| {
-            // The conversation: linked for who may open it (its owner, its
-            // invitees while shared); the others may not.
-            let owner: Option<String> = r.get("thread_owner");
-            let mine = owner.as_deref() == Some(m.login.as_str()) || r.get::<bool, _>("shared_with_me");
+            let mine = opens(r, &m.login);
             json!({
                 "id": r.get::<Uuid, _>("id"),
                 "at": r.get::<DateTime<Utc>, _>("created_at"),
@@ -523,12 +592,14 @@ async fn list_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<F
         })
         .collect();
     // Who appears in what this member may read (the person filter), with their names.
-    let people: Vec<String> = match sqlx::query_scalar(
-        "select distinct p from (select requester as p from wgd_agent.journal where $1 or requester = $2 or approver = $2
-           union select approver from wgd_agent.journal where approver is not null and ($1 or requester = $2 or approver = $2)) x order by p",
-    )
+    let people: Vec<String> = match sqlx::query_scalar(&format!(
+        "select distinct p from (
+           select j.requester as p from wgd_agent.journal j left join wgd_agent.threads t on t.id = j.thread_id where {SEES}
+           union select j.approver from wgd_agent.journal j left join wgd_agent.threads t on t.id = j.thread_id where j.approver is not null and {SEES}) x order by p"
+    ))
     .bind(admin)
     .bind(&m.login)
+    .bind(&keys)
     .fetch_all(app.db.pool())
     .await
     {
@@ -539,17 +610,183 @@ async fn list_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<F
         }
     };
     let members = app.members.get();
-    let names: Map<String, Value> = people.iter().map(|p| (p.clone(), json!(members.iter().find(|x| &x.login == p).map(|x| x.name.clone()).filter(|n| !n.is_empty())))).collect();
+    let names: Map<String, Value> = people.iter().map(|p| (p.clone(), json!(name_of(&members, p)))).collect();
     Json(json!({ "entries": entries, "more": more, "admin": admin, "people": people, "names": names })).into_response()
+}
+
+/// At most this many lines in an export (the newest).
+const CSV_MAX: i64 = 10_000;
+
+pub const CSV_HEADERS: &[&str] = &[
+    "Date",
+    "Action",
+    "Type",
+    "Cible",
+    "Référence",
+    "Demandé par",
+    "Origine",
+    "Approuvé ou refusé par",
+    "Confirmation demandée",
+    "État",
+    "Détail",
+    "Décidé le",
+    "Terminé le",
+    "Conversation",
+];
+
+fn kind_fr(k: &str) -> &str {
+    match k {
+        "site" => "Site",
+        "mail" => "Mail",
+        "dns" => "DNS",
+        "compta" => "Comptabilité",
+        "llm" => "Modèle et crédit",
+        "web" => "Requête web",
+        o => o,
+    }
+}
+
+fn state_fr(s: &str) -> &str {
+    match s {
+        "executed" => "Exécuté",
+        "failed" => "Échoué",
+        "unknown" => "Résultat inconnu",
+        "refused" => "Refusé",
+        "approved" => "Approuvé, pas encore lancé",
+        "running" => "En cours",
+        o => o,
+    }
+}
+
+fn origin_fr(o: &str) -> &str {
+    match o {
+        "chat" => "conversation",
+        "background" => "tâche de fond",
+        "scheduled" => "tâche planifiée",
+        "sub" => "sous-agent",
+        o => o,
+    }
+}
+
+/// One CSV cell: always quoted (a `"` doubled), and a cell a spreadsheet
+/// would read as a formula (= + - @, a tab or a carriage return first)
+/// starts with a quote, read as text.
+pub fn cell(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+/// One line: `;` between cells (what a French spreadsheet expects), CRLF.
+pub fn csv_line<S: AsRef<str>>(cells: &[S]) -> String {
+    let mut l = cells.iter().map(|c| cell(c.as_ref())).collect::<Vec<_>>().join(";");
+    l.push_str("\r\n");
+    l
+}
+
+/// GET /api/v1/journal.csv: the same filters and the same reader's rules
+/// as the list (`before` too, `limit` ignored), the CSV_MAX newest, as a
+/// file: UTF-8 with a BOM, `;`, French headers, dates in the team's zone.
+async fn csv_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<Filter>, axum::extract::rejection::QueryRejection>) -> Response {
+    let (m, admin, keys) = match reader(&app, &h).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let (c, _) = match checked(q) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let rows = match select(&app, admin, &m.login, &keys, &c, CSV_MAX).await {
+        Ok(r) => r,
+        Err(e) => return internal(e),
+    };
+    let tz = crate::schedule::tz();
+    let members = app.members.get();
+    let who = |l: Option<String>| match l {
+        Some(l) => match name_of(&members, &l) {
+            Some(n) => format!("{n} ({l})"),
+            None => l,
+        },
+        None => String::new(),
+    };
+    let date = |d: Option<DateTime<Utc>>| d.map(|d| d.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+    let mut out = String::from("\u{feff}");
+    out.push_str(&csv_line(CSV_HEADERS));
+    for r in &rows {
+        let state: String = r.get("state");
+        let approver: Option<String> = r.get("approver");
+        let approver = match approver {
+            Some(_) => who(approver),
+            None if state == "refused" => String::new(),
+            None if r.get::<String, _>("tool") == "mail_draft" => "aucune confirmation (brouillon, rien n'est envoyé)".into(),
+            None => "sans confirmation (règles de l'équipe)".into(),
+        };
+        let thread = if opens(r, &m.login) { r.get::<Option<String>, _>("thread_title").unwrap_or_default() } else { String::new() };
+        out.push_str(&csv_line(&[
+            date(Some(r.get("created_at"))),
+            r.get("action"),
+            kind_fr(&r.get::<String, _>("kind")).to_string(),
+            r.get::<Option<String>, _>("target").unwrap_or_default(),
+            r.get::<Option<String>, _>("reference").unwrap_or_default(),
+            who(Some(r.get("requester"))),
+            origin_fr(&r.get::<String, _>("origin")).to_string(),
+            approver,
+            if r.get::<bool, _>("asked") { "oui" } else { "non" }.to_string(),
+            state_fr(&state).to_string(),
+            r.get::<Option<String>, _>("detail").unwrap_or_default(),
+            date(r.get("decided_at")),
+            date(r.get("ended_at")),
+            thread,
+        ]));
+    }
+    let file = format!("journal-{}.csv", Utc::now().with_timezone(&tz).format("%Y-%m-%d"));
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        out,
+    )
+        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{entry, host, masked, outcome};
+    use super::{CSV_HEADERS, cell, csv_line, entry, host, masked, outcome};
     use serde_json::{Map, Value, json};
 
     fn a(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn drafts_are_journaled() {
+        // Not asked, no code: journaled all the same, never its body.
+        let d = entry("mail__mail_draft", Some(&a(json!({"account": "compta", "to": ["jean@client.example"], "cc": ["b@c.example"], "subject": "Relance", "body": "CORPS-SECRET"})))).unwrap();
+        assert_eq!((d.kind, d.tool.as_str(), d.action.as_str()), ("mail", "mail_draft", "Brouillon de mail"));
+        assert_eq!(d.target, "à jean@client.example (cc b@c.example) · objet « Relance » · dans compta");
+        assert!(!format!("{d:?}").contains("CORPS"));
+        let (s, detail) = outcome("mail_draft", Ok((false, "Draft saved in compta / Drafts (not sent):\n\nFrom: c@a.example\nTo: j@c.example\n\nCORPS")));
+        assert_eq!((s, detail.as_str()), ("executed", "Draft saved in compta / Drafts (not sent):"));
+        assert_eq!(outcome("mail_draft", Ok((true, "no mailbox \"x\" for ana"))).0, "failed");
+        assert_eq!(outcome("mail_draft", Ok((false, "?"))).0, "unknown");
+        // A send still says « depuis ».
+        assert!(entry("mail_send", Some(&a(json!({"account": "compta", "to": ["x@y"], "code": "k"})))).unwrap().target.ends_with("· depuis compta"));
+    }
+
+    #[test]
+    fn csv_cells() {
+        assert_eq!(cell("simple"), "\"simple\"");
+        assert_eq!(cell("objet « \"Devis\" »; ok\nligne"), "\"objet « \"\"Devis\"\" »; ok\nligne\"");
+        // What a spreadsheet would run as a formula is read as text.
+        for f in ["=1+1", "+41 79", "-2", "@SUM(A1)", "\tx", "\rx"] {
+            assert!(cell(f).starts_with("\"'"), "{f}");
+        }
+        assert_eq!(cell("=HYPERLINK(\"http://x\")"), "\"'=HYPERLINK(\"\"http://x\"\")\"");
+        assert_eq!(cell("à =1"), "\"à =1\"");
+        assert_eq!(csv_line(&["a", "b"]), "\"a\";\"b\"\r\n");
+        assert_eq!(CSV_HEADERS[0], "Date");
+        assert!(CSV_HEADERS.contains(&"Demandé par") && CSV_HEADERS.contains(&"État"));
     }
 
     #[test]
