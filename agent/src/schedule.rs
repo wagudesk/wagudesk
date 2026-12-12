@@ -5,7 +5,9 @@
 //!
 //! ```text
 //! ---
-//! schedule: 0 8 * * 1      (cron, 5 fields, the team's time: AGENT_TZ)
+//! schedule: 0 8 * * 1      (cron, 5 fields, in its time zone: tz)
+//! at: 2026-12-18 09:00     (instead of schedule: once, at that local time)
+//! tz: Europe/Zurich        (optional; else the team's: AGENT_TZ)
 //! owner: ana               (the team's only: on whose behalf it runs)
 //! title: Relevé du lundi   (optional; else the first `# ` line, else the name)
 //! enabled: true            (optional, default true)
@@ -21,6 +23,15 @@
 //! for its owner (their rights, their memory), once: the key (task,
 //! minute) is unique in wgd_agent.schedule_runs, so a restart does not run
 //! it twice; a minute missed while the agent was down is not caught up.
+//! The loop walks UTC minutes and reads each one in the task's own zone:
+//! a local minute a clock change skips never comes (the run is skipped),
+//! one it repeats comes twice but has one key (one run, at the first).
+//! A one-off (`at`) starts once its time has come, within
+//! ONCE_GRACE_MINUTES (a restart, the loop's pace), never later: a server
+//! down far past it does not run it late. Its local time must happen once
+//! in its zone: one a clock change skips or repeats is refused (parse),
+//! not guessed. A one-off written for a time gone is refused
+//! (check_fresh); one whose time went stays, its run in the history.
 //! « Lancer maintenant » starts one at once (its owner, an admin for the
 //! team's). Scripts (`scripts/`) are kept in the memory, not run yet: that
 //! needs the server's VM (BACKGROUND.md lot 4).
@@ -33,6 +44,8 @@
 //! GET  /api/v1/schedules                         -> {tz, tasks:[…], can_admin}
 //! POST /api/v1/schedules/run     {scope, path}   -> {thread}
 //! POST /api/v1/schedules/enabled {scope, path, enabled} -> {ok, message}
+//! POST /api/v1/schedules/schedule {scope, path, schedule | at, tz?} -> {ok, message}
+//! GET  /api/v1/schedules/preview?schedule=|at=&tz= -> {tz, next, text, notes}
 
 use crate::memory::Scope;
 use crate::{App, Member};
@@ -43,7 +56,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,6 +68,9 @@ use uuid::Uuid;
 pub const TASKS_MAX: usize = 30;
 const MAX_TURNS_CAP: u32 = 200;
 const BODY_MAX: usize = 8 * 1024;
+/// How late a one-off may still start (a restart, the loop's pace); past
+/// that it is not caught up.
+pub const ONCE_GRACE_MINUTES: i64 = 10;
 
 // ------------------------------------------------------------------ cron
 
@@ -219,7 +235,7 @@ impl Cron {
     }
 
     /// The next run after `t` (local minutes of `tz`; a minute a clock
-    /// change skips is skipped).
+    /// change skips is skipped, one it repeats runs at the first).
     pub fn next_after(&self, t: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
         let local = t.with_timezone(&tz).naive_local();
         let start = local.with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);
@@ -232,8 +248,10 @@ impl Cron {
                         if c < start {
                             continue;
                         }
-                        if let Some(u) = tz.from_local_datetime(&c).earliest() {
-                            return Some(u.with_timezone(&Utc));
+                        // A repeated minute runs at its first occurrence, not
+                        // again at the second (then the first is behind `t`).
+                        if let Some(u) = tz.from_local_datetime(&c).earliest().map(|u| u.with_timezone(&Utc)).filter(|u| *u > t) {
+                            return Some(u);
                         }
                     }
                 }
@@ -244,7 +262,77 @@ impl Cron {
     }
 }
 
+impl Cron {
+    /// The coming year's runs a clock change touches in `tz`, said before
+    /// saving (the rule is not applied silently): a minute skipped (that
+    /// run is skipped), a minute repeated (one run, at the first).
+    pub fn dst_notes(&self, tz: Tz, now: DateTime<Utc>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut d = now.with_timezone(&tz).date_naive();
+        for _ in 0..400 {
+            if self.day(d) {
+                'day: for h in (0..24).filter(|h| self.hour & (1 << h) != 0) {
+                    for m in (0..60).filter(|m| self.min & (1 << m) != 0) {
+                        let Some(l) = d.and_hms_opt(h, m, 0) else { continue };
+                        let note = match tz.from_local_datetime(&l) {
+                            LocalResult::None => format!("{} n'existe pas à {} (on avance l'heure) : ce passage est sauté", date_fr(l), tz.name()),
+                            LocalResult::Ambiguous(..) => format!("{} a lieu deux fois à {} (on recule l'heure) : un seul passage, au premier", date_fr(l), tz.name()),
+                            LocalResult::Single(_) => continue,
+                        };
+                        out.push(note);
+                        // One note a day is enough (an hourly task).
+                        break 'day;
+                    }
+                }
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+            let Some(n) = d.succ_opt() else { break };
+            d = n;
+        }
+        out
+    }
+}
+
+/// A local date and time (`at:`): "2026-12-18 09:00" (or with a T).
+pub fn parse_at(v: &str) -> Result<NaiveDateTime, String> {
+    let v = v.trim();
+    NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(v, "%Y-%m-%dT%H:%M"))
+        .map_err(|_| format!("at {v:?} : une date et une heure locales, par exemple `at: 2026-12-18 09:00`"))
+}
+
+/// A named zone (`tz:`), e.g. Europe/Zurich.
+pub fn parse_tz(v: &str) -> Result<Tz, String> {
+    v.trim().parse::<Tz>().map_err(|_| format!("tz {:?} : un fuseau horaire nommé, par exemple Europe/Zurich ou America/New_York", v.trim()))
+}
+
+/// A local time of `tz` that happens exactly once; one a clock change
+/// skips or repeats is refused, with a time that would do.
+pub fn local_utc(at: NaiveDateTime, tz: Tz) -> Result<DateTime<Utc>, String> {
+    let other = || {
+        let o = at + Duration::hours(1);
+        match tz.from_local_datetime(&o) {
+            LocalResult::Single(_) => format!(", par exemple {:02}:{:02}", o.hour(), o.minute()),
+            _ => String::new(),
+        }
+    };
+    match tz.from_local_datetime(&at) {
+        LocalResult::Single(t) => Ok(t.with_timezone(&Utc)),
+        LocalResult::None => Err(format!("{} n'existe pas à {} : on avance l'heure ce jour-là. Choisissez une autre heure{}", date_fr(at), tz.name(), other())),
+        LocalResult::Ambiguous(..) => Err(format!("{} a lieu deux fois à {} : on recule l'heure ce jour-là. Choisissez une autre heure{}", date_fr(at), tz.name(), other())),
+    }
+}
+
 // ----------------------------------------------------------- definitions
+
+/// When a task runs: a cron, or once at a local date and time.
+#[derive(Clone, Debug, PartialEq)]
+pub enum When {
+    Cron(Cron),
+    Once(NaiveDateTime),
+}
 
 /// A task definition, as read from the memory.
 #[derive(Clone, Debug)]
@@ -253,7 +341,11 @@ pub struct Def {
     pub repo_login: Option<String>,
     pub path: String,
     pub title: String,
-    pub cron: Cron,
+    pub when: When,
+    /// Its zone (`tz:`, else the team's).
+    pub tz: Tz,
+    /// `tz:` written in the file.
+    pub tz_set: bool,
     pub owner: String,
     pub enabled: bool,
     pub max_turns: Option<u32>,
@@ -266,6 +358,53 @@ impl Def {
         match &self.repo_login {
             Some(l) => format!("me:{l}:{}", self.path),
             None => format!("team:{}", self.path),
+        }
+    }
+
+    /// The next run after `t`: the cron's, or the one-off's while to come.
+    pub fn next_after(&self, t: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        match &self.when {
+            When::Cron(c) => c.next_after(t, self.tz),
+            When::Once(a) => self.tz.from_local_datetime(a).single().map(|u| u.with_timezone(&Utc)).filter(|u| *u > t),
+        }
+    }
+
+    /// The header's words: the cron, or "at 2026-12-18 09:00".
+    pub fn src(&self) -> String {
+        match &self.when {
+            When::Cron(c) => c.src.clone(),
+            When::Once(a) => format!("at {}", a.format("%Y-%m-%d %H:%M")),
+        }
+    }
+
+    /// For people: « chaque lundi à 08:00 », « une seule fois, le ven. 18
+    /// déc. 2026 à 09:00 ».
+    pub fn describe(&self) -> String {
+        match &self.when {
+            When::Cron(c) => c.describe(),
+            When::Once(a) => once_fr(*a),
+        }
+    }
+
+    pub fn once(&self) -> Option<NaiveDateTime> {
+        match &self.when {
+            When::Once(a) => Some(*a),
+            When::Cron(_) => None,
+        }
+    }
+
+    /// The one-off whose time has come (within the grace): its local time.
+    pub fn due_once(&self, now: DateTime<Utc>) -> Option<NaiveDateTime> {
+        let a = self.once()?;
+        let u = self.tz.from_local_datetime(&a).single()?.with_timezone(&Utc);
+        (u <= now && now - u <= Duration::minutes(ONCE_GRACE_MINUTES)).then_some(a)
+    }
+
+    /// The clock changes its schedule meets (Cron::dst_notes).
+    pub fn notes(&self, now: DateTime<Utc>) -> Vec<String> {
+        match &self.when {
+            When::Cron(c) => c.dst_notes(self.tz, now),
+            When::Once(_) => vec![],
         }
     }
 }
@@ -288,13 +427,15 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
     let rest = t.strip_prefix("---\n").or_else(|| t.strip_prefix("---\r\n")).ok_or_else(|| format!("{path}: starts with a header between two `---` lines (schedule, owner…)"))?;
     let end = rest.find("\n---").ok_or_else(|| format!("{path}: the header has no closing `---`"))?;
     let (head, body) = (&rest[..end], rest[end + 4..].trim_start_matches(['-']).trim());
-    let (mut schedule, mut owner, mut title, mut enabled, mut max_turns) = (None, None, None, true, None);
+    let (mut schedule, mut owner, mut title, mut enabled, mut max_turns, mut at, mut zone) = (None, None, None, true, None, None, None);
     for line in head.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (k, v) = line.split_once(':').ok_or_else(|| format!("{path}: {line:?} is not `key: value`"))?;
         let v = v.trim();
         let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\''))).unwrap_or(v).trim();
         match k.trim() {
             "schedule" => schedule = Some(Cron::parse(v)?),
+            "at" => at = Some(parse_at(v).map_err(|e| format!("{path}: {e}"))?),
+            "tz" => zone = Some(parse_tz(v).map_err(|e| format!("{path}: {e}"))?),
             "owner" => owner = Some(v.to_string()),
             "title" => title = Some(v.to_string()).filter(|x| !x.is_empty()),
             "enabled" => {
@@ -307,10 +448,19 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
             "max_turns" => {
                 max_turns = Some(v.parse::<u32>().ok().filter(|n| (1..=MAX_TURNS_CAP).contains(n)).ok_or_else(|| format!("{path}: max_turns from 1 to {MAX_TURNS_CAP}"))?)
             }
-            other => return Err(format!("{path}: unknown key {other:?} (schedule, owner, title, enabled, max_turns)")),
+            other => return Err(format!("{path}: unknown key {other:?} (schedule, at, tz, owner, title, enabled, max_turns)")),
         }
     }
-    let cron = schedule.ok_or_else(|| format!("{path}: no schedule (e.g. `schedule: 0 8 * * 1`, Mondays at 8:00)"))?;
+    let (tz_set, tz) = (zone.is_some(), zone.unwrap_or_else(tz));
+    let when = match (schedule, at) {
+        (Some(c), None) => When::Cron(c),
+        (None, Some(a)) => {
+            local_utc(a, tz).map_err(|e| format!("{path}: {e}"))?;
+            When::Once(a)
+        }
+        (Some(_), Some(_)) => return Err(format!("{path}: schedule (recurring) or at (once), not both")),
+        (None, None) => return Err(format!("{path}: no schedule (e.g. `schedule: 0 8 * * 1`, Mondays at 8:00, or `at: 2026-12-18 09:00`, once)")),
+    };
     if body.is_empty() {
         return Err(format!("{path}: no instructions after the header"));
     }
@@ -329,7 +479,9 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         repo_login: repo_login.map(str::to_string),
         path: path.to_string(),
         title: title.chars().take(80).collect(),
-        cron,
+        when,
+        tz,
+        tz_set,
         owner,
         enabled,
         max_turns,
@@ -338,13 +490,29 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
 }
 
 /// A write to tasks/: the file must be a definition that runs (memory.rs,
-/// before each commit). `members`: the team's logins.
-pub fn check_write(path: &str, text: &str, repo_login: Option<&str>, members: &[Member]) -> Result<(), String> {
+/// before each commit). `before`: the file as it was; `members`: the
+/// team's logins.
+pub fn check_write(path: &str, text: &str, before: Option<&str>, repo_login: Option<&str>, members: &[Member]) -> Result<(), String> {
     let d = parse(path, text, repo_login)?;
     if !members.iter().any(|m| m.login == d.owner) {
         return Err(format!("{path}: owner {:?} is not a member of the team", d.owner));
     }
-    Ok(())
+    check_fresh(path, text, before, repo_login, Utc::now())
+}
+
+/// A one-off written for a time already gone would never run: refused.
+/// One whose time went while it was there (it ran, or was missed) may be
+/// kept as it is (its instructions changed, turned off).
+pub fn check_fresh(path: &str, text: &str, before: Option<&str>, repo_login: Option<&str>, now: DateTime<Utc>) -> Result<(), String> {
+    let d = parse(path, text, repo_login)?;
+    let When::Once(a) = d.when else { return Ok(()) };
+    if local_utc(a, d.tz)? + Duration::minutes(1) > now {
+        return Ok(());
+    }
+    if before.and_then(|b| parse(path, b, repo_login).ok()).is_some_and(|b| b.when == d.when && b.tz == d.tz) {
+        return Ok(());
+    }
+    Err(format!("{path}: {} ({}) est déjà passé : une tâche ponctuelle se planifie à une date à venir", date_fr(a), d.tz.name()))
 }
 
 /// The header with `enabled` set (added after `schedule` when absent).
@@ -358,22 +526,44 @@ pub fn set_enabled(text: &str, on: bool) -> Result<String, String> {
     Ok(format!("---\n{}{tail}", lines.join("\n")))
 }
 
-/// The definition with another `schedule` (checked first: one minute, at
-/// most hourly).
-pub fn set_schedule(text: &str, cron: &str) -> Result<String, String> {
-    let cron = cron.trim();
-    if cron.contains(['\n', '"']) {
+/// The definition run by a cron (`schedule`, checked first: one minute, at
+/// most hourly) or once (`at`), in place of either. `zone`: written when given and not the team's (or when a `tz`
+/// line was there); None keeps the `tz` line as it is.
+pub fn set_when(text: &str, cron: Option<&str>, at: Option<&str>, zone: Option<&str>) -> Result<String, String> {
+    let some = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let (cron, at, zone) = (some(cron), some(at), some(zone));
+    if [&cron, &at, &zone].iter().copied().flatten().any(|v| v.contains(['\n', '"'])) {
         return Err("schedule : une seule ligne, sans guillemets".into());
     }
-    Cron::parse(cron)?;
+    let line = match (&cron, &at) {
+        (Some(c), None) => {
+            Cron::parse(c)?;
+            format!("schedule: \"{c}\"")
+        }
+        (None, Some(a)) => format!("at: {}", parse_at(a)?.format("%Y-%m-%d %H:%M")),
+        _ => return Err("un horaire (schedule) ou une date (at), l'un des deux".into()),
+    };
+    if let Some(z) = &zone {
+        parse_tz(z)?;
+    }
     let Some(rest) = text.strip_prefix("---\n") else { return Err("no header".into()) };
     let end = rest.find("\n---").ok_or("no header end")?;
     let (head, tail) = rest.split_at(end);
-    let mut lines: Vec<String> = head.lines().map(str::to_string).collect();
-    let line = format!("schedule: \"{cron}\"");
-    match lines.iter().position(|l| l.trim_start().starts_with("schedule:")) {
-        Some(i) => lines[i] = line,
-        None => lines.insert(0, line),
+    let key = |l: &str, k: &str| l.trim_start().strip_prefix(k).is_some_and(|r| r.trim_start().starts_with(':'));
+    let (mut lines, mut at_line, mut had_tz) = (Vec::new(), None, false);
+    for l in head.lines() {
+        if key(l, "schedule") || key(l, "at") {
+            at_line.get_or_insert(lines.len());
+        } else if zone.is_some() && key(l, "tz") {
+            had_tz = true;
+        } else {
+            lines.push(l.to_string());
+        }
+    }
+    let i = at_line.unwrap_or(0);
+    lines.insert(i, line);
+    if let Some(z) = zone.filter(|z| had_tz || z.as_str() != tz().name()) {
+        lines.insert(i + 1, format!("tz: {z}"));
     }
     Ok(format!("---\n{}{tail}", lines.join("\n")))
 }
@@ -414,17 +604,33 @@ pub fn when_fr(t: DateTime<Utc>, tz: Tz) -> String {
     format!("{} {} {} {:02}:{:02}", WEEKDAYS[l.weekday().num_days_from_monday() as usize], l.day(), MONTHS_FR[l.month0() as usize], l.hour(), l.minute())
 }
 
-/// One line per task for the prompt's index (memory.rs render).
+/// "dim. 28 mars 2027 02:30": a local date and time, with its year.
+pub fn date_fr(l: NaiveDateTime) -> String {
+    format!("{} {} {} {} {:02}:{:02}", WEEKDAYS[l.weekday().num_days_from_monday() as usize], l.day(), MONTHS_FR[l.month0() as usize], l.year(), l.hour(), l.minute())
+}
+
+/// « une seule fois, le ven. 18 déc. 2026 à 09:00 ».
+pub fn once_fr(l: NaiveDateTime) -> String {
+    format!("une seule fois, le {} {} {} {} à {:02}:{:02}", WEEKDAYS[l.weekday().num_days_from_monday() as usize], l.day(), MONTHS_FR[l.month0() as usize], l.year(), l.hour(), l.minute())
+}
+
+/// One line per task for the prompt's index (memory.rs render). `tz`: the
+/// team's (a task's own zone is named when it differs).
 pub fn index_line(path: &str, text: &str, repo_login: Option<&str>, whose: &str, now: DateTime<Utc>, tz: Tz) -> String {
     match parse(path, text, repo_login) {
         Ok(d) => {
             let state = if !d.enabled {
                 "coupée".to_string()
             } else {
-                d.cron.next_after(now, tz).map(|n| format!("prochaine : {}", when_fr(n, tz))).unwrap_or_else(|| "jamais".into())
+                match (d.next_after(now), d.once()) {
+                    (Some(n), _) => format!("prochaine : {}", when_fr(n, d.tz)),
+                    (None, Some(_)) => "passée".into(),
+                    (None, None) => "jamais".into(),
+                }
             };
             let owner = if repo_login.is_none() { format!(", au nom de {}", d.owner) } else { String::new() };
-            format!("- {path} ({whose}{owner}, `{}`, {state}) : {}", d.cron.src, d.title)
+            let zone = if d.tz != tz { format!(", {}", d.tz.name()) } else { String::new() };
+            format!("- {path} ({whose}{owner}, `{}`{zone}, {state}) : {}", d.src(), d.title)
         }
         Err(e) => format!("- {path} ({whose}, NE TOURNE PAS : {e})"),
     }
@@ -472,6 +678,12 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
     let mut tx = app.db.pool().begin().await?;
     // One start of a task at a time (two clicks, the loop and a click).
     sqlx::query("select pg_advisory_xact_lock(hashtext($1))").bind(d.key()).execute(&mut *tx).await?;
+    // Already started for this due time (a repeated minute, a one-off seen
+    // again within its grace): nothing, before the « still going » check.
+    let started: bool = sqlx::query_scalar("select exists(select 1 from wgd_agent.schedule_runs where task = $1 and due = $2)").bind(d.key()).bind(due).fetch_one(&mut *tx).await?;
+    if started {
+        return Ok(None);
+    }
     let going: Option<Uuid> = sqlx::query_scalar(
         "select s.thread_id from wgd_agent.schedule_runs s join wgd_agent.threads t on t.id = s.thread_id
          where s.task = $1 and (t.status is null or t.status in ('queued', 'running', 'waiting')) limit 1",
@@ -505,7 +717,7 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
         Some(_) => "ta mémoire".to_string(),
         None => "la mémoire de l'équipe".to_string(),
     };
-    let how = if trigger == "manual" { "lancée à la main".to_string() } else { format!("planifiée `{}`", d.cron.src) };
+    let how = if trigger == "manual" { "lancée à la main".to_string() } else { format!("planifiée `{}`", d.src()) };
     let text = format!(
         "Tâche planifiée « {} » ({whose} : {}, {how}). Personne ne suit cette conversation en direct : fais la tâche, puis termine par un court compte rendu (ce qui a été fait, ce qui attend une décision).\n\n{}",
         d.title, d.path, d.body
@@ -521,20 +733,31 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
     Ok(Some(thread))
 }
 
-/// The loop: every 20 s, the minutes since the last look (at most 5,
-/// none twice); each hour, the departed members' threads.
+/// A scheduled start; its due time is the local minute in the task's zone
+/// (the key: a minute a clock change repeats has one).
+async fn fire(app: &Arc<App>, d: &Def, local: NaiveDateTime) {
+    match start(app, d, &local.format("%Y-%m-%dT%H:%M").to_string(), "schedule").await {
+        Err(e) if e.downcast_ref::<Busy>().is_some() => tracing::info!(task = d.key(), "skipped: its last run is still going"),
+        Err(e) => tracing::warn!(task = d.key(), "scheduled task not started: {e:#}"),
+        Ok(_) => {}
+    }
+}
+
+/// The loop: every 20 s, the UTC minutes since the last look (at most 5,
+/// none twice), each read in the task's zone; the one-offs whose time has
+/// come (within ONCE_GRACE_MINUTES); each hour, the departed members'
+/// threads.
 pub fn spawn(app: Arc<App>) {
     if app.memory.is_none() {
         return;
     }
     tokio::spawn(async move {
-        let tz = tz();
-        let mut last: Option<NaiveDateTime> = None;
+        let mut last: Option<DateTime<Utc>> = None;
         let mut purged: Option<std::time::Instant> = None;
         let mut t = tokio::time::interval(std::time::Duration::from_secs(20));
         loop {
             t.tick().await;
-            let now = Utc::now().with_timezone(&tz).naive_local();
+            let now = Utc::now();
             let Some(minute) = now.with_second(0).and_then(|x| x.with_nanosecond(0)) else { continue };
             let from = match last {
                 Some(l) if l >= minute => continue,
@@ -545,14 +768,19 @@ pub fn spawn(app: Arc<App>) {
             let defs = all_defs(&app).await;
             let mut m = from;
             while m <= minute {
-                for d in defs.iter().flatten().filter(|d| d.enabled && d.cron.matches(m)) {
-                    match start(&app, d, &m.format("%Y-%m-%dT%H:%M").to_string(), "schedule").await {
-                        Err(e) if e.downcast_ref::<Busy>().is_some() => tracing::info!(task = d.key(), "skipped: its last run is still going"),
-                        Err(e) => tracing::warn!(task = d.key(), "scheduled task not started: {e:#}"),
-                        Ok(_) => {}
+                for d in defs.iter().flatten().filter(|d| d.enabled) {
+                    let When::Cron(c) = &d.when else { continue };
+                    let local = m.with_timezone(&d.tz).naive_local();
+                    if c.matches(local) {
+                        fire(&app, d, local).await;
                     }
                 }
                 m += Duration::minutes(1);
+            }
+            for d in defs.iter().flatten().filter(|d| d.enabled) {
+                if let Some(local) = d.due_once(now) {
+                    fire(&app, d, local).await;
+                }
             }
             if purged.is_none_or(|p| p.elapsed().as_secs() >= 3600) {
                 purged = Some(std::time::Instant::now());
@@ -662,10 +890,15 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
                     if let Some(l) = last.as_mut().filter(|l| l["owner"].as_str() != Some(&m.login) && !(scope == "team" && is_admin(&m))) {
                         l["thread"] = Value::Null;
                     }
+                    let next = if d.enabled { d.next_after(now) } else { None };
                     out.push(json!({
-                        "scope": scope, "path": d.path, "title": d.title, "schedule": d.cron.src, "schedule_text": d.cron.describe(), "owner": d.owner, "enabled": d.enabled,
-                        "max_turns": d.max_turns, "next": if d.enabled { d.cron.next_after(now, tz) } else { None },
-                        "next_text": if d.enabled { d.cron.next_after(now, tz).map(|n| when_fr(n, tz)) } else { None },
+                        "scope": scope, "path": d.path, "title": d.title, "schedule_text": d.describe(), "owner": d.owner, "enabled": d.enabled,
+                        "max_turns": d.max_turns, "next": next, "next_text": next.map(|n| when_fr(n, d.tz)),
+                        "tz": d.tz.name(), "tz_set": d.tz_set, "notes": d.notes(now),
+                        "schedule": match &d.when { When::Cron(c) => Some(c.src.clone()), When::Once(_) => None },
+                        "at": d.once().map(|a| a.format("%Y-%m-%d %H:%M").to_string()),
+                        // A one-off whose time went (it stays, its run in the history).
+                        "passed": d.once().is_some() && d.next_after(now).is_none(),
                         "owner_member": app.members.get().iter().any(|x| x.login == d.owner),
                         "last": last, "can_run": see, "can_toggle": if scope == "me" { true } else { is_admin(&m) },
                     }))
@@ -685,6 +918,10 @@ struct Which {
     enabled: Option<bool>,
     #[serde(default)]
     schedule: Option<String>,
+    #[serde(default)]
+    at: Option<String>,
+    #[serde(default)]
+    tz: Option<String>,
 }
 
 /// The definition the request names, read now.
@@ -739,20 +976,25 @@ async fn enabled(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Which>
     }
 }
 
-/// A new schedule (the page): same rights as turning it off; checked, then
-/// committed (the next run follows it, a run going on is not touched).
+/// A new schedule (the page): a cron or a one-off (`at`), its zone; same
+/// rights as turning it off; checked, then committed (the next run follows
+/// it, a run going on is not touched).
 async fn reschedule(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Which>) -> Response {
     let m = match crate::api::who(&app, &h) {
         Ok(m) => m,
         Err(r) => return r,
     };
-    let Some(cron) = w.schedule.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { return err(StatusCode::BAD_REQUEST, "schedule : l'horaire (cron)") };
+    let filled = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let (cron, at) = (filled(&w.schedule), filled(&w.at));
+    if cron.is_some() == at.is_some() {
+        return err(StatusCode::BAD_REQUEST, "schedule (l'horaire, cron) ou at (une date et une heure), l'un des deux");
+    }
     if w.scope == "team" && !is_admin(&m) {
         return err(StatusCode::FORBIDDEN, "l'horaire d'une tâche de l'équipe se change par une admin (ou demandez à l'assistant : ce sera une proposition)");
     }
     let Some(mem) = app.memory.clone() else { return err(StatusCode::CONFLICT, "la mémoire n'est pas joignable") };
     let scope = if w.scope == "team" { Scope::Team } else { Scope::Me };
-    match mem.set_task_schedule(scope, &m, &w.path, cron).await {
+    match mem.set_task_schedule(scope, &m, &w.path, cron.as_deref(), at.as_deref(), filled(&w.tz).as_deref()).await {
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
         Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     }
@@ -760,28 +1002,54 @@ async fn reschedule(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Whi
 
 #[derive(Deserialize)]
 struct Preview {
+    #[serde(default)]
     schedule: String,
+    #[serde(default)]
+    at: String,
+    #[serde(default)]
+    tz: String,
 }
 
-/// The next runs of a schedule, in the team's time, before saving it (or
-/// why it would not run).
+/// The next runs of a schedule (a cron, or a one-off: `at`) in its zone
+/// (`tz`, else the team's), before saving it, with the clock changes it
+/// meets (notes); or why it would not run (a local time skipped or
+/// repeated, a one-off already gone).
 async fn preview(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Query(p): axum::extract::Query<Preview>) -> Response {
     if let Err(r) = crate::api::who(&app, &h) {
         return r;
+    }
+    let tz = if p.tz.trim().is_empty() {
+        tz()
+    } else {
+        match parse_tz(&p.tz) {
+            Ok(z) => z,
+            Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        }
+    };
+    let now = Utc::now();
+    if !p.at.trim().is_empty() {
+        let at = match parse_at(&p.at) {
+            Ok(a) => a,
+            Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        };
+        return match local_utc(at, tz) {
+            Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+            Ok(u) if u + Duration::minutes(1) <= now => err(StatusCode::UNPROCESSABLE_ENTITY, &format!("{} ({}) est déjà passé : choisissez une date à venir", date_fr(at), tz.name())),
+            Ok(_) => Json(json!({ "tz": tz.name(), "next": [date_fr(at)], "text": once_fr(at), "notes": [] })).into_response(),
+        };
     }
     let c = match Cron::parse(&p.schedule) {
         Ok(c) => c,
         Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
-    let tz = tz();
     let mut next = Vec::new();
-    let mut at = Utc::now();
+    let mut at = now;
     while next.len() < 3 {
         let Some(n) = c.next_after(at, tz) else { break };
         next.push(when_fr(n, tz));
         at = n;
     }
-    Json(json!({ "tz": tz.name(), "next": next, "text": c.describe() })).into_response()
+    Json(json!({ "tz": tz.name(), "next": next, "text": c.describe(), "notes": c.dst_notes(tz, now) })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -819,11 +1087,12 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         // Never the raw text: the error says what is wrong.
         Err(e) => return Json(json!({ "scope": q.scope, "path": q.path, "error": e, "commit": commit })).into_response(),
     };
-    let tz = tz();
+    let tz = d.tz;
+    let now = Utc::now();
     let mut next = Vec::new();
-    let mut at = Utc::now();
+    let mut at = now;
     while d.enabled && next.len() < 5 {
-        let Some(n) = d.cron.next_after(at, tz) else { break };
+        let Some(n) = d.next_after(at) else { break };
         next.push(json!({ "at": n, "text": when_fr(n, tz) }));
         at = n;
     }
@@ -856,8 +1125,9 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
     // (on main) or a member (as a proposal).
     let edit = if q.scope == "me" { "direct" } else if is_admin(&m) { "direct" } else { "proposal" };
     Json(json!({
-        "scope": q.scope, "path": d.path, "title": d.title, "schedule": d.cron.src, "schedule_text": d.cron.describe(), "owner": d.owner,
-        "enabled": d.enabled, "max_turns": d.max_turns, "body": d.body.trim(), "commit": commit, "tz": tz.name(),
+        "scope": q.scope, "path": d.path, "title": d.title, "schedule": d.src(), "schedule_text": d.describe(), "owner": d.owner,
+        "enabled": d.enabled, "max_turns": d.max_turns, "body": d.body.trim(), "commit": commit, "tz": tz.name(), "tz_set": d.tz_set,
+        "once": d.once().is_some(), "passed": d.once().is_some() && d.next_after(now).is_none(), "notes": d.notes(now),
         "next": next, "runs": runs, "can_run": see, "can_toggle": q.scope == "me" || is_admin(&m), "edit": edit,
     }))
     .into_response()
@@ -956,8 +1226,8 @@ mod tests {
             assert!(parse(p, t, Some("bob")).is_err(), "{p} {t:?}");
         }
         let members = vec![Member { login: "ana".into(), email: String::new(), name: String::new(), role: "member".into(), bearer: String::new() }];
-        assert!(check_write("tasks/releve.md", team, None, &members).is_ok());
-        assert!(check_write("tasks/releve.md", &team.replace("ana", "zoe"), None, &members).unwrap_err().contains("not a member"));
+        assert!(check_write("tasks/releve.md", team, None, None, &members).is_ok());
+        assert!(check_write("tasks/releve.md", &team.replace("ana", "zoe"), None, None, &members).unwrap_err().contains("not a member"));
     }
 
     #[test]
@@ -1005,13 +1275,13 @@ mod tests {
     #[test]
     fn reschedule() {
         let t = "---\nschedule: 0 8 * * 1\nowner: lea\nenabled: false\n---\nCorps.\n";
-        let n = set_schedule(t, " 30 9 * * fri ").unwrap();
+        let n = set_when(t, Some(" 30 9 * * fri "), None, None).unwrap();
         assert_eq!(n, "---\nschedule: \"30 9 * * fri\"\nowner: lea\nenabled: false\n---\nCorps.\n");
         let d = parse("tasks/x.md", &n, None).unwrap();
-        assert_eq!((d.cron.src.as_str(), d.enabled, d.body.trim()), ("30 9 * * fri", false, "Corps."));
-        assert!(set_schedule(t, "* * * * *").unwrap_err().contains("one minute only"));
-        assert!(set_schedule(t, "0 8 * *").is_err());
-        assert!(set_schedule(t, "0 8 * * 1\"\nowner: max").is_err());
+        assert_eq!((d.src().as_str(), d.enabled, d.body.trim()), ("30 9 * * fri", false, "Corps."));
+        assert!(set_when(t, Some("* * * * *"), None, None).unwrap_err().contains("one minute only"));
+        assert!(set_when(t, Some("0 8 * *"), None, None).is_err());
+        assert!(set_when(t, Some("0 8 * * 1\"\nowner: max"), None, None).is_err());
     }
 
     #[test]
@@ -1031,5 +1301,114 @@ mod tests {
         let l = index_line("tasks/r.md", "---\nschedule: 0 8 * * 1\nowner: ana\n---\n# Relevé\nx", None, "équipe", now, tz);
         assert_eq!(l, "- tasks/r.md (équipe, au nom de ana, `0 8 * * 1`, prochaine : lun. 14 déc. 08:00) : Relevé");
         assert!(index_line("tasks/r.md", "nope", None, "équipe", now, tz).contains("NE TOURNE PAS"));
+        // A one-off, in another zone: named; once gone, « passée ».
+        let once = "---\nat: 2026-12-18 09:00\ntz: America/New_York\n---\n# Appel\nx";
+        assert_eq!(index_line("tasks/o.md", once, Some("ana"), "à ana", now, tz), "- tasks/o.md (à ana, `at 2026-12-18 09:00`, America/New_York, prochaine : ven. 18 déc. 09:00) : Appel");
+        let later = Utc.with_ymd_and_hms(2026, 12, 19, 0, 0, 0).unwrap();
+        assert!(index_line("tasks/o.md", once, Some("ana"), "à ana", later, tz).ends_with("passée) : Appel"));
+    }
+
+    fn def(text: &str) -> Result<Def, String> {
+        parse("tasks/t.md", text, Some("ana"))
+    }
+
+    #[test]
+    fn one_off() {
+        let d = def("---\nat: 2026-12-18 09:00\n---\nAppelle le fournisseur.").unwrap();
+        // No tz: the team's (AGENT_TZ unset in tests: Europe/Zurich).
+        assert_eq!((d.once(), d.tz, d.tz_set), (Some(at("2026-12-18 09:00")), chrono_tz::Europe::Zurich, false));
+        assert_eq!(d.describe(), "une seule fois, le ven. 18 déc. 2026 à 09:00");
+        assert_eq!(d.src(), "at 2026-12-18 09:00");
+        let run = Utc.with_ymd_and_hms(2026, 12, 18, 8, 0, 0).unwrap(); // 09:00 in Zurich (winter)
+        assert_eq!(d.next_after(run - Duration::days(3)), Some(run));
+        // Once: nothing after it.
+        assert_eq!(d.next_after(run), None);
+        // Due from its time, within the grace, never after.
+        assert_eq!(d.due_once(run - Duration::seconds(1)), None);
+        assert_eq!(d.due_once(run + Duration::seconds(20)), Some(at("2026-12-18 09:00")));
+        assert_eq!(d.due_once(run + Duration::minutes(ONCE_GRACE_MINUTES)), Some(at("2026-12-18 09:00")));
+        assert_eq!(d.due_once(run + Duration::minutes(ONCE_GRACE_MINUTES) + Duration::seconds(1)), None, "far past: not caught up");
+        assert_eq!(def("---\nat: 2026-12-18T09:00\n---\nx").unwrap().once(), d.once());
+        // Its own zone.
+        let ny = def("---\nat: 2026-12-18 09:00\ntz: America/New_York\n---\nx").unwrap();
+        assert_eq!((ny.tz_set, ny.next_after(run)), (true, Some(Utc.with_ymd_and_hms(2026, 12, 18, 14, 0, 0).unwrap())));
+        for (bad, why) in [
+            ("---\nat: 2026-12-18\n---\nx", "date et une heure"),
+            ("---\nat: 18.12.2026 09:00\n---\nx", "date et une heure"),
+            ("---\nat: 2026-12-18 09:00\nschedule: 0 9 * * *\n---\nx", "not both"),
+            ("---\nat: 2026-12-18 09:00\ntz: Europe/Zurch\n---\nx", "fuseau"),
+            ("---\ntitle: x\n---\nx", "no schedule"),
+        ] {
+            assert!(def(bad).unwrap_err().contains(why), "{bad}: {:?}", def(bad));
+        }
+    }
+
+    #[test]
+    fn clock_changes() {
+        let zh = chrono_tz::Europe::Zurich;
+        // 09:00 in Zurich stays 09:00 across the spring change (UTC moves).
+        let c = Cron::parse("0 9 * * *").unwrap();
+        assert_eq!(c.next_after(Utc.with_ymd_and_hms(2027, 3, 27, 12, 0, 0).unwrap(), zh), Some(Utc.with_ymd_and_hms(2027, 3, 28, 7, 0, 0).unwrap()));
+        assert_eq!(c.next_after(Utc.with_ymd_and_hms(2027, 3, 26, 12, 0, 0).unwrap(), zh), Some(Utc.with_ymd_and_hms(2027, 3, 27, 8, 0, 0).unwrap()));
+        // A one-off at a time skipped or repeated: refused, with one that does.
+        let gap = def("---\nat: 2027-03-28 02:30\n---\nx").unwrap_err();
+        assert!(gap.contains("dim. 28 mars 2027 02:30 n'existe pas à Europe/Zurich") && gap.contains("par exemple 03:30"), "{gap}");
+        let twice = def("---\nat: 2027-10-31 02:30\n---\nx").unwrap_err();
+        assert!(twice.contains("dim. 31 oct. 2027 02:30 a lieu deux fois à Europe/Zurich") && twice.contains("par exemple 03:30"), "{twice}");
+        // Elsewhere that day the hour is fine; in New York the change is another day.
+        assert!(def("---\nat: 2027-03-28 02:30\ntz: America/New_York\n---\nx").is_ok());
+        assert!(def("---\nat: 2027-03-14 02:30\ntz: America/New_York\n---\nx").unwrap_err().contains("n'existe pas à America/New_York"));
+        // A repeated minute runs once, at the first: not again from between the two.
+        let c = Cron::parse("30 2 * * *").unwrap();
+        let first = Utc.with_ymd_and_hms(2027, 10, 31, 0, 30, 0).unwrap(); // 02:30 CEST
+        assert_eq!(c.next_after(Utc.with_ymd_and_hms(2027, 10, 30, 12, 0, 0).unwrap(), zh), Some(first));
+        let between = Utc.with_ymd_and_hms(2027, 10, 31, 1, 10, 0).unwrap(); // 02:10 CET, the second time
+        assert_eq!(c.next_after(between, zh), Some(Utc.with_ymd_and_hms(2027, 11, 1, 1, 30, 0).unwrap()));
+        // Both UTC minutes read as the same local minute: one key (the loop's due).
+        let local = |u: DateTime<Utc>| u.with_timezone(&zh).naive_local();
+        assert_eq!(local(first), local(first + Duration::hours(1)));
+        assert!(c.matches(local(first)));
+        // The notes say it before saving.
+        let notes = c.dst_notes(zh, Utc.with_ymd_and_hms(2026, 12, 12, 12, 0, 0).unwrap());
+        assert_eq!(notes, vec![
+            "dim. 28 mars 2027 02:30 n'existe pas à Europe/Zurich (on avance l'heure) : ce passage est sauté".to_string(),
+            "dim. 31 oct. 2027 02:30 a lieu deux fois à Europe/Zurich (on recule l'heure) : un seul passage, au premier".to_string(),
+        ]);
+        assert!(Cron::parse("0 9 * * *").unwrap().dst_notes(zh, first).is_empty());
+        // Hourly: one note a day.
+        assert_eq!(Cron::parse("0 * * * *").unwrap().dst_notes(zh, Utc.with_ymd_and_hms(2026, 12, 12, 12, 0, 0).unwrap()).len(), 2);
+    }
+
+    #[test]
+    fn written_for_a_time_gone() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 0).unwrap();
+        let past = "---\nat: 2026-12-18 09:00\n---\nx";
+        let soon = "---\nat: 2026-12-18 14:00\n---\nx";
+        assert!(check_fresh("tasks/t.md", soon, None, Some("ana"), now).is_ok());
+        assert!(check_fresh("tasks/t.md", past, None, Some("ana"), now).unwrap_err().contains("ven. 18 déc. 2026 09:00 (Europe/Zurich) est déjà passé"));
+        // Moved there: refused; kept as it was (new instructions, off): fine.
+        assert!(check_fresh("tasks/t.md", past, Some(soon), Some("ana"), now).is_err());
+        assert!(check_fresh("tasks/t.md", "---\nat: 2026-12-18 09:00\nenabled: false\n---\ny", Some(past), Some("ana"), now).is_ok());
+        assert!(check_fresh("tasks/t.md", "---\nschedule: 0 9 * * *\n---\nx", None, Some("ana"), now).is_ok());
+    }
+
+    #[test]
+    fn set_when_lines() {
+        let t = "---\nschedule: 0 8 * * 1\nowner: lea\nenabled: false\n---\nCorps.\n";
+        // To a one-off: the schedule line replaced, in place.
+        let o = set_when(t, None, Some("2027-01-08 09:00"), None).unwrap();
+        assert_eq!(o, "---\nat: 2027-01-08 09:00\nowner: lea\nenabled: false\n---\nCorps.\n");
+        // Its zone: written when not the team's, after it.
+        let ny = set_when(&o, None, Some("2027-01-08T10:30"), Some("America/New_York")).unwrap();
+        assert_eq!(ny, "---\nat: 2027-01-08 10:30\ntz: America/New_York\nowner: lea\nenabled: false\n---\nCorps.\n");
+        // Back to a cron in the team's zone: the tz line follows (it was written).
+        let back = set_when(&ny, Some("0 9 * * *"), None, Some("Europe/Zurich")).unwrap();
+        assert_eq!(back, "---\nschedule: \"0 9 * * *\"\ntz: Europe/Zurich\nowner: lea\nenabled: false\n---\nCorps.\n");
+        // The team's zone, none written: nothing added; no zone given: kept.
+        assert_eq!(set_when(t, Some("0 9 * * *"), None, Some("Europe/Zurich")).unwrap(), "---\nschedule: \"0 9 * * *\"\nowner: lea\nenabled: false\n---\nCorps.\n");
+        assert!(set_when(&ny, Some("0 9 * * *"), None, None).unwrap().contains("tz: America/New_York"));
+        for (c, a, z) in [(None, None, None), (Some("0 9 * * *"), Some("2027-01-08 09:00"), None), (None, Some("demain"), None), (None, Some("2027-01-08 09:00"), Some("Mars/Base")), (None, Some("2027-01-08 09:00\"\nowner: max"), None)] {
+            assert!(set_when(t, c, a, z).is_err(), "{c:?} {a:?} {z:?}");
+        }
     }
 }

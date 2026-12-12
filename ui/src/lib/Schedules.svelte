@@ -3,8 +3,9 @@
   // definitions are tasks/*.md in the memory (the team's, mine). For each:
   // when it runs next, its last run, « Lancer maintenant » (refused while a
   // run of it goes on), off / on, its schedule changed (the next runs shown
-  // first, in the team's time). No editor for the rest (M11): a task is
-  // written by asking the assistant.
+  // first, in its time zone, with the clock changes it meets): recurring,
+  // or « Une seule fois » (a local date and time), and its zone. No editor
+  // for the rest (M11): a task is written by asking the assistant.
   import { onMount } from 'svelte'
   import { base } from './base.js'
   import { api } from './api.js'
@@ -21,7 +22,7 @@
   // The schedule being changed: its key, the draft, its next runs or why not.
   let editing = $state(null)
   let draft = $state('')
-  let preview = $state({ next: [], text: '', error: '' })
+  let preview = $state({ next: [], text: '', notes: [], tz: '', error: '' })
 
   async function load() {
     try {
@@ -61,10 +62,20 @@
   const going = (s) => ACTIVE.includes(s.last?.status)
 
   // The schedule picked without cron: how often, at what time, which days;
-  // « avancé » is the cron itself. The cron (`draft`) is what is saved.
+  // « avancé » is the cron itself. The cron (`draft`) is what is saved; for
+  // « Une seule fois », the local date and time (`at`). Both in `zone`.
   const DAYS = [[1, 'lun'], [2, 'mar'], [3, 'mer'], [4, 'jeu'], [5, 'ven'], [6, 'sam'], [0, 'dim']]
-  let mode = $state('daily') // hourly | daily | weekdays | weekly | monthly | advanced
+  let mode = $state('daily') // once | hourly | daily | weekdays | weekly | monthly | advanced
   let time = $state('08:00')
+  let onceDate = $state('')
+  let zone = $state('')
+  const ZONES = (() => { try { return Intl.supportedValuesOf('timeZone') } catch { return [] } })()
+  const zones = $derived([...new Set([tz, zone, ...ZONES].filter(Boolean))])
+  const tomorrow = () => { const d = new Date(Date.now() + 86400000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` }
+  /** What is previewed and saved: {schedule, tz} or {at, tz}. */
+  const whenOf = () => (mode === 'once' ? { at: `${onceDate} ${time}`, tz: zone } : { schedule: draft.trim(), tz: zone })
+  const filled = () => (mode === 'once' ? !!onceDate && !!time : !!draft.trim())
+  const original = (s) => JSON.stringify(s.at ? { at: s.at, tz: s.tz } : { schedule: s.schedule, tz: s.tz })
   let minute = $state(0)
   let days = $state([1])
   let dom = $state(1)
@@ -102,12 +113,20 @@
       default: return draft
     }
   }
-  $effect(() => { if (editing && mode !== 'advanced') draft = toCron() })
+  $effect(() => { if (editing && mode !== 'advanced' && mode !== 'once') draft = toCron() })
 
   function edit(s) {
     editing = key(s)
-    draft = s.schedule
-    mode = fromCron(s.schedule)
+    zone = s.tz || tz
+    if (s.at) {
+      ;[onceDate, time] = s.at.split(' ')
+      draft = ''
+      mode = 'once'
+    } else {
+      onceDate = tomorrow()
+      draft = s.schedule
+      mode = fromCron(s.schedule)
+    }
     error = ''; note = ''
   }
 
@@ -115,25 +134,28 @@
     days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d]
   }
 
-  // The next runs of the draft, as the agent reads it (its time zone).
+  // The next runs of the draft, as the agent reads it (in the zone picked),
+  // the clock changes it meets; or why not (a local time skipped or
+  // repeated by a clock change, a date gone).
   let timer
   $effect(() => {
-    const d = draft.trim()
+    const w = whenOf()
+    const k = JSON.stringify(w)
     if (!editing) return
     clearTimeout(timer)
-    if (!d) { preview = { next: [], error: '' }; return }
+    if (!filled()) { preview = { next: [], notes: [], error: '' }; return }
     timer = setTimeout(async () => {
-      try { const r = await api.schedulePreview(d); if (draft.trim() === d) preview = { next: r.next, text: r.text, error: '' } }
-      catch (e) { if (draft.trim() === d) preview = { next: [], error: e.message } }
+      try { const r = await api.schedulePreview(w); if (JSON.stringify(whenOf()) === k) preview = { next: r.next, text: r.text, notes: r.notes ?? [], tz: r.tz, error: '' } }
+      catch (e) { if (JSON.stringify(whenOf()) === k) preview = { next: [], notes: [], error: e.message } }
     }, 250)
   })
 
   async function saveSchedule(s) {
     busy = key(s); error = ''; note = ''
     try {
-      await api.scheduleSet(s.scope, s.path, draft.trim())
+      await api.scheduleSet(s.scope, s.path, whenOf())
       editing = null
-      note = `Horaire de « ${s.title} » changé : le prochain passage le suit.`
+      note = mode === 'once' ? `« ${s.title} » tournera ${preview.text} (${zone}).` : `Horaire de « ${s.title} » changé : le prochain passage le suit.`
       await load()
     } catch (e) { error = e.message }
     busy = ''
@@ -167,14 +189,14 @@
             <p class="err">{s.error}</p>
           {:else}
             <div class="head">
-              <span class="chip" class:on={s.enabled}>{s.enabled ? 'Active' : 'Coupée'}</span>
+              <span class="chip" class:on={s.enabled && !s.passed}>{s.passed ? 'Passée' : s.enabled ? 'Active' : 'Coupée'}</span>
               {#if going(s)}<span class="chip run">En cours</span>{/if}
               <a class="title" title={s.path} href="{base}/activite/tache?scope={s.scope}&path={encodeURIComponent(s.path)}">{s.title}</a>
               <span class="whose">{s.scope === 'team' ? `équipe · au nom de ${s.owner}` : 'à moi'}</span>
             </div>
             <div class="meta">
-              <span class="when" title="cron : {s.schedule}">{s.schedule_text ?? s.schedule}</span>
-              {#if s.enabled && s.next}<span>prochaine : {day(s.next)}</span>{/if}
+              <span class="when" title={s.schedule ? `cron : ${s.schedule}` : `at : ${s.at}`}>{s.schedule_text ?? s.schedule}{#if s.tz && s.tz !== tz}{' '}<span class="zone">({s.tz})</span>{/if}</span>
+              {#if s.enabled && s.next}<span>prochaine : {s.tz && s.tz !== tz ? `${s.next_text} (${s.tz})` : day(s.next)}</span>{/if}
               {#if !s.owner_member}<span class="warn">{s.owner} n'est plus dans l'équipe</span>{/if}
               {#if s.last}
                 <span>
@@ -189,6 +211,7 @@
                 <div class="picker">
                   <label class="field"><span>Quand</span>
                     <select bind:value={mode} id="sched-mode-{key(s)}">
+                      <option value="once">Une seule fois</option>
                       <option value="daily">Tous les jours</option>
                       <option value="weekdays">Du lundi au vendredi</option>
                       <option value="weekly">Certains jours</option>
@@ -197,6 +220,9 @@
                       <option value="advanced">Avancé (cron)</option>
                     </select>
                   </label>
+                  {#if mode === 'once'}
+                    <label class="field"><span>Le</span><input type="date" bind:value={onceDate} id="sched-date-{key(s)}" /></label>
+                  {/if}
                   {#if mode === 'hourly'}
                     <label class="field"><span>À la minute</span><input type="number" min="0" max="59" bind:value={minute} id="sched-min-{key(s)}" /></label>
                   {:else if mode !== 'advanced'}
@@ -205,6 +231,11 @@
                   {#if mode === 'monthly'}
                     <label class="field"><span>Le</span><input type="number" min="1" max="31" bind:value={dom} id="sched-dom-{key(s)}" /></label>
                   {/if}
+                  <label class="field"><span>Fuseau horaire</span>
+                    <select bind:value={zone} id="sched-tz-{key(s)}" class="tz">
+                      {#each zones as z (z)}<option value={z}>{z}{z === tz ? ' (équipe)' : ''}</option>{/each}
+                    </select>
+                  </label>
                 </div>
                 {#if mode === 'weekly'}
                   <div class="days" role="group" aria-label="Jours">
@@ -220,9 +251,13 @@
                   <p class="hint">Exemples : <code>0 8 * * 1</code> chaque lundi à 8 h · <code>30 17 * * mon-fri</code> en semaine à 17 h 30 · <code>0 9 1 * *</code> le 1er du mois à 9 h. Une fois par heure au plus.</p>
                 {/if}
                 {#if preview.error}<p class="err">{preview.error}</p>
-                {:else if preview.next.length}<p class="preview">{#if preview.text && preview.text !== draft.trim()}« {preview.text} » ·{' '}{/if}prochains passages ({tz}) : {preview.next.join(' · ')}</p>{/if}
+                {:else if preview.next.length && mode === 'once'}<p class="preview">« {preview.text} » · heure locale de {preview.tz}</p>
+                {:else if preview.next.length}<p class="preview">{#if preview.text && preview.text !== draft.trim()}« {preview.text} » ·{' '}{/if}prochains passages ({preview.tz}) : {preview.next.join(' · ')}</p>{/if}
+                {#if !preview.error && preview.notes?.length}
+                  <ul class="notes" aria-label="Changements d'heure">{#each preview.notes as n (n)}<li><Icon name="alert" size={12} /> {n}</li>{/each}</ul>
+                {/if}
                 <div class="actions">
-                  <button class="btn small" disabled={busy === key(s) || !!preview.error || !draft.trim() || draft.trim() === s.schedule}>Enregistrer</button>
+                  <button class="btn small" disabled={busy === key(s) || !!preview.error || !filled() || JSON.stringify(whenOf()) === original(s)}>Enregistrer</button>
                   <button type="button" class="btn ghost small" onclick={() => (editing = null)}>Annuler</button>
                 </div>
               </form>
@@ -241,7 +276,7 @@
         </li>
       {/each}
     </ul>
-    <p class="hint">Heure de l'équipe ({tz}). Pour en créer une ou changer ses instructions, demandez-le à l'assistant : « chaque lundi à 8 h, fais… ». Chaque passage utilise du crédit.</p>
+    <p class="hint">Heure de l'équipe ({tz}), sauf fuseau indiqué. Pour en créer une ou changer ses instructions, demandez-le à l'assistant : « chaque lundi à 8 h, fais… », « vendredi à 9 h, une seule fois… ». Chaque passage utilise du crédit.</p>
   </section>
 {/if}
 
@@ -277,6 +312,10 @@
   .day { border: 1px solid var(--line); background: var(--paper); color: var(--muted); border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 13px; cursor: pointer; }
   .day.on { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
   .preview { margin: 0; font-size: 13px; color: var(--ok); font-variant-numeric: tabular-nums; }
+  .notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 13px; color: var(--warn); }
+  .notes li { display: flex; gap: 6px; align-items: baseline; }
+  .zone { color: var(--faint); }
+  .field select.tz { max-width: 220px; }
   .small { height: 28px; padding: 0 10px; font-size: 13px; }
   .hint, .note { font-size: 13px; color: var(--faint); margin: 8px 0 0; }
   .fail { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 14px; margin-bottom: 8px; }

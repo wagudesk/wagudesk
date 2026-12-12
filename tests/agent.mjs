@@ -1507,6 +1507,63 @@ try {
   const TBUSY2 = x.json?.thread
   for (let i = 0; i < 50 && (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === TBUSY2)?.status !== 'done'; i++) await sleep(100)
 
+  // ---------- Backlog 05: one-off runs, a time zone per task, clock changes said ----------
+  const b5y = new Date().getFullYear() + 1
+  // The last Sunday of a month (the European clock changes), "YYYY-MM-DD".
+  const lastSunday = (y, m) => { const d = new Date(Date.UTC(y, m, 0)); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return d.toISOString().slice(0, 10) }
+  const zhAt = (d) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((q) => [q.type, q.value])); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}` }
+  // A one-off whose time is now (it fires by itself within its grace, checked in the browser part), one 30 min ago (never caught up).
+  repoOf('user-ana').main.files['tasks/once.md'] = `---\nat: ${zhAt(new Date())}\ntitle: Une fois\n---\nDis TIC. (ONCE-BODY)\n`
+  repoOf('user-ana').main.files['tasks/missed.md'] = `---\nat: ${zhAt(new Date(Date.now() - 30 * 60000))}\ntitle: Ratée\n---\nDis TIC. (MISSED-BODY)\n`
+  repoOf('user-ana').main.commit = newId()
+  const pv = (q) => call('GET', `/api/v1/schedules/preview?${new URLSearchParams(q)}`)
+  x = await pv({ at: `${b5y}-01-08 09:00` })
+  check(x.status === 200 && x.json.tz === 'Europe/Zurich' && new RegExp(`^une seule fois, le \\S+ 8 janv\\. ${b5y} à 09:00$`).test(x.json.text) && x.json.next?.length === 1 && x.json.next[0].endsWith(`8 janv. ${b5y} 09:00`), 'B05 preview: a one-off, its local date and time before saving', x.json)
+  x = await pv({ at: `${lastSunday(b5y, 3)} 02:30` })
+  check(x.status === 422 && /02:30 n'existe pas à Europe\/Zurich/.test(x.json?.error || '') && /par exemple 03:30/.test(x.json?.error || ''), `B05 preview: a local time the spring change skips, refused with one that does (${x.status})`, x.json)
+  x = await pv({ at: `${lastSunday(b5y, 10)} 02:30`, tz: 'Europe/Zurich' })
+  check(x.status === 422 && /02:30 a lieu deux fois à Europe\/Zurich/.test(x.json?.error || ''), `B05 preview: a local time the autumn change repeats, refused (${x.status})`, x.json)
+  x = await pv({ at: '2020-01-08 09:00' })
+  check(x.status === 422 && /déjà passé/.test(x.json?.error || ''), `B05 preview: a one-off in the past, refused (${x.status})`, x.json)
+  x = await pv({ schedule: '0 9 * * *', tz: 'America/New_York' })
+  check(x.status === 200 && x.json.tz === 'America/New_York' && x.json.next?.length === 3 && x.json.next.every((n) => / 09:00$/.test(n)) && !x.json.notes?.length, 'B05 preview: a recurring schedule in another zone, its local times', x.json)
+  x = await pv({ schedule: '30 2 * * *' })
+  check(x.status === 200 && x.json.notes?.some((n) => /n'existe pas .* ce passage est sauté/.test(n)) && x.json.notes?.some((n) => /a lieu deux fois .* un seul passage, au premier/.test(n)), 'B05 preview: a recurring time the clock changes touch, the rule said before saving', x.json)
+  x = await pv({ schedule: '0 9 * * *', tz: 'Mars/Olympus' })
+  check(x.status === 422 && /fuseau horaire/.test(x.json?.error || ''), `B05 preview: an unknown zone, refused (${x.status})`, x.json)
+  // The assistant writes them: a repeated local time and a past date refused, a one-off in New York written.
+  const T05 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T05}`)
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/rappel.md', content: `---\nat: ${lastSunday(b5y, 10)} 02:30\n---\nRappelle.\n` } }, { text: 'Non.' })
+  t = await turn(T05, { text: 'Le jour du changement d\'heure à 2 h 30' })
+  check(result(t)?.ok === false && /a lieu deux fois/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/rappel.md'], 'B05: a one-off at a repeated local time, refused at write time (not guessed)', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/rappel.md', content: '---\nat: 2020-01-08 09:00\n---\nRappelle.\n' } }, { text: 'Non.' })
+  t = await turn(T05, { text: 'En 2020' })
+  check(result(t)?.ok === false && /déjà passé/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/rappel.md'], 'B05: a one-off in the past, refused at write time', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/rappel.md', content: `---\nat: ${b5y}-01-08 09:00\ntz: America/New_York\ntitle: Appel New York\n---\nAppelle New York (NY-BODY).\n` } }, { text: 'Planifié.' })
+  t = await turn(T05, { text: 'Le 8 janvier à 9 h, heure de New York' })
+  check(result(t)?.ok === true && /NY-BODY/.test(repos['user-ana'].main.files['tasks/rappel.md'] || ''), 'B05: a one-off in its own zone, written', result(t))
+  script.push({ text: 'ok' })
+  reqs0 = requests.length
+  await turn(T05, { text: 'Et mes tâches ?' })
+  check(new RegExp(`tasks/rappel\\.md \\(à Ana Lopes, \`at ${b5y}-01-08 09:00\`, America/New_York, prochaine : \\S+ 8 janv\\. 09:00\\) : Appel New York`).test(sysOf(reqs0)) && /tasks\/missed\.md \(à Ana Lopes, `at [^`]+`, passée\) : Ratée/.test(sysOf(reqs0)) && /`at: 2026-12-18 09:00`/.test(sysOf(reqs0)) && /`tz: Europe\/Zurich`/.test(sysOf(reqs0)),
+    'B05 the prompt: one-offs in the index (zone, passed) and how to write at: and tz:', sysOf(reqs0).match(/# Tes tâches planifiées[\s\S]{0,900}/)?.[0])
+  x = await call('GET', '/api/v1/schedules')
+  let s5 = sOf(x.json, 'tasks/rappel.md')
+  check(s5?.at === `${b5y}-01-08 09:00` && s5.tz === 'America/New_York' && s5.schedule === null && new Date(s5.next).toISOString() === `${b5y}-01-08T14:00:00.000Z` && /^une seule fois, le /.test(s5.schedule_text) && !s5.passed && s5.enabled, 'B05 list: the one-off, its zone, its next run (09:00 New York = 14:00 UTC)', s5)
+  check(sOf(x.json, 'tasks/missed.md')?.passed === true && sOf(x.json, 'tasks/missed.md')?.next === null && sOf(x.json, 'tasks/releve.md')?.tz === 'Europe/Zurich' && sOf(x.json, 'tasks/releve.md')?.tz_set === false, 'B05 list: a one-off gone is « passée »; a task without tz keeps the team\'s', [sOf(x.json, 'tasks/missed.md'), sOf(x.json, 'tasks/releve.md')])
+  // From the page: to a one-off at a skipped time, refused; to a recurring schedule in its zone.
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', at: `${lastSunday(b5y, 3)} 02:30`, tz: 'Europe/Zurich' })
+  check(x.status === 422 && /n'existe pas/.test(x.json?.error || '') && /America\/New_York/.test(repos['user-ana'].main.files['tasks/rappel.md']), `B05 reschedule: a skipped local time refused, nothing written (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', at: '2020-01-08 09:00' })
+  check(x.status === 422 && /déjà passé/.test(x.json?.error || ''), `B05 reschedule: to a date gone, refused (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', schedule: '0 9 * * 1', tz: 'Asia/Tokyo' })
+  check(x.status === 200 && /^schedule: "0 9 \* \* 1"\ntz: Asia\/Tokyo$/m.test(repos['user-ana'].main.files['tasks/rappel.md']) && !/^at:/m.test(repos['user-ana'].main.files['tasks/rappel.md']), 'B05 reschedule: a one-off to a recurring schedule in another zone', [x.json, repos['user-ana'].main.files['tasks/rappel.md']])
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', at: `${b5y}-01-08 09:00`, tz: 'America/New_York' })
+  check(x.status === 200 && new RegExp(`^at: ${b5y}-01-08 09:00\\ntz: America/New_York$`, 'm').test(repos['user-ana'].main.files['tasks/rappel.md']), 'B05 reschedule: back to a one-off', repos['user-ana'].main.files['tasks/rappel.md'])
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', schedule: '0 9 * * 1', at: `${b5y}-01-08 09:00` })
+  check(x.status === 400, `B05 reschedule: a cron and a date at once, 400 (${x.status})`)
+
   // ---------- Backlog 01: notifications ----------
   let nx = await call('GET', '/api/v1/notifications')
   const nOf = (j, th, st) => j?.notifications?.find((n) => n.thread === th && (!st || n.status === st))
@@ -1909,6 +1966,52 @@ try {
     await click(ep, 'Enregistrer')
     await sleep(1200)
     check(/schedule: "0 7 \* \* 2"/.test(repos.workspace.main.files['tasks/stock.md'] + repos['user-ana'].main.files['tasks/releve.md']), 'browser: saved', [repos.workspace.main.files['tasks/stock.md'], repos['user-ana'].main.files['tasks/releve.md']])
+    // Backlog 05: « Une seule fois » in the picker (a date, a time, a zone), refused at a time the clock change skips, the local time shown before saving.
+    const op = await open('ana', 1280, '/activite?vue=planifiees')
+    await op.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})
+    const opEdit = () => op.evaluate(() => [...[...document.querySelectorAll('.sched')].find((li) => /Appel New York/.test(li.textContent))?.querySelectorAll('button') ?? []].find((b) => /Modifier l'horaire/.test(b.textContent))?.click())
+    await opEdit()
+    await sleep(900)
+    const picked = await op.evaluate(() => ({ mode: document.querySelector('.edit select')?.value, date: document.querySelector('.edit input[type=date]')?.value, time: document.querySelector('.edit input[type=time]')?.value, tz: document.querySelector('.edit select.tz')?.value }))
+    check(picked.mode === 'once' && picked.date === `${b5y}-01-08` && picked.time === '09:00' && picked.tz === 'America/New_York', 'browser B05: the picker reads a one-off (« Une seule fois », its date, time and zone)', picked)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    check(new RegExp(`« une seule fois, le \\S+ 8 janv\\. ${b5y} à 09:00 » · heure locale de America/New_York`).test(body), 'browser B05: the one-off\'s local time and zone shown', body)
+    const setVal = (sel, v) => op.evaluate((s, val) => { const i = document.querySelector(s); i.value = val; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })) }, sel, v)
+    await op.select('.edit select.tz', 'Europe/Zurich')
+    await setVal('.edit input[type=date]', lastSunday(b5y, 3))
+    await setVal('.edit input[type=time]', '02:30')
+    await sleep(900)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    const saveOff = await op.evaluate(() => [...document.querySelectorAll('.edit button')].find((b) => b.textContent.trim() === 'Enregistrer')?.disabled)
+    check(/02:30 n'existe pas à Europe\/Zurich/.test(body) && saveOff === true, 'browser B05: a time the spring change skips, said before saving, Enregistrer off', [body, saveOff])
+    await shot(op, 'tasks-once-gap')
+    await setVal('.edit input[type=time]', '09:15')
+    await sleep(900)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    check(new RegExp(`« une seule fois, le dim\\. \\d+ mars ${b5y} à 09:15 » · heure locale de Europe/Zurich`).test(body), 'browser B05: the new date in local time, before saving', body)
+    await shot(op, 'tasks-once')
+    await click(op, 'Enregistrer')
+    await sleep(1200)
+    const rap = repos['user-ana'].main.files['tasks/rappel.md']
+    check(new RegExp(`^at: ${lastSunday(b5y, 3)} 09:15\\ntz: Europe/Zurich$`, 'm').test(rap) && !/^schedule:/m.test(rap) && /NY-BODY/.test(rap), 'browser B05: saved (at, tz), the rest kept', rap)
+    // Recurring, the clock changes it meets said before saving.
+    await opEdit()
+    await sleep(600)
+    await op.select('.edit select', 'daily')
+    await setVal('.edit input[type=time]', '02:30')
+    await sleep(900)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    check(/prochains passages \(Europe\/Zurich\)/.test(body) && /ce passage est sauté/.test(body) && /un seul passage, au premier/.test(body), 'browser B05: a daily 02:30, the clock changes it meets said before saving', body)
+    await click(op, 'Annuler')
+    // The one-off that fired by itself: once, kept in its history; the one missed far past never ran.
+    let once5 = null
+    for (let i = 0; i < 150 && !once5?.runs?.some((r) => r.status === 'done'); i++) { once5 = (await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/once.md' })}`)).json; if (!once5?.runs?.some((r) => r.status === 'done')) await sleep(1000) }
+    check(once5?.runs?.length === 1 && once5.runs[0].trigger === 'schedule' && once5.passed === true && once5.next?.length === 0 && psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/once.md'`) === '1', 'B05: a one-off ran by itself, once, and stays in its history', once5)
+    check(psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/missed.md'`) === '0', 'B05: a one-off missed far past (server down) is not caught up', psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/missed.md'`))
+    const opg = await open('ana', 1280, `/activite/tache?${new URLSearchParams({ scope: 'me', path: 'tasks/once.md' })}`)
+    body = await opg.evaluate(() => document.body.innerText)
+    check(/Passée/.test(body) && /une seule fois, le /.test(body) && /c'est passé/.test(body) && /prévu/.test(body) && /finie/.test(body), 'browser B05: a one-off\'s page after it ran (« Passée », its run in the history)', body.slice(0, 900))
+    await shot(opg, 'task-once')
     // The working animation, while the model thinks (nothing written yet), in a long conversation: drawn, close to the input.
     const TW = TP
     const wp = await open('ana', 1280, `/t/${TW}`)

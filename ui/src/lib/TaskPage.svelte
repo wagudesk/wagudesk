@@ -66,8 +66,8 @@
     <header>
       <h1>{t.title}</h1>
       <div class="meta">
-        <span class="chip" class:on={t.enabled}>{t.enabled ? 'Active' : 'Coupée'}</span>
-        <span title="cron : {t.schedule}">{t.schedule_text}</span>
+        <span class="chip" class:on={t.enabled && !t.passed}>{t.passed ? 'Passée' : t.enabled ? 'Active' : 'Coupée'}</span>
+        <span title={t.schedule}>{t.schedule_text} <span class="zone">({t.tz})</span></span>
         <span>· {t.scope === 'team' ? `équipe, au nom de ${t.owner}` : 'à moi'}</span>
         <code>{t.path}</code>
       </div>
@@ -95,11 +95,15 @@
         {/if}
       </div>
       <div class="box">
-        <h2>Prochains passages</h2>
+        <h2>{t.once ? 'Passage prévu' : 'Prochains passages'}</h2>
         {#if t.next.length}
           <ul class="next">{#each t.next as n (n.at)}<li>{n.text}</li>{/each}</ul>
-          <p class="hint">Heure de l'équipe ({t.tz}). Chaque passage utilise du crédit.</p>
+          <p class="hint">Heure locale de {t.tz}{t.tz_set ? '' : ' (celle de l\'équipe)'}. {t.once ? 'Une seule fois : elle reste ensuite dans l\'historique.' : ''} Chaque passage utilise du crédit.</p>
+        {:else if t.passed}<p class="hint">Une seule fois, c'est passé : son passage est dans l'historique ci-dessous (une date manquée de plus de 10 minutes, serveur arrêté, n'est pas rattrapée).</p>
         {:else}<p class="hint">{t.enabled ? 'Aucun dans les 5 prochaines années.' : 'Coupée : aucun passage prévu.'}</p>{/if}
+        {#if t.notes?.length}
+          <ul class="notes" aria-label="Changements d'heure">{#each t.notes as n (n)}<li>{n}</li>{/each}</ul>
+        {/if}
       </div>
     </div>
 
@@ -156,6 +160,8 @@
   textarea { width: 100%; font: 14px/1.5 var(--sans, inherit); padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); resize: vertical; }
   .next { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
   .hint { margin: 0; font-size: 13px; color: var(--faint); }
+  .notes { margin: 0; padding-left: 18px; display: grid; gap: 2px; font-size: 13px; color: var(--warn); }
+  .zone { color: var(--faint); }
   .note { margin: 0; font-size: 13px; color: var(--ok); }
   .fail { margin: 0; color: var(--danger); font-size: 14px; }
   .n { background: var(--sand); border-radius: 999px; padding: 0 7px; font-size: 12px; color: var(--muted); }

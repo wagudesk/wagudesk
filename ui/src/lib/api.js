@@ -44,8 +44,9 @@ export const api = {
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),
   scheduleEnabled: (scope, path, enabled) => call('POST', '/schedules/enabled', { scope, path, enabled }),
-  scheduleSet: (scope, path, schedule) => call('POST', '/schedules/schedule', { scope, path, schedule }),
-  schedulePreview: (schedule) => call('GET', `/schedules/preview?${new URLSearchParams({ schedule })}`),
+  // when: {schedule} (a cron) or {at} ("2026-12-18 09:00", once), and {tz} (a named zone).
+  scheduleSet: (scope, path, when) => call('POST', '/schedules/schedule', { scope, path, ...when }),
+  schedulePreview: (when) => call('GET', `/schedules/preview?${new URLSearchParams(when)}`),
   // The member's server machine (vm-runner): state, disk, background commands; reset.
   scheduleTask: (scope, path) => call('GET', `/schedules/task?${new URLSearchParams({ scope, path })}`),
   scheduleBody: (scope, path, body, expect) => call('POST', '/schedules/body', { scope, path, body, expect }),

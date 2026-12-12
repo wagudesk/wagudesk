@@ -838,7 +838,7 @@ impl Memory {
         let new = crate::schedule::with_body(&now, body)?;
         let login = (scope == Scope::Me).then_some(m.login.as_str());
         crate::schedule::parse(path, &new, login)?;
-        crate::schedule::check_write(path, &new, login, members)?;
+        crate::schedule::check_write(path, &new, Some(&now), login, members)?;
         if !has_branch {
             self.post("branch", json!({ "repo": repo, "name": branch, "from": "main" })).await?;
         }
@@ -851,9 +851,10 @@ impl Memory {
         }
     }
 
-    /// A task's schedule changed (the page): its `schedule` line, checked.
-    pub(crate) async fn set_task_schedule(&self, scope: Scope, m: &Member, path: &str, cron: &str) -> Result<String, String> {
-        self.set_task_header(scope, m, path, "replanifiée", |t| crate::schedule::set_schedule(t, cron)).await
+    /// A task's schedule changed (the page): its `schedule` (cron) or `at`
+    /// (once) line, its `tz` when given, checked.
+    pub(crate) async fn set_task_schedule(&self, scope: Scope, m: &Member, path: &str, cron: Option<&str>, at: Option<&str>, tz: Option<&str>) -> Result<String, String> {
+        self.set_task_header(scope, m, path, "replanifiée", |t| crate::schedule::set_when(t, cron, at, tz)).await
     }
 
     /// A task's header changed by `edit`, committed on main if the file did
@@ -870,7 +871,9 @@ impl Memory {
         let (now, at) = self.read(&repo, "main", path).await?;
         let now = now.ok_or("tâche inconnue")?;
         let new = edit(&now)?;
-        crate::schedule::parse(path, &new, (scope == Scope::Me).then_some(m.login.as_str()))?;
+        let login = (scope == Scope::Me).then_some(m.login.as_str());
+        crate::schedule::parse(path, &new, login)?;
+        crate::schedule::check_fresh(path, &new, Some(&now), login, chrono::Utc::now())?;
         let msg = format!("Tâche planifiée {what} : {path}");
         match self.change_on(&repo, "main", m, &msg, vec![json!({ "path": path, "content": new })], Some(&at)).await {
             Ok(_) => Ok(format!("{path} {what}")),
@@ -977,7 +980,7 @@ impl Memory {
             .collect();
         if !tasks.is_empty() || mine.tasks_more + org.tasks_more > 0 {
             mem.push_str(&format!(
-                "# Tes tâches planifiées\n\nElles tournent seules à l'heure dite (heure de l'équipe : {}), au nom de leur propriétaire ; leurs passages sont dans task_history.\n\n{}\n\n",
+                "# Tes tâches planifiées\n\nElles tournent seules à l'heure dite (heure de l'équipe : {}, sauf fuseau indiqué), au nom de leur propriétaire ; leurs passages sont dans task_history.\n\n{}\n\n",
                 tz.name(),
                 index(&tasks, mine.tasks_more + org.tasks_more, "memory_list, dossier tasks/")
             ));
@@ -988,13 +991,15 @@ impl Memory {
              - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
              - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise ; assistant/notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
              Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.\n\
-             Une tâche qui doit revenir seule (« chaque lundi matin, fais le relevé ») devient une tâche planifiée : tasks/<nom>.md, dans la mémoire de {who} pour lui, dans celle de l'équipe pour l'équipe (owner obligatoire : au nom de qui elle tourne). En-tête entre deux lignes `---` : `schedule: 0 8 * * 1` (cron à cinq champs : minute heure jour mois jour-de-semaine, une seule minute : au plus une fois par heure), `owner: <login>` (équipe seulement), `enabled: true`, `max_turns: 20` au besoin ; puis les instructions, écrites comme une demande. Chaque passage coûte du crédit à l'équipe : propose un rythme raisonnable et fais confirmer l'horaire. Pour la couper, `enabled: false`. scripts/ garde des scripts, mais rien ne les exécute seul pour l'instant.",
+             Une tâche qui doit revenir seule (« chaque lundi matin, fais le relevé ») devient une tâche planifiée : tasks/<nom>.md, dans la mémoire de {who} pour lui, dans celle de l'équipe pour l'équipe (owner obligatoire : au nom de qui elle tourne). En-tête entre deux lignes `---` : `schedule: 0 8 * * 1` (cron à cinq champs : minute heure jour mois jour-de-semaine, une seule minute : au plus une fois par heure), ou, pour une seule fois (« vendredi à 9 h »), `at: 2026-12-18 09:00` (date et heure locales, à venir ; elle ne tourne qu'une fois et reste dans l'historique ; ratée de plus de {grace} minutes, serveur arrêté, elle n'est pas rattrapée) ; `tz: Europe/Zurich` si l'heure est celle d'un autre fuseau que celui de l'équipe ({tz}) ; `owner: <login>` (équipe seulement), `enabled: true`, `max_turns: 20` au besoin ; puis les instructions, écrites comme une demande. Écris l'heure locale telle que la personne la dit : jamais convertie en UTC. Une heure qui n'existe pas ou existe deux fois au changement d'heure est refusée pour `at` : propose une autre heure. Une tâche récurrente à une telle heure saute le passage qui n'existe pas et ne tourne qu'une fois quand l'heure se répète : dis-le si c'est le cas. Chaque passage coûte du crédit à l'équipe : propose un rythme raisonnable et fais confirmer l'horaire (le jour, la date et l'heure en toutes lettres). Pour la couper, `enabled: false`. scripts/ garde des scripts, mais rien ne les exécute seul pour l'instant.",
             team_rule = if is_admin(m) {
                 "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
                     .replace("{who}", &who)
             } else {
                 format!("{who} n'est pas admin : ce que tu y écris devient sa proposition, qu'un admin de l'équipe validera ; dis-le-lui.")
             },
+            grace = crate::schedule::ONCE_GRACE_MINUTES,
+            tz = tz.name(),
         ));
         let name = org.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| default_name.to_string());
         let tone = org.tone.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "professionnel et chaleureux".into());
@@ -1589,7 +1594,7 @@ impl Tools {
             if content.len() > FILE_MAX {
                 return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
             }
-            self.task_ok(scope, m, p, &content)?;
+            self.task_ok(scope, m, p, &content, now.as_deref())?;
             match self.mem.change_on(&repo, &branch, m, msg, vec![json!({ "path": p, "content": content })], Some(&at)).await {
                 Ok(r) => return Ok(format!("{p}: {r}{}", budget(scope, p, content.len()).unwrap_or_default())),
                 Err(e) if moved(&e) => last = e,
@@ -1600,13 +1605,14 @@ impl Tools {
     }
 
     /// A scheduled task's file as it will be: a definition that runs
-    /// (schedule.rs), its owner a member.
-    fn task_ok(&self, scope: Scope, m: &Member, p: &str, content: &str) -> Result<(), String> {
+    /// (schedule.rs), its owner a member; `before`: the file as it was (a
+    /// one-off whose time went may stay as it is).
+    fn task_ok(&self, scope: Scope, m: &Member, p: &str, content: &str, before: Option<&str>) -> Result<(), String> {
         if !p.starts_with("tasks/") {
             return Ok(());
         }
         let login = (scope == Scope::Me).then_some(m.login.as_str());
-        crate::schedule::check_write(p, content, login, &self.app.members.get())
+        crate::schedule::check_write(p, content, before, login, &self.app.members.get())
     }
 
     fn repo(&self, scope: Scope, m: &Member) -> String {
@@ -1723,9 +1729,9 @@ impl Tools {
         }
         no_secret(&a.content)?;
         no_secret(a.message.as_deref().unwrap_or_default())?;
-        self.task_ok(a.scope, &m, &p, &a.content)?;
         let (repo, branch) = self.mem.target(a.scope, &m).await?;
         let (now, at) = self.mem.read(&repo, &branch, &p).await?;
+        self.task_ok(a.scope, &m, &p, &a.content, now.as_deref())?;
         let reread = || {
             let how = if branch == "main" { String::new() } else { format!(" with proposal \"{branch}\"") };
             format!("`{p}` changed since you read it: read it again (memory_read{how}) and redo your change on what is there now, or change only your passage with memory_edit")

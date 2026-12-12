@@ -171,6 +171,35 @@ définitions planifiées vivent en mémoire git (§5).
   passage et son résumé). *Fait le 2026-12-12 : elle l'ouvre en lecture
   seule (fil, événements, images ; ni écrire, ni répondre, ni arrêter).*
 
+**Ponctuelles et fuseau horaire (BACKLOG.md 05, fait le 2026-12-12).**
+- `at: 2026-12-18 09:00` à la place de `schedule` : une seule fois, à
+  cette date et heure locales. Elle part dès que l'heure est venue, avec
+  une **marge de 10 minutes** (`ONCE_GRACE_MINUTES` : un redémarrage, le
+  pas de la boucle) ; au-delà (serveur arrêté), elle n'est pas rattrapée.
+  Jamais deux fois : même clé `(tâche, échéance)` unique. Elle reste
+  ensuite listée (« Passée ») avec son passage dans l'historique de sa
+  page. Écrire (ou déplacer) une ponctuelle à une date déjà passée est
+  refusé ; une ponctuelle passée qu'on ne fait que modifier (instructions,
+  couper) reste acceptée.
+- `tz: Europe/Zurich` (facultatif) : le fuseau de la tâche, récurrente
+  ou ponctuelle ; sans lui, celui de l'équipe (`AGENT_TZ`). Les tâches
+  existantes, sans `tz`, gardent leur horaire. La boucle parcourt les
+  minutes UTC et lit chacune dans le fuseau de la tâche : 09:00 à Zurich
+  reste 09:00 après le changement d'heure (l'heure UTC bouge).
+- Changement d'heure, **jamais interprété en silence** : une heure
+  ponctuelle qui n'existe pas (on avance l'heure) ou qui a lieu deux fois
+  (on recule) est **refusée** à l'écriture, avec une heure qui convient
+  (« par exemple 03:30 »). Une récurrente garde la règle d'avant, désormais
+  **affichée avant d'enregistrer** (aperçu et page de la tâche, sur les
+  douze mois à venir) : la minute qui n'existe pas est sautée, celle qui
+  se répète ne tourne qu'une fois, à la première.
+- « Modifier l'horaire » : « Une seule fois » (date et heure) en plus des
+  rythmes, et le fuseau (celui de l'équipe par défaut) ; l'aperçu
+  (`/api/v1/schedules/preview?at=…&tz=…`) montre la date et l'heure
+  locales, ou pourquoi elles ne vont pas. L'assistant connaît `at:` et
+  `tz:` (consigne « Ta mémoire »), écrit l'heure telle qu'on la dit, sans
+  la convertir en UTC.
+
 ## 6. Lot 4 : une VM sans onglet (« bun run »)
 
 Un service **`vm-runner`** par stack (Bun ou Node + `unkernel/node`, même

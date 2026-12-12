@@ -78,7 +78,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [x] 02. Gestion des tâches planifiées (M) — fait le 2026-12-12 : « Modifier l'horaire » (prochains passages en heure locale avant d'enregistrer), un seul passage à la fois (page et planificateur : verrou par tâche, refus avec lien vers le passage en cours)
 - [ ] 03. Suggestion de skill après une tâche réussie (S–M) — rien ; les skills s'écrivent aujourd'hui en demandant à l'assistant
 - [ ] 04. Déclencheur Dolibarr : facture échue → brouillon de relance → notification (M–L) — rien ; à bâtir sur le planificateur, un brouillon par facture et par rappel
-- [ ] 05. Tâches ponctuelles et fuseau horaire (S–M) — existe : `AGENT_TZ` pour l'équipe, changement d'heure géré ; manque : exécution unique, fuseau par tâche, heure ambiguë refusée
+- [x] 05. Tâches ponctuelles et fuseau horaire (S–M) — fait le 2026-12-12 : `at: 2026-12-18 09:00` (une seule fois, gardée dans l'historique, rattrapée au plus 10 minutes), `tz:` par tâche (défaut `AGENT_TZ`), « Une seule fois » et le fuseau dans « Modifier l'horaire » ; une heure ponctuelle qui n'existe pas ou existe deux fois est refusée, une récurrente suit une règle affichée avant d'enregistrer (sautée / une fois, à la première)
 
 ### P1 — après validation terrain
 
