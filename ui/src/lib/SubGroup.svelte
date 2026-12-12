@@ -55,7 +55,7 @@
           {:else if r.status === 'starting'}<span class="chip">démarre</span>
           {:else if r.status}<span class="chip" class:on={r.status === 'done'} class:bad={r.status === 'failed'} class:warn={r.status === 'waiting'}>{STATUS[r.status] ?? r.status}</span>{/if}
           {#if r.cost}<span class="cost">{r.cost}</span>{/if}
-          {#if r.id}<a href="{base}/t/{r.id}" onclick={(e) => { if (window.innerWidth >= 900) { e.preventDefault(); app.peek = r.id } }} title="Ouvrir à côté (plein écran sur un petit écran)">ouvrir</a>{/if}
+          {#if r.id}<a href="{base}/t/{r.id}" onclick={(e) => { if (window.innerWidth >= 900 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) { e.preventDefault(); app.peek = r.id } }} title="Ouvrir à côté (plein écran sur un petit écran)">ouvrir</a>{/if}
         </div>
         {#if r.reason}<p class="line bad">{r.reason}</p>
         {:else if r.tool}<p class="line">{r.tool}…</p>

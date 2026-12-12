@@ -380,8 +380,10 @@ pub fn set_schedule(text: &str, cron: &str) -> Result<String, String> {
 
 /// The definition with other instructions (its body); the header kept.
 pub fn with_body(text: &str, body: &str) -> Result<String, String> {
-    let Some(rest) = text.strip_prefix("---\n") else { return Err("no header".into()) };
-    let end = rest.find("\n---").ok_or("no header end")?;
+    // As parse(): a BOM and CRLF line ends are fine (written back as LF).
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let Some(rest) = text.strip_prefix("---\n") else { return Err("la tâche n'a pas d'en-tête entre deux lignes `---`".into()) };
+    let end = rest.find("\n---").ok_or("l'en-tête de la tâche n'a pas de `---` de fin")?;
     let head = &rest[..end];
     let body = body.trim();
     if body.is_empty() {
@@ -804,13 +806,18 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         "team" => None,
         _ => return err(StatusCode::NOT_FOUND, "mémoire inconnue (me ou team)"),
     };
+    // Only a task's file (tasks/<name>.md): not a door to the rest of a memory.
+    if !task_path(&q.path) || q.path.contains("..") {
+        return err(StatusCode::NOT_FOUND, "tâche inconnue");
+    }
     let (text, commit) = match mem.task_file(login, &q.path).await {
         Ok(x) => x,
         Err(e) => return err(StatusCode::NOT_FOUND, &e),
     };
     let d = match parse(&q.path, &text, login) {
         Ok(d) => d,
-        Err(e) => return Json(json!({ "scope": q.scope, "path": q.path, "error": e, "commit": commit, "text": text })).into_response(),
+        // Never the raw text: the error says what is wrong.
+        Err(e) => return Json(json!({ "scope": q.scope, "path": q.path, "error": e, "commit": commit })).into_response(),
     };
     let tz = tz();
     let mut next = Vec::new();
@@ -981,6 +988,18 @@ mod tests {
         let h = "---\nschedule: 0 8 * * 1\ntitle: Stock\n---\nCompte.\n";
         assert_eq!(with_body(h, "Recompte.").unwrap(), "---\nschedule: 0 8 * * 1\ntitle: Stock\n---\nRecompte.\n");
         assert!(with_body(h, "  ").is_err());
+        // CRLF, as parse() takes it.
+        let c = "---\r\nschedule: 0 8 * * 1\r\ntitle: Stock\r\n---\r\nCompte.\r\n";
+        assert_eq!(with_body(c, "Recompte.").unwrap(), "---\nschedule: 0 8 * * 1\ntitle: Stock\n---\nRecompte.\n");
+        assert!(with_body("Pas d'en-tête.", "X").unwrap_err().contains("en-tête"));
+    }
+
+    #[test]
+    fn task_paths_only() {
+        assert!(task_path("tasks/releve.md"));
+        for p in ["index.html", "assistant/context.md", "tasks/../index.md", "tasks/a/b.md", "tasks/.md", "tasks/x.txt"] {
+            assert!(!task_path(p), "{p}");
+        }
     }
 
     #[test]

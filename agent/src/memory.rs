@@ -772,6 +772,9 @@ impl Memory {
     /// or a member's own.
     /// One task's definition on main, with the commit it was read at (its page).
     pub(crate) async fn task_file(&self, login: Option<&str>, path: &str) -> Result<(String, String), String> {
+        if !crate::schedule::task_path(path) || path.contains("..") {
+            return Err("tâche inconnue".into());
+        }
         let repo = match login {
             Some(l) => personal(l),
             None => self.org.clone(),
@@ -804,28 +807,41 @@ impl Memory {
             return Err("tâche inconnue".into());
         }
         no_secret(body)?;
-        let (repo, branch) = self.target(scope, m).await?;
-        // Read where it will be written (a proposal starts from main).
-        let (now, at) = self.read(&repo, &branch, path).await?;
-        let (now, at) = match now {
-            Some(t) => (t, at),
-            None => {
-                let (t, a) = self.read(&repo, "main", path).await?;
-                (t.ok_or("tâche inconnue")?, a)
-            }
+        // Where it will be written: main (mine, an admin's), or the member's
+        // proposal, made from main only once the change checked out.
+        let (repo, branch) = match scope {
+            Scope::Team if !is_admin(m) => (self.org.clone(), format!("{PROPOSAL}{}", m.login)),
+            _ => self.target(scope, m).await?,
         };
+        let proposal = branch != "main";
+        // `expect` is main's commit (the page reads main): checked there.
+        let (main_now, main_at) = self.read(&repo, "main", path).await?;
+        let main_now = main_now.ok_or("tâche inconnue")?;
         let e = expect.trim();
-        if !e.is_empty() && !at.starts_with(e) {
+        if !e.is_empty() && !main_at.starts_with(e) {
             match self.file_at(&repo, e, path).await {
-                Ok(Some(then)) if then == now => {}
+                Ok(Some(then)) if then == main_now => {}
                 _ => return Err("la tâche a changé entre-temps : rechargez la page".into()),
             }
         }
+        // A proposal builds on its own version of the file when it has one
+        // (an earlier proposal), else on main's.
+        let has_branch = !proposal || self.branches(&repo).await?.iter().any(|(n, _)| *n == branch);
+        let (now, at) = if proposal && has_branch {
+            match self.read(&repo, &branch, path).await? {
+                (Some(t), a) => (t, a),
+                (None, a) => (main_now, a),
+            }
+        } else {
+            (main_now, main_at)
+        };
         let new = crate::schedule::with_body(&now, body)?;
         let login = (scope == Scope::Me).then_some(m.login.as_str());
         crate::schedule::parse(path, &new, login)?;
         crate::schedule::check_write(path, &new, login, members)?;
-        let proposal = branch != "main";
+        if !has_branch {
+            self.post("branch", json!({ "repo": repo, "name": branch, "from": "main" })).await?;
+        }
         let msg = format!("Tâche planifiée, instructions : {path}");
         match self.change_on(&repo, &branch, m, &msg, vec![json!({ "path": path, "content": new })], Some(&at)).await {
             Ok(_) if proposal => Ok((format!("Proposé aux admins : {path} (proposition {branch})"), true)),

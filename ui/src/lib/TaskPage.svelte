@@ -47,7 +47,12 @@
   const STATUS = { queued: 'en file', running: 'en cours', waiting: 'à confirmer', done: 'finie', failed: 'échec', cancelled: 'annulée', interrupted: 'interrompue' }
   const TRIGGER = { schedule: 'prévu', manual: 'à la main' }
   const money = (n) => (n > 0.0005 ? `${n.toFixed(3).replace('.', ',')} $` : '—')
-  const dur = (s) => (s == null ? '—' : s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, '0')}` : `${Math.floor(s / 3600)} h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}`)
+  // Rounded first, then split (119.6 s: « 2 min 00 », not « 1 min 60 »).
+  const dur = (x) => {
+    if (x == null) return '—'
+    const s = Math.round(x)
+    return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 3600)} h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}`
+  }
   const total = $derived((t?.runs ?? []).reduce((a, r) => a + (r.cost || 0), 0))
 </script>
 

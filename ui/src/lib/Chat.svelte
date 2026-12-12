@@ -45,13 +45,16 @@
   /** What kind of thread (chat, scheduled, sub, background) and where it comes from (api.rs origin). */
   let kind = $state('chat')
   let origin = $state(null)
+  /** How its last run ended (threads.status: done, failed, waiting, interrupted…). */
+  let status = $state(null)
   // The thread's first message: in a thread the machine started, what the model was told (Opening.svelte).
   const firstUser = $derived(messages.find((m) => m.role === 'user')?.id ?? null)
   // A task's thread that ended (audit 2C): its report first (the final
   // answer, how many actions), the run itself folded. Only while nobody
-  // wrote in it but its opening.
+  // wrote in it but its opening, and only a run that ended well: one that
+  // waits for a confirmation, failed or was interrupted shows its steps.
   const report = $derived.by(() => {
-    if (kind === 'chat' || running) return null
+    if (kind === 'chat' || running || status !== 'done' || gates.length) return null
     if (messages.filter((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text')).length !== 1) return null
     const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'text' && p.text.trim()))
     if (!last) return null
@@ -72,6 +75,7 @@
       readonly = t.readonly ? t.owner : null
       origin = t.origin ?? null
       kind = t.thread?.kind ?? 'chat'
+      status = t.thread?.status ?? null
       app.view = { id, title: t.thread?.title ?? null, kind, origin, readonly }
       queued = t.queued ?? []
       gates = t.gates ?? []
@@ -110,6 +114,7 @@
   function on(name, d) {
     if (name === 'run') {
       running = d.status === 'running'
+      status = d.status
       if (d.status === 'running') { failure = ''; return }
       partial = null
       if (d.status === 'failed') failure = d.error || 'La réponse a échoué.'

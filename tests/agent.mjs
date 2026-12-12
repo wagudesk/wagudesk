@@ -1655,6 +1655,30 @@ try {
   x = await call('POST', '/api/v1/memory/proposals/max/reject', 'ana', { expect: pMax?.head })
   check(x.status === 200 && !repos.workspace['wagu/memoire-max'], 'an admin rejects it (the proposal gone)', [x.status, x.json])
 
+  // ---------- UI-3 review fixes ----------
+  // A task's page reads tasks/*.md only: no other file of a memory through it.
+  const ctx = repos.workspace.main.files['assistant/context.md']
+  for (const path of ['assistant/context.md', 'index.html', 'tasks/../assistant/context.md', 'tasks/x/../../assistant/context.md']) {
+    x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path })}`, 'max')
+    check(x.status === 404 && !x.text.includes(ctx.trim().slice(0, 40)) && !('text' in (x.json || {})), `a task's page for ${path}: 404, nothing of the file`, [x.status, x.text.slice(0, 300)])
+  }
+  // A task file that does not parse: its error, never its raw text.
+  repos.workspace.main.files['tasks/broken.md'] = 'BROKEN-RAW-TEXT sans en-tête\n'
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path: 'tasks/broken.md' })}`, 'max')
+  delete repos.workspace.main.files['tasks/broken.md']
+  check(x.status === 200 && x.json.error && !x.text.includes('BROKEN-RAW-TEXT'), 'a task that does not parse: its error, not its text', x.text.slice(0, 300))
+  // A member's failed edit leaves no proposal; two edits of the same team task (the page sends main's commit): both proposed.
+  const cs = (await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path: 'tasks/stock.md' })}`, 'max')).json?.commit
+  x = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: '   ', expect: cs })
+  check(x.status === 422 && !repos.workspace['wagu/memoire-max'], 'a member\'s refused edit: no empty proposal left', [x.status, x.json, Object.keys(repos.workspace)])
+  x = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: 'Compte le stock (STOCK-PROP-2).', expect: cs })
+  const xp2 = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: 'Compte le stock et le thé (STOCK-PROP-3).', expect: cs })
+  const pf = repos.workspace['wagu/memoire-max']?.files?.['tasks/stock.md'] || ''
+  check(x.status === 200 && x.json.proposal === true && xp2.status === 200 && xp2.json.proposal === true && /STOCK-PROP-3/.test(pf) && !/STOCK-PROP/.test(repos.workspace.main.files['tasks/stock.md']), 'a member edits a team task twice: both proposed (main untouched)', [x.json, xp2.json, pf])
+  x = await call('GET', '/api/v1/memory/proposals')
+  x = await call('POST', '/api/v1/memory/proposals/max/reject', 'ana', { expect: x.json?.proposals?.find((p) => p.login === 'max')?.head })
+  check(x.status === 200 && !repos.workspace['wagu/memoire-max'], 'its proposal rejected (the memory page\'s tests expect Léa\'s alone)', [x.status, x.json])
+
   // The scheduler: tasks/tic.md fired at its minute, by itself.
   let tic = null
   for (let i = 0; i < 100 && !(tic && ticRequests.length); i++) {
@@ -1910,6 +1934,14 @@ try {
     const steps = await rp.evaluate(() => [...document.querySelectorAll('.steps li')].map((l) => l.dataset.state + ':' + l.textContent.trim()))
     check(steps.length === 1 && /^fail:✗publish$/.test(steps[0]), 'browser: the side panel lists the run\'s steps (the refused publication)', steps)
     await shot(rp, 'report-panel')
+    // ---------- UI-3 review fixes (browser) ----------
+    // A run that did not end well (failed, interrupted, waiting): its steps, not a « Compte rendu ».
+    psql(`update wgd_agent.threads set status = 'interrupted' where id = '${TBUSY}'`)
+    const rq = await open('ana', 1280, `/t/${TBUSY}`)
+    body = await rq.evaluate(() => document.body.innerText)
+    check(!/Compte rendu/.test(body) && !!(await rq.$('.tool')), 'browser: an interrupted task run shows its steps, no « Compte rendu »', body.slice(0, 500))
+    psql(`update wgd_agent.threads set status = 'done' where id = '${TBUSY}'`)
+    await rq.close()
     // 3C: a task's page, from its title in « Planifiées »: instructions, next runs, every run; instructions edited there.
     const pl = await open('ana', 1280, '/activite?vue=planifiees')
     await pl.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})

@@ -13,20 +13,56 @@
   let t = $state(null)
   let error = $state('')
   let stop = null
+  let timer = null
+  let closed = false
 
-  async function load() {
-    try { t = await api.thread(id); error = '' } catch (e) { error = e.message }
+  // Each answer for the thread asked: a late one for a thread closed
+  // meanwhile (another opened quickly) is dropped.
+  async function load(thread) {
+    try {
+      const r = await api.thread(thread)
+      if (thread === id && !closed) { t = r; error = '' }
+    } catch (e) { if (thread === id && !closed) error = e.message }
   }
+
+  // Live: a new message or the run's end reloads it (small threads); the
+  // answer being written streams as Chat.svelte merges it.
+  function on(thread, name, d) {
+    if (thread !== id || closed) return
+    if (name === 'message' || name === 'run') void load(thread)
+    else if (name === 'partial') { if (t) t.partial = d }
+    else if (name === 'delta' && t) {
+      if (!t.partial || t.partial.id !== d.message_id) t.partial = { id: d.message_id, role: 'assistant', parts: [] }
+      for (const p of d.parts) {
+        const last = t.partial.parts.at(-1)
+        if ((p.type === 'text' || p.type === 'thinking') && last?.type === p.type) last.text += p.text
+        else t.partial.parts.push({ ...p })
+      }
+    }
+  }
+
+  // Lost: read it again, then listen again (as Chat.svelte).
+  function follow(thread) {
+    stop?.()
+    stop = listen(thread, (name, d) => on(thread, name, d), () => {
+      if (thread !== id || closed) return
+      clearTimeout(timer)
+      timer = setTimeout(async () => {
+        if (thread !== id || closed) return
+        await load(thread)
+        if (thread === id && !closed) follow(thread)
+      }, 2000)
+    })
+  }
+
   $effect(() => {
     const thread = id
     t = null
-    void load()
-    stop?.()
-    // Live: a new message or the run's end reloads it (small threads).
-    stop = listen(thread, (name) => { if (name === 'message' || name === 'run') void load() }, () => {})
-    return () => stop?.()
+    void load(thread)
+    follow(thread)
+    return () => { stop?.(); stop = null; clearTimeout(timer) }
   })
-  onDestroy(() => stop?.())
+  onDestroy(() => { closed = true; stop?.(); clearTimeout(timer) })
 
   const results = $derived(new Map((t?.messages ?? []).flatMap((m) => m.parts).filter((p) => p.type === 'tool_result').map((p) => [p.id, p])))
   // What it was asked: the opening's instructions (subtasks.rs), the rest is the run.
