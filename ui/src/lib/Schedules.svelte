@@ -21,7 +21,7 @@
   // The schedule being changed: its key, the draft, its next runs or why not.
   let editing = $state(null)
   let draft = $state('')
-  let preview = $state({ next: [], error: '' })
+  let preview = $state({ next: [], text: '', error: '' })
 
   async function load() {
     try {
@@ -74,7 +74,7 @@
     clearTimeout(timer)
     if (!d) { preview = { next: [], error: '' }; return }
     timer = setTimeout(async () => {
-      try { const r = await api.schedulePreview(d); if (draft.trim() === d) preview = { next: r.next, error: '' } }
+      try { const r = await api.schedulePreview(d); if (draft.trim() === d) preview = { next: r.next, text: r.text, error: '' } }
       catch (e) { if (draft.trim() === d) preview = { next: [], error: e.message } }
     }, 250)
   })
@@ -119,11 +119,12 @@
           {:else}
             <div class="head">
               <span class="chip" class:on={s.enabled}>{s.enabled ? 'Active' : 'Coupée'}</span>
+              {#if going(s)}<span class="chip run">En cours</span>{/if}
               <span class="title" title={s.path}>{s.title}</span>
               <span class="whose">{s.scope === 'team' ? `équipe · au nom de ${s.owner}` : 'à moi'}</span>
             </div>
             <div class="meta">
-              <span><code>{s.schedule}</code></span>
+              <span class="when" title="cron : {s.schedule}">{s.schedule_text ?? s.schedule}</span>
               {#if s.enabled && s.next}<span>prochaine : {day(s.next)}</span>{/if}
               {#if !s.owner_member}<span class="warn">{s.owner} n'est plus dans l'équipe</span>{/if}
               {#if s.last}
@@ -143,7 +144,7 @@
                 </label>
                 <p class="hint">Exemples : <code>0 8 * * 1</code> chaque lundi à 8 h · <code>30 17 * * mon-fri</code> en semaine à 17 h 30 · <code>0 9 1 * *</code> le 1er du mois à 9 h. Une fois par heure au plus.</p>
                 {#if preview.error}<p class="err">{preview.error}</p>
-                {:else if preview.next.length}<p class="preview">Prochains passages ({tz}) : {preview.next.join(' · ')}</p>{/if}
+                {:else if preview.next.length}<p class="preview">{#if preview.text && preview.text !== draft.trim()}« {preview.text} » ·{' '}{/if}prochains passages ({tz}) : {preview.next.join(' · ')}</p>{/if}
                 <div class="actions">
                   <button class="btn small" disabled={busy === key(s) || !!preview.error || !draft.trim() || draft.trim() === s.schedule}>Enregistrer</button>
                   <button type="button" class="btn ghost small" onclick={() => (editing = null)}>Annuler</button>
@@ -180,6 +181,8 @@
   .chip { flex: none; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--sand-2); color: var(--muted); }
   .chip.on { background: var(--ok-soft); color: var(--ok); }
   .chip.bad { background: var(--danger-soft); color: var(--danger); }
+  .chip.run { background: var(--accent-soft); color: var(--accent-text); }
+  .when { color: var(--muted); }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--faint); font-variant-numeric: tabular-nums; }
   .meta code { font-size: 12px; }
   .warn { color: var(--warn); }

@@ -195,7 +195,8 @@
 
 <div class="ed">
   <nav class="files" aria-label="Fichiers de la machine">
-    <div class="path" title={root}>{root}</div>
+    <!-- Cut on the left (rtl) to keep the end in view; the marks keep the slashes where they are. -->
+    <div class="path" title={root}>{`\u200e${root}\u200e`}</div>
     {#if vm.state !== 'ready'}
       <p class="hint">{vm.src ? 'La machine démarre…' : 'La machine est éteinte.'}</p>
     {:else}

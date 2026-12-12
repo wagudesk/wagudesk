@@ -60,7 +60,7 @@
 
   // The bar above the page: the conversation on screen (or the page's name).
   const heading = $derived.by(() => {
-    if (current) return app.threads.find((t) => t.id === current)?.title || 'Sans titre'
+    if (current) return app.threads.find((t) => t.id === current)?.title || (app.view?.id === current ? app.view.title : null) || 'Sans titre'
     const p = page.url.pathname
     if (p.endsWith('/tasks')) return 'Tâches'
     if (p.endsWith('/notifications')) return 'Notifications'

@@ -11,6 +11,8 @@ export const app = $state({
   credit: null,
   sso: false,
   side: false, // the threads' panel, open on a small screen
+  /** The thread on screen, as loaded (Chat.svelte): {id, title, kind, origin, readonly}. */
+  view: null,
 })
 
 export async function boot() {

@@ -231,6 +231,8 @@ async fn report(app: &App, kids: &[Child]) -> String {
         if let Err(e) = sqlx::query("update wgd_agent.threads set reported_at = now() where id = any($1) and reported_at is null").bind(&ended).execute(app.db.pool()).await {
             tracing::warn!("sub-agents reported: {e:#}");
         }
+        // Their notifications too: the parent has their answers.
+        crate::notify::settle(app, &ended, false).await;
     }
     let mut out = Vec::new();
     let mut total = 0;
@@ -339,6 +341,7 @@ async fn stop(app: &App, owner: &str, c: &Child) {
         }
         let summary = "Arrêtée par l'assistant.";
         crate::tasks::set_thread(app, c.id, "cancelled", Some(summary)).await;
+        crate::notify::settle(app, &[c.id], true).await;
         app.tasks.changed(owner, c.id, &format!("↳ {}", c.title), "sub", "cancelled", Some(summary));
     }
 }
