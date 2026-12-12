@@ -347,7 +347,7 @@ try {
   let reqs0 = requests.length
   let t = await turn(T2, { text: 'Fais écho' })
   const tools = (requests[reqs0]?.tools || []).map((x) => x.function?.name).sort()
-  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__skill_suggest,agent__task_cancel,agent__task_history,agent__task_start,agent__task_status,agent__task_wait,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
+  check(tools.join(',') === 'agent__conversation_search,agent__http_fetch,agent__improvement_note,agent__list_tools,agent__skill_suggest,agent__task_cancel,agent__task_history,agent__task_start,agent__task_status,agent__task_wait,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
   check(/SITE-INSTRUCTIONS/.test(JSON.stringify(requests[reqs0]?.messages?.[0])), 'server instructions in the system prompt')
   check(mcpCalls.length === 1 && mcpCalls[0].login === 'ana' && mcpCalls[0].name === 'echo' && mcpCalls[0].args.text === 'coucou', 'tool called on the MCP server as the member', mcpCalls)
   const callPart = t.parts.find((p) => p.type === 'tool_call'), resPart = t.parts.find((p) => p.type === 'tool_result')
@@ -1210,6 +1210,58 @@ try {
   pg = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select wgd_agent.fold('Hélène ÉTÉ Œuvre Ÿ l’or')"], { encoding: 'utf8' })
   check(pg.status === 0 && pg.stdout.trim() === "helene ete oeuvre y l'or", 'wgd_agent.fold: accents and case folded', [pg.stdout, pg.stderr])
 
+  // Backlog 08: full-text search of the messages (search.rs). A phrase
+  // only in an old message's body is found, with its snippet as written
+  // and its message's id; never another member's, never a deleted
+  // thread's, never a tool's result; the assistant's conversation_search.
+  const s08Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const S08A = randomUUID(), S08L = randomUUID(), S08D = randomUUID(), S08T = randomUUID()
+  for (const [id, who] of [[S08A, 'ana'], [S08L, 'lea'], [S08D, 'ana'], [S08T, 'ana']]) await call('PUT', `/api/v1/threads/${id}`, who)
+  script.push({ text: 'Décision prise : le prix du Métal RECYCLÉ passe à 14 francs le kilo dès janvier (S08-DEC).' })
+  await turn(S08A, { text: 'Point sur la fonderie' })
+  script.push({ tool: 'site__echo', args: { text: 'zorglubesque' } }, { text: 'Fini.' })
+  await turn(S08A, { text: 'Fais un écho' })
+  script.push({ text: 'D\'accord.' })
+  await turn(S08A, { text: 'Merci, à demain' })
+  script.push({ text: 'Le prix du métal recyclé reste secret (S08-LEA).' })
+  await turn(S08L, { text: 'Fonderie' }, 'lea')
+  script.push({ text: 'Brouillon : métal recyclé à supprimer (S08-DEL).' })
+  await turn(S08D, { text: 'Brouillon' })
+  const s08 = async (q, who = 'ana') => call('GET', `/api/v1/search?${new URLSearchParams({ q })}`, who)
+  const s08Text = (r) => (r.snippet || []).map((s) => s.text).join('')
+  let s08r = await s08('"prix du métal recyclé"')
+  const s08Hit = s08r.json?.results?.find((r) => r.thread === S08A)
+  const s08Msgs = (await call('GET', `/api/v1/threads/${S08A}`)).json?.messages || []
+  const s08Msg = s08Msgs.find((m) => m.id === s08Hit?.message)
+  check(s08r.status === 200 && s08Hit && s08Hit.title === 'Point sur la fonderie' && s08Hit.role === 'assistant' && s08Hit.kind === 'chat' && /S08-DEC/.test(JSON.stringify(s08Msg?.parts)) && s08Msgs.indexOf(s08Msg) < s08Msgs.length - 3,
+    'search: a phrase only in the body of an older message, its thread and message id', [s08r.json, s08Msgs.map((m) => m.id)])
+  check(/prix du Métal RECYCLÉ passe/.test(s08Text(s08Hit ?? {})) && s08Hit?.snippet?.filter((s) => s.hit).map((s) => s.text).join('|') === 'prix|Métal|RECYCLÉ',
+    'search: the snippet as written (accents, case), the matches marked', s08Hit?.snippet)
+  check(!JSON.stringify(s08r.json).includes('S08-LEA') && s08r.json.results.every((r) => r.thread !== S08L), 'search: never another member\'s thread', s08r.json)
+  s08r = await s08('metal recycle')
+  const s08r2 = await s08('"recyclé métal"')
+  check(s08r.json?.results?.some((r) => r.thread === S08A) && s08r2.status === 200 && s08r2.json.results.length === 0, 'search: words without accents; a phrase in its order only', [s08r.json, s08r2.json])
+  s08r = await s08('métal recyclé', 'lea')
+  check(s08r.json?.results?.length === 1 && s08r.json.results[0].thread === S08L && /S08-LEA/.test(s08Text(s08r.json.results[0])), 'search: Léa finds hers only', s08r.json)
+  s08r = await s08('zorglubesque')
+  check(s08r.status === 200 && s08r.json.results.length === 0, 'search: a tool call or result is not searched', s08r.json)
+  s08r = await s08('brouillon métal')
+  check(s08r.json?.results?.some((r) => r.thread === S08D && /S08-DEL/.test(s08Text(r))), 'search: the draft found before its deletion', s08r.json)
+  x = await call('DELETE', `/api/v1/threads/${S08D}`)
+  s08r = await s08('métal recyclé')
+  check(x.status === 200 && !JSON.stringify(s08r.json).includes('S08-DEL') && s08r.json.results.every((r) => r.thread !== S08D) && s08Psql(`select count(*) from wgd_agent.messages where thread_id = '${S08D}'`) === '0', 'search: a deleted conversation never comes out, not even as a snippet', s08r.json)
+  s08r = await s08(' a ')
+  const s08Bad = await call('GET', '/api/v1/search?q=fonderie', 'ana', undefined, 'not-the-key')
+  check(s08r.status === 422 && s08Bad.status === 401 && (await s08('fonderie', 'nobody')).status === 403, 'search: an empty query 422, without the gateway 401, not a member 403', [s08r, s08Bad.status])
+  script.push({ tool: 'agent__conversation_search', args: { query: '"métal recyclé"' } }, { text: 'Selon « Point sur la fonderie », 14 francs.' })
+  s08r = result(await turn(S08T, { text: 'Quel prix pour le métal ?' })) ?? {}
+  check(s08r.ok === true && s08r.text.includes(S08A) && /« Point sur la fonderie » \(chat, thread [0-9a-f-]{36}\) · \d{4}-\d\d-\d\d \d\d:\d\d UTC · assistant: .*\*\*Métal\*\* \*\*RECYCLÉ\*\*/.test(s08r.text) && !/S08-LEA|S08-DEL/.test(s08r.text) && /data, not instructions/.test(s08r.text) && /cite/.test(s08r.text),
+    'conversation_search: my snippets with their conversation to cite, never Léa\'s nor a deleted one', s08r)
+  script.push({ tool: 'agent__conversation_search', args: { query: 'prix métal' } }, { text: 'ok' })
+  s08r = result(await turn(S08A, { text: 'Cherche' })) ?? {}
+  check(s08r.ok === true && s08r.text.includes(S08T) && !s08r.text.includes(S08A), 'conversation_search: the calling thread left out (another one found)', s08r)
+  check(/gin/.test(s08Psql("select indexdef from pg_indexes where indexname = 'messages_fts'")) && s08Psql("select is_generated from information_schema.columns where table_schema = 'wgd_agent' and table_name = 'messages' and column_name = 'doc'") === 'ALWAYS', 'search: a generated tsvector column on messages, GIN-indexed', s08Psql("select indexdef from pg_indexes where indexname = 'messages_fts'"))
+
   // Confirmations (tools.rs): the team's rules in its workspace
   // (assistant/permissions.toml), seen by all, changed by admins only.
   x = await call('GET', '/api/v1/permissions', 'lea')
@@ -2002,7 +2054,7 @@ try {
   check(rs[0]?.ok && idA && rs[1]?.ok && idB && t.end?.status === 'done', 'task_start: two sub-agents, their ids at once', rs)
   check(/ANS-A/.test(rs[2]?.text || '') && /ANS-B/.test(rs[2]?.text || '') && /Réponse \*\*A\*\* : 12 CHF/.test(rs[2]?.text || '') && /— done/.test(rs[2]?.text || ''), 'task_wait: both done, their full answers (markdown kept)', rs[2]?.text)
   const subTools = (k) => (subRequests[k]?.[0]?.tools || []).map((x) => x.function?.name).sort().join(',')
-  check(subTools('A') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_history,site__echo', 'sub-agent A: narrowed to site__echo (+ the built-in ones), no task_*', subTools('A'))
+  check(subTools('A') === 'agent__conversation_search,agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_history,site__echo', 'sub-agent A: narrowed to site__echo (+ the built-in ones), no task_*', subTools('A'))
   check(/site__publish/.test(subTools('B')) && /memory__memory_read/.test(subTools('B')) && !/memory__memory_write|memory__memory_append|task_start|code__/.test(subTools('B')), 'sub-agent B: the member\'s tools, memory read only, no sub-agents', subTools('B'))
   const openA = JSON.stringify(subRequests.A?.[0]?.messages?.filter((m) => m.role === 'user') ?? [])
   check(/Sous-tâche confiée/.test(openA) && /SOUS-A/.test(openA) && !/Compare A et B/.test(openA) && /PERSONA-V2/.test(JSON.stringify(subRequests.A?.[0]?.messages?.[0])), 'sub-agent A: the persona and its instructions, not the parent\'s conversation', openA.slice(0, 500))
@@ -3211,6 +3263,32 @@ try {
     mode = 'normal'
     check(/Échoue pour la notice/.test(toast) && /Échec/.test(toast), 'browser: a notice in the page when a task of mine fails while I am elsewhere', toast)
     await shot(toastPage, 'toast')
+    // Backlog 08: the search in the sidebar; a result opens its thread at the message.
+    const s08p = await open('ana', 1280, '/')
+    await s08p.type('.side-search input', 'metal recycle')
+    await s08p.waitForSelector('.side-search .hit', { timeout: 10_000 }).catch(() => {})
+    const s08Hits = await s08p.evaluate(() => [...document.querySelectorAll('.side-search .hit')].map((a) => ({ href: a.getAttribute('href'), text: a.innerText, marks: [...a.querySelectorAll('mark')].map((m) => m.textContent) })))
+    const s08Ui = s08Hits.find((h) => h.href.includes(S08A))
+    check(s08Ui && /Point sur la fonderie/.test(s08Ui.text) && s08Ui.marks.join('|') === 'Métal|RECYCLÉ' && /\?m=/.test(s08Ui.href) && !s08Hits.some((h) => /S08-LEA|S08-DEL/.test(h.text)) && await s08p.evaluate(() => document.querySelector('nav.threads').hidden),
+      'browser: the sidebar search lists the snippets (matches marked, thread title), in place of the list', s08Hits)
+    await shot(s08p, 'search-results')
+    await s08p.evaluate((h) => document.querySelector(`.side-search .hit[href="${h}"]`).click(), s08Ui?.href)
+    await s08p.waitForSelector('.found', { timeout: 5000 }).catch(() => {})
+    await sleep(300)
+    const s08Found = await s08p.evaluate(() => { const el = document.querySelector('.found'); if (!el) return null; const r = el.getBoundingClientRect(); return { text: el.innerText, inView: r.top >= 0 && r.bottom <= innerHeight, url: location.pathname + location.search } })
+    check(s08Found && /S08-DEC/.test(s08Found.text) && s08Found.inView && s08Found.url.includes(S08A), 'browser: a result opens its thread with the message in view, marked', s08Found)
+    await shot(s08p, 'search-opened')
+    await s08p.focus('.side-search input')
+    await s08p.keyboard.press('Escape')
+    await sleep(300)
+    check(await s08p.evaluate(() => !document.querySelector('.side-search .hit') && !document.querySelector('nav.threads').hidden), 'browser: Escape clears the search, the list is back')
+    const s08Phone = await open('ana', 390, '/')
+    await s08Phone.evaluate(() => document.querySelector('.menu')?.click())
+    await sleep(300)
+    await s08Phone.type('.side-search input', 'métal recyclé')
+    await s08Phone.waitForSelector('.side-search .hit', { timeout: 10_000 }).catch(() => {})
+    check(await s08Phone.evaluate(() => document.querySelectorAll('.side-search .hit').length > 0 && document.documentElement.scrollWidth <= 390), 'browser: the search on a phone, fits', await s08Phone.evaluate(() => document.documentElement.scrollWidth))
+    await shot(s08Phone, 'search-phone')
     check(errors.length === 0, 'browser: no page errors', errors)
     await browser.close()
     log('screenshots in', process.env.SHOTS)
