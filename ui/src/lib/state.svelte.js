@@ -13,6 +13,8 @@ export const app = $state({
   side: false, // the threads' panel, open on a small screen
   /** The thread on screen, as loaded (Chat.svelte): {id, title, kind, origin, readonly}. */
   view: null,
+  /** A sub-agent's thread open beside the conversation (ThreadPeek.svelte). */
+  peek: null,
 })
 
 export async function boot() {

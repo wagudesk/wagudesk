@@ -1835,6 +1835,17 @@ try {
     const groups = await sp2.evaluate(() => [...document.querySelectorAll('.subgroup')].map((g) => g.innerText))
     check(/Fournisseur A/.test(body) && /Fournisseur B/.test(body) && subLinks.some((h) => h.endsWith(`/t/${idA}`)) && groups.some((g) => /2 sous-agents/.test(g) && /2 terminés/.test(g)), 'browser: one card for an answer\'s sub-agents (count, progress, link to each)', [groups, subLinks])
     check(groups.some((g) => /pas lancé/.test(g) && /unknown or not allowed/.test(g)) && !/Attente des sous-agents/.test(body), 'browser: a refused start says why in the card; the wait calls folded in', [groups, body.slice(0, 400)])
+    // 6C: « ouvrir » on a sub-agent opens its thread beside the conversation (wide screen), live, read only.
+    const urlBefore = sp2.url()
+    await sp2.evaluate((id) => document.querySelector(`.subgroup a[href$="/t/${id}"]`)?.click(), idA)
+    await sp2.waitForSelector('.peek', { timeout: 10_000 }).catch(() => {})
+    await sleep(800)
+    const peek = await sp2.evaluate(() => document.querySelector('.peek')?.innerText ?? '')
+    check(sp2.url() === urlBefore && /Fournisseur A/.test(peek) && /ANS-A/.test(peek) && /Plein écran/.test(peek) && /Ce qui lui a été demandé/.test(peek), 'browser: a sub-agent opens beside its conversation (its answer, read only)', [sp2.url(), peek.slice(0, 300)])
+    await shot(sp2, 'sub-agent-peek')
+    await sp2.keyboard.press('Escape')
+    await sleep(300)
+    check(!(await sp2.$('.peek')), 'browser: Escape closes it')
     await shot(sp2, 'sub-agents')
     // UI-2: the sidebar in two sections (sub-agents folded under their conversation, « Automatique »).
     // 1C: the sidebar holds the conversations only, and one entry « Activité » for the rest.

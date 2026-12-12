@@ -12,6 +12,7 @@
   import { vm, show } from '#lib/vm.svelte.js'
   import { prefs, setPref } from '#lib/prefs.svelte.js'
   import { tasks, count, viewing, notes } from '#lib/tasks.svelte.js'
+  import ThreadPeek from '#lib/ThreadPeek.svelte'
 
   let { children } = $props()
   onMount(boot)
@@ -53,7 +54,7 @@
     return { level, pct: Math.round(ratio * 100), text: level === 'out' ? 'épuisé' : money(left), title }
   })
 
-  $effect(() => { page.url.pathname; app.side = false })
+  $effect(() => { page.url.pathname; app.side = false; app.peek = null })
 
   // Tâches: the badge (waiting for me); Notifications: unread (notify.rs); the thread on screen.
   const badge = $derived(count())
@@ -149,6 +150,7 @@
       {#if app.me?.code}<Terminal />{/if}
     </main>
   </div>
+  {#if app.peek}<ThreadPeek id={app.peek} onclose={() => (app.peek = null)} />{/if}
   {#if notes.toast}
     <div class="toast" role="status" data-status={notes.toast.status}>
       <a href="{base}/t/{notes.toast.thread}" onclick={() => (notes.toast = null)}>
