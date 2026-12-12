@@ -8,6 +8,8 @@
   import { notes, loadNotes, readNotes } from './tasks.svelte.js'
   import Icon from './Icon.svelte'
 
+  // embedded: a tab or a part of « Activité »; unreadOnly and limit: its overview (the unread ones, a few).
+  let { embedded = false, unreadOnly = false, limit = 0 } = $props()
   let now = $state(Date.now())
   onMount(() => {
     notes.onPage = true
@@ -32,7 +34,8 @@
   // first of them was; unfolded on demand.
   const entries = $derived.by(() => {
     const out = [], groups = new Map()
-    for (const n of notes.list) {
+    const list = unreadOnly ? notes.list.filter((n) => !n.read) : notes.list
+    for (const n of limit ? list.slice(0, limit) : list) {
       if (n.kind === 'sub' && n.parent) {
         let g = groups.get(n.parent)
         if (!g) { g = { group: true, key: `g:${n.parent}`, parent: n.parent, title: n.parent_title, items: [] }; groups.set(n.parent, g); out.push(g) }
@@ -68,14 +71,14 @@
   </button>
 {/snippet}
 
-<div class="notes">
+<div class="notes" class:embedded>
   <div class="top">
-    <h1>Notifications</h1>
+    {#if !embedded}<h1>Notifications</h1>{/if}
     {#if notes.unread}<button class="btn ghost small" onclick={() => readNotes()}>Tout marquer comme lu</button>{/if}
   </div>
-  <p class="hint">Quand une de vos tâches finit, échoue ou attend votre confirmation. Gardées 30 jours.</p>
-  {#if notes.loaded && !notes.list.length}
-    <p class="empty">Rien pour l'instant.</p>
+  {#if !unreadOnly}<p class="hint">Quand une de vos tâches finit, échoue ou attend votre confirmation. Gardées 30 jours.</p>{/if}
+  {#if notes.loaded && !entries.length}
+    <p class="empty">{unreadOnly ? 'Rien de nouveau.' : 'Rien pour l\'instant.'}</p>
   {/if}
   <ul>
     {#each entries as e (e.key)}
@@ -107,6 +110,7 @@
 
 <style>
   .notes { width: 100%; max-width: 780px; margin: 0 auto; padding: 24px 20px; overflow-y: auto; }
+  .notes.embedded { padding: 0; max-width: none; overflow: visible; }
   .top { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
   h1 { font: 600 24px var(--title); margin: 0; }
   .hint { font-size: 13px; color: var(--faint); margin: 6px 0 16px; }

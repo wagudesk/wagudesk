@@ -1740,7 +1740,7 @@ try {
     check(await click(c, 'Oublier') && !repos['user-ana'].main.files['context.md'].includes('SHOT-ME'), 'browser: Oublier undoes it')
     await shot(c, 'retenu-oublie')
     // « Tâches »: the scheduled ones (lot 6), off and on from the page.
-    const tp = await open('ana', 1280, '/tasks')
+    const tp = await open('ana', 1280, '/activite?vue=planifiees')
     body = await tp.evaluate(() => document.body.innerText)
     check(/Planifiées/.test(body) && /Relevé du lundi/.test(body) && /Stock du mois/.test(body) && /au nom de lea/.test(body) && /Lancer maintenant/.test(body), 'browser: /tasks lists the scheduled tasks', body.slice(0, 800))
     await shot(tp, 'tasks-scheduled')
@@ -1752,11 +1752,11 @@ try {
     check(/Tâche planifiée/i.test(body) && /Stock du mois/.test(body) && /Instructions données à l'assistant/.test(body) && !/Personne ne suit cette conversation/.test(body), 'browser: a scheduled run opens on a card (what it is, instructions folded), not the model\'s prompt as a message', body.slice(0, 600))
     await shot(ro, 'team-task-readonly')
     // Backlog 01 and 02: the notifications page; the schedule changed from « Tâches », its next runs shown first.
-    const np = await open('ana', 1280, '/notifications')
+    const np = await open('ana', 1280, '/activite?vue=notifications')
     body = await np.evaluate(() => document.body.innerText)
     check(/Notifications/.test(body) && /Relevé du lundi/.test(body) && /Finie · tâche planifiée/.test(body) && /Attend ta confirmation/.test(body), 'browser: /notifications lists them (status, kind, title)', body.slice(0, 900))
     await shot(np, 'notifications')
-    const ep = await open('ana', 1280, '/tasks')
+    const ep = await open('ana', 1280, '/activite?vue=planifiees')
     check(await click(ep, 'Modifier l\'horaire'), 'browser: « Modifier l\'horaire »')
     // No cron to write: « Certains jours », Tuesday only, 07:00 (the cron saved is built from it).
     check(await ep.evaluate(() => document.querySelector('.edit select')?.value) === 'monthly', 'browser: the picker reads the current schedule (le 1er du mois → « Une fois par mois »)', await ep.evaluate(() => document.querySelector('.edit select')?.value))
@@ -1782,7 +1782,7 @@ try {
     check(dot && dot.w >= 55 && dot.gap >= 0 && dot.gap <= 24, 'browser: the working animation, 1.8 times bigger, close to the input', dot)
     await sleep(3500)
     mode = 'normal'
-    const tphone = await open('ana', 390, '/tasks')
+    const tphone = await open('ana', 390, '/activite?vue=planifiees')
     check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
     await shot(tphone, 'tasks-scheduled-phone')
     // Sub-agents: one card per answer (how many, how far, each one's state, step, cost, link); its wait and status calls folded in.
@@ -1794,28 +1794,35 @@ try {
     check(groups.some((g) => /pas lancé/.test(g) && /unknown or not allowed/.test(g)) && !/Attente des sous-agents/.test(body), 'browser: a refused start says why in the card; the wait calls folded in', [groups, body.slice(0, 400)])
     await shot(sp2, 'sub-agents')
     // UI-2: the sidebar in two sections (sub-agents folded under their conversation, « Automatique »).
-    await sp2.evaluate(() => [...document.querySelectorAll('nav.threads .subs')].find((b) => /6 sous-agents/.test(b.textContent))?.click())
-    await sleep(300)
-    const side = await sp2.evaluate(() => {
-      const top = [...document.querySelectorAll('nav.threads > .thread:not(.nested) .title')].map((e) => e.textContent)
-      return { top, subs: [...document.querySelectorAll('nav.threads .subs')].map((e) => e.textContent.trim()), auto: document.querySelector('nav.threads .group.auto')?.textContent.trim() ?? '', nested: [...document.querySelectorAll('nav.threads .thread.nested .title')].map((e) => e.textContent) }
-    })
-    check(!side.top.some((t) => /^↳|^⏰/.test(t)) && side.subs.some((s) => /sous-agents/.test(s)) && /Automatique/.test(side.auto) && side.nested.includes('Fournisseur A'), 'browser: the sidebar: conversations, their sub-agents folded under them (unfolded on a click), « Automatique » apart', side)
+    // 1C: the sidebar holds the conversations only, and one entry « Activité » for the rest.
+    const side = await sp2.evaluate(() => ({
+      titles: [...document.querySelectorAll('nav.threads .thread .title')].map((e) => e.textContent),
+      activity: document.querySelector('a.tasks-link[href$="/activite"]')?.textContent.trim() ?? '',
+      old: !!document.querySelector('a[href$="/tasks"], a[href$="/notifications"]'),
+    }))
+    check(side.titles.includes('Compare A et B') && !side.titles.some((t) => /^↳|^⏰/.test(t)) && /Activité/.test(side.activity) && !side.old, 'browser: the sidebar: conversations only, « Activité » for the rest', side)
     await shot(sp2, 'sidebar')
+    // « Activité », its overview: what waits, what runs, what is new.
+    const av = await open('ana', 1280, '/activite')
+    body = await av.evaluate(() => document.body.innerText)
+    check(/Aperçu/.test(body) && /Tâches/.test(body) && /Notifications/.test(body) && /Planifiées/.test(body) && (/Nouveau/.test(body) || /Rien n'attend votre attention/.test(body)), 'browser: « Activité »: the tabs and the overview', body.slice(0, 600))
+    await shot(av, 'activite')
+    const redirected = await open('ana', 1280, '/tasks')
+    check(/\/activite\?vue=taches$/.test(redirected.url()), 'browser: the old /tasks lands on « Activité », its Tâches tab', redirected.url())
     // « Tâches »: the ended ones without the conversations by default, a filter per kind.
-    const tf = await open('ana', 1280, '/tasks')
+    const tf = await open('ana', 1280, '/activite?vue=taches')
     const ended = async () => tf.evaluate(() => [...document.querySelectorAll('.task .title, .task strong')].map((e) => e.textContent.trim()))
     const before = await ended()
     check(await click(tf, 'Conversations') && (await ended()).includes('Compare A et B') && !before.includes('Compare A et B'), 'browser: « Tâches » shows the tasks by default, the conversations on demand', [before.slice(0, 8), (await ended()).slice(0, 8)])
     // Notifications: the sub-agents of a conversation in one line, unfolded on demand; a notice when one arrives elsewhere.
-    const ng = await open('ana', 1280, '/notifications')
+    const ng = await open('ana', 1280, '/activite?vue=notifications')
     const g = await ng.evaluate(() => document.querySelector('.group .ghead')?.innerText ?? '')
     check(/sous-agents · Compare A et B/.test(g), 'browser: /notifications groups a conversation\'s sub-agents', g)
     await ng.click('.group .ghead')
     await sleep(300)
     check(await ng.evaluate(() => document.querySelectorAll('.group .gitems .note').length >= 2), 'browser: the group unfolds to each sub-agent')
     await shot(ng, 'notifications-grouped')
-    const toastPage = await open('ana', 1280, '/tasks')
+    const toastPage = await open('ana', 1280, '/activite?vue=taches')
     const TT = randomUUID()
     await call('PUT', `/api/v1/threads/${TT}`)
     mode = 'error'

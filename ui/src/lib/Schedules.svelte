@@ -260,7 +260,6 @@
   .chip.run { background: var(--accent-soft); color: var(--accent-text); }
   .when { color: var(--muted); }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--faint); font-variant-numeric: tabular-nums; }
-  .meta code { font-size: 12px; }
   .warn { color: var(--warn); }
   .summary { margin: 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .err { margin: 0; font-size: 13px; color: var(--danger); overflow-wrap: anywhere; }

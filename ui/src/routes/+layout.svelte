@@ -19,28 +19,8 @@
   const current = $derived(page.params?.id ?? null)
 
   // The conversations (chats) by age: today, yesterday, this week, older.
-  // A sub-agent sits under the conversation that started it (folded); the
-  // scheduled and background runs in « Automatique », folded too.
+  // The rest (sub-agents, scheduled and background runs) is in « Activité ».
   const isChat = (t) => !t.kind || t.kind === 'chat'
-  const kids = $derived.by(() => {
-    const m = new Map()
-    for (const t of app.threads) if (t.kind === 'sub' && t.parent) m.set(t.parent, [...(m.get(t.parent) ?? []), t])
-    return m
-  })
-  const auto = $derived(app.threads.filter((t) => !isChat(t) && !(t.kind === 'sub' && app.threads.some((p) => p.id === t.parent && isChat(p)))))
-  let unfold = $state({})
-  let autoOpen = $state(false)
-  try { autoOpen = localStorage.getItem('wgd-side-auto') === '1' } catch {}
-  function toggleAuto() {
-    autoOpen = !autoOpen
-    try { localStorage.setItem('wgd-side-auto', autoOpen ? '1' : '0') } catch {}
-  }
-  // The thread on screen stays in view: its parent unfolded, « Automatique » open.
-  $effect(() => {
-    const t = app.threads.find((x) => x.id === current)
-    if (t?.kind === 'sub' && t.parent && kids.get(t.parent)) unfold[t.parent] = true
-    else if (t && auto.some((a) => a.id === t.id)) autoOpen = true
-  })
   const groups = $derived.by(() => {
     const now = new Date(), day = 86400000
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
@@ -84,8 +64,7 @@
   const heading = $derived.by(() => {
     if (current) return app.threads.find((t) => t.id === current)?.title || (app.view?.id === current ? app.view.title : null) || 'Sans titre'
     const p = page.url.pathname
-    if (p.endsWith('/tasks')) return 'Tâches'
-    if (p.endsWith('/notifications')) return 'Notifications'
+    if (p.endsWith('/activite')) return 'Activité'
     if (p.endsWith('/confirmations')) return 'Confirmations'
     if (p.endsWith('/memoire')) return 'Mémoire'
     return 'Nouvelle conversation'
@@ -119,40 +98,20 @@
         <button class="icon only-mobile" aria-label="Fermer" onclick={() => (app.side = false)}><Icon name="close" /></button>
       </div>
       <a class="btn new" href="{base}/"><Icon name="plus" size={16} /> Nouvelle conversation</a>
-      <a class="tasks-link" class:on={page.url.pathname === `${base}/tasks`} href="{base}/tasks" title="Ce que l'assistant fait, ce qui attend votre confirmation">
-        <Icon name="tasks" size={16} /> <span>Tâches</span>
+      <a class="tasks-link" class:on={page.url.pathname === `${base}/activite`} href="{base}/activite" title="Ce que l'assistant fait pour vous, ce qui attend votre confirmation, ce qui est nouveau">
+        <Icon name="tasks" size={16} /> <span>Activité</span>
         {#if badge.running}<span class="live" aria-label="{badge.running} en cours"></span>{/if}
-        {#if badge.waiting}<span class="badge waits" aria-label="{badge.waiting} en attente">{badge.waiting}</span>{/if}
-      </a>
-      <a class="tasks-link" class:on={page.url.pathname === `${base}/notifications`} href="{base}/notifications" title="Vos tâches finies, en échec ou qui attendent votre confirmation">
-        <Icon name="bell" size={16} /> <span>Notifications</span>
-        {#if badge.unread}<span class="badge" aria-label="{badge.unread} non lues">{badge.unread}</span>{/if}
+        {#if badge.waiting + badge.unread}<span class="badge" class:waits={badge.waiting} aria-label="{badge.waiting} en attente, {badge.unread} non lues">{badge.waiting + badge.unread}</span>{/if}
       </a>
       <nav class="threads" aria-label="Conversations">
         {#each groups as [label, list]}
           <div class="group">{label}</div>
           {#each list as t (t.id)}
             {@render threadRow(t)}
-            {@const subs = kids.get(t.id)}
-            {#if subs}
-              <button class="subs" aria-expanded={!!unfold[t.id]} onclick={() => (unfold[t.id] = !unfold[t.id])}>
-                <span class="chev" class:down={unfold[t.id]}><Icon name="chevron" size={11} /></span>
-                {subs.length} sous-agent{subs.length > 1 ? 's' : ''}
-                {#if subs.some((s) => waitingIds.has(s.id))}<span class="wait" aria-label="un sous-agent attend votre confirmation"></span>{:else if subs.some((s) => s.running)}<span class="live" aria-label="en cours"></span>{/if}
-              </button>
-              {#if unfold[t.id]}{#each subs as s (s.id)}{@render threadRow(s, true)}{/each}{/if}
-            {/if}
           {/each}
         {:else}
-          {#if app.me && !auto.length}<p class="none">Vos conversations apparaîtront ici.</p>{/if}
+          {#if app.me}<p class="none">Vos conversations apparaîtront ici.</p>{/if}
         {/each}
-        {#if auto.length}
-          <button class="group auto" aria-expanded={autoOpen} onclick={toggleAuto}>
-            <span class="chev" class:down={autoOpen}><Icon name="chevron" size={11} /></span> Automatique <span class="count">{auto.length}</span>
-            {#if !autoOpen && auto.some((a) => waitingIds.has(a.id))}<span class="wait" aria-label="une tâche attend votre confirmation"></span>{/if}
-          </button>
-          {#if autoOpen}{#each auto.slice(0, 30) as t (t.id)}{@render threadRow(t)}{/each}{/if}
-        {/if}
       </nav>
       {#if app.me?.code}
         <button class="term" class:on={vm.open} aria-pressed={vm.open} onclick={() => show(!vm.open)}>
@@ -219,15 +178,6 @@
   .del { width: 28px; height: 28px; opacity: 0; position: absolute; right: 4px; background: var(--sand-2); }
   .thread:hover .del, .del:focus-visible { opacity: 1; }
   .none { font-size: 13px; color: var(--faint); padding: 8px; }
-  .thread.nested a { padding-left: 26px; font-size: 12.5px; color: var(--wg-muted); }
-  .thread.nested.on a { color: var(--wg-text); }
-  .subs { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; color: var(--wg-muted); font: inherit; font-size: 12px; padding: 2px 8px 4px 22px; cursor: pointer; text-align: left; }
-  .subs:hover { color: var(--wg-text); }
-  .group.auto { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; cursor: pointer; text-align: left; font-family: inherit; margin-top: 6px; }
-  .group.auto:hover { color: var(--wg-text); }
-  .group .count { font-weight: 500; letter-spacing: 0; }
-  .chev { display: inline-flex; transition: transform .12s; }
-  .chev.down { transform: rotate(90deg); }
   .toast { position: fixed; z-index: 50; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); max-width: min(380px, calc(100vw - 32px)); display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 14px; border-radius: 12px; border: 1px solid var(--wg-line); border-left: 3px solid var(--accent); background: var(--wg-surface); box-shadow: var(--shadow); animation: rise .2s ease both; }
   .toast[data-status='failed'], .toast[data-status='interrupted'] { border-left-color: var(--danger); }
   .toast[data-status='done'] { border-left-color: var(--ok); }
