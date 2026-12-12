@@ -29,6 +29,7 @@ const TOOLS = {
   dns_zones: 'Domaines', dns_records: 'Enregistrements DNS', dns_add: 'Ajout DNS', dns_update: 'Modification DNS', dns_delete: 'Suppression DNS',
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
   list_tools: 'Liste des outils', task_history: 'Tâches passées', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
+  skill_suggest: 'Suggestion de skill',
   task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
 
@@ -90,4 +91,11 @@ export function ruleNames(rule, name) {
 export function subAgentId(result) {
   if (!result?.ok) return null
   return /^Sub-agent started: ([0-9a-f-]{36})\./.exec(result.text || '')?.[1] ?? null
+}
+
+/** A skill suggested (skill_suggest, agent/src/suggest.rs): its id from the
+ *  result `Skill suggestion <id> …`; else null (refused: a tool line). */
+export function suggestionId(call, result) {
+  if (!/^(?:agent__)?skill_suggest$/.test(call?.name ?? '') || !result?.ok) return null
+  return /^Skill suggestion ([0-9a-f-]{36}) /.exec(result.text || '')?.[1] ?? null
 }

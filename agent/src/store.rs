@@ -128,6 +128,25 @@ create table if not exists wgd_agent.notifications (
   unique (run_id, status)
 );
 create index if not exists notifications_login on wgd_agent.notifications (login, created_at desc);
+-- Skill suggestions (suggest.rs, docs/BACKLOG.md 03): what the assistant
+-- proposed, until its owner decides on the card (open, saved, proposed,
+-- ignored); `base`: the skill it updates, as it was then.
+create table if not exists wgd_agent.skill_suggestions (
+  id uuid primary key,
+  login text not null,
+  thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
+  name text not null,
+  path text not null,
+  update_of text,
+  base text,
+  content text not null,
+  status text not null default 'open',
+  scope text,
+  result text,
+  created_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+create index if not exists skill_suggestions_login on wgd_agent.skill_suggestions (login, path);
 -- Lowercase without accents: translated before lower(), which knows only
 -- ASCII under a C locale (both lists the same length, or translate drops).
 create or replace function wgd_agent.fold(t text) returns text language sql immutable parallel safe as $f$

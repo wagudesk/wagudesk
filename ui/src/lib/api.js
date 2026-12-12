@@ -64,6 +64,9 @@ export const api = {
   memoryRevert: (s, commit) => call('POST', `/memory/${s}/revert`, { commit }),
   proposals: () => call('GET', '/memory/proposals'),
   decide: (login, accept, expect) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${accept ? 'accept' : 'reject'}`, { expect }),
+  // A skill the assistant suggested (agent/src/suggest.rs): action me, team or ignore.
+  skillSuggestion: (id) => call('GET', `/skill-suggestions/${id}`),
+  decideSuggestion: (id, action, content) => call('POST', `/skill-suggestions/${id}`, { action, content }),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
   files: (id) => call('GET', `/threads/${id}/files`).then((r) => r.files),
   file: (thread, file) => `${base}/api/v1/threads/${thread}/files/${encodeURIComponent(file)}`,

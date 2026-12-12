@@ -17,7 +17,10 @@
 //!   given as data). Someone else's thread is "not found" like an unknown
 //!   one (docs/MEMORY.md M4);
 //! - task_start, task_status, task_wait, task_cancel: sub-agents
-//!   (subtasks.rs, docs/BACKGROUND.md §4), not a sub-agent's own.
+//!   (subtasks.rs, docs/BACKGROUND.md §4), not a sub-agent's own;
+//! - skill_suggest: a skill proposed after a task that went well, shown
+//!   as a card its owner decides on (suggest.rs, docs/BACKLOG.md 03);
+//!   writes nothing; not a sub-agent's.
 
 use crate::fetch::{self, Request};
 use crate::store::HistoryQuery;
@@ -54,7 +57,7 @@ const THREAD_CHARS: usize = 12_000;
 
 /// What each server is for, in one line (tools.json's `description` wins).
 const SERVERS: &[(&str, &str)] = &[
-    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks, sub-agents"),
+    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks, sub-agents, skill suggestions"),
     ("site", "the website's content (pages, products), proposals, preview, publication, images"),
     ("git", "the team's code repositories (the sites' design: repo `workspace`, sites/<site>/)"),
     ("code", "the code workspace: a Linux machine in the user's browser (commands, files, git)"),
@@ -169,6 +172,25 @@ struct NoteArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct SuggestArgs {
+    /// The skill's name, a few words (French), e.g. "relance facture échue".
+    name: String,
+    /// One line (French): what it is for and when to use it; shown in the list of skills.
+    description: String,
+    /// When to use it: the starting conditions, what must be there first (inputs, access, prerequisites).
+    when: String,
+    /// The steps, numbered, general: the tools to use and in what order.
+    steps: String,
+    /// What to check along the way and at the end.
+    checks: String,
+    /// When to stop and ask the user instead of going on.
+    stop: String,
+    /// The name of an existing skill this one improves (read it first with skill_read; give the whole skill, improved). Default: a new skill.
+    #[serde(default)]
+    update: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct HistoryArgs {
     /// Words or a "phrase" in the title or the outcome (French; accents and case ignored; -word excludes). Default: the latest.
     #[serde(default)]
@@ -258,7 +280,7 @@ struct CancelArgs {
 }
 
 /// The built-in tools, by name (tools.rs: what a sub-agent keeps of them).
-pub const TOOLS: &[&str] = &["list_tools", "task_history", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel"];
+pub const TOOLS: &[&str] = &["list_tools", "task_history", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest"];
 
 #[derive(Clone)]
 struct Tools {
@@ -466,6 +488,14 @@ impl Tools {
         }
         tracing::info!(target: "improvement", login = m.login, title, problem, proposal, "improvement note");
         Ok("Shown to the user as a card « Idée d'amélioration » with a button to publish it as a GitHub issue. Do not repeat it in your answer.".into())
+    }
+
+    #[tool(description = "After a task in several steps that went well and will come back (not a one-off question), and that no skill covers: propose it as a skill, once, at the end. The user sees a card and decides (edit, ignore, keep it for themselves or for the team); nothing is saved without them. General: no customer's name, address, phone or amounts, no secret. A skill like it exists: give `update` with its name and the whole skill improved.")]
+    async fn skill_suggest(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<SuggestArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let thread = self.app.calls.thread(&m.login, &meta);
+        let s = crate::suggest::Suggestion { name: a.name, description: a.description, when: a.when, steps: a.steps, checks: a.checks, stop: a.stop, update: a.update };
+        crate::suggest::suggest(&self.app, &m, thread, s).await
     }
 
     #[tool(description = "Hand a self-contained part of a larger job to a sub-agent: another run of you, in its own conversation, that starts now and works in parallel (e.g. check five suppliers, read ten pages, draft three texts). It does not see this conversation: give it complete instructions. It has your tools except memory writes, the code workspace and sub-agents; narrow them with `tools`. Each one costs credit: only for real, separable work, at most 5 per answer. Returns its id at once; then task_wait for its answer. Its confirmations wait for the user like yours.")]

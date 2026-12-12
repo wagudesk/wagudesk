@@ -462,7 +462,7 @@ fn fold_map(s: &str) -> (String, Vec<usize>) {
     (out, map)
 }
 
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     fold_map(s).0
 }
 
@@ -1019,7 +1019,7 @@ impl Memory {
              Tu as deux mémoires, des fichiers que tu lis et écris avec memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete :\n\
              - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
              - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise ; assistant/notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
-             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.\n\
+             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill : quand une tâche en plusieurs étapes vient de réussir, qu'elle reviendra et qu'aucun skill ne la couvre, propose-la une fois, à la fin, avec skill_suggest (rien n'est enregistré sans {who}) ; si {who} demande lui-même un skill, écris-le (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.\n\
              Une tâche qui doit revenir seule (« chaque lundi matin, fais le relevé ») devient une tâche planifiée : tasks/<nom>.md, dans la mémoire de {who} pour lui, dans celle de l'équipe pour l'équipe (owner obligatoire : au nom de qui elle tourne). En-tête entre deux lignes `---` : `schedule: 0 8 * * 1` (cron à cinq champs : minute heure jour mois jour-de-semaine, une seule minute : au plus une fois par heure), ou, pour une seule fois (« vendredi à 9 h »), `at: 2026-12-18 09:00` (date et heure locales, à venir ; elle ne tourne qu'une fois et reste dans l'historique ; ratée de plus de {grace} minutes, serveur arrêté, elle n'est pas rattrapée) ; `tz: Europe/Zurich` si l'heure est celle d'un autre fuseau que celui de l'équipe ({tz}) ; `owner: <login>` (équipe seulement), `enabled: true`, `max_turns: 20` au besoin ; puis les instructions, écrites comme une demande. Écris l'heure locale telle que la personne la dit : jamais convertie en UTC. Une heure qui n'existe pas ou existe deux fois au changement d'heure est refusée pour `at` : propose une autre heure. Une tâche récurrente à une telle heure saute le passage qui n'existe pas et ne tourne qu'une fois quand l'heure se répète : dis-le si c'est le cas. Chaque passage coûte du crédit à l'équipe : propose un rythme raisonnable et fais confirmer l'horaire (le jour, la date et l'heure en toutes lettres). Pour la couper, `enabled: false`. scripts/ garde des scripts, mais rien ne les exécute seul pour l'instant.",
             team_rule = if is_admin(m) {
                 "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
@@ -1313,6 +1313,82 @@ impl Memory {
 /// Without memory: the template's markers filled with defaults.
 pub fn render_plain(template: &str, name: &str) -> String {
     improvements_section(template, true).replace("{{NOM}}", name).replace("{{TON_MARQUE}}", "professionnel et chaleureux").replace("\n\n{{MEMOIRE}}", "").replace("{{MEMOIRE}}", "")
+}
+
+// ------------------------------------------- skill suggestions (suggest.rs)
+
+/// A skill as the suggestions see it (docs/BACKLOG.md 03): where it lives
+/// ("me", "team" or "common"), its name, description and path.
+pub(crate) struct SkillRef {
+    pub scope: &'static str,
+    pub name: String,
+    pub description: String,
+    /// skills/<folder>/SKILL.md (a common one's too: where a copy would go).
+    pub path: String,
+}
+
+impl Trace {
+    /// A change made from a page, about this conversation.
+    pub(crate) fn of_thread(thread: uuid::Uuid) -> Self {
+        Trace { thread: Some(thread), task: None }
+    }
+}
+
+impl Memory {
+    /// The member's skills, the team's and the common ones (all of each level).
+    pub(crate) async fn skills_of(&self, m: &Member) -> Result<Vec<SkillRef>, String> {
+        let mine = self.snapshot(&personal(&m.login), "context.md", false).await.unwrap_or_default();
+        let org = self.snapshot(&self.org, "assistant/context.md", true).await?;
+        let r = |scope, s: &Skill, path: String| SkillRef { scope, name: s.name.clone(), description: s.description.clone(), path };
+        Ok(mine
+            .skills
+            .iter()
+            .map(|s| r("me", s, s.path.clone()))
+            .chain(org.skills.iter().map(|s| r("team", s, s.path.clone())))
+            .chain(self.common.iter().map(|(s, _)| r("common", s, format!("skills/{}", s.path))))
+            .collect())
+    }
+
+    /// A skill's text where it lives now (None: no such file).
+    pub(crate) async fn skill_text(&self, scope: &str, m: &Member, path: &str) -> Result<Option<String>, String> {
+        match scope {
+            "me" => self.file(&personal(&m.login), path).await,
+            "team" => self.file(&self.org, path).await,
+            _ => Ok(self.common.iter().find(|(s, _)| format!("skills/{}", s.path) == path).map(|(_, t)| t.clone())),
+        }
+    }
+
+    /// A skill the user chose to keep, from its suggestion's card: the
+    /// whole file, where `target` says (theirs: main; the team's: main
+    /// from an admin, else their proposal). The file must not be there
+    /// yet, or be as it was when suggested (`base`). Ok: (proposed, the
+    /// commit or the proposal's branch). Errors in French (the page's).
+    pub(crate) async fn save_skill(&self, scope: Scope, m: &Member, path: &str, content: &str, base: Option<&str>, trace: &Trace) -> Result<(bool, String), String> {
+        if !path.starts_with("skills/") || !path.ends_with("/SKILL.md") || clean(path).is_err() {
+            return Err(format!("{path} : pas un skill"));
+        }
+        if secret(content).is_some() {
+            return Err("ce texte ressemble à un secret (mot de passe, clé, coordonnées bancaires) : retirez-le avant d'enregistrer".into());
+        }
+        if content.trim().is_empty() || content.len() > FILE_MAX {
+            return Err(format!("le skill doit avoir un texte, de {} Kio au plus", FILE_MAX / 1024));
+        }
+        let (repo, branch) = self.target(scope, m).await?;
+        let (now, at) = self.read(&repo, &branch, path).await?;
+        if now.as_deref().is_some_and(|n| Some(n) != base) {
+            return Err(format!("{path} a changé depuis la suggestion : demandez à l'assistant de la refaire"));
+        }
+        let name = path.trim_start_matches("skills/").trim_end_matches("/SKILL.md");
+        let msg = message(None, format!("Skill : {name} (suggestion acceptée)"), trace);
+        let c = self.commit(&repo, &branch, m, &msg, vec![json!({ "path": path, "content": content })], Some(&at)).await.map_err(|e| {
+            if moved(&e) { format!("{path} a changé pendant l'enregistrement : réessayez") } else { e }
+        })?;
+        Ok(match (c, branch.as_str()) {
+            (_, b) if b != "main" => (true, b.to_string()),
+            (Some(c), _) => (false, c),
+            (None, _) => (false, at),
+        })
+    }
 }
 
 // ------------------------------------------------------- write safety net

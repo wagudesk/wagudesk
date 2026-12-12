@@ -11,11 +11,12 @@
   import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import { prefs, setPref, narrow } from './prefs.svelte.js'
-  import { toolLabel, isNote, remembered } from './tools.js'
+  import { toolLabel, isNote, remembered, suggestionId } from './tools.js'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
   import Remembered from './Remembered.svelte'
+  import SkillSuggestion from './SkillSuggestion.svelte'
   import SubGroup from './SubGroup.svelte'
   import Opening from './Opening.svelte'
   import PanicDot from './PanicDot.svelte'
@@ -59,7 +60,9 @@
     const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'text' && p.text.trim()))
     if (!last) return null
     const calls = messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_call')
-    return { text: last.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n'), steps: calls.length, failed: calls.filter((c) => view.results.get(c.id)?.ok === false).length }
+    // A skill suggested by the run stays in view under the report (its card, not folded in the steps).
+    const suggested = calls.map((c) => ({ call: c, result: view.results.get(c.id), id: suggestionId(c, view.results.get(c.id)) })).filter((x) => x.id)
+    return { text: last.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n'), steps: calls.length, failed: calls.filter((c) => view.results.get(c.id)?.ok === false).length, suggested }
   })
   let showSteps = $state(false)
   let scroller = $state()
@@ -283,7 +286,7 @@
       const key = p.mid + ':' + i
       if (p.type === 'tool_call' && view.subHidden.has(p.id)) return
       const folds = prefs.tools === 'compact' && (
-        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
+        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !suggestionId(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
         (p.type === 'thinking' && p.text.trim()))
       if (!folds) {
         // An empty text between two actions does not split them.
@@ -427,7 +430,9 @@
       <span class="rmeta">{report.steps ? `${report.steps} action${report.steps > 1 ? 's' : ''}` : 'sans action'}{report.failed ? ` · ${report.failed} en échec` : ''}</span>
       <button class="rtoggle" aria-expanded={showSteps} onclick={() => (showSteps = !showSteps)}>{showSteps ? 'Masquer le déroulé' : 'Voir le déroulé'}</button>
     </div>
-    {#if !showSteps}<div class="rbody"><Markdown text={report.text} /></div>{/if}
+    {#if !showSteps}<div class="rbody"><Markdown text={report.text} /></div>
+      {#each report.suggested as x (x.id)}<SkillSuggestion call={x.call} result={x.result} id={x.id} />{/each}
+    {/if}
   </div>
 {/snippet}
 
@@ -465,6 +470,8 @@
     <Improvement call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call' && remembered(p, view.results.get(p.id))}
     <Remembered call={p} result={view.results.get(p.id)} live={running} />
+  {:else if p.type === 'tool_call' && suggestionId(p, view.results.get(p.id))}
+    <SkillSuggestion call={p} result={view.results.get(p.id)} id={suggestionId(p, view.results.get(p.id))} live={running} />
   {:else if p.type === 'tool_call' && view.subGroups.has(p.id)}
     <SubGroup calls={view.subGroups.get(p.id)} />
   {:else if p.type === 'tool_call' && view.subHidden.has(p.id)}

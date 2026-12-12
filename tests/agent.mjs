@@ -340,7 +340,7 @@ try {
   let reqs0 = requests.length
   let t = await turn(T2, { text: 'Fais écho' })
   const tools = (requests[reqs0]?.tools || []).map((x) => x.function?.name).sort()
-  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_cancel,agent__task_history,agent__task_start,agent__task_status,agent__task_wait,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
+  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__skill_suggest,agent__task_cancel,agent__task_history,agent__task_start,agent__task_status,agent__task_wait,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
   check(/SITE-INSTRUCTIONS/.test(JSON.stringify(requests[reqs0]?.messages?.[0])), 'server instructions in the system prompt')
   check(mcpCalls.length === 1 && mcpCalls[0].login === 'ana' && mcpCalls[0].name === 'echo' && mcpCalls[0].args.text === 'coucou', 'tool called on the MCP server as the member', mcpCalls)
   const callPart = t.parts.find((p) => p.type === 'tool_call'), resPart = t.parts.find((p) => p.type === 'tool_result')
@@ -1564,6 +1564,102 @@ try {
   x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', schedule: '0 9 * * 1', at: `${b5y}-01-08 09:00` })
   check(x.status === 400, `B05 reschedule: a cron and a date at once, 400 (${x.status})`)
 
+  // ---------- Backlog 03: a skill suggested after a task, kept only from its card ----------
+  const T03 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T03}`)
+  const sug = (o = {}) => ({ name: 'Inventaire du stock', description: 'Compter le stock en fin de mois et noter les écarts', when: 'WHEN-03', steps: '1. Exporter le stock\n2. STEPS-03', checks: 'CHECKS-03', stop: 'STOP-03', ...o })
+  const commits03 = () => gitOps.filter((o) => o.what === 'commit' || o.what === 'branch').length
+  let c03 = commits03()
+  script.push({ tool: 'agent__skill_suggest', args: sug() }, { text: 'Inventaire fait.' })
+  reqs0 = requests.length
+  t = await turn(T03, { text: 'Fais l\'inventaire du stock' })
+  const sid1 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  check(sid1 && /new: skills\/inventaire-du-stock\/SKILL\.md/.test(result(t).text) && !t.parts.some((p) => p.type === 'gate') && t.end?.status === 'done', 'B03: skill_suggest after the task, no gate, the suggestion\'s id for the card', result(t))
+  check(commits03() === c03 && !repos['user-ana'].main.files['skills/inventaire-du-stock/SKILL.md'] && !repos.workspace.main.files['skills/inventaire-du-stock/SKILL.md'], 'B03: the suggestion writes nothing in memory', gitOps.slice(c03))
+  check(/propose-la une fois, à la fin, avec skill_suggest \(rien n'est enregistré sans Ana Lopes\)/.test(sysOf(reqs0)) && requests[reqs0].tools.some((x) => x.function?.name === 'agent__skill_suggest'), 'B03 prompt: when to suggest a skill, and the tool', sysOf(reqs0).match(/Une façon de faire[^.]*\./)?.[0])
+  x = await call('GET', `/api/v1/skill-suggestions/${sid1}`)
+  const s03 = x.json
+  check(x.status === 200 && s03.status === 'open' && s03.thread === T03 && s03.update_of === null && s03.admin === true && /^---\nname: Inventaire du stock\ndescription: Compter le stock/.test(s03.content) && ['## Quand l\'utiliser\n\nWHEN-03', '## Étapes\n\n1. Exporter le stock\n2. STEPS-03', '## Contrôles\n\nCHECKS-03', '## Quand s\'arrêter\n\nSTOP-03'].every((p) => s03.content.includes(p)),
+    'B03 GET: the card\'s skill: starting conditions, steps, checks, when to stop', s03)
+  x = await call('GET', `/api/v1/skill-suggestions/${sid1}`, 'lea')
+  check(x.status === 404, `B03: someone else's suggestion, not found (${x.status})`)
+  x = await call('POST', `/api/v1/skill-suggestions/${sid1}`, 'lea', { action: 'me' })
+  check(x.status === 404 && commits03() === c03, `B03: someone else cannot keep it (${x.status})`)
+  // Twice: refused (one open per skill).
+  script.push({ tool: 'agent__skill_suggest', args: sug({ steps: 'AUTRE' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Encore' })
+  check(result(t)?.ok === false && /already suggested/.test(result(t)?.text || ''), 'B03: the same skill suggested again while it waits: refused', result(t))
+  // Not general: a secret, a customer's e-mail or phone, refused.
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Envoi aux clients', description: 'Envoyer le catalogue', steps: 'Écrire à jean.dupont@client.example' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et l\'envoi ?' })
+  check(result(t)?.ok === false && /e-mail address/.test(result(t)?.text || '') && /Make it general/.test(result(t)?.text || ''), 'B03: a customer\'s e-mail address in the skill: refused, to be made general', result(t))
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Rappel téléphonique', description: 'Appeler', steps: 'Appeler le +41 79 123 45 67' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et l\'appel ?' })
+  check(result(t)?.ok === false && /phone number/.test(result(t)?.text || ''), 'B03: a phone number: refused', result(t))
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Connexion banque', description: 'Se connecter', steps: 'password = Bijoux2024!' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et la banque ?' })
+  check(result(t)?.ok === false && /refused: this looks like/.test(result(t)?.text || ''), 'B03: a secret: refused', result(t))
+  // Like an existing skill (Ana's « relance », the team's « devis »): an update, not a second one.
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Devis', description: 'Faire un devis pour un client' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et le devis ?' })
+  check(result(t)?.ok === false && /a skill like it exists: `devis` \(the team's\)/.test(result(t)?.text || '') && /update: "devis"/.test(result(t)?.text || ''), 'B03: like the team\'s skill: refused, its update asked instead', result(t))
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Devis', description: 'Faire un devis propre, avec acompte', steps: '1. DEVIS-STEPS\n2. ACOMPTE-03', update: 'devis' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Améliore le devis' })
+  const sid2 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  x = await call('GET', `/api/v1/skill-suggestions/${sid2}`)
+  check(sid2 && /an update of `devis`/.test(result(t).text) && x.json?.update_of === 'team' && x.json.path === 'skills/devis/SKILL.md' && x.json.base === repos.workspace.main.files['skills/devis/SKILL.md'] && /ACOMPTE-03/.test(x.json.content), 'B03: the update of the team\'s skill, with what it replaces', x.json)
+  // Kept for me: on my memory's main, in the conversation's name; once.
+  x = await call('POST', `/api/v1/skill-suggestions/${sid1}`, 'ana', { action: 'me' })
+  let w03 = gitOps.filter((o) => o.what === 'commit').at(-1)
+  check(x.status === 200 && x.json.status === 'saved' && x.json.scope === 'me' && /STEPS-03/.test(repos['user-ana'].main.files['skills/inventaire-du-stock/SKILL.md'] || '') && w03?.repo === 'user-ana' && w03.branch === 'main' && trailers(w03.message)['Wagu-Thread'] === T03,
+    'B03: « Enregistrer pour moi »: on my memory, the conversation named', [x.json, w03?.message])
+  x = await call('POST', `/api/v1/skill-suggestions/${sid1}`, 'ana', { action: 'team' })
+  check(x.status === 409 && /déjà tranchée/.test(x.json?.error || '') && !repos.workspace.main.files['skills/inventaire-du-stock/SKILL.md'], `B03: decided once (${x.status})`, x.json)
+  script.push({ text: 'ok' })
+  reqs0 = requests.length
+  await turn(T03, { text: 'Merci' })
+  check(/- Inventaire du stock \(à Ana Lopes\) : Compter le stock en fin de mois/.test(sysOf(reqs0)), 'B03: kept, the skill is in the next prompt', sysOf(reqs0).match(/# Tes skills[\s\S]{0,400}/)?.[0])
+  // Edited on the card, then for the team by an admin: on main, as edited.
+  x = await call('POST', `/api/v1/skill-suggestions/${sid2}`, 'ana', { action: 'team', content: (await call('GET', `/api/v1/skill-suggestions/${sid2}`)).json.content.replace('ACOMPTE-03', 'ACOMPTE-EDITED') })
+  w03 = gitOps.filter((o) => o.what === 'commit').at(-1)
+  check(x.status === 200 && x.json.status === 'saved' && x.json.scope === 'team' && /ACOMPTE-EDITED/.test(repos.workspace.main.files['skills/devis/SKILL.md'] || '') && !/ACOMPTE-03/.test(repos.workspace.main.files['skills/devis/SKILL.md']) && w03?.repo === 'workspace' && w03.branch === 'main' && w03.who?.login === 'ana' && /^Skill : devis \(suggestion acceptée\)/.test(w03.message),
+    'B03: edited, « Enregistrer pour l\'équipe » by an admin: the team\'s skill updated on main, as edited', [x.json?.status, w03?.message])
+  // A member: « Proposer à l'équipe » goes on her proposal, for an admin.
+  const T03L = randomUUID()
+  await call('PUT', `/api/v1/threads/${T03L}`, 'lea')
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Retour de colis', description: 'Traiter le retour d\'un colis abîmé', steps: '1. RETOUR-03' }) }, { text: 'ok' })
+  t = await turn(T03L, { text: 'Un colis revient' }, 'lea')
+  const sid3 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  x = await call('GET', `/api/v1/skill-suggestions/${sid3}`, 'lea')
+  check(x.json?.admin === false, 'B03: a member\'s card knows she proposes', x.json)
+  x = await call('POST', `/api/v1/skill-suggestions/${sid3}`, 'lea', { action: 'team' })
+  check(x.status === 200 && x.json.status === 'proposed' && x.json.result === 'wagu/memoire-lea' && /RETOUR-03/.test(repos.workspace['wagu/memoire-lea']?.files['skills/retour-de-colis/SKILL.md'] || '') && !repos.workspace.main.files['skills/retour-de-colis/SKILL.md'],
+    'B03: a member\'s « Proposer à l\'équipe »: on her proposal, not on main (the existing review)', x.json)
+  x = await call('GET', '/api/v1/memory/proposals')
+  check(JSON.stringify(x.json?.proposals?.find((p) => p.login === 'lea') ?? '').includes('skills/retour-de-colis/SKILL.md'), 'B03: in the admins\' proposals', x.json?.proposals?.map((p) => [p.login, p.files]))
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', { expect: repos.workspace['wagu/memoire-lea']?.commit })
+  check(x.status === 200 && !repos.workspace['wagu/memoire-lea'], 'B03: (rejected, for the next tests)', x.json)
+  // Changed since it was suggested: refused, still open; ignored: not suggested again.
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Clôture de caisse', description: 'Fermer la caisse le soir', steps: '1. CAISSE-03' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'La caisse est fermée' })
+  const sid4 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  repos['user-ana'].main.files['skills/cloture-de-caisse/SKILL.md'] = 'OTHER-03\n'
+  repos['user-ana'].main.commit = newId()
+  x = await call('POST', `/api/v1/skill-suggestions/${sid4}`, 'ana', { action: 'me' })
+  check(x.status === 409 && /a changé depuis la suggestion/.test(x.json?.error || '') && repos['user-ana'].main.files['skills/cloture-de-caisse/SKILL.md'] === 'OTHER-03\n' && (await call('GET', `/api/v1/skill-suggestions/${sid4}`)).json?.status === 'open', `B03: the skill changed since the suggestion: refused, not overwritten, still open (${x.status})`, x.json)
+  delete repos['user-ana'].main.files['skills/cloture-de-caisse/SKILL.md']
+  repos['user-ana'].main.commit = newId()
+  c03 = commits03()
+  x = await call('POST', `/api/v1/skill-suggestions/${sid4}`, 'ana', { action: 'ignore' })
+  check(x.status === 200 && x.json.status === 'ignored' && commits03() === c03, 'B03: « Ignorer »: nothing written', x.json)
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Clôture de caisse', description: 'Fermer la caisse le soir', steps: '1. CAISSE-03' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Encore la caisse' })
+  check(result(t)?.ok === false && /ignored this suggestion/.test(result(t)?.text || ''), 'B03: ignored, not suggested again', result(t))
+  x = await call('POST', `/api/v1/skill-suggestions/${sid4}`, 'ana', { action: 'nope' })
+  check(x.status === 400, `B03: an unknown action, 400 (${x.status})`)
+  await call('DELETE', `/api/v1/threads/${T03L}`, 'lea')
+  check(psql0(`select count(*) from wgd_agent.skill_suggestions where thread_id = '${T03L}'`) === '0', 'B03: a deleted thread, its suggestions gone')
+
   // ---------- Backlog 01: notifications ----------
   let nx = await call('GET', '/api/v1/notifications')
   const nOf = (j, th, st) => j?.notifications?.find((n) => n.thread === th && (!st || n.status === st))
@@ -2000,6 +2096,27 @@ try {
     await shot(c, 'retenu')
     check(await click(c, 'Oublier') && !repos['user-ana'].main.files['context.md'].includes('SHOT-ME'), 'browser: Oublier undoes it')
     await shot(c, 'retenu-oublie')
+    // Backlog 03: the « Skill proposé » card; edited, kept for me from the card; the same after a reload.
+    const T03B = randomUUID()
+    await call('PUT', `/api/v1/threads/${T03B}`)
+    script.push({ tool: 'agent__skill_suggest', args: { name: 'Préparation des commandes', description: 'Préparer les commandes du jour avant l\'envoi', when: 'Des commandes payées attendent (SHOT-WHEN).', steps: '1. Lister les commandes payées\n2. Préparer les colis\n3. Imprimer les étiquettes', checks: 'Chaque colis a son étiquette.', stop: 'Un article manque : demander avant d\'envoyer.' } }, { text: 'Les commandes sont prêtes.' })
+    await turn(T03B, { text: 'Prépare les commandes du jour' })
+    const sgp = await open('ana', 1280, `/t/${T03B}`)
+    await sgp.waitForSelector('.note[data-status]', { timeout: 10_000 }).catch(() => {})
+    body = await sgp.evaluate(() => document.body.innerText)
+    check(/Skill proposé/i.test(body) && /Préparation des commandes/.test(body) && /SHOT-WHEN/.test(body) && /Quand s'arrêter/.test(body) && ['Enregistrer pour moi', 'Enregistrer pour l\'équipe', 'Modifier', 'Ignorer'].every((b) => body.includes(b)) && /Rien n'est enregistré sans vous/.test(body),
+      'browser: the « Skill proposé » card in the thread, its four parts and its choices', body.slice(0, 900))
+    await shot(sgp, 'skill-suggestion')
+    check(await click(sgp, 'Modifier') && !!(await sgp.$('.note textarea')), 'browser: Modifier opens the text')
+    await sgp.evaluate(() => { const t = document.querySelector('.note textarea'); t.value = t.value.replace('3. Imprimer les étiquettes', '3. Imprimer les étiquettes (SHOT-EDIT)'); t.dispatchEvent(new Event('input', { bubbles: true })) })
+    check(await click(sgp, 'Enregistrer pour moi') && /SHOT-EDIT/.test(repos['user-ana'].main.files['skills/preparation-des-commandes/SKILL.md'] || ''), 'browser: Enregistrer pour moi keeps the edited text in my memory', repos['user-ana'].main.files['skills/preparation-des-commandes/SKILL.md'])
+    body = await sgp.evaluate(() => document.body.innerText)
+    check(/Enregistré dans votre mémoire/.test(body) && !body.includes('Ignorer'), 'browser: the card says it is kept, no more choices', body.slice(0, 900))
+    await shot(sgp, 'skill-suggestion-saved')
+    const sgp2 = await open('ana', 390, `/t/${T03B}`)
+    await sgp2.waitForSelector('.note[data-status]', { timeout: 10_000 }).catch(() => {})
+    check(/Enregistré dans votre mémoire/.test(await sgp2.evaluate(() => document.body.innerText)) && await sgp2.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: after a reload, on a phone: still kept, fits', await sgp2.evaluate(() => document.documentElement.scrollWidth))
+    await shot(sgp2, 'skill-suggestion-phone')
     // « Tâches »: the scheduled ones (lot 6), off and on from the page.
     const tp = await open('ana', 1280, '/activite?vue=planifiees')
     await tp.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})

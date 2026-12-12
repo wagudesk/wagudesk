@@ -36,6 +36,7 @@ mod notify;
 mod push;
 mod schedule;
 mod subtasks;
+mod suggest;
 mod view;
 mod vm;
 
