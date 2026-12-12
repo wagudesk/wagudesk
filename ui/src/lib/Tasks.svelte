@@ -10,6 +10,8 @@
   import { toolLabel } from './tools.js'
   import Tool from './Tool.svelte'
   import Schedules from './Schedules.svelte'
+  import ServerMachine from './ServerMachine.svelte'
+  import { app } from './state.svelte.js'
   import Icon from './Icon.svelte'
 
   let { compact = false } = $props()
@@ -23,7 +25,12 @@
 
   const waiting = $derived(tasks.list.filter((t) => t.status === 'waiting'))
   const going = $derived(tasks.list.filter((t) => t.status === 'running' || t.status === 'queued'))
-  const ended = $derived(tasks.list.filter((t) => !['waiting', 'running', 'queued'].includes(t.status)).slice(0, compact ? 8 : 30))
+  // Finies: the tasks (not the conversations) by default; a filter for each kind (backlog 4A).
+  const FILTERS = [['tasks', 'Tâches'], ['scheduled', 'Planifiées'], ['sub', 'Sous-agents'], ['chat', 'Conversations'], ['all', 'Tout']]
+  let filter = $state('tasks')
+  const keep = (t) => filter === 'all' || (filter === 'tasks' ? t.kind !== 'chat' : filter === 'scheduled' ? t.kind === 'scheduled' || t.kind === 'background' : t.kind === filter)
+  const allEnded = $derived(tasks.list.filter((t) => !['waiting', 'running', 'queued'].includes(t.status)))
+  const ended = $derived(allEnded.filter((t) => compact || keep(t)).slice(0, compact ? 8 : 30))
 
   const STATUS = { queued: 'En file', running: 'En cours', waiting: 'À confirmer', done: 'Finie', failed: 'Échec', cancelled: 'Annulée', interrupted: 'Interrompue' }
 
@@ -107,19 +114,28 @@
       <h2>En cours <span class="n">{going.length}</span></h2>
       <ul>{#each going as t (t.id)}{@render row(t)}{/each}</ul>
     {/if}
-    {#if !compact}<Schedules />{/if}
-    {#if ended.length}
+    {#if !compact}<Schedules />{#if app.me?.server_vm}<ServerMachine />{/if}{/if}
+    {#if allEnded.length}
       <h2>Finies</h2>
-      <ul>{#each ended as t (t.id)}{@render row(t)}{/each}</ul>
+      {#if !compact}
+        <div class="filters" role="group" aria-label="Montrer">
+          {#each FILTERS as [k, label] (k)}<button class="filter" class:on={filter === k} aria-pressed={filter === k} onclick={() => (filter = k)}>{label}</button>{/each}
+        </div>
+      {/if}
+      <ul>{#each ended as t (t.id)}{@render row(t)}{:else}<li class="none">Rien de ce genre parmi les dernières.</li>{/each}</ul>
     {/if}
   {/if}
-  {#if !compact && tasks.loaded && !tasks.list.length}<Schedules />{/if}
+  {#if !compact && tasks.loaded && !tasks.list.length}<Schedules />{#if app.me?.server_vm}<ServerMachine />{/if}{/if}
 </section>
 
 <style>
   .tasks { width: 100%; max-width: 780px; margin: 0 auto; padding: 24px 20px; overflow-y: auto; }
   .tasks.compact { padding: 8px; }
   h1 { font: 600 24px var(--title); margin: 0 0 8px; }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; margin: -2px 0 10px; }
+  .filter { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 3px 11px; font: inherit; font-size: 13px; cursor: pointer; }
+  .filter.on { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  .none { font-size: 14px; color: var(--faint); list-style: none; }
   h2 { font-size: 13px; font-weight: 600; color: var(--faint); margin: 18px 0 8px; display: flex; align-items: center; gap: 6px; }
   .n { background: var(--sand-2); border-radius: 999px; padding: 0 7px; font-size: 12px; color: var(--muted); }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

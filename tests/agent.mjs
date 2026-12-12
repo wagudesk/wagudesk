@@ -1758,13 +1758,17 @@ try {
     await shot(np, 'notifications')
     const ep = await open('ana', 1280, '/tasks')
     check(await click(ep, 'Modifier l\'horaire'), 'browser: « Modifier l\'horaire »')
-    await ep.click('.edit input', { clickCount: 3 })
-    await ep.keyboard.type('0 7 * * 2')
+    // No cron to write: « Certains jours », Tuesday only, 07:00 (the cron saved is built from it).
+    check(await ep.evaluate(() => document.querySelector('.edit select')?.value) === 'monthly', 'browser: the picker reads the current schedule (le 1er du mois → « Une fois par mois »)', await ep.evaluate(() => document.querySelector('.edit select')?.value))
+    await ep.select('.edit select', 'weekly')
+    await sleep(200)
+    await ep.evaluate(() => { for (const b of document.querySelectorAll('.edit .day')) if (b.classList.contains('on') !== (b.textContent.trim() === 'mar')) b.click() })
+    await ep.evaluate(() => { const i = document.querySelector('.edit input[type=time]'); i.value = '07:00'; i.dispatchEvent(new Event('input', { bubbles: true })) })
     await sleep(900)
     body = await ep.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
-    check(/« chaque mardi à 07:00 » · prochains passages \(Europe\/Zurich\) : mar\. .* 07:00/.test(body), 'browser: the next runs, in local time, before saving', body)
+    check(/« chaque mardi à 07:00 » · prochains passages \(Europe\/Zurich\) : mar\. .* 07:00/.test(body), 'browser: picked without cron, the next runs in local time before saving', body)
     await shot(ep, 'tasks-reschedule')
-    await ep.keyboard.press('Enter')
+    await click(ep, 'Enregistrer')
     await sleep(1200)
     check(/schedule: "0 7 \* \* 2"/.test(repos.workspace.main.files['tasks/stock.md'] + repos['user-ana'].main.files['tasks/releve.md']), 'browser: saved', [repos.workspace.main.files['tasks/stock.md'], repos['user-ana'].main.files['tasks/releve.md']])
     // The working animation, while the model thinks (nothing written yet), in a long conversation: drawn, close to the input.
@@ -1781,12 +1785,46 @@ try {
     const tphone = await open('ana', 390, '/tasks')
     check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
     await shot(tphone, 'tasks-scheduled-phone')
-    // Sub-agents (lot 2): a card each under the message, state and link.
+    // Sub-agents: one card per answer (how many, how far, each one's state, step, cost, link); its wait and status calls folded in.
     const sp2 = await open('ana', 1280, `/t/${TP}`)
     body = await sp2.evaluate(() => document.body.innerText)
-    const subLinks = await sp2.evaluate(() => [...document.querySelectorAll('.sub a')].map((a) => a.getAttribute('href')))
-    check(/Fournisseur A/.test(body) && /Fournisseur B/.test(body) && /fini/.test(body) && /arrêté/.test(body) && subLinks.some((h) => h.endsWith(`/t/${idA}`)), 'browser: the sub-agents\' cards (state, link to their conversation)', [body.slice(0, 800), subLinks])
+    const subLinks = await sp2.evaluate(() => [...document.querySelectorAll('.subgroup a')].map((a) => a.getAttribute('href')))
+    const groups = await sp2.evaluate(() => [...document.querySelectorAll('.subgroup')].map((g) => g.innerText))
+    check(/Fournisseur A/.test(body) && /Fournisseur B/.test(body) && subLinks.some((h) => h.endsWith(`/t/${idA}`)) && groups.some((g) => /2 sous-agents/.test(g) && /2 terminés/.test(g)), 'browser: one card for an answer\'s sub-agents (count, progress, link to each)', [groups, subLinks])
+    check(groups.some((g) => /pas lancé/.test(g) && /unknown or not allowed/.test(g)) && !/Attente des sous-agents/.test(body), 'browser: a refused start says why in the card; the wait calls folded in', [groups, body.slice(0, 400)])
     await shot(sp2, 'sub-agents')
+    // UI-2: the sidebar in two sections (sub-agents folded under their conversation, « Automatique »).
+    await sp2.evaluate(() => [...document.querySelectorAll('nav.threads .subs')].find((b) => /6 sous-agents/.test(b.textContent))?.click())
+    await sleep(300)
+    const side = await sp2.evaluate(() => {
+      const top = [...document.querySelectorAll('nav.threads > .thread:not(.nested) .title')].map((e) => e.textContent)
+      return { top, subs: [...document.querySelectorAll('nav.threads .subs')].map((e) => e.textContent.trim()), auto: document.querySelector('nav.threads .group.auto')?.textContent.trim() ?? '', nested: [...document.querySelectorAll('nav.threads .thread.nested .title')].map((e) => e.textContent) }
+    })
+    check(!side.top.some((t) => /^↳|^⏰/.test(t)) && side.subs.some((s) => /sous-agents/.test(s)) && /Automatique/.test(side.auto) && side.nested.includes('Fournisseur A'), 'browser: the sidebar: conversations, their sub-agents folded under them (unfolded on a click), « Automatique » apart', side)
+    await shot(sp2, 'sidebar')
+    // « Tâches »: the ended ones without the conversations by default, a filter per kind.
+    const tf = await open('ana', 1280, '/tasks')
+    const ended = async () => tf.evaluate(() => [...document.querySelectorAll('.task .title, .task strong')].map((e) => e.textContent.trim()))
+    const before = await ended()
+    check(await click(tf, 'Conversations') && (await ended()).includes('Compare A et B') && !before.includes('Compare A et B'), 'browser: « Tâches » shows the tasks by default, the conversations on demand', [before.slice(0, 8), (await ended()).slice(0, 8)])
+    // Notifications: the sub-agents of a conversation in one line, unfolded on demand; a notice when one arrives elsewhere.
+    const ng = await open('ana', 1280, '/notifications')
+    const g = await ng.evaluate(() => document.querySelector('.group .ghead')?.innerText ?? '')
+    check(/sous-agents · Compare A et B/.test(g), 'browser: /notifications groups a conversation\'s sub-agents', g)
+    await ng.click('.group .ghead')
+    await sleep(300)
+    check(await ng.evaluate(() => document.querySelectorAll('.group .gitems .note').length >= 2), 'browser: the group unfolds to each sub-agent')
+    await shot(ng, 'notifications-grouped')
+    const toastPage = await open('ana', 1280, '/tasks')
+    const TT = randomUUID()
+    await call('PUT', `/api/v1/threads/${TT}`)
+    mode = 'error'
+    await call('POST', `/api/v1/threads/${TT}/messages`, 'ana', { id: randomUUID(), text: 'Échoue pour la notice' })
+    let toast = ''
+    for (let i = 0; i < 40 && !toast; i++) { await sleep(200); toast = await toastPage.evaluate(() => document.querySelector('.toast')?.innerText ?? '') }
+    mode = 'normal'
+    check(/Échoue pour la notice/.test(toast) && /Échec/.test(toast), 'browser: a notice in the page when a task of mine fails while I am elsewhere', toast)
+    await shot(toastPage, 'toast')
     check(errors.length === 0, 'browser: no page errors', errors)
     await browser.close()
     log('screenshots in', process.env.SHOTS)

@@ -46,6 +46,9 @@ export const api = {
   scheduleEnabled: (scope, path, enabled) => call('POST', '/schedules/enabled', { scope, path, enabled }),
   scheduleSet: (scope, path, schedule) => call('POST', '/schedules/schedule', { scope, path, schedule }),
   schedulePreview: (schedule) => call('GET', `/schedules/preview?${new URLSearchParams({ schedule })}`),
+  // The member's server machine (vm-runner): state, disk, background commands; reset.
+  serverVm: () => call('GET', '/vm/server'),
+  serverVmReset: () => call('POST', '/vm/server/reset', {}),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".
   memoryFiles: (s) => call('GET', `/memory/${s}/files`),
   memoryFile: (s, p) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}`),
@@ -97,11 +100,11 @@ export function listen(id, on, onLost) {
   return () => es.close()
 }
 
-/** The member's events across their threads (tasks, task, gate, resync).
+/** The member's events across their threads (tasks, task, gate, resync, notification, notifications_read).
  *  On a lost connection: `onLost` (the caller reopens; `tasks` comes again). */
 export function listenTasks(on, onLost) {
   const es = new EventSource(`${base}/api/v1/events`)
-  for (const name of ['tasks', 'task', 'gate', 'resync']) {
+  for (const name of ['tasks', 'task', 'gate', 'resync', 'notification', 'notifications_read']) {
     es.addEventListener(name, (e) => {
       try { on(name, JSON.parse(e.data)) } catch (err) { console.warn(name, err) }
     })

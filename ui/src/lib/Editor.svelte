@@ -133,6 +133,107 @@
     finally { busy = false }
   }
 
+  // ---- managing files: new, rename, delete, drop in, find by name ----
+  // A path as one shell word (the member's own machine: quoting is for
+  // names with spaces or quotes, not a barrier).
+  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
+  /** Where a new or dropped file goes: the open file's folder, else the tree's top. */
+  const here = () => (current ? parent(current) : root)
+  async function sh(command) {
+    const out = await vmCall('exec', { command, cwd: root, timeoutMs: 30_000 })
+    if (!/^exit 0\b/.test(out)) throw new Error(out.replace(/^exit \d+\n?/, '').trim() || 'la commande a échoué')
+    return out.replace(/^exit 0\n?/, '')
+  }
+  async function afterChange(dir) {
+    await read(dir)
+    unfolded[dir] = true
+  }
+
+  let naming = $state(null) // { what: 'new' | 'rename', value }
+  function askName(what) {
+    naming = { what, value: what === 'rename' && current ? base(current) : '' }
+  }
+  async function applyName() {
+    const n = naming?.value.trim()
+    const what = naming?.what
+    if (!n) { naming = null; return }
+    if (n.includes('/') && what === 'rename') { error = 'un nom, sans « / »'; return }
+    busy = true; error = ''
+    try {
+      if (what === 'new') {
+        const p = n.startsWith('/') ? n : join(here(), n)
+        // An empty file by the shell (an empty write never sends the end of its input).
+        await sh(`[ ! -e ${q(p)} ] || { echo 'ce fichier existe déjà' >&2; exit 1; }; mkdir -p -- ${q(parent(p))} && : > ${q(p)}`)
+        naming = null
+        await afterChange(parent(p))
+        await open({ size: 0 }, p)
+      } else if (current) {
+        if (dirty && !confirm('Les changements de ce fichier ne sont pas enregistrés. Les abandonner ?')) return
+        const to = join(parent(current), n)
+        await sh(`mv -n -- ${q(current)} ${q(to)} && test -e ${q(to)}`)
+        naming = null
+        await afterChange(parent(to))
+        await open({ size: media?.size ?? 0 }, to).catch(() => {})
+      }
+    } catch (e) { error = e.message }
+    finally { busy = false }
+  }
+
+  let deleting = $state(false)
+  async function remove() {
+    if (!current) return
+    busy = true; error = ''
+    try {
+      const p = current, dir = parent(p)
+      await sh(`rm -f -- ${q(p)}`)
+      deleting = false
+      leave(); file = null; dirty = false
+      await afterChange(dir)
+    } catch (e) { error = e.message }
+    finally { busy = false }
+  }
+
+  // Dropped in (button or drag and drop): each file into here(), 16 MiB at most (vm_put's path).
+  let dragging = $state(false)
+  let picker = $state()
+  async function drop(files) {
+    dragging = false
+    const list = [...(files ?? [])]
+    if (!list.length) return
+    busy = true; error = ''
+    const dir = here()
+    try {
+      for (const f of list) {
+        if (f.size > MAX_MEDIA) throw new Error(`${f.name} : trop gros (${size(f.size)}, 16 Mo au plus)`)
+        const buf = new Uint8Array(await f.arrayBuffer())
+        let bin = ''
+        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000))
+        await vmCall('put', { path: join(dir, f.name), data: btoa(bin) })
+      }
+      await afterChange(dir)
+    } catch (e) { error = e.message }
+    finally { busy = false }
+  }
+
+  // Find by name under the tree's top (find, 60 at most).
+  let query = $state('')
+  let found = $state(null)
+  let findTimer
+  $effect(() => {
+    const s = query.trim()
+    clearTimeout(findTimer)
+    if (!s) { found = null; return }
+    findTimer = setTimeout(async () => {
+      try {
+        // BusyBox find (Alpine): no -printf; type and size by stat.
+        const out = await sh(`find . -mindepth 1 -maxdepth 8 -not -path '*/.git/*' -not -path '*/node_modules/*' -iname ${q(`*${s}*`)} 2>/dev/null | head -n 60 | while IFS= read -r f; do if [ -d "$f" ]; then echo "d 0 \${f#./}"; else echo "f $(stat -c %s "$f" 2>/dev/null || echo 0) \${f#./}"; fi; done`)
+        if (query.trim() === s) found = out.split('\n').filter(Boolean).map((l) => { const [type, sz, ...rest] = l.split(' '); return { dir: type === 'd', size: +sz, path: join(root, rest.join(' ')) } })
+      } catch (e) { if (query.trim() === s) { found = []; error = e.message } }
+    }, 300)
+  })
+
+  let zoom = $state(false)
+
   async function save() {
     if (!file || busy) return
     busy = true; error = ''
@@ -194,31 +295,70 @@
 {/snippet}
 
 <div class="ed">
-  <nav class="files" aria-label="Fichiers de la machine">
+  <nav class="files" class:dragging aria-label="Fichiers de la machine"
+    ondragover={(e) => { if (vm.state === 'ready' && e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); dragging = true } }}
+    ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) dragging = false }}
+    ondrop={(e) => { e.preventDefault(); void drop(e.dataTransfer?.files) }}>
     <!-- Cut on the left (rtl) to keep the end in view; the marks keep the slashes where they are. -->
-    <div class="path" title={root}>{`\u200e${root}\u200e`}</div>
+    <div class="path" title={root}>{`‎${root}‎`}</div>
     {#if vm.state !== 'ready'}
       <p class="hint">{vm.src ? 'La machine démarre…' : 'La machine est éteinte.'}</p>
     {:else}
-      <ul>
-        {#if root !== '/'}<li><button onclick={() => rootAt(parent(root))} title="Dossier parent"><span class="tw"></span><Icon name="folder" size={14} /> ..</button></li>{/if}
-        {@render folder(root, 0)}
-      </ul>
+      <div class="tools">
+        <input class="find" type="search" placeholder="Chercher un fichier…" bind:value={query} id="files-find" aria-label="Chercher un fichier par son nom" />
+        <button onclick={() => askName('new')} title="Nouveau fichier ici" aria-label="Nouveau fichier"><Icon name="plus" size={14} /></button>
+        <button onclick={() => picker.click()} title="Déposer des fichiers ici (16 Mo au plus chacun)" aria-label="Déposer des fichiers"><Icon name="clip" size={14} /></button>
+        <input type="file" multiple hidden bind:this={picker} onchange={(e) => { void drop(e.currentTarget.files); e.currentTarget.value = '' }} />
+      </div>
+      {#if found}
+        <ul>
+          {#each found as f (f.path)}
+            <li><button class:on={current === f.path} onclick={() => { if (f.dir) { query = ''; void rootAt(f.path) } else void open({ size: f.size }, f.path) }} title={f.path}>
+              <Icon name={f.dir ? 'folder' : 'file'} size={14} /> <span class="n">{f.path.replace(root === '/' ? '/' : root + '/', '')}</span>{#if !f.dir}<span class="s">{size(f.size)}</span>{/if}
+            </button></li>
+          {:else}
+            <li class="wait">Rien de ce nom ici.</li>
+          {/each}
+        </ul>
+      {:else}
+        <ul>
+          {#if root !== '/'}<li><button onclick={() => rootAt(parent(root))} title="Dossier parent"><span class="tw"></span><Icon name="folder" size={14} /> ..</button></li>{/if}
+          {@render folder(root, 0)}
+        </ul>
+      {/if}
+      {#if dragging}<div class="dropnote">Déposer dans {here().replace(HOME, '~')}</div>{/if}
     {/if}
   </nav>
   <section class="main">
     <div class="bar">
+      {#if naming}
+        <div class="naming" role="group" aria-label={naming.what === 'new' ? 'Nouveau fichier' : 'Renommer'}>
+          <label for="files-name">{naming.what === 'new' ? `Nouveau fichier dans ${here().replace(HOME, '~')}` : 'Nouveau nom'}</label>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input id="files-name" bind:value={naming.value} autofocus spellcheck="false" autocomplete="off" onkeydown={(e) => { if (e.key === 'Escape') naming = null; else if (e.key === 'Enter') { e.preventDefault(); void applyName() } }} />
+          <button type="button" disabled={busy || !naming.value.trim()} onclick={() => void applyName()}>{naming.what === 'new' ? 'Créer' : 'Renommer'}</button>
+          <button type="button" onclick={() => (naming = null)}>Annuler</button>
+          {#if error}<span class="err" role="alert">{error}</span>{/if}
+        </div>
+      {:else if deleting}
+        <span class="name ask">Supprimer {current ? base(current) : ''} de la machine ?</span>
+        <button class="danger" disabled={busy} onclick={remove}>Supprimer</button>
+        <button onclick={() => (deleting = false)}>Annuler</button>
+      {:else}
       <span class="name" title={current ?? ''}>{current ? current.replace(HOME + '/', '') : 'Aucun fichier ouvert'}{dirty ? ' •' : ''}</span>
       {#if error}<span class="err" role="alert">{error}</span>{/if}
+      <button onclick={() => askName('rename')} disabled={!current || busy} title="Renommer ce fichier">Renommer</button>
+      <button onclick={() => (deleting = true)} disabled={!current || busy} title="Supprimer ce fichier"><Icon name="trash" size={14} /></button>
       <button onclick={refresh} disabled={vm.state !== 'ready'} title="Rafraîchir les dossiers">↻ Liste</button>
       <button onclick={reload} disabled={!current || busy} title="Relire le fichier depuis la machine">Relire</button>
       <button onclick={download} disabled={!current || busy} title="Télécharger ce fichier"><Icon name="down" size={14} /> Télécharger</button>
       <button class="save" onclick={save} disabled={!file || !dirty || busy} title="Enregistrer (Ctrl+S)"><Icon name="save" size={14} /> Enregistrer</button>
+      {/if}
     </div>
     <div class="cm" bind:this={host} class:hidden={!file}></div>
     {#if media}
-      <div class="media">
-        {#if media.kind === 'image'}<img src={media.url} alt={base(media.path)} />
+      <div class="media" class:zoomed={zoom}>
+        {#if media.kind === 'image'}<button class="imgbtn" class:zoom onclick={() => (zoom = !zoom)} title={zoom ? 'Ajuster à la fenêtre' : 'Taille réelle'}><img src={media.url} alt={base(media.path)} /></button>
         {:else if media.kind === 'audio'}<audio src={media.url} controls></audio>
         {:else if media.kind === 'video'}<!-- svelte-ignore a11y_media_has_caption --><video src={media.url} controls></video>
         {:else if media.kind === 'pdf'}<iframe src={media.url} title={base(media.path)}></iframe>
@@ -253,7 +393,23 @@
   .cm.hidden { display: none; }
   .media { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px; overflow: auto;
     background: repeating-conic-gradient(color-mix(in srgb, var(--wg-code-line) 60%, transparent) 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+  .imgbtn { border: 0; padding: 0; background: none; cursor: zoom-in; max-width: 100%; max-height: 100%; display: flex; }
+  .imgbtn.zoom { cursor: zoom-out; max-width: none; max-height: none; }
   .media img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .media.zoomed { align-items: flex-start; justify-content: flex-start; }
+  .imgbtn.zoom img { max-width: none; max-height: none; image-rendering: pixelated; }
+  .files { position: relative; }
+  .files.dragging { outline: 2px dashed var(--wg-accent-3, var(--accent)); outline-offset: -4px; }
+  .dropnote { position: sticky; bottom: 0; margin: 6px; padding: 6px 8px; border-radius: 8px; background: var(--wg-surface); color: var(--wg-text); font-size: 12px; text-align: center; }
+  .tools { display: flex; gap: 4px; padding: 0 6px 6px; }
+  .find { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--wg-code-line); border-radius: 7px; background: transparent; color: var(--wg-text); font: inherit; font-size: 12px; }
+  .tools button { flex: none; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 7px; background: transparent; color: var(--wg-code-note); cursor: pointer; }
+  .tools button:hover { background: var(--wg-surface); color: var(--wg-text); }
+  .naming { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; flex-wrap: wrap; }
+  .naming label { font-size: 12px; color: var(--wg-code-note); }
+  .naming input { flex: 1; min-width: 120px; height: 24px; padding: 0 8px; border: 1px solid var(--wg-code-line); border-radius: 6px; background: transparent; color: var(--wg-text); font: 12px var(--mono, monospace); }
+  .ask { color: var(--wg-text); }
+  .bar button.danger { color: var(--wg-error); }
   .media video { max-width: 100%; max-height: 100%; }
   .media audio { width: min(480px, 100%); }
   .media iframe { width: 100%; height: 100%; border: 0; background: #fff; }

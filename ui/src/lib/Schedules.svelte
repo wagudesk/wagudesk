@@ -60,10 +60,59 @@
   const ACTIVE = ['queued', 'running', 'waiting']
   const going = (s) => ACTIVE.includes(s.last?.status)
 
+  // The schedule picked without cron: how often, at what time, which days;
+  // « avancé » is the cron itself. The cron (`draft`) is what is saved.
+  const DAYS = [[1, 'lun'], [2, 'mar'], [3, 'mer'], [4, 'jeu'], [5, 'ven'], [6, 'sam'], [0, 'dim']]
+  let mode = $state('daily') // hourly | daily | weekdays | weekly | monthly | advanced
+  let time = $state('08:00')
+  let minute = $state(0)
+  let days = $state([1])
+  let dom = $state(1)
+  const pad = (n) => String(n).padStart(2, '0')
+  const DAY_NAMES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
+
+  /** A cron in one of the picker's shapes, else « avancé ». */
+  function fromCron(c) {
+    const f = c.trim().split(/\s+/)
+    const at = (m, h) => { time = `${pad(+h)}:${pad(+m)}` }
+    if (f.length !== 5 || !/^\d+$/.test(f[0])) return 'advanced'
+    if (f[1] === '*' && f[2] === '*' && f[3] === '*' && f[4] === '*') { minute = +f[0]; return 'hourly' }
+    if (!/^\d+$/.test(f[1]) || f[3] !== '*') return 'advanced'
+    at(f[0], f[1])
+    if (f[2] === '*' && f[4] === '*') return 'daily'
+    if (f[2] === '*' && /^(1-5|mon-fri)$/i.test(f[4])) return 'weekdays'
+    if (f[2] === '*' && /^[0-7a-z,]+$/i.test(f[4])) {
+      const d = f[4].toLowerCase().split(',').map((x) => (x in DAY_NAMES ? DAY_NAMES[x] : +x % 7))
+      if (d.some((x) => Number.isNaN(x))) return 'advanced'
+      days = [...new Set(d)]
+      return 'weekly'
+    }
+    if (/^\d+$/.test(f[2]) && f[4] === '*') { dom = +f[2]; return 'monthly' }
+    return 'advanced'
+  }
+
+  function toCron() {
+    const [h, m] = time.split(':').map((x) => +x || 0)
+    switch (mode) {
+      case 'hourly': return `${Math.min(59, Math.max(0, +minute || 0))} * * * *`
+      case 'daily': return `${m} ${h} * * *`
+      case 'weekdays': return `${m} ${h} * * 1-5`
+      case 'weekly': return `${m} ${h} * * ${[...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).join(',') || '1'}`
+      case 'monthly': return `${m} ${h} ${Math.min(31, Math.max(1, +dom || 1))} * *`
+      default: return draft
+    }
+  }
+  $effect(() => { if (editing && mode !== 'advanced') draft = toCron() })
+
   function edit(s) {
     editing = key(s)
     draft = s.schedule
+    mode = fromCron(s.schedule)
     error = ''; note = ''
+  }
+
+  function toggleDay(d) {
+    days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d]
   }
 
   // The next runs of the draft, as the agent reads it (its time zone).
@@ -137,12 +186,39 @@
             {#if s.last?.summary}<p class="summary">{s.last.summary}</p>{/if}
             {#if editing === key(s)}
               <form class="edit" onsubmit={(e) => { e.preventDefault(); saveSchedule(s) }}>
-                <label>
-                  <span>Horaire (cron : minute heure jour mois jour-de-semaine)</span>
-                  <!-- svelte-ignore a11y_autofocus -->
-                  <input bind:value={draft} spellcheck="false" autocomplete="off" autofocus />
-                </label>
-                <p class="hint">Exemples : <code>0 8 * * 1</code> chaque lundi à 8 h · <code>30 17 * * mon-fri</code> en semaine à 17 h 30 · <code>0 9 1 * *</code> le 1er du mois à 9 h. Une fois par heure au plus.</p>
+                <div class="picker">
+                  <label class="field"><span>Quand</span>
+                    <select bind:value={mode} id="sched-mode-{key(s)}">
+                      <option value="daily">Tous les jours</option>
+                      <option value="weekdays">Du lundi au vendredi</option>
+                      <option value="weekly">Certains jours</option>
+                      <option value="monthly">Une fois par mois</option>
+                      <option value="hourly">Toutes les heures</option>
+                      <option value="advanced">Avancé (cron)</option>
+                    </select>
+                  </label>
+                  {#if mode === 'hourly'}
+                    <label class="field"><span>À la minute</span><input type="number" min="0" max="59" bind:value={minute} id="sched-min-{key(s)}" /></label>
+                  {:else if mode !== 'advanced'}
+                    <label class="field"><span>À</span><input type="time" bind:value={time} id="sched-time-{key(s)}" /></label>
+                  {/if}
+                  {#if mode === 'monthly'}
+                    <label class="field"><span>Le</span><input type="number" min="1" max="31" bind:value={dom} id="sched-dom-{key(s)}" /></label>
+                  {/if}
+                </div>
+                {#if mode === 'weekly'}
+                  <div class="days" role="group" aria-label="Jours">
+                    {#each DAYS as [d, name] (d)}<button type="button" class="day" class:on={days.includes(d)} aria-pressed={days.includes(d)} onclick={() => toggleDay(d)}>{name}</button>{/each}
+                  </div>
+                {/if}
+                {#if mode === 'advanced'}
+                  <label>
+                    <span>Horaire (cron : minute heure jour mois jour-de-semaine)</span>
+                    <!-- svelte-ignore a11y_autofocus -->
+                    <input bind:value={draft} spellcheck="false" autocomplete="off" autofocus id="sched-cron-{key(s)}" />
+                  </label>
+                  <p class="hint">Exemples : <code>0 8 * * 1</code> chaque lundi à 8 h · <code>30 17 * * mon-fri</code> en semaine à 17 h 30 · <code>0 9 1 * *</code> le 1er du mois à 9 h. Une fois par heure au plus.</p>
+                {/if}
                 {#if preview.error}<p class="err">{preview.error}</p>
                 {:else if preview.next.length}<p class="preview">{#if preview.text && preview.text !== draft.trim()}« {preview.text} » ·{' '}{/if}prochains passages ({tz}) : {preview.next.join(' · ')}</p>{/if}
                 <div class="actions">
@@ -193,6 +269,13 @@
   .edit label { display: grid; gap: 4px; font-size: 13px; color: var(--faint); }
   .edit input { font: 14px var(--mono); padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); max-width: 320px; }
   .edit .hint { margin: 0; }
+  .picker { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  .field { display: grid; gap: 4px; font-size: 13px; color: var(--faint); }
+  .field select, .field input { font: 14px var(--sans, inherit); padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); }
+  .field input[type=number] { width: 80px; }
+  .days { display: flex; flex-wrap: wrap; gap: 6px; }
+  .day { border: 1px solid var(--line); background: var(--paper); color: var(--muted); border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 13px; cursor: pointer; }
+  .day.on { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
   .preview { margin: 0; font-size: 13px; color: var(--ok); font-variant-numeric: tabular-nums; }
   .small { height: 28px; padding: 0 10px; font-size: 13px; }
   .hint, .note { font-size: 13px; color: var(--faint); margin: 8px 0 0; }

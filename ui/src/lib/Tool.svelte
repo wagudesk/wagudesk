@@ -6,9 +6,10 @@
   import { toolLabel, argLines } from './tools.js'
   import { base } from './base.js'
 
-  let { call, result = null, gate = null, live = false, expanded = false, onanswer } = $props()
+  let { call, result = null, gate = null, live = false, expanded = false, onanswer, onServer = false } = $props()
 
-  const t = $derived(toolLabel(call.name))
+  // A scheduled or background task's code workspace is the server machine (vm-runner), not the page's.
+  const t = $derived.by(() => { const l = toolLabel(call.name); return onServer && /^code__/.test(call.name ?? '') ? { ...l, server: 'Machine serveur' } : l })
   const state = $derived(
     result ? (result.ok ? 'ok' : gate?.answer === 'deny' ? 'denied' : 'error')
     : gate && gate.answer === null ? 'gate'

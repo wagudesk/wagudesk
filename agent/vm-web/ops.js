@@ -133,7 +133,9 @@ export function createOps({ home = '/home/user' } = {}) {
   }
 
   async function writeBytes(kernel, path, content) {
-    const r = await run(kernel, WRITE, [path], { input: content })
+    // Nothing to write: no stdin at all (an empty one never reaches its end in the VM, cat would wait).
+    const empty = content == null || content.length === 0
+    const r = empty ? await run(kernel, 'mkdir -p -- "$(dirname -- "$1")" && : > "$1" && echo 0', [path]) : await run(kernel, WRITE, [path], { input: content })
     if (r.code !== 0) throw new Error(r.err.trim() || `write failed (${r.code})`)
     return Number(r.out.trim())
   }

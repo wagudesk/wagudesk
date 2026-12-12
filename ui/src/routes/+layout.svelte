@@ -11,19 +11,41 @@
   import Terminal from '#lib/Terminal.svelte'
   import { vm, show } from '#lib/vm.svelte.js'
   import { prefs, setPref } from '#lib/prefs.svelte.js'
-  import { tasks, count, viewing } from '#lib/tasks.svelte.js'
+  import { tasks, count, viewing, notes } from '#lib/tasks.svelte.js'
 
   let { children } = $props()
   onMount(boot)
 
   const current = $derived(page.params?.id ?? null)
 
-  // Threads by age: today, yesterday, this week, older.
+  // The conversations (chats) by age: today, yesterday, this week, older.
+  // A sub-agent sits under the conversation that started it (folded); the
+  // scheduled and background runs in « Automatique », folded too.
+  const isChat = (t) => !t.kind || t.kind === 'chat'
+  const kids = $derived.by(() => {
+    const m = new Map()
+    for (const t of app.threads) if (t.kind === 'sub' && t.parent) m.set(t.parent, [...(m.get(t.parent) ?? []), t])
+    return m
+  })
+  const auto = $derived(app.threads.filter((t) => !isChat(t) && !(t.kind === 'sub' && app.threads.some((p) => p.id === t.parent && isChat(p)))))
+  let unfold = $state({})
+  let autoOpen = $state(false)
+  try { autoOpen = localStorage.getItem('wgd-side-auto') === '1' } catch {}
+  function toggleAuto() {
+    autoOpen = !autoOpen
+    try { localStorage.setItem('wgd-side-auto', autoOpen ? '1' : '0') } catch {}
+  }
+  // The thread on screen stays in view: its parent unfolded, « Automatique » open.
+  $effect(() => {
+    const t = app.threads.find((x) => x.id === current)
+    if (t?.kind === 'sub' && t.parent && kids.get(t.parent)) unfold[t.parent] = true
+    else if (t && auto.some((a) => a.id === t.id)) autoOpen = true
+  })
   const groups = $derived.by(() => {
     const now = new Date(), day = 86400000
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
     const g = [['Aujourd\'hui', []], ['Hier', []], ['7 derniers jours', []], ['Plus ancien', []]]
-    for (const t of app.threads) {
+    for (const t of app.threads.filter(isChat)) {
       const at = new Date(t.updated_at).getTime()
       g[at >= start ? 0 : at >= start - day ? 1 : at >= start - 7 * day ? 2 : 3][1].push(t)
     }
@@ -70,6 +92,16 @@
   })
 </script>
 
+{#snippet threadRow(t, nested = false)}
+  <div class="thread" class:on={t.id === current} class:nested>
+    <a href="{base}/t/{t.id}" title={t.title || 'Sans titre'}>
+      {#if t.running}<span class="live" aria-label="en cours"></span>{:else if waitingIds.has(t.id)}<span class="wait" aria-label="attend votre confirmation"></span>{/if}
+      <span class="title">{nested ? (t.title || 'Sans titre').replace(/^↳\s*/, '') : t.title || 'Sans titre'}</span>
+    </a>
+    <button class="icon del" aria-label="Supprimer" title="Supprimer" onclick={() => remove(t)}><Icon name="trash" size={15} /></button>
+  </div>
+{/snippet}
+
 <svelte:head><title>{app.me?.team ? `${app.me.team} - WaguDesk` : 'WaguDesk'}</title></svelte:head>
 
 {#if app.error}
@@ -100,17 +132,27 @@
         {#each groups as [label, list]}
           <div class="group">{label}</div>
           {#each list as t (t.id)}
-            <div class="thread" class:on={t.id === current}>
-              <a href="{base}/t/{t.id}" title={t.title || 'Sans titre'}>
-                {#if t.running}<span class="live" aria-label="en cours"></span>{:else if waitingIds.has(t.id)}<span class="wait" aria-label="attend votre confirmation"></span>{/if}
-                <span class="title">{t.title || 'Sans titre'}</span>
-              </a>
-              <button class="icon del" aria-label="Supprimer" title="Supprimer" onclick={() => remove(t)}><Icon name="trash" size={15} /></button>
-            </div>
+            {@render threadRow(t)}
+            {@const subs = kids.get(t.id)}
+            {#if subs}
+              <button class="subs" aria-expanded={!!unfold[t.id]} onclick={() => (unfold[t.id] = !unfold[t.id])}>
+                <span class="chev" class:down={unfold[t.id]}><Icon name="chevron" size={11} /></span>
+                {subs.length} sous-agent{subs.length > 1 ? 's' : ''}
+                {#if subs.some((s) => waitingIds.has(s.id))}<span class="wait" aria-label="un sous-agent attend votre confirmation"></span>{:else if subs.some((s) => s.running)}<span class="live" aria-label="en cours"></span>{/if}
+              </button>
+              {#if unfold[t.id]}{#each subs as s (s.id)}{@render threadRow(s, true)}{/each}{/if}
+            {/if}
           {/each}
         {:else}
-          {#if app.me}<p class="none">Vos conversations apparaîtront ici.</p>{/if}
+          {#if app.me && !auto.length}<p class="none">Vos conversations apparaîtront ici.</p>{/if}
         {/each}
+        {#if auto.length}
+          <button class="group auto" aria-expanded={autoOpen} onclick={toggleAuto}>
+            <span class="chev" class:down={autoOpen}><Icon name="chevron" size={11} /></span> Automatique <span class="count">{auto.length}</span>
+            {#if !autoOpen && auto.some((a) => waitingIds.has(a.id))}<span class="wait" aria-label="une tâche attend votre confirmation"></span>{/if}
+          </button>
+          {#if autoOpen}{#each auto.slice(0, 30) as t (t.id)}{@render threadRow(t)}{/each}{/if}
+        {/if}
       </nav>
       {#if app.me?.code}
         <button class="term" class:on={vm.open} aria-pressed={vm.open} onclick={() => show(!vm.open)}>
@@ -147,6 +189,15 @@
       {#if app.me?.code}<Terminal />{/if}
     </main>
   </div>
+  {#if notes.toast}
+    <div class="toast" role="status" data-status={notes.toast.status}>
+      <a href="{base}/t/{notes.toast.thread}" onclick={() => (notes.toast = null)}>
+        <strong>{notes.toast.title || 'Sans titre'}</strong>
+        <span>{({ done: 'Finie', failed: 'Échec', waiting: 'Attend ta confirmation', interrupted: 'Interrompue' })[notes.toast.status] ?? notes.toast.status}{notes.toast.summary ? ` · ${notes.toast.summary}` : ''}</span>
+      </a>
+      <button class="icon" aria-label="Fermer" onclick={() => (notes.toast = null)}><Icon name="close" size={14} /></button>
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -168,6 +219,22 @@
   .del { width: 28px; height: 28px; opacity: 0; position: absolute; right: 4px; background: var(--sand-2); }
   .thread:hover .del, .del:focus-visible { opacity: 1; }
   .none { font-size: 13px; color: var(--faint); padding: 8px; }
+  .thread.nested a { padding-left: 26px; font-size: 12.5px; color: var(--wg-muted); }
+  .thread.nested.on a { color: var(--wg-text); }
+  .subs { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; color: var(--wg-muted); font: inherit; font-size: 12px; padding: 2px 8px 4px 22px; cursor: pointer; text-align: left; }
+  .subs:hover { color: var(--wg-text); }
+  .group.auto { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; cursor: pointer; text-align: left; font-family: inherit; margin-top: 6px; }
+  .group.auto:hover { color: var(--wg-text); }
+  .group .count { font-weight: 500; letter-spacing: 0; }
+  .chev { display: inline-flex; transition: transform .12s; }
+  .chev.down { transform: rotate(90deg); }
+  .toast { position: fixed; z-index: 50; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); max-width: min(380px, calc(100vw - 32px)); display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 14px; border-radius: 12px; border: 1px solid var(--wg-line); border-left: 3px solid var(--accent); background: var(--wg-surface); box-shadow: var(--shadow); animation: rise .2s ease both; }
+  .toast[data-status='failed'], .toast[data-status='interrupted'] { border-left-color: var(--danger); }
+  .toast[data-status='done'] { border-left-color: var(--ok); }
+  .toast a { flex: 1; min-width: 0; display: grid; gap: 2px; color: var(--wg-text); text-decoration: none; font-size: 13px; }
+  .toast a span { color: var(--wg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @keyframes rise { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
+  @media (prefers-reduced-motion: reduce) { .toast { animation: none } }
   .me { border-top: 1px solid var(--wg-rule); padding-top: 10px; display: grid; gap: 6px; }
   .credit { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
   .credit:hover { background: var(--sand-2); }

@@ -14,7 +14,8 @@ export const tasks = $state({
   viewing: null,
 })
 
-export const notes = $state({ list: [], unread: 0, loaded: false })
+export const notes = $state({ list: [], unread: 0, loaded: false, /** The page « Notifications » is on screen. */ onPage: false, /** The last one, shown a moment (layout). */ toast: null })
+let toastTimer
 
 let stop = null
 
@@ -51,12 +52,15 @@ function on(name, d) {
     if (notes.list.some((n) => n.id === d.id)) return
     // Its thread on screen: seen already.
     if (tasks.viewing === d.thread) {
-      notes.list.unshift({ ...d, read: true })
       api.notificationsRead({ ids: [d.id] }).catch(() => {})
-    } else {
-      notes.list.unshift(d)
-      notes.unread++
+    } else if (!notes.onPage) {
+      // A short notice in the page (layout), gone by itself.
+      notes.toast = d
+      clearTimeout(toastTimer)
+      toastTimer = setTimeout(() => { if (notes.toast?.id === d.id) notes.toast = null }, 7000)
     }
+    // The list again: with each sub-agent's parent conversation (grouped in the page).
+    loadNotes()
   } else if (name === 'notifications_read') {
     loadNotes()
   } else if (name === 'resync') {

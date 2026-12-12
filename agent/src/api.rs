@@ -132,7 +132,7 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let on = !app.auth_url.is_empty() && !app.team.is_empty();
     let team_url = (on && (m.role == "admin" || sup)).then(|| format!("{}/team/{}", app.auth_url, app.team));
     let admin_url = (on && sup).then(|| format!("{}/admin?team={}", app.auth_url, app.team));
-    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "memory": app.memory.is_some(), "issues_repo": issues_repo })).into_response()
+    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "server_vm": app.vm.as_ref().is_some_and(|v| v.server_on()), "memory": app.memory.is_some(), "issues_repo": issues_repo })).into_response()
 }
 
 /// "owner/repo" as GitHub names them.
@@ -232,7 +232,7 @@ async fn threads(State(app): St, h: HeaderMap) -> Response {
                 .into_iter()
                 .map(|t| {
                     let running = live.get(&t.id).is_some_and(|l| l.running.load(Ordering::SeqCst));
-                    json!({ "id": t.id, "title": t.title, "updated_at": t.updated_at, "running": running, "status": t.status })
+                    json!({ "id": t.id, "title": t.title, "updated_at": t.updated_at, "running": running, "status": t.status, "kind": t.kind, "parent": t.parent })
                 })
                 .collect();
             Json(json!({ "threads": list })).into_response()

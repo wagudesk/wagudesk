@@ -11,12 +11,12 @@
   import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import { prefs, setPref, narrow } from './prefs.svelte.js'
-  import { toolLabel, isNote, remembered, subAgentId } from './tools.js'
+  import { toolLabel, isNote, remembered } from './tools.js'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
   import Remembered from './Remembered.svelte'
-  import SubAgent from './SubAgent.svelte'
+  import SubGroup from './SubGroup.svelte'
   import Opening from './Opening.svelte'
   import PanicDot from './PanicDot.svelte'
   import Composer from './Composer.svelte'
@@ -243,7 +243,18 @@
       if (last?.role === 'assistant') last.parts.push(...parts)
       else turns.push({ role: 'assistant', key: m.id, parts })
     }
-    return { turns, results, gateOf }
+    // Sub-agents (SubGroup.svelte): an answer's task_start calls in one card
+    // at the first of them; its other task_* calls fold into it.
+    const subGroups = new Map(), subHidden = new Set()
+    const task = (p, w) => p.type === 'tool_call' && new RegExp(`(^|__)task_(${w})$`).test(p.name ?? '')
+    for (const t of turns) {
+      if (t.role !== 'assistant') continue
+      const starts = t.parts.filter((p) => task(p, 'start'))
+      if (!starts.length) continue
+      subGroups.set(starts[0].id, starts.map((c) => ({ call: c, result: results.get(c.id) })))
+      for (const p of t.parts) if ((task(p, 'start') && p.id !== starts[0].id) || (task(p, 'wait|status|cancel') && !gateOf.get(p.id))) subHidden.add(p.id)
+    }
+    return { turns, results, gateOf, subGroups, subHidden }
   })
 
   // An assistant turn's parts as shown: one each, or in compact mode the
@@ -253,8 +264,9 @@
     const out = []
     parts.forEach((p, i) => {
       const key = p.mid + ':' + i
+      if (p.type === 'tool_call' && view.subHidden.has(p.id)) return
       const folds = prefs.tools === 'compact' && (
-        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !subAgentId(view.results.get(p.id)) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
+        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
         (p.type === 'thinking' && p.text.trim()))
       if (!folds) {
         // An empty text between two actions does not split them.
@@ -424,10 +436,11 @@
     <Improvement call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call' && remembered(p, view.results.get(p.id))}
     <Remembered call={p} result={view.results.get(p.id)} live={running} />
-  {:else if p.type === 'tool_call' && subAgentId(view.results.get(p.id))}
-    <SubAgent call={p} result={view.results.get(p.id)} live={running} />
+  {:else if p.type === 'tool_call' && view.subGroups.has(p.id)}
+    <SubGroup calls={view.subGroups.get(p.id)} />
+  {:else if p.type === 'tool_call' && view.subHidden.has(p.id)}
   {:else if p.type === 'tool_call'}
-    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={readonly ? null : answer} />
+    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={readonly ? null : answer} onServer={kind === 'scheduled' || kind === 'background'} />
   {:else if p.type === 'gate'}
     <Tool call={p} gate={p} live={running} onanswer={readonly ? null : answer} />
   {:else if p.type === 'error'}

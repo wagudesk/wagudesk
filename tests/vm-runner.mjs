@@ -142,6 +142,8 @@ try {
   t = await task('chat', 'B', [{ tool: 'code__vm_exec', args: { command: 'true' } }])
   check(t.results[0]?.ok === false && /chat page/.test(t.results[0]?.text || ''), 'a conversation without its page: the page is needed (as before)', t.results)
 
+  x = (await call('GET', '/api/v1/vm/server')).json
+  check(x?.available === true && x.connected === false, 'GET /vm/server, no runner connected: available, not connected', x)
   startRunner()
   for (let i = 0; i < 50; i++) { await sleep(200) }
   // A scheduled task: the server machine boots, runs, keeps its files.
@@ -152,9 +154,14 @@ try {
   ], 300_000)
   check(/server machine: not started yet|this task uses the server machine/.test(t.results[0]?.text || ''), 'vm_status in a scheduled task: the server machine', t.results[0])
   check(t.results[1]?.ok && /Server machine ready/.test(t.results[1]?.text || '') && /NOT the files of the user's browser/.test(t.results[1]?.text || ''), 'vm_use: the server machine boots, says it is not the browser\'s', t.results[1])
-  const kept = /kept-\d+/.exec(t.results[2]?.text || '')?.[0]
+  let kept = /kept-\d+/.exec(t.results[2]?.text || '')?.[0]
   check(t.results[2]?.ok && /aarch64/.test(t.results[2]?.text || '') && kept, 'vm_exec on it (aarch64), a file written', t.results[2])
   check(existsSync(join(runnerData, 'disks', 'ana.img')) && statSync(join(runnerData, 'disks', 'ana.img')).size > 1 << 30, 'its disk: a sparse file per member in the runner\'s volume')
+  // « Machine serveur » (the page): its state and disk, without starting it.
+  x = (await call('GET', '/api/v1/vm/server')).json
+  check(x?.available === true && x.connected === true && x.machine?.state === 'ready' && x.machine.disk?.size > 1 << 30 && x.machine.disk.used > 0 && x.machine.disk.used < x.machine.disk.size, 'GET /vm/server: the member\'s server machine, on, its disk (used of size)', x)
+  x = (await call('GET', '/api/v1/me')).json
+  check(x?.server_vm === true, '/me: server_vm (the page shows « Machine serveur »)', x?.server_vm)
   // Background kind too; the same machine while it runs.
   t = await task('background', 'D', [{ tool: 'code__vm_read', args: { path: 'f.txt' } }])
   check(t.results[0]?.ok && t.results[0].text.includes(kept), 'a background task: the same member\'s server machine and files', t.results)
@@ -171,6 +178,14 @@ try {
   t = await task('scheduled', 'H', [{ tool: 'code__vm_get', args: { path: 'f.txt' } }])
   check(t.results[0]?.ok && /api\/v1\/threads\/.*\/files\//.test(t.results[0]?.text || ''), 'vm_get from the server machine: a download link in the thread', t.results)
 
+  // « Réinitialiser » (the page asked first): stopped, its disk deleted; the next task starts afresh.
+  x = await call('POST', '/api/v1/vm/server/reset', {})
+  check(x.status === 200 && !existsSync(join(runnerData, 'disks', 'ana.img')), 'POST /vm/server/reset: the server machine stopped, its disk deleted', [x.status, x.json])
+  x = (await call('GET', '/api/v1/vm/server')).json
+  check(x?.machine?.state === 'off' && x.machine.disk === null, 'after the reset: off, no disk until the next task', x?.machine)
+  t = await task('scheduled', 'R', [{ tool: 'code__vm_exec', args: { command: 'cat ~/work/f.txt 2>&1; echo kept-$(date +%s) > ~/work/f.txt' } }], 300_000)
+  check(t.results[0]?.ok && /No such file/.test(t.results[0].text), 'the next task: a fresh machine (the old file gone)', t.results)
+  kept = /kept-\d+/.exec((await task('scheduled', 'S', [{ tool: 'code__vm_exec', args: { command: 'cat ~/work/f.txt' } }])).results[0]?.text || '')?.[0]
   // Idle: stopped by itself (RUNNER_IDLE_S), its files still there.
   runner.kill('SIGTERM'); await sleep(1500)
   startRunner({ RUNNER_IDLE_S: '3' })
