@@ -3,6 +3,7 @@
   let { name, size = 18 } = $props()
   const P = {
     plus: 'M12 5v14M5 12h14',
+    pencil: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
     send: 'M5 12h14M13 6l6 6-6 6',
     stop: 'M7 7h10v10H7z',
     image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9.5a1.5 1.5 0 1 0 0-.01',

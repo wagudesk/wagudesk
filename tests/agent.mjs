@@ -2636,8 +2636,8 @@ try {
   const m4unk = x.status
   x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig })
   check(m4unk === 404 && x.status === 200 && x.json.status === 'unchanged' && repos.workspace.main.commit === m4Main, `restore: an unknown commit 404 (${m4unk}), the same text: unchanged, no commit`, x.json)
-  x = await call('POST', '/api/v1/memory/team/cards/horaires/delete', 'ana', { expect: m4Main })
-  check(x.status === 404, `a card's other actions (lot 5): 404 (${x.status})`)
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/frobnicate', 'ana', { expect: m4Main })
+  check(x.status === 404, `a card's unknown action: 404 (${x.status})`)
   // « Revenir aux fichiers » (the admin, from the page): a card changed since, rewritten.
   if (m4UI) {
     await m4p.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
@@ -2662,6 +2662,266 @@ try {
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
   x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig })
   check(x.status === 404, `without AGENT_MEMORY_CARDS: no restore route (${x.status})`)
+
+  // ---------- Memory cards, lot 5 ----------
+  // docs/MEMORY.md §12.4, §12.6 (M12): the cards' editor from the page
+  // (create, change, delete: on main for an admin, a card's proposal
+  // `wagu/fiche-<login>/<id>` for a member; no_secret, validate, the 300
+  // limit, `source: page`, `expect`), then the members' card proposals
+  // decided card by card (before / after, accept one and the other stays,
+  // reject, a head that moved, two members on one card and the conflict,
+  // « Remplacer », « déjà dans la mémoire »). In Chromium when there is one
+  // (desktop and phone): the editor, a member's proposal, the admin's
+  // before / after, accept, refuse, the conflict, « Tout accepter ». Taken
+  // out at the end.
+  const m5Ws = { ...repos.workspace.main.files }
+  const m5Wf = () => repos.workspace.main.files
+  const m5Head = () => repos.workspace.main.commit
+  const m5Bump = () => { repos.workspace.main.commit = newId() }
+  const m5Card = (kind, title, body, extra = '') => `---\nkind: ${kind}\ntitle: ${title}\n${extra}source: migration\ncreated: 2026-12-01\nupdated: 2026-12-01\n---\n${body}\n`
+  Object.assign(m5Wf(), {
+    'assistant/fiches/horaires.md': m5Card('fait', 'Horaires', 'Du mardi au samedi (M5-H).'),
+    'assistant/fiches/couleurs.md': m5Card('preference', 'Couleurs', 'Or et argent (M5-COUL).', 'tags: bijoux\n'),
+    'assistant/fiches/tva.md': m5Card('fait', 'TVA', 'Taux normal 8,1 % (M5-TVA).'),
+    'assistant/fiches/stock.md': m5Card('note', 'Stock', '# Stock\nRecompter le lundi (M5-STOCK).'),
+  })
+  m5Bump()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  const m5Today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Zurich' })
+  const m5Cards = '/api/v1/memory/team/cards'
+  // A member's card branch: only its card changed since it left main.
+  const m5Only = (b, path) => { const r = repos.workspace[b]; return !!r && JSON.stringify(diff(r.base, r.files).map((c) => c.path)) === JSON.stringify([path]) }
+  const m5Prop = async (login, card, who = 'ana') => (await call('GET', '/api/v1/memory/proposals', who)).json?.proposals?.find((p) => p.login === login && p.card === card)
+  // The admin creates a card: on main, `source: page`, the dates, tags cleaned.
+  let m5ops = gitOps.length
+  x = await call('POST', m5Cards, 'ana', { kind: 'fait', title: 'Livraison du vendredi', body: 'Le vendredi avant midi (M5-LIV).', tags: ['m5', ' m5 ', 'boutique', ''] })
+  const m5Liv = m5Wf()['assistant/fiches/livraison-du-vendredi.md']
+  check(x.status === 200 && x.json.status === 'saved' && x.json.id === 'livraison-du-vendredi' && gitOps.length === m5ops + 1 && gitOps.at(-1).branch === 'main' && gitOps.at(-1).who?.login === 'ana' && gitOps.at(-1).message === 'Fiche ajoutée : Livraison du vendredi'
+    && m5Liv === `---\nkind: fait\ntitle: Livraison du vendredi\ntags: m5, boutique\nsource: page\ncreated: ${m5Today}\nupdated: ${m5Today}\n---\nLe vendredi avant midi (M5-LIV).\n`,
+    'page editor (admin): a new card on main, its id from the title, `source: page`, the dates, the tags cleaned', [x.status, x.json, m5Liv])
+  // Refused: a secret, a skill, no title, a fact too long; nothing written.
+  const m5h0 = m5Head()
+  const m5r = []
+  for (const [body, code, re] of [
+    [{ kind: 'fait', title: 'Clé sk-or-v1-0123456789abcdef0123456789abcdef', body: 'x' }, 422, /mot de passe, une clé/],
+    [{ kind: 'skill', title: 'Devis', body: 'x' }, 400, /fait, préférence ou note/],
+    [{ kind: 'fait', title: '  ', body: 'x' }, 422, /Il faut un titre/],
+    [{ kind: 'fait', title: 'Long', body: 'L'.repeat(3000) }, 422, /faites-en une note/],
+    [{ kind: 'note', title: 'Vide', body: ' ' }, 422, /Il faut un texte/],
+  ]) { x = await call('POST', m5Cards, 'ana', body); m5r.push(x.status === code && re.test(x.json?.error || '') ? 'ok' : [x.status, x.json]) }
+  check(m5r.every((r) => r === 'ok') && m5Head() === m5h0, 'page editor: a secret, a skill, no title, a fact too long, no body: refused in French, nothing written', m5r)
+  // At most 300 cards.
+  const m5Many = Object.fromEntries(Array.from({ length: 296 }, (_, i) => [`assistant/fiches/m5-n${i}.md`, m5Card('fait', `N${i}`, 'x')]))
+  Object.assign(m5Wf(), m5Many); m5Bump()
+  x = await call('POST', m5Cards, 'ana', { kind: 'fait', title: 'De trop', body: 'x' })
+  check(x.status === 409 && /301 fiches \(au plus 300\)/.test(x.json?.error || '') && !m5Wf()['assistant/fiches/de-trop.md'], `page editor: the 300 cards' limit (${x.status})`, x.json)
+  for (const p of Object.keys(m5Many)) delete m5Wf()[p]
+  m5Bump()
+  // The admin changes it: every field, `expect` the commit the page read.
+  const m5c1 = m5Head()
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { expect: m5c1, title: 'Livraison', kind: 'note', pin: true, tags: [], body: 'Le vendredi (M5-LIV2).' })
+  const m5Liv2 = m5Wf()['assistant/fiches/livraison-du-vendredi.md']
+  check(x.status === 200 && x.json.status === 'saved' && gitOps.at(-1).message === 'Fiche modifiée : livraison-du-vendredi' && m5Liv2 === `---\nkind: note\ntitle: Livraison\npin: true\nsource: page\ncreated: ${m5Today}\nupdated: ${m5Today}\n---\nLe vendredi (M5-LIV2).\n`,
+    'page editor (admin): a card changed (title, kind, pin, tags removed, body), the id and the file kept', [x.json, m5Liv2])
+  const m5c2 = m5Head()
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { expect: m5c1, body: 'Autre chose' })
+  const m5stale = [x.status, x.json?.error]
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { body: 'Autre chose' })
+  const m5noexp = x.status
+  x = await call('POST', `${m5Cards}/inconnue`, 'ana', { expect: m5c2, body: 'x' })
+  const m5unk = x.status
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { expect: m5c2, body: 'Le vendredi (M5-LIV2).' })
+  check(m5stale[0] === 409 && /a changé depuis que vous l'avez ouverte/.test(m5stale[1] || '') && m5noexp === 400 && m5unk === 404 && x.json?.status === 'unchanged' && m5Head() === m5c2,
+    `page editor: a card changed since it was read 409, no expect 400 (${m5noexp}), an unknown card 404 (${m5unk}), the same text: unchanged`, [m5stale, x.json])
+  // A skill: its body only, its header kept.
+  const m5Devis = m5Wf()['skills/devis/SKILL.md'] || ''
+  x = await call('POST', `${m5Cards}/skill/devis`, 'ana', { expect: m5c2, body: '# Étapes\n1. M5-DEVIS' })
+  const m5Devis2 = m5Wf()['skills/devis/SKILL.md'] || ''
+  const m5dv = x.status
+  x = await call('POST', `${m5Cards}/skill/devis`, 'ana', { expect: m5Head(), title: 'Autre', body: 'x' })
+  check(m5dv === 200 && m5Devis2 === `${(m5Devis.match(/^---\n[\s\S]*?\n---\n/) || [''])[0]}# Étapes\n1. M5-DEVIS\n` && /^---\nname: devis\n/.test(m5Devis2) && x.status === 422 && /seul son texte/.test(x.json?.error || ''),
+    `page editor: a skill's body changed, its header kept; its name: refused (${x.status})`, [m5dv, m5Devis2, x.json])
+  // Léa (a member): each change a proposal on its card's own branch, main untouched.
+  const m5m1 = m5Head()
+  const m5lea = []
+  x = await call('POST', `${m5Cards}/horaires`, 'lea', { expect: m5m1, body: 'Tous les jours (M5-LEA-H).' }); m5lea.push(x.json?.status)
+  x = await call('POST', `${m5Cards}/tva`, 'lea', { expect: m5m1, title: 'TVA suisse', body: 'Taux normal 8,1 % ; réduit 2,6 % (M5-LEA-TVA).' }); m5lea.push(x.json?.status)
+  x = await call('POST', m5Cards, 'lea', { kind: 'preference', title: 'Emballage cadeau', body: 'Toujours proposer l\'emballage (M5-LEA-EMB).' }); m5lea.push(x.json?.status, x.json?.id)
+  x = await call('POST', `${m5Cards}/stock/delete`, 'lea', { expect: m5m1 }); m5lea.push(x.json?.status)
+  check(JSON.stringify(m5lea) === '["proposed","proposed","proposed","emballage-cadeau","proposed"]' && m5Head() === m5m1
+    && m5Only('wagu/fiche-lea/horaires', 'assistant/fiches/horaires.md') && /M5-LEA-H/.test(repos.workspace['wagu/fiche-lea/horaires'].files['assistant/fiches/horaires.md'])
+    && m5Only('wagu/fiche-lea/tva', 'assistant/fiches/tva.md') && m5Only('wagu/fiche-lea/emballage-cadeau', 'assistant/fiches/emballage-cadeau.md') && /source: page/.test(repos.workspace['wagu/fiche-lea/emballage-cadeau'].files['assistant/fiches/emballage-cadeau.md'])
+    && m5Only('wagu/fiche-lea/stock', 'assistant/fiches/stock.md') && !('assistant/fiches/stock.md' in repos.workspace['wagu/fiche-lea/stock'].files),
+    'page editor (member, team): a change, a new card and a deletion, each a proposal on its card\'s branch holding only it; main untouched', m5lea)
+  // The proposals as the page reads them: field by field.
+  x = await call('GET', '/api/v1/memory/proposals', 'ana')
+  const m5ps = Object.fromEntries((x.json?.proposals ?? []).filter((p) => p.card).map((p) => [p.card, p]))
+  const m5ph = m5ps.horaires, m5pt = m5ps.tva, m5pe = m5ps['emballage-cadeau'], m5pd = m5ps.stock
+  check(m5ph?.change === 'modified' && /M5-H/.test(m5ph.before?.body) && /M5-LEA-H/.test(m5ph.after?.body) && m5ph.conflict === false && m5ph.same === false && m5ph.base === null && m5ph.main && m5Head().startsWith(m5ph.main)
+    && m5pt?.before?.title === 'TVA' && m5pt.after?.title === 'TVA suisse' && m5pe?.change === 'added' && m5pe.before === null && m5pe.after?.kind === 'preference' && m5pd?.change === 'deleted' && m5pd.after === null && m5pd.before?.title === 'Stock',
+    'GET /proposals: a card\'s proposal with change, before and after (fields and body), no conflict', m5ps)
+  x = await call('GET', '/api/v1/memory/proposals', 'lea')
+  check(x.json?.proposals?.filter((p) => p.card && p.mine && p.change).length === 4 && x.json.can_decide === false, 'GET /proposals (member): her own card proposals, with before / after', x.json?.proposals?.length)
+  // Accept one: the other ones stay proposed; reject one: its branch goes.
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/tva/accept', 'ana', { expect: m5pt.head })
+  check(x.status === 200 && /M5-LEA-TVA/.test(m5Wf()['assistant/fiches/tva.md'] || '') && !repos.workspace['wagu/fiche-lea/tva'] && repos.workspace['wagu/fiche-lea/horaires'] && gitOps.find((o) => o.what === 'merge' && o.branch === 'wagu/fiche-lea/tva')?.message === 'Fiche acceptée : TVA suisse (proposition de lea)\n\nWagu-Proposal: lea',
+    'accept one card\'s proposal: merged at the head shown, its branch gone, the others stay proposed', x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/emballage-cadeau/reject', 'ana', { expect: m5pe.head })
+  check(x.status === 200 && !repos.workspace['wagu/fiche-lea/emballage-cadeau'] && !m5Wf()['assistant/fiches/emballage-cadeau.md'], 'reject one: its branch deleted, nothing in main', x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: 'abcdef1234' })
+  check(x.status === 409 && /a changé depuis/.test(x.json?.error || '') && repos.workspace['wagu/fiche-lea/horaires'], `a head that moved since it was shown: 409 (${x.status})`, x.json)
+  // Two members on one card: Max proposes it too; Léa's accepted, Max's is a conflict.
+  x = await call('POST', `${m5Cards}/horaires`, 'max', { expect: m5Head(), body: 'Le lundi aussi (M5-MAX-H).' })
+  const m5mx = x.json?.status
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: m5ph.head })
+  const m5px = await m5Prop('max', 'horaires')
+  check(m5mx === 'proposed' && x.status === 200 && /M5-LEA-H/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && m5px?.conflict === true && /M5-H/.test(m5px.base?.body) && /M5-LEA-H/.test(m5px.before?.body) && /M5-MAX-H/.test(m5px.after?.body),
+    'two members on one card: two branches; once one is accepted, the other is a conflict (base, main, proposal)', m5px)
+  x = await call('POST', '/api/v1/memory/proposals/max/cards/horaires/accept', 'ana', { expect: m5px.head })
+  const m5acc = [x.status, x.json?.error]
+  x = await call('POST', '/api/v1/memory/proposals/max/cards/horaires/replace', 'ana', { expect: m5px.head, main: m5m1 })
+  const m5old = [x.status, x.json?.error]
+  m5ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/proposals/max/cards/horaires/replace', 'ana', { expect: m5px.head, main: m5px.main })
+  check(m5acc[0] === 409 && /Remplacer par la proposition/.test(m5acc[1] || '') && m5old[0] === 409 && /a changé/.test(m5old[1] || '') && x.status === 200 && /remplacée par la proposition/.test(x.json?.message || '')
+    && /M5-MAX-H/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && !repos.workspace['wagu/fiche-max/horaires']
+    && gitOps[m5ops]?.what === 'commit' && gitOps[m5ops].branch === 'main' && gitOps[m5ops].message === 'Fiche remplacée par la proposition : Horaires (proposition de max)\n\nWagu-Proposal: max',
+    'a conflict: accept refused (409), « Remplacer » with a main changed since 409, then the proposal\'s card on main, its branch gone', [m5acc, m5old, x.json, gitOps[m5ops]])
+  // « Déjà dans la mémoire »: the admin made the same change meanwhile; accepting closes it.
+  x = await call('POST', `${m5Cards}/couleurs`, 'lea', { expect: m5Head(), body: 'Or, argent et cuivre (M5-SAME).' })
+  x = await call('POST', `${m5Cards}/couleurs`, 'ana', { expect: m5Head(), body: 'Or, argent et cuivre (M5-SAME).' })
+  const m5ps2 = await m5Prop('lea', 'couleurs')
+  m5ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/couleurs/accept', 'ana', { expect: m5ps2?.head })
+  check(m5ps2?.same === true && m5ps2.conflict === false && x.status === 200 && /déjà dans la mémoire/.test(x.json?.message || '') && !repos.workspace['wagu/fiche-lea/couleurs'] && !gitOps.slice(m5ops).some((o) => o.what === 'merge'),
+    'a proposal main has already: « déjà dans la mémoire », accepting closes it without a merge', [m5ps2?.same, x.json])
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/stock/reject', 'ana', { expect: m5pd.head })
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/replace', 'lea', { expect: 'abcdef1234' })
+  check(x.status === 403, `a member cannot decide (${x.status})`)
+
+  // In Chromium: the editor, a member's proposal, the admin's decisions.
+  const m5UI = !!(process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR)
+  if (m5UI) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const m5b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const m5err = []
+    const m5page = async (login, w, h) => {
+      const p = await m5b.newPage()
+      p.on('pageerror', (e) => m5err.push(e.message))
+      p.on('dialog', (d) => d.accept())
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': login })
+      await p.setViewport({ width: w, height: h, deviceScaleFactor: 1 })
+      return p
+    }
+    const m5until = async (p, f, arg, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f, arg); if (v) return v; await sleep(100) } return v }
+    const m5click = (p, sel, text) => p.evaluate((s, tx) => { const b = [...document.querySelectorAll(s)].find((e) => e.textContent.trim().startsWith(tx)); b?.click(); return !!b }, sel, text)
+    const m5fill = (p, sel, v) => p.$eval(sel, (el, val) => { el.value = val; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })) }, v)
+    const m5shot = (p, n) => p.screenshot({ path: join(process.env.SHOTS, n), fullPage: true })
+    const m5a = await m5page('ana', 1280, 900)
+    // The admin: « Nouvelle fiche », filled, « Enregistrer ».
+    await m5a.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m5until(m5a, () => document.querySelectorAll('.ccard').length > 0)
+    await m5click(m5a, '.newcard', 'Nouvelle fiche')
+    await m5until(m5a, () => document.querySelector('.editor input[name=title]'))
+    await m5fill(m5a, '.editor input[name=title]', 'Retours clients')
+    await m5fill(m5a, '.editor input[name=tags]', 'm5ui, boutique')
+    await m5fill(m5a, '.editor textarea', 'Sous **14 jours** (M5-UI-RET).')
+    await m5click(m5a, '.etabs button', 'Aperçu')
+    const m5pv = await m5until(m5a, () => document.querySelector('.epreview strong')?.textContent)
+    await m5shot(m5a, 'memoire-fiches5-nouvelle.png')
+    await m5click(m5a, '.etabs button', 'Texte')
+    await m5click(m5a, '.editor button', 'Enregistrer')
+    const m5new = await m5until(m5a, () => new URL(location.href).searchParams.get('card') === 'retours-clients' && /14 jours/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.done')?.innerText)
+    check(m5pv === '14 jours' && /Fiche ajoutée/.test(m5new || '') && /source: page/.test(m5Wf()['assistant/fiches/retours-clients.md'] || '') && /tags: m5ui, boutique/.test(m5Wf()['assistant/fiches/retours-clients.md'] || ''),
+      'browser (admin): « Nouvelle fiche » (the Markdown preview), « Enregistrer », the reader opens it', [m5pv, m5new])
+    // « Modifier »: the fields as read, changed, « Enregistrer ».
+    await m5click(m5a, '.ract button', 'Modifier')
+    const m5ed = await m5until(m5a, () => { const t = document.querySelector('.editor input[name=title]'); return t && { title: t.value, tags: document.querySelector('.editor input[name=tags]').value, kind: document.querySelector('.editor select').value, body: document.querySelector('.editor textarea').value } })
+    await m5fill(m5a, '.editor input[name=title]', 'Retours')
+    await m5fill(m5a, '.editor textarea', 'Sous 30 jours (M5-UI-RET2).')
+    await m5shot(m5a, 'memoire-fiches5-modifier.png')
+    await m5click(m5a, '.editor button', 'Enregistrer')
+    const m5saved = await m5until(m5a, () => /Fiche enregistrée/.test(document.querySelector('.done')?.innerText || '') && /30 jours/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.rtitle')?.textContent)
+    check(m5ed?.title === 'Retours clients' && m5ed.tags === 'm5ui, boutique' && m5ed.kind === 'fait' && /^Sous \*\*14 jours\*\* \(M5-UI-RET\)\.\n?$/.test(m5ed.body) && m5saved === 'Retours' && /title: Retours\n/.test(m5Wf()['assistant/fiches/retours-clients.md'] || ''),
+      'browser (admin): « Modifier » with the card\'s fields and body (no header), « Enregistrer »', [m5ed, m5saved])
+    // Changed meanwhile (the assistant): « Enregistrer » says so, the card reloaded.
+    await m5click(m5a, '.ract button', 'Modifier')
+    await m5until(m5a, () => document.querySelector('.editor textarea'))
+    m5Wf()['assistant/fiches/retours-clients.md'] = m5Wf()['assistant/fiches/retours-clients.md'].replace('M5-UI-RET2', 'M5-UI-ASSIST'); m5Bump()
+    await m5fill(m5a, '.editor textarea', 'Mon texte (M5-UI-MINE).')
+    await m5click(m5a, '.editor button', 'Enregistrer')
+    const m5c409 = await m5until(m5a, () => /a changé depuis que vous l'avez ouverte/.test(document.querySelector('.fail')?.innerText || '') && !document.querySelector('.editor') && /M5-UI-ASSIST/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.fail').innerText)
+    check(!!m5c409 && /M5-UI-ASSIST/.test(m5Wf()['assistant/fiches/retours-clients.md']) && !/M5-UI-MINE/.test(m5Wf()['assistant/fiches/retours-clients.md']), 'browser: a card changed since it was opened: the message in French, the card as it is now, nothing overwritten', m5c409)
+    // « Supprimer » (confirmed).
+    await m5click(m5a, '.ract button', 'Supprimer')
+    const m5del = await m5until(m5a, () => /Fiche supprimée/.test(document.querySelector('.done')?.innerText || '') && !new URL(location.href).searchParams.get('card') && ![...document.querySelectorAll('.ccard .ctitle')].some((e) => e.textContent.trim() === 'Retours'))
+    check(!!m5del && !('assistant/fiches/retours-clients.md' in m5Wf()) && gitOps.at(-1).message === 'Fiche supprimée : retours-clients', 'browser (admin): « Supprimer », confirmed: the card gone', gitOps.at(-1)?.message)
+    // Léa (phone): « Modifier », « Proposer »; her proposal shown on her card.
+    const m5l = await m5page('lea', 390, 900)
+    await m5l.goto(BASE + '/memoire?scope=team&card=couleurs', { waitUntil: 'domcontentloaded' })
+    await m5until(m5l, () => document.querySelector('.ract .edit') && !document.querySelector('.ract .edit').disabled)
+    await m5click(m5l, '.ract button', 'Modifier')
+    await m5until(m5l, () => document.querySelector('.editor textarea'))
+    const m5lbtn = await m5l.evaluate(() => [...document.querySelectorAll('.editor button[type=submit]')].map((b) => b.textContent.trim()).join())
+    await m5fill(m5l, '.editor textarea', 'Or, argent, cuivre et laiton (M5-UI-LEA).')
+    await m5click(m5l, '.editor button', 'Proposer')
+    const m5lp = await m5until(m5l, () => /attend un admin/.test(document.querySelector('.done')?.innerText || '') && document.querySelector('.mine .dl.add') && document.querySelector('.mine').innerText)
+    const m5lw = await m5l.evaluate(() => document.documentElement.scrollWidth)
+    check(m5lbtn === 'Proposer' && /M5-UI-LEA/.test(m5lp || '') && /Votre proposition attend un admin/.test(m5lp) && /M5-UI-LEA/.test(repos.workspace['wagu/fiche-lea/couleurs']?.files['assistant/fiches/couleurs.md'] || '') && !/M5-UI-LEA/.test(m5Wf()['assistant/fiches/couleurs.md']) && m5lw <= 390,
+      'browser (member, phone): « Proposer », her proposal shown on her card (before / after), main untouched, no horizontal scroll', [m5lbtn, m5lp, m5lw])
+    await m5shot(m5l, 'memoire-fiches5-membre-propose-tel.png')
+    // (Its event streams hold browser connections: closed before Ana's clicks.)
+    await m5l.close()
+    // Two more from Léa (one becomes a conflict: Ana changes the card meanwhile).
+    x = await call('POST', `${m5Cards}/tva`, 'lea', { expect: m5Head(), body: 'Taux normal 8,1 % (M5-UI-TVA).' })
+    x = await call('POST', `${m5Cards}/horaires`, 'lea', { expect: m5Head(), title: 'Horaires d\'été', body: 'Du lundi au samedi (M5-UI-LEA-H).' })
+    x = await call('POST', `${m5Cards}/horaires`, 'ana', { expect: m5Head(), body: 'Du mardi au dimanche (M5-UI-ANA-H).' })
+    await m5a.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    const m5pa = await m5until(m5a, () => document.querySelectorAll('.cprop').length === 3 && document.querySelector('.cprop[data-card=couleurs] .dl.add') && document.querySelector('.props').innerText)
+    const m5three = await m5a.evaluate(() => document.querySelector('.cprop[data-card=horaires] .three')?.innerText ?? '')
+    check(/Fiches proposées par lea/.test(m5pa || '') && /Tout accepter/.test(m5pa) && /M5-UI-LEA/.test(m5pa) && /Or et argent|Or, argent et cuivre/.test(m5pa) && /a changé dans la mémoire depuis/.test(m5pa) && /Avant la proposition/i.test(m5three) && /Dans la mémoire maintenant[\s\S]*M5-UI-ANA-H/i.test(m5three) && /La proposition[\s\S]*M5-UI-LEA-H/i.test(m5three)
+      && await m5a.evaluate(() => !!document.querySelector('.cprop[data-card=horaires] .pact') && [...document.querySelectorAll('.cprop[data-card=horaires] .pact button')].map((b) => b.textContent.trim()).join('|') === 'Remplacer par la proposition|Refuser'),
+      'browser (admin): Léa\'s card proposals, before / after with the body\'s diff; the conflict as base / main / proposal with « Remplacer par la proposition »', [m5pa, m5three])
+    await m5shot(m5a, 'memoire-fiches5-propositions.png')
+    await m5a.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+    await sleep(300)
+    const m5aw = await m5a.evaluate(() => document.documentElement.scrollWidth)
+    await m5shot(m5a, 'memoire-fiches5-propositions-tel.png')
+    await m5a.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+    check(m5aw <= 390, `browser (admin, phone): the proposals without horizontal scroll (${m5aw})`)
+    // Accept one, refuse one, replace the conflict.
+    await m5click(m5a, '.cprop[data-card=couleurs] .pact button', 'Accepter')
+    const m5acc1 = await m5until(m5a, () => /acceptée/.test(document.querySelector('.done')?.innerText || '') && !document.querySelector('.cprop[data-card=couleurs]') && document.querySelector('.done').innerText)
+    await m5click(m5a, '.cprop[data-card=tva] .pact button', 'Refuser')
+    const m5ref = await m5until(m5a, () => /refusée/.test(document.querySelector('.done')?.innerText || '') && !document.querySelector('.cprop[data-card=tva]') && document.querySelector('.done').innerText)
+    check(!!m5acc1 && !!m5ref && /M5-UI-LEA/.test(m5Wf()['assistant/fiches/couleurs.md'] || '') && !/M5-UI-TVA/.test(m5Wf()['assistant/fiches/tva.md'] || '') && !repos.workspace['wagu/fiche-lea/couleurs'] && !repos.workspace['wagu/fiche-lea/tva'] && repos.workspace['wagu/fiche-lea/horaires'],
+      'browser (admin): « Accepter » one (in main), « Refuser » another (branch gone), the conflict still there', [m5acc1, m5ref])
+    await m5click(m5a, '.cprop[data-card=horaires] .pact button', 'Remplacer par la proposition')
+    const m5rep = await m5until(m5a, () => /remplacée par la proposition/.test(document.querySelector('.done')?.innerText || '') && !document.querySelector('.cprop') && document.querySelector('.done').innerText)
+    check(!!m5rep && /M5-UI-LEA-H/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && /title: Horaires d'été/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && !repos.workspace['wagu/fiche-lea/horaires'], 'browser (admin): « Remplacer par la proposition »: the proposal\'s card in main', m5rep)
+    // « Tout accepter »: branch by branch, said per card.
+    x = await call('POST', m5Cards, 'lea', { kind: 'fait', title: 'Garantie', body: 'Deux ans (M5-UI-GAR).' })
+    x = await call('POST', m5Cards, 'lea', { kind: 'fait', title: 'Gravure', body: 'Offerte (M5-UI-GRAV).' })
+    await m5a.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m5until(m5a, () => document.querySelectorAll('.cprop').length === 2)
+    await m5click(m5a, '.pmall button', 'Tout accepter')
+    const m5all = await m5until(m5a, () => document.querySelectorAll('.report li').length === 2 && !document.querySelector('.cprop') && document.querySelector('.report').innerText)
+    check(/« Garantie » : acceptée/.test(m5all || '') && /« Gravure » : acceptée/.test(m5all) && /M5-UI-GAR/.test(m5Wf()['assistant/fiches/garantie.md'] || '') && /M5-UI-GRAV/.test(m5Wf()['assistant/fiches/gravure.md'] || '') && m5err.length === 0,
+      'browser (admin): « Tout accepter » for Léa, card by card, said per card; no page error', [m5all, m5err])
+    await m5shot(m5a, 'memoire-fiches5-tout-accepte.png')
+    await m5b.close()
+  } else {
+    for (const [title, body] of [['Retours clients', 'M5-UI-RET'], ['Garantie', 'M5-UI-GAR']]) await call('POST', m5Cards, 'ana', { kind: 'fait', title, body })
+  }
+  // Taken out: the next tests see the memory as it was; without the flag, no route.
+  repos.workspace.main.files = m5Ws
+  m5Bump()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  x = await call('POST', m5Cards, 'ana', { kind: 'fait', title: 'x', body: 'x' })
+  check(x.status === 404, `without AGENT_MEMORY_CARDS: no card editor (${x.status})`)
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

@@ -70,7 +70,13 @@ export const api = {
   memoryMigrate: (s, body) => call('POST', `/memory/${s}/migrate`, body),
   // « Revenir à cette version » of a card (its id may hold a /): {status, message}.
   memoryRestore: (s, id, commit, expect) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}/restore`, { commit, expect }),
+  // The cards' editor (§12.6, lot 5): {status: saved|proposed|unchanged, message, id}.
+  memoryCardAdd: (s, card) => call('POST', `/memory/${s}/cards`, card),
+  memoryCardEdit: (s, id, card) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}`, card),
+  memoryCardDelete: (s, id, expect) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}/delete`, { expect }),
   proposals: () => call('GET', '/memory/proposals'),
+  // A card's proposal: accept, reject or replace (a conflict; main: the commit main was shown at).
+  decideCard: (login, card, action, expect, main) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/cards/${card.split('/').map(encodeURIComponent).join('/')}/${action}`, { expect, main }),
   // card: a card's proposal (wagu/fiche-<login>/<id>, docs/MEMORY.md §12.4); its id may hold a /.
   decide: (login, accept, expect, card) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${card ? `cards/${card.split('/').map(encodeURIComponent).join('/')}/` : ''}${accept ? 'accept' : 'reject'}`, { expect }),
   // A skill the assistant suggested (agent/src/suggest.rs): action me, team or ignore.

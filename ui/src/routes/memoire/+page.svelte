@@ -12,8 +12,14 @@
   // prompt's gauge, a reader with the card's history and « Revenir à cette
   // version »); one not in cards yet offers the migration (preview, then
   // the one commit). Without the flag (GET cards: 404), the files as before.
+  // Lot 5 (M12): a card's editor in the reader (« Enregistrer », or
+  // « Proposer » for a member on the team's), « Nouvelle fiche »,
+  // « Supprimer »; the members' card proposals field by field (before /
+  // after, the body's diff), a conflict as base / main / proposal with
+  // « Remplacer par la proposition », « Tout accepter » per member.
   import { untrack } from 'svelte'
   import { page } from '$app/state'
+  import { goto } from '$app/navigation'
   import { base } from '#lib/base.js'
   import { api, size } from '#lib/api.js'
   import Icon from '#lib/Icon.svelte'
@@ -173,6 +179,7 @@
     cardLog = []
     cardErr = ''
     oldVer = null
+    if (editing?.id || id) editing = null
     const c = list?.find((x) => x.id === id)
     if (!c) return
     try {
@@ -208,6 +215,160 @@
       notice = (await api.memoryRestore(scope, c.id, e.commit, cards?.commit)).message
       await loadFiles(scope)
     } catch (err) { error = err.message } finally { busy = false }
+  }
+
+  // The cards' editor (§12.6, M12, lot 5): in the reader, the card as the
+  // list read it (`expect`: the list's commit; a member's own pending
+  // proposal for it: as she proposed it, at its head). A skill's or a
+  // task's text only (a task's schedule: its page).
+  let editing = $state(null)
+  let mdPreview = $state(false)
+  const EDIT_KINDS = [['fait', 'Fait'], ['preference', 'Préférence'], ['note', 'Note']]
+  const KIND_HINT = {
+    fait: 'Ce qui est vrai (horaires, offre, qui fait quoi) : une ou deux phrases, en entier dans le prompt.',
+    preference: 'Comment faire (le ton, un format aimé, une règle de la maison) : une ou deux phrases, en entier dans le prompt.',
+    note: 'Le détail d\'un sujet : l\'assistant en voit le titre et la lit au besoin (en entier si elle est épinglée).',
+  }
+  const special = (k) => k === 'skill' || k === 'tache'
+  // A member's own card proposals (the team's), by card.
+  const myProps = $derived(scope === 'team' && props && !props.can_decide ? Object.fromEntries((props.proposals ?? []).filter((p) => p.card && p.mine).map((p) => [p.card, p])) : {})
+  const myProp = $derived(card ? myProps[card.id] ?? null : null)
+  const proposedIds = $derived(new Set(scope === 'team' ? (props?.proposals ?? []).filter((p) => p.card).map((p) => p.card) : []))
+  const taskHref = (path) => `${base}/activite/tache?scope=${scope}&path=${encodeURIComponent(path)}`
+
+  function startEdit() {
+    const c = card, p = myProp?.after
+    error = ''
+    notice = ''
+    mdPreview = false
+    editing = { id: c.id, kind: p?.kind ?? c.kind, title: p?.title ?? c.title, tags: (p?.tags ?? c.tags).join(', '), pin: p?.pin ?? c.pin, body: p ? p.body : bodyOf(cardText), expect: myProp ? myProp.head : cards?.commit, path: c.path }
+  }
+  function startNew() {
+    error = ''
+    notice = ''
+    mdPreview = false
+    editing = { id: null, kind: EDIT_KINDS.some(([k]) => k === kindF) ? kindF : 'fait', title: '', tags: '', pin: false, body: '' }
+  }
+  async function save() {
+    const e = editing, s = scope
+    const fields = special(e.kind) ? { body: e.body } : { title: e.title, kind: e.kind, tags: e.tags.split(',').map((t) => t.trim()).filter(Boolean), pin: e.pin, body: e.body }
+    busy = true
+    error = ''
+    notice = ''
+    try {
+      const r = e.id ? await api.memoryCardEdit(s, e.id, { ...fields, expect: e.expect }) : await api.memoryCardAdd(s, fields)
+      editing = null
+      notice = r.message
+      await loadFiles(s)
+      if (!e.id && r.status === 'saved') await goto(hrefCard(s, r.id))
+    } catch (err) {
+      // Changed since it was opened: the card as it is now (the server says
+      // so; loadFiles clears the error, set after it).
+      if (err.status === 409 && e.id) { editing = null; await loadFiles(s) }
+      error = err.message
+    } finally { busy = false }
+  }
+  async function removeCard() {
+    const c = card
+    if (!confirm(proposeOnly
+      ? `Proposer de supprimer « ${c.title} » ? Un admin de l'équipe confirme avant qu'elle disparaisse.`
+      : `Supprimer « ${c.title} » ? L'assistant ne la verra plus ; l'historique de la mémoire la garde.`)) return
+    busy = true
+    error = ''
+    notice = ''
+    try {
+      const r = await api.memoryCardDelete(scope, c.id, myProp ? myProp.head : cards?.commit)
+      notice = r.message
+      if (r.status === 'saved') await goto(hrefCard(scope))
+      await loadFiles(scope)
+    } catch (err) {
+      if (err.status === 409) await loadFiles(scope)
+      error = err.message
+    } finally { busy = false }
+  }
+
+  // The members' card proposals (§12.4): by member, each one field by
+  // field and its body's diff; a conflict shows base / main / proposal.
+  const isCardProp = (p) => !!(p.card && p.change)
+  const byMember = $derived.by(() => {
+    const g = new Map()
+    for (const p of props?.proposals ?? []) if (isCardProp(p)) { if (!g.has(p.login)) g.set(p.login, []); g.get(p.login).push(p) }
+    return [...g]
+  })
+  const otherProps = $derived((props?.proposals ?? []).filter((p) => !isCardProp(p)))
+  const propTitle = (p) => p.after?.title ?? p.before?.title ?? p.card
+  const CHANGE = { added: 'nouvelle fiche', modified: 'modifiée', deleted: 'suppression' }
+  const FIELDS = [['title', 'Titre'], ['kind', 'Genre'], ['tags', 'Étiquettes'], ['pin', 'Épinglée']]
+  const fieldText = (k, v) => k === 'kind' ? (KIND[v] ?? v) : k === 'tags' ? (v?.length ? v.join(', ') : '—') : k === 'pin' ? (v ? 'oui' : 'non') : (v || '—')
+  const fieldRows = (p) => !p.before || !p.after || special(p.after.kind) ? [] : FIELDS.filter(([k]) => JSON.stringify(p.before[k]) !== JSON.stringify(p.after[k])).map(([k, label]) => ({ label, from: fieldText(k, p.before[k]), to: fieldText(k, p.after[k]) }))
+  // Two texts line by line (the longest common subsequence), changed lines
+  // with two lines around them, the rest as « … ».
+  function lineDiff(a, b) {
+    const split = (t) => (t || '').replace(/\s+$/, '') ? (t || '').replace(/\s+$/, '').split('\n').map((l) => l.replace(/\r$/, '')) : []
+    const x = split(a), y = split(b), n = x.length, m = y.length
+    let out = []
+    if (n * m > 4e6) out = [...x.map((t) => ({ k: 'del', t })), ...y.map((t) => ({ k: 'add', t }))]
+    else {
+      const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1))
+      for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1])
+      let i = 0, j = 0
+      while (i < n && j < m) {
+        if (x[i] === y[j]) { out.push({ k: 'ctx', t: x[i] }); i++; j++ } else if (L[i + 1][j] >= L[i][j + 1]) out.push({ k: 'del', t: x[i++] })
+        else out.push({ k: 'add', t: y[j++] })
+      }
+      while (i < n) out.push({ k: 'del', t: x[i++] })
+      while (j < m) out.push({ k: 'add', t: y[j++] })
+    }
+    const near = out.map((l, i) => out.slice(Math.max(0, i - 2), i + 3).some((o) => o.k !== 'ctx'))
+    const shown = []
+    out.forEach((l, i) => { if (near[i]) shown.push(l); else if (shown.at(-1)?.k !== 'gap') shown.push({ k: 'gap' }) })
+    return shown
+  }
+
+  // An admin decides one card's proposal: accept, reject, or replace (a conflict).
+  let report = $state(null)
+  async function decideCard(p, action) {
+    const t = propTitle(p)
+    const q = {
+      accept: `Accepter « ${t} », proposée par ${p.login} ? Elle entre dans la mémoire de l'équipe.`,
+      reject: `Refuser « ${t} », proposée par ${p.login} ? La proposition est abandonnée.`,
+      replace: `Remplacer « ${t} » dans la mémoire de l'équipe par la proposition de ${p.login} ? Ce qui a changé dans la mémoire depuis est remplacé (l'historique le garde).`,
+    }[action]
+    if (!confirm(q)) return
+    busy = true
+    error = ''
+    notice = ''
+    report = null
+    try {
+      notice = (await api.decideCard(p.login, p.card, action, p.head, p.main)).message
+      await loadFiles(scope)
+    } catch (err) {
+      error = err.message
+      if (err.status === 409) loadProposals()
+    } finally { busy = false }
+  }
+  // « Tout accepter » / « Tout refuser » for a member: branch by branch, each
+  // at the head shown; a conflict is left for its own decision; said per card.
+  async function decideAll(login, accept) {
+    const list = byMember.find(([l]) => l === login)?.[1] ?? []
+    if (!confirm(accept
+      ? `Accepter les ${list.length} propositions de ${login}, une par une ? Celles qui ont un conflit restent à trancher.`
+      : `Refuser les ${list.length} propositions de ${login} ?`)) return
+    busy = true
+    error = ''
+    notice = ''
+    report = null
+    const lines = []
+    for (const p of list) {
+      const title = propTitle(p)
+      if (accept && p.conflict) { lines.push({ title, ok: false, text: 'pas acceptée : elle a changé dans la mémoire depuis, à trancher seule (« Remplacer par la proposition » ou « Refuser »)' }); continue }
+      try {
+        await api.decideCard(p.login, p.card, accept ? 'accept' : 'reject', p.head)
+        lines.push({ title, ok: true, text: !accept ? 'refusée' : p.same ? 'déjà dans la mémoire, close' : 'acceptée' })
+      } catch (err) { lines.push({ title, ok: false, text: `pas ${accept ? 'acceptée' : 'refusée'} : ${err.message}` }) }
+    }
+    report = { login, lines }
+    try { await loadFiles(scope) } finally { busy = false }
   }
 
   async function loadProposals() {
@@ -321,13 +482,49 @@
   }
 </script>
 
+<!-- A card's proposal: what it changes (fields, then the body's diff). -->
+{#snippet propChange(p)}
+  {#if p.change === 'added' && p.after}
+    <p class="small pfields">{KIND[p.after.kind] ?? p.after.kind}{#if p.after.tags?.length} · étiquettes : {p.after.tags.join(', ')}{/if}{#if p.after.pin} · épinglée{/if}</p>
+    <div class="content pbody"><Markdown text={p.after.body} /></div>
+  {:else if p.change === 'deleted'}
+    <p class="small">La fiche disparaît de la mémoire de l'équipe. Son texte aujourd'hui :</p>
+    <pre class="vbody">{p.before?.body ?? ''}</pre>
+  {:else}
+    {@const rows = fieldRows(p)}
+    {@const lines = lineDiff(p.before?.body, p.after?.body)}
+    {#if rows.length}
+      <dl class="frows">{#each rows as r (r.label)}<dt>{r.label}</dt><dd><span class="from">{r.from}</span> → <span class="to">{r.to}</span></dd>{/each}</dl>
+    {/if}
+    {#if lines.some((l) => l.k === 'add' || l.k === 'del')}
+      <div class="diff">
+        <div class="dfile"><div class="dpath">Texte : avant / après</div>
+          {#each lines as l, i (i)}
+            {#if l.k === 'gap'}<div class="dl gap" aria-hidden="true">…</div>
+            {:else}<div class="dl {l.k}"><span class="sign" aria-label={l.k === 'add' ? 'ajouté' : l.k === 'del' ? 'retiré' : 'inchangé'}>{l.k === 'add' ? '+' : l.k === 'del' ? '−' : ''}</span><span class="dt">{l.t || ' '}</span></div>{/if}
+          {/each}
+        </div>
+      </div>
+    {:else if !rows.length}
+      <p class="muted small">Le même texte.</p>
+    {/if}
+  {/if}
+{/snippet}
+
 <div class="page">
   <div class="col">
     <h1><Icon name="brain" size={22} /> Mémoire</h1>
-    <p class="lead">
-      Ce que l'assistant retient de vous et de l'équipe, et d'où ça vient. Pour changer quelque chose, demandez-le à l'assistant ;
-      pour l'équipe, aussi depuis l'espace de code ou GitHub. Ici, on relit, on annule et on tranche les propositions : pas d'éditeur.
-    </p>
+    {#if showCards}
+      <p class="lead">
+        Ce que l'assistant retient de vous et de l'équipe, une fiche par chose retenue. Modifiez une fiche ici ou demandez-le à l'assistant ;
+        pour l'équipe, un membre propose et un admin accepte.
+      </p>
+    {:else}
+      <p class="lead">
+        Ce que l'assistant retient de vous et de l'équipe, et d'où ça vient. Pour changer quelque chose, demandez-le à l'assistant ;
+        pour l'équipe, aussi depuis l'espace de code ou GitHub. Ici, on relit, on annule et on tranche les propositions : pas d'éditeur.
+      </p>
+    {/if}
 
     <div class="tabs" role="tablist">
       <a role="tab" aria-selected={scope === 'me'} class:on={scope === 'me'} href={href('me')}>Ma mémoire</a>
@@ -347,6 +544,14 @@
       </div>
     {/if}
 
+    {#if report}
+      <div class="report" role="status">
+        <strong>Propositions de {report.login}, une par une :</strong>
+        <ul>{#each report.lines as l, i (i)}<li class:ko={!l.ok}><Icon name={l.ok ? 'check' : 'alert'} size={13} /> « {l.title} » : {l.text}</li>{/each}</ul>
+        <button class="btn ghost sm" onclick={() => (report = null)}>Fermer</button>
+      </div>
+    {/if}
+
     {#if scope === 'team' && props}
       <section class="props">
         <h2>Propositions</h2>
@@ -355,7 +560,58 @@
         {:else if !props.proposals.length}
           <p class="muted">Aucune proposition en attente.{props.can_decide ? '' : ' Ce que vous demandez à l\'assistant de retenir pour l\'équipe devient une proposition qu\'un admin accepte.'}</p>
         {/if}
-        {#each props.proposals ?? [] as p (p.branch)}
+        {#each byMember as [login, list] (login)}
+          <div class="pmember">
+            <div class="pmhead">
+              <strong>{props.can_decide ? `Fiches proposées par ${login}` : 'Vos fiches proposées'}</strong> <span class="tag">{list.length}</span>
+              {#if !props.can_decide}<span class="tag">Votre proposition attend un admin</span>{/if}
+              {#if props.can_decide && list.length > 1}
+                <span class="pmall">
+                  <button class="btn ghost sm" disabled={busy} onclick={() => decideAll(login, true)}>Tout accepter</button>
+                  <button class="btn ghost sm" disabled={busy} onclick={() => decideAll(login, false)}>Tout refuser</button>
+                </span>
+              {/if}
+            </div>
+            {#each list as p (p.branch)}
+              <div class="prop cprop" class:conflict={p.conflict} data-card={p.card}>
+                <div class="phead">
+                  <strong class="ptitle2">{propTitle(p)}</strong>
+                  <span class="chip" class:add={p.change === 'added'} class:bad={p.change === 'deleted'}>{CHANGE[p.change] ?? p.change}</span>
+                  {#if p.after?.kind || p.before?.kind}<span class="chip kind">{KIND[(p.after ?? p.before).kind]}</span>{/if}
+                  {#if p.same}<span class="chip">déjà dans la mémoire</span>{/if}
+                  {#if p.conflict}<span class="chip warn">a changé dans la mémoire depuis</span>{/if}
+                </div>
+                {#if p.conflict}
+                  <p class="small">Depuis cette proposition, la fiche a changé dans la mémoire de l'équipe. Les trois versions :</p>
+                  <div class="three">
+                    {#each [['Avant la proposition', p.base], ['Dans la mémoire maintenant', p.before], ['La proposition', p.after]] as [label, v] (label)}
+                      <div class="ver">
+                        <div class="vlabel">{label}</div>
+                        {#if v}
+                          <div class="vtitle">{v.title}{#if v.tags?.length} <span class="tag">{v.tags.join(', ')}</span>{/if}</div>
+                          <pre class="vbody">{v.body}</pre>
+                        {:else}<p class="muted small">(pas de fiche)</p>{/if}
+                      </div>
+                    {/each}
+                  </div>
+                {:else}
+                  {@render propChange(p)}
+                {/if}
+                {#if props.can_decide}
+                  <div class="pact">
+                    {#if p.conflict}
+                      <button class="btn" disabled={busy} onclick={() => decideCard(p, 'replace')}><Icon name="check" size={15} /> Remplacer par la proposition</button>
+                    {:else}
+                      <button class="btn" disabled={busy} onclick={() => decideCard(p, 'accept')}><Icon name="check" size={15} /> {p.same ? 'Clore' : 'Accepter'}</button>
+                    {/if}
+                    <button class="btn danger" disabled={busy} onclick={() => decideCard(p, 'reject')}><Icon name="x" size={15} /> Refuser</button>
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/each}
+        {#each otherProps as p (p.branch)}
           <div class="prop">
             <div class="phead"><strong>{p.mine ? 'Votre proposition' : `Proposition de ${p.login}`}</strong>{#if p.card} <span class="tag">fiche <code>{p.card}</code></span>{/if}
               {#if !props.can_decide}<span class="tag">Votre proposition attend un admin</span>{/if}
@@ -431,9 +687,12 @@
     {#if !data && !error}
       <p class="muted">Chargement…</p>
     {:else if data && showCards}
-      <section class="cards" class:reading={!!card} aria-label="Fiches">
+      <section class="cards" class:reading={!!card || !!editing} aria-label="Fiches">
         <div class="cbar">
-          <input class="search" type="search" placeholder="Chercher dans les titres et les textes" aria-label="Chercher une fiche" bind:value={q} />
+          <div class="cnew">
+            <input class="search" type="search" placeholder="Chercher dans les titres et les textes" aria-label="Chercher une fiche" bind:value={q} />
+            <button class="btn newcard" disabled={busy} onclick={startNew}><Icon name="plus" size={15} /> Nouvelle fiche</button>
+          </div>
           <div class="filters" role="group" aria-label="Genre">
             <button class="filter" class:on={!kindF} aria-pressed={!kindF} onclick={() => (kindF = '')}>Toutes ({all.length})</button>
             {#each KINDS as [k, label] (k)}
@@ -465,7 +724,7 @@
           </div>
         {/if}
 
-        <div class="cpanes" class:reading={!!card}>
+        <div class="cpanes" class:reading={!!card || !!editing}>
           <div class="clist">
             {#each groupsShown as [k, label, list] (k)}
               <div class="group">{label}</div>
@@ -476,6 +735,7 @@
                     {#if c.pin}<span class="chip pin">épinglée</span>{/if}
                     {#if c.broken}<span class="chip bad">à réparer</span>{/if}
                     {#if titlesOnly.has(c.id)}<span class="chip">titre seulement</span>{/if}
+                    {#if proposedIds.has(c.id)}<span class="chip warn">proposée</span>{/if}
                   </span>
                   {#if c.broken}<span class="cex">{c.broken}</span>{:else if excerpt(c)}<span class="cex">{excerpt(c)}</span>{/if}
                   {#if c.tags.length || when(c)}
@@ -491,14 +751,62 @@
           </div>
 
           <div class="reader">
-            {#if card}
+            {#if editing && (!editing.id || card)}
+              {@const sp = special(editing.kind)}
+              {#if editing.id}<a class="back" href={hrefCard(scope, editing.id)} onclick={() => (editing = null)}><Icon name="chevron" size={14} /> La fiche</a>
+              {:else}<button class="back link" onclick={() => (editing = null)}><Icon name="chevron" size={14} /> Toutes les fiches</button>{/if}
+              <form class="editor" aria-label={editing.id ? 'Modifier la fiche' : 'Nouvelle fiche'} onsubmit={(ev) => { ev.preventDefault(); save() }}>
+                <h2 class="rtitle">{editing.id ? (sp ? `Modifier « ${card.title} »` : 'Modifier la fiche') : 'Nouvelle fiche'}</h2>
+                {#if editing.id && myProp}<p class="small pnote">Vous modifiez votre proposition (elle attend un admin), pas la fiche de l'équipe.</p>{/if}
+                {#if sp}
+                  <p class="small">{editing.kind === 'tache' ? 'Une tâche planifiée' : 'Un skill'} : seul son texte se change ici.
+                    {#if editing.kind === 'tache'}Son planning et le reste : <a href={taskHref(editing.path)}>sur la page de la tâche</a>.{:else}Son nom et sa description : demandez-les à l'assistant.{/if}</p>
+                {:else}
+                  <label class="fld">Titre <input name="title" bind:value={editing.title} maxlength="100" required autocomplete="off" /></label>
+                  <div class="frow">
+                    <label class="fld">Genre
+                      <select name="kind" bind:value={editing.kind}>{#each EDIT_KINDS as [k, label] (k)}<option value={k}>{label}</option>{/each}</select>
+                    </label>
+                    <label class="chk"><input type="checkbox" name="pin" bind:checked={editing.pin} /> Épinglée</label>
+                  </div>
+                  <p class="khint">{KIND_HINT[editing.kind]}</p>
+                  <label class="fld">Étiquettes <input name="tags" bind:value={editing.tags} placeholder="séparées par des virgules" autocomplete="off" /></label>
+                {/if}
+                <div class="etabs" role="tablist" aria-label="Texte">
+                  <button type="button" role="tab" aria-selected={!mdPreview} class:on={!mdPreview} onclick={() => (mdPreview = false)}>Texte</button>
+                  <button type="button" role="tab" aria-selected={mdPreview} class:on={mdPreview} onclick={() => (mdPreview = true)}>Aperçu</button>
+                </div>
+                {#if mdPreview}
+                  <div class="content epreview">{#if editing.body.trim()}<Markdown text={editing.body} />{:else}<p class="muted">Rien à montrer.</p>{/if}</div>
+                {:else}
+                  <textarea name="body" bind:value={editing.body} rows="12" aria-label="Texte de la fiche (Markdown)" placeholder={sp ? '' : 'Ce que l\'assistant doit retenir (Markdown).'}></textarea>
+                {/if}
+                <p class="khint">{editing.body.length} caractères{#if (editing.kind === 'fait' || editing.kind === 'preference') && editing.body.trim().length > 600} : au-delà de 600 conseillés pour un {editing.kind === 'fait' ? 'fait' : 'une préférence'}, gardez un résumé et mettez le détail dans une note{/if}.</p>
+                <div class="pact">
+                  <button class="btn" type="submit" disabled={busy}><Icon name="check" size={15} /> {proposeOnly ? 'Proposer' : 'Enregistrer'}</button>
+                  <button class="btn ghost" type="button" disabled={busy} onclick={() => (editing = null)}>Annuler</button>
+                </div>
+                {#if proposeOnly}<p class="khint">Un admin de l'équipe accepte votre proposition avant qu'elle s'applique.</p>{/if}
+              </form>
+            {:else if card}
               <a class="back" href={hrefCard(scope)}><Icon name="chevron" size={14} /> Toutes les fiches</a>
               <h2 class="rtitle">{card.title}</h2>
               <div class="rchips">
                 <span class="chip kind">{KIND[card.kind] ?? card.kind}</span>
                 {#if card.pin}<span class="chip pin">épinglée</span>{/if}
                 {#if titlesOnly.has(card.id)}<span class="chip">titre seulement dans le prompt</span>{/if}
+                {#if proposedIds.has(card.id) && !myProp}<span class="chip warn">proposée</span>{/if}
               </div>
+              <div class="ract">
+                <button class="btn sm edit" disabled={busy || cardText == null} onclick={startEdit}><Icon name="pencil" size={14} /> {myProp ? 'Modifier ma proposition' : 'Modifier'}</button>
+                <button class="btn ghost sm del" disabled={busy} onclick={removeCard}>{proposeOnly ? 'Proposer la suppression' : 'Supprimer'}</button>
+              </div>
+              {#if myProp}
+                <div class="mine" role="status">
+                  <p><strong>Votre proposition attend un admin.</strong> Ce que vous proposez de changer :</p>
+                  {@render propChange(myProp)}
+                </div>
+              {/if}
               {#if card.broken}<div class="fail"><Icon name="alert" size={15} /> <span>À réparer : {card.broken}. Son texte est montré tel quel ; l'assistant la voit comme une note.</span></div>{/if}
               <dl class="box rfields">
                 {#if card.tags.length}<dt>Étiquettes</dt><dd>{card.tags.join(', ')}</dd>{/if}
@@ -744,7 +1052,58 @@
   .cfoot .btn.sm { margin-left: 0; }
   .cfoot code { font: 12px var(--mono); }
   .link { border: 0; background: none; color: var(--accent-text); font: inherit; cursor: pointer; padding: 0; text-decoration: underline; }
+  /* The editor (lot 5). */
+  .cnew { display: flex; gap: 8px; align-items: center; }
+  .cnew .search { flex: 1; min-width: 0; }
+  .newcard { flex: none; height: 38px; white-space: nowrap; }
+  .ract { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+  .ract .btn.sm { margin-left: 0; }
+  .editor { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 14px; }
+  .editor .rtitle { margin: 0; }
+  .editor .small { margin: 0; }
+  .fld { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  .fld input, .fld select { height: 36px; box-sizing: border-box; width: 100%; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; }
+  .frow { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; }
+  .frow .fld { flex: 1 1 160px; }
+  .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; height: 36px; }
+  .khint { margin: 0; font-size: 12.5px; color: var(--faint); }
+  .editor textarea { width: 100%; box-sizing: border-box; min-height: 220px; font: 13.5px/1.55 var(--mono); padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); resize: vertical; }
+  .epreview { min-height: 120px; }
+  .etabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+  .etabs button { border: 0; background: none; padding: 6px 12px; font: inherit; font-size: 13px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+  .etabs button.on { color: var(--accent-text); border-bottom-color: var(--accent); font-weight: 550; }
+  .editor .pact { margin-top: 2px; }
+  .pnote { color: var(--warn); }
+  .mine { border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--line)); background: var(--warn-soft); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; font-size: 13.5px; }
+  .mine > p { margin: 0 0 6px; }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.add { background: var(--ok-soft); color: var(--ok); }
+  /* The card proposals. */
+  .pmember { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 2px; margin-bottom: 12px; }
+  .pmhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 10px; font-size: 14px; }
+  .pmall { display: flex; gap: 6px; margin-left: auto; }
+  .pmall .btn.sm { margin-left: 0; }
+  .cprop.conflict { border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); }
+  .ptitle2 { overflow-wrap: anywhere; }
+  .pfields { margin: 8px 0 6px; color: var(--muted); }
+  .pbody { max-height: 320px; overflow: auto; }
+  .frows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 10px 0 0; font-size: 13.5px; }
+  .frows dd { overflow-wrap: anywhere; }
+  .from { text-decoration: line-through; color: var(--danger); }
+  .to { color: var(--ok); font-weight: 550; }
+  .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  .ver { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; min-width: 0; background: var(--paper); }
+  .ver:last-child { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  .vlabel { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); margin-bottom: 4px; }
+  .vtitle { font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; margin-bottom: 4px; }
+  .vbody { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+  .report { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 10px 12px; margin-bottom: 14px; font-size: 13.5px; }
+  .report ul { list-style: none; padding: 0; margin: 6px 0 8px; display: grid; gap: 3px; }
+  .report li { display: flex; gap: 6px; align-items: baseline; color: var(--ok); }
+  .report li.ko { color: var(--warn); }
+  .report .btn.sm { margin-left: 0; }
   @media (max-width: 860px) {
+    .three { grid-template-columns: minmax(0, 1fr); }
     .panes { grid-template-columns: 1fr; }
     .col { padding: 18px 12px 32px; }
     .cpanes { grid-template-columns: minmax(0, 1fr); }

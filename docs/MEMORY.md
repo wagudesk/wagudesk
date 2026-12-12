@@ -8,8 +8,8 @@ passées), 4 (page « Mémoire », carte « Retenu », lecture seule des sous-ag
 ce qui est proposé ici n'était codé ; ce qui existait est décrit au §1
 (les numéros de ligne y datent d'avant le lot 1 ; `CONTEXT_MAX` n'existe
 plus depuis le lot 2). **La mémoire en fiches** (audit 10C) : décidée au
-§12 (2026-12-12 : Q1 à Q6, M12) ; son lot 1 (format et lecture, derrière
-`AGENT_MEMORY_CARDS`) est codé. Regroupe
+§12 (2026-12-12 : Q1 à Q6, M12) ; ses lots 1 à 5 (derrière
+`AGENT_MEMORY_CARDS`) sont codés, le lot 6 (le passage) reste. Regroupe
 trois entrées de TODO.md : « Workspace : la mémoire de l'agent complet,
 ses skills, ses tâches passées, ses tâches récurrentes, ses scripts, un
 scheduler… », « Mémoire de l'agent (workspace) : à concevoir » et « Lot 3 :
@@ -846,8 +846,8 @@ l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
 ## 12. La mémoire en fiches (audit 10C) : décidé
 
 État : **décidé le 2026-12-12** ; les lots 1 (format et lecture), 2 (outils de fiche), 3
-(migration) et 4 (la page en fiches, en lecture) sont codés, les lots 5 et 6
-restent (§12.8).
+(migration), 4 (la page en fiches, en lecture) et 5 (l'éditeur et les
+propositions par fiche) sont codés, le lot 6 (le passage) reste (§12.8).
 Les réponses de l'utilisateur aux questions du §12.9 :
 
 - **Q1** : **une branche par fiche** pour les propositions d'un membre
@@ -1760,6 +1760,129 @@ changement ; déploiement seulement avec accord.
    proposée ; refuser efface la branche ; une `head` qui a bougé → 409 ;
    le conflit montré puis « Remplacer » ; deux membres sur la même fiche ;
    une proposition GitHub (en bloc) montrée par fiche.
+
+   **Fait (2026-12-12).** Toujours derrière `AGENT_MEMORY_CARDS` : sans
+   lui, pas de route d'écriture (404) et la page est celle d'avant. Ce qui
+   est codé (`agent/src/cards.rs` : `page_card`, `card_proposal_view`,
+   `replace_card` ; `memory_api.rs` ; la page « Mémoire ») :
+   - **les routes d'écriture** : `POST /{scope}/cards` `{kind, title,
+     body, tags?, pin?}` (créer), `POST /{scope}/cards/{id}` `{expect,
+     title?, kind?, tags?, pin?, body?}` (les champs donnés remplacent les
+     autres), `POST /{scope}/cards/{id}/delete {expect}`, toutes par
+     `card_change` comme `page_restore` : sur `main` pour sa mémoire et
+     pour une admin, en proposition `wagu/fiche-<login>/<id>` pour un
+     membre sur l'équipe (la branche ne tient que cette fiche). Le serveur
+     pose l'id (`slug`, un id déjà proposé compte comme pris), `source:
+     page` pour une fiche neuve (une fiche modifiée garde sa provenance),
+     `created`/`updated` ; `no_secret` sur le titre, le corps, les
+     étiquettes et le fichier entier, `validate`, 300 fiches au plus. Les
+     refus sont dits en français (`page_check`, `page_err`) : sans titre,
+     sans texte, un fait trop long (« faites-en une note »), un secret,
+     un genre qui n'est pas fait/préférence/note (400), la limite (409),
+     une fiche changée depuis la lecture (409 : « La fiche a changé
+     depuis que vous l'avez ouverte… »), sans `expect` (400), inconnue
+     (404) ; le même texte : `unchanged`, rien d'écrit. Messages de commit
+     « Fiche ajoutée : <titre> », « Fiche modifiée : <id> », « Fiche
+     supprimée : <id> » ;
+   - **l'éditeur** (M12) dans le lecteur : « Modifier » ouvre titre, genre
+     (Fait, Préférence, Note, avec une phrase qui dit ce que le genre
+     devient dans le prompt), « Épinglée », étiquettes (séparées par des
+     virgules), le corps en texte (Markdown) avec un onglet « Aperçu », le
+     nombre de caractères (et le conseil des 600 pour un fait ou une
+     préférence) ; « Enregistrer », ou **« Proposer »** pour un membre sur
+     l'équipe ; `expect` = le commit de la liste (un 409 : le message,
+     l'éditeur fermé, la fiche rechargée telle qu'elle est). « Nouvelle
+     fiche » à côté de la recherche (le genre du filtre en cours par
+     défaut ; enregistrée : le lecteur l'ouvre). « Supprimer » / « Proposer
+     la suppression » avec confirmation. Un skill ou une tâche : seul son
+     texte s'édite (l'en-tête gardé ; une tâche par `schedule::with_body`
+     et `check_write`), avec le lien vers la page de la tâche pour son
+     planning ; sur un téléphone, l'éditeur prend la place de la liste ;
+   - **les propositions par fiche** : `GET /proposals` donne, pour une
+     proposition de fiche, `change` (added, modified, deleted), `before`
+     (la fiche sur `main`), `after` (à la `head`), `same` (« déjà dans la
+     mémoire »), `conflict` (la fiche à la `merge-base` ≠ sur `main`),
+     `base` (avec un conflit) et `main` (le commit lu). La page les groupe
+     par membre (« Fiches proposées par lea ») : les champs changés
+     (avant barré → après), le diff du corps ligne à ligne (deux lignes
+     autour, le reste en « … »), « Accepter » / « Refuser » ; un conflit :
+     les trois versions côte à côte (en colonne sur un téléphone) avec
+     **« Remplacer par la proposition »** ou « Refuser » ; « déjà dans la
+     mémoire » : « Clore ». **« Tout accepter » / « Tout refuser »** par
+     membre (dès deux propositions) : branche par branche, chacune à sa
+     `head` montrée, un conflit laissé à trancher seul, le résultat dit
+     fiche par fiche ;
+   - **`POST /proposals/{login}/cards/{id}/replace {expect, main}`**
+     (`replace_card`) : la fiche telle que la `head` montrée l'a, écrite
+     sur `main` en un commit (« Fiche remplacée par la proposition :
+     <titre> (proposition de <login>) », `Wagu-Proposal`, le
+     `Wagu-Thread` d'origine), avec `expect` = le `main` lu ; `main` = le
+     commit que la page a montré (la fiche changée sur `main` depuis :
+     409) ; puis la branche effacée (si elle a bougé : ce qui est venu
+     depuis reste proposé). `accept` refuse un conflit (409 « Remplacer par
+     la proposition ou Refuser ») et clôt sans fusion une proposition que
+     `main` a déjà (`same`) ;
+   - **un membre** voit ses propositions en attente : dans « Propositions »
+     (« Vos fiches proposées », « Votre proposition attend un admin »),
+     une puce « proposée » sur la fiche dans la liste, et dans son lecteur
+     ce qu'elle propose (champs et diff) ; « Modifier ma proposition »
+     part de sa proposition (à sa `head`, en `expect`), pas de `main`.
+
+   **Choix et écarts** :
+   - `GET /proposals` ne gagne pas de tableau `cards` à part (§12.6) : les
+     champs (`change`, `before`, `after`, `base`, `conflict`, `same`,
+     `main`) s'ajoutent à l'entrée de la proposition de fiche, qui a déjà
+     `login`, `card`, `branch`, `head` ;
+   - la page ne crée que des faits, préférences et notes (un skill ou une
+     tâche se crée avec l'assistant, ou la tâche depuis « Planifiées ») ;
+     d'un skill ou d'une tâche, elle ne change que le texte (son nom, sa
+     description et le planning restent à l'assistant et à la page de la
+     tâche) ; elle peut en supprimer un (tout le dossier d'un skill) ;
+   - « Partager avec l'équipe » (une fiche perso proposée à l'équipe)
+     n'est pas fait, ni la proposition GitHub ou d'espace de code en bloc
+     montrée fiche par fiche : ces propositions-là gardent leur diff de
+     fichier, en bloc, comme avant ;
+   - « Tout accepter » se fait dans la page, une requête par fiche (pas
+     de route de lot) : chaque décision reste « telle que montrée » ;
+   - l'aperçu Markdown est un onglet sous le texte, pas un éditeur riche.
+
+   Tests (85 `cargo test`, 621 dans `tests/agent.mjs`, 0 en échec) :
+   `cargo test` de l'agent (1 de plus : `page_editor_checks_and_views`,
+   les refus en français, `page_err`, la vue d'une fiche et d'un skill
+   pour les propositions) ; `tests/agent.mjs`, bloc « Memory cards,
+   lot 5 » : l'admin crée (`source: page`, dates, étiquettes nettoyées,
+   sur `main`), un secret, un skill, sans titre, un fait trop long, sans
+   texte refusés en français ; la limite des 300 ; l'admin modifie tous
+   les champs ; 409 sur une fiche changée depuis, 400 sans `expect`, 404
+   inconnue, `unchanged` ; le corps d'un skill (en-tête gardé), son nom
+   refusé ; Léa propose un changement, une fiche neuve et une
+   suppression, chacune sur sa branche qui ne tient qu'elle ; `GET
+   /proposals` (avant / après, `change`) pour l'admin et pour Léa ; en
+   accepter une laisse les autres, refuser efface la branche, une `head`
+   qui a bougé → 409 ; Max et Léa sur la même fiche : celle de Léa
+   acceptée, celle de Max en conflit (base, main, proposition), accepter
+   → 409, « Remplacer » avec un `main` périmé → 409, puis la fiche de Max
+   sur `main` ; « déjà dans la mémoire » close sans fusion ; un membre ne
+   tranche pas (403). Dans Chromium : l'admin crée une fiche (aperçu
+   Markdown), la modifie, une modification venue entre-temps (message,
+   rien d'écrasé), la supprime ; Léa sur téléphone propose (sa proposition
+   dans son lecteur, pas de défilement horizontal) ; l'admin voit les
+   propositions (diff, le conflit en trois), sur téléphone aussi, en
+   accepte une, en refuse une, remplace le conflit, puis « Tout
+   accepter » (dit fiche par fiche) ; sans le drapeau, pas de route.
+
+   **Pour le lot 6** : le câblage `customer.toml` `[agent] memory =
+   "cards"` → `AGENT_MEMORY_CARDS` dans `cp/` (wgd, comme les autres
+   réglages de l'agent) ; le gabarit (`template/workspace/assistant/`) en
+   fiches (`fiches/README.md` et une fiche d'exemple à la place de
+   `context.md`) ; `stack/persona/invariants.md` (« Ta mémoire ») en
+   fiches ; quand le drapeau devient la règle, `memory_append` retiré de
+   la liste des outils (aujourd'hui il refuse seulement dans une mémoire
+   en fiches) et le texte « pas d'éditeur » de la page des fichiers
+   revu ; PROJECT.md ; puis wagulu migrée et vérifiée en vrai
+   (`tests/run-persona.sh`), puis lagouttedor avec accord. Restent aussi,
+   plus tard : « Partager avec l'équipe », « Ranger avec l'assistant »
+   (lot 3), les propositions en bloc montrées fiche par fiche.
 6. **Passage** : persona et mode d'emploi, gabarit en fiches,
    `customer.toml` `memory = "cards"` câblé par wgd, PROJECT.md, puis
    wagulu migrée et vérifiée en vrai (`tests/run-persona.sh`), puis

@@ -60,6 +60,13 @@
 //! the cards (`unmigrate`). A member's own memory passes by itself before
 //! her prompt once the team's is in cards (`auto_migrate`, Q4), unless she
 //! undid it (`.fiches-annule`).
+//!
+//! Lot 5, the page's editor (M12, §12.6): `page_card` creates, changes or
+//! deletes a card through `card_change` like the tools (French refusals,
+//! `source: page`); `card_proposal_view` reads a card's proposal field by
+//! field (before / after, a conflict when main changed the card since the
+//! branch left) and `replace_card` writes the proposal's card on main for
+//! a conflict (« Remplacer par la proposition »).
 
 use super::*;
 use std::sync::OnceLock;
@@ -822,6 +829,104 @@ fn task_text(title: &str, fields: &[(String, String)], body: &str) -> Result<Str
     Ok(format!("---\n{}\n---\n{}\n", head.join("\n"), body.trim_end()))
 }
 
+/// What the page's editor writes (lot 5): a new card, a change of one, or
+/// its deletion.
+pub(crate) enum PageWrite<'a> {
+    Add,
+    Edit(&'a str),
+    Delete(&'a str),
+}
+
+/// The page's editor's fields (POST /{scope}/cards[/{id}[/delete]]): those
+/// given replace the card's; `expect` for a change or a delete.
+#[derive(Deserialize, Default)]
+pub(crate) struct PageCardReq {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub pin: Option<bool>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// A page's refusal already said in French (`card_change`'s closure speaks
+/// in Strings): this prefix, then the message.
+const FR: &str = "fr: ";
+
+/// A card as the page's editor may write it, said in French for people
+/// (`validate` speaks to the model).
+fn page_check(c: &Card) -> Result<(), String> {
+    let title = c.title.trim();
+    if title.is_empty() {
+        return Err("Il faut un titre.".into());
+    }
+    if title.contains(['\n', '\r']) || title.chars().count() > TITLE_MAX {
+        return Err(format!("Le titre : une ligne de {TITLE_MAX} caractères au plus."));
+    }
+    if c.tags.len() > TAGS_MAX {
+        return Err(format!("{TAGS_MAX} étiquettes au plus."));
+    }
+    if let Some(t) = c.tags.iter().find(|t| t.contains([',', '\n', '\r']) || t.chars().count() > TAG_MAX) {
+        return Err(format!("L'étiquette « {t} » : un mot ou deux, sans virgule, {TAG_MAX} caractères au plus."));
+    }
+    let body = c.body.as_deref().unwrap_or_default();
+    if body.trim().is_empty() {
+        return Err("Il faut un texte : ce que l'assistant doit retenir.".into());
+    }
+    if c.kind == Kind::Note && body.len() > NOTE_MAX {
+        return Err(format!("Une note fait {} Kio au plus : découpez-la par sujet.", NOTE_MAX / 1024));
+    }
+    if c.kind != Kind::Note && body.len() > SHORT_MAX {
+        return Err(format!("Un fait ou une préférence fait {} Kio au plus : faites-en une note et gardez un résumé ici.", SHORT_MAX / 1024));
+    }
+    Ok(())
+}
+
+/// `card_change`'s refusals as the page says them.
+fn page_err(e: String) -> PageError {
+    if let Some(fr) = e.strip_prefix(FR) {
+        (StatusCode::UNPROCESSABLE_ENTITY, fr.to_string())
+    } else if e.contains("changed since you read it") || e.starts_with("unknown commit") || e.starts_with("expect ") {
+        (StatusCode::CONFLICT, "La fiche a changé depuis que vous l'avez ouverte (l'assistant ou quelqu'un d'autre l'a modifiée) : elle est rechargée, refaites votre changement sur la version actuelle.".into())
+    } else if e.starts_with("refused") {
+        (StatusCode::UNPROCESSABLE_ENTITY, "Refusé : cela ressemble à un mot de passe, une clé ou des coordonnées bancaires. Rien de tel en mémoire : gardez-le dans un gestionnaire de mots de passe.".into())
+    } else if e.starts_with("over ") {
+        (StatusCode::UNPROCESSABLE_ENTITY, "Trop grand pour la mémoire : raccourcissez.".into())
+    } else if e.starts_with("no card") {
+        (StatusCode::NOT_FOUND, "Fiche inconnue (supprimée entre-temps ?) : rechargez la page.".into())
+    } else {
+        unreachable(e)
+    }
+}
+
+/// A card's file as the proposals show it: its fields and its body (a
+/// skill's or a task's: its header's name or title, then its body).
+/// Null: no such file there.
+fn card_view(r: &Ref, path: &str, text: Option<&str>) -> Value {
+    let Some(t) = text else { return Value::Null };
+    match r {
+        Ref::Card(id) => {
+            let c = parse(path, id, t);
+            json!({ "kind": c.kind, "title": c.title, "tags": c.tags, "pin": c.pin, "body": c.body.unwrap_or_default(), "broken": c.broken })
+        }
+        _ => {
+            let (head, body) = match frontmatter(t) {
+                Ok(Some(x)) => x,
+                _ => ("", t),
+            };
+            let title = fields(head).into_iter().flatten().find(|(k, _)| k == "title" || k == "name").map(|(_, v)| v).unwrap_or_else(|| r.id());
+            let kind = if matches!(r, Ref::Skill(_)) { Kind::Skill } else { Kind::Tache };
+            json!({ "kind": kind, "title": title, "tags": [], "pin": false, "body": body.trim_start_matches(['\r', '\n']) })
+        }
+    }
+}
+
 impl Memory {
     /// Whether a memory is in cards now (with the flag; the snapshot's).
     pub(crate) async fn in_cards(&self, scope: Scope, m: &Member) -> Result<bool, String> {
@@ -965,12 +1070,250 @@ impl Memory {
         Ok(json!({ "status": status, "message": message, "id": r.id() }))
     }
 
+    /// POST /{scope}/cards (create), /{scope}/cards/{id} (change) and
+    /// /{scope}/cards/{id}/delete (§12.6, M12, lot 5): the page's editor,
+    /// through `card_change` like the tools: main for one's own memory and
+    /// for an admin, the card's proposal (`wagu/fiche-<login>/<id>`) for a
+    /// member on the team. The server sets the id, `source: page` (a new
+    /// card; a card keeps where it came from), the dates; `no_secret`,
+    /// `validate` and CARDS_MAX as for the tools. A change or a delete
+    /// carries `expect` (the commit the page read the card at: a change
+    /// since is a 409). Skills and tasks: their body only here (a task's
+    /// schedule stays on its page).
+    pub(crate) async fn page_card(&self, scope: Scope, m: &Member, members: &[Member], what: PageWrite<'_>, req: PageCardReq) -> Result<Value, PageError> {
+        if !self.in_cards(scope, m).await.map_err(unreachable)? {
+            return Err((StatusCode::CONFLICT, "cette mémoire n'est pas en fiches".into()));
+        }
+        let team = scope == Scope::Team;
+        let tags: Option<Vec<String>> = req.tags.as_ref().map(|v| {
+            let mut out: Vec<String> = Vec::new();
+            for t in v.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+                if !out.iter().any(|o| o == t) {
+                    out.push(t.to_string());
+                }
+            }
+            out
+        });
+        for t in [&req.title, &req.body].into_iter().flatten() {
+            no_secret(t).map_err(page_err)?;
+        }
+        if let Some(t) = &tags {
+            no_secret(&t.join(", ")).map_err(page_err)?;
+        }
+        let expect = req.expect.as_deref().map(str::trim).filter(|e| !e.is_empty());
+        let need_expect = || (StatusCode::BAD_REQUEST, "expect : le commit auquel la page a lu la fiche".to_string());
+        let unknown = || (StatusCode::NOT_FOUND, "fiche inconnue".to_string());
+        let (r, verb, res) = match what {
+            PageWrite::Add => {
+                let kind = req
+                    .kind
+                    .as_deref()
+                    .and_then(Kind::parse)
+                    .ok_or_else(|| (StatusCode::BAD_REQUEST, "genre : fait, préférence ou note (un skill ou une tâche se crée avec l'assistant)".to_string()))?;
+                let repo = self.page_repo(scope, m);
+                let files: Vec<String> = self.files(&repo, "").await.map_err(unreachable)?.files.into_iter().map(|f| f.path).collect();
+                // An id a member proposes already is taken too (a branch per card).
+                let proposed: Vec<String> = if team { self.branches(&repo).await.map_err(unreachable)?.into_iter().filter_map(|(b, _)| proposal_of(&b).map(|(_, r)| r.id())).collect() } else { Vec::new() };
+                let d = dir(team);
+                let n = files.iter().filter(|p| id_of(p, d).is_some()).count();
+                if n >= CARDS_MAX {
+                    return Err((StatusCode::CONFLICT, format!("Cette mémoire a déjà {n} fiches (au plus {CARDS_MAX}) : rangez ou regroupez-en d'abord.")));
+                }
+                let title = req.title.as_deref().unwrap_or_default().trim().to_string();
+                let id = slug(&title, |x| files.iter().any(|p| *p == format!("{d}{x}.md")) || proposed.iter().any(|p| p == x));
+                let mut c = Card::new(&id, &format!("{d}{id}.md"), kind, &title, req.body.as_deref().unwrap_or_default());
+                c.tags = tags.unwrap_or_default();
+                c.pin = req.pin.unwrap_or(false);
+                c.source = Some("page".into());
+                c.created = Some(today());
+                c.updated = c.created.clone();
+                page_check(&c).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+                validate(&c).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("La fiche n'est pas valide : {e}")))?;
+                let text = to_text(&c);
+                let r = Ref::Card(id);
+                let msg = format!("Fiche ajoutée : {title}");
+                let res = self
+                    .card_change(scope, m, &r, &msg, None, &[], |now| match now {
+                        Some(_) => Err(format!("{FR}Une fiche du même nom vient d'être écrite : rechargez la page.")),
+                        None => Ok(Some(text.clone())),
+                    })
+                    .await;
+                (r, "add", res)
+            }
+            PageWrite::Edit(id) => {
+                let r = Ref::parse(id).map_err(|_| unknown())?;
+                let expect = expect.ok_or_else(need_expect)?;
+                let path = r.path(team);
+                let login = (!team).then_some(m.login.as_str());
+                let edit = |now: Option<&str>| -> Result<Option<String>, String> {
+                    let now = now.ok_or_else(|| format!("no card {}", r.id()))?;
+                    match &r {
+                        Ref::Card(id) => {
+                            let mut c = parse(&path, id, now);
+                            // A card « à réparer » is written whole again (its raw text is its body).
+                            c.broken = None;
+                            if let Some(b) = &req.body {
+                                c.body = Some(b.clone());
+                            }
+                            if let Some(t) = &req.title {
+                                c.title = t.trim().to_string();
+                            }
+                            if let Some(k) = &req.kind {
+                                c.kind = Kind::parse(k).ok_or_else(|| format!("{FR}Le genre d'une fiche : fait, préférence ou note."))?;
+                            }
+                            if let Some(t) = &tags {
+                                c.tags = t.clone();
+                            }
+                            if let Some(p) = req.pin {
+                                c.pin = p;
+                            }
+                            c.source.get_or_insert_with(|| "page".into());
+                            c.updated = Some(today());
+                            page_check(&c).map_err(|e| format!("{FR}{e}"))?;
+                            validate(&c).map_err(|e| format!("{FR}La fiche n'est pas valide : {e}"))?;
+                            Ok(Some(to_text(&c)))
+                        }
+                        Ref::Skill(_) | Ref::Tache(_) => {
+                            if req.title.is_some() || req.kind.is_some() || req.tags.is_some() || req.pin.is_some() {
+                                return Err(format!("{FR}Un skill ou une tâche : seul son texte se change ici (son nom et sa description avec l'assistant, le planning d'une tâche sur sa page)."));
+                            }
+                            let b = req.body.as_deref().unwrap_or_default();
+                            if b.trim().is_empty() {
+                                return Err(format!("{FR}Il faut un texte : ses étapes ou ses instructions."));
+                            }
+                            if let Ref::Tache(_) = r {
+                                let t = crate::schedule::with_body(now, b).map_err(|e| format!("{FR}{e}"))?;
+                                crate::schedule::check_write(&path, &t, Some(now), login, members).map_err(|e| format!("{FR}{e}"))?;
+                                Ok(Some(t))
+                            } else {
+                                let head = match frontmatter(now) {
+                                    Ok(Some((h, _))) => format!("---\n{h}---\n"),
+                                    _ => String::new(),
+                                };
+                                Ok(Some(format!("{head}{}\n", b.trim_end())))
+                            }
+                        }
+                    }
+                };
+                let msg = format!("Fiche modifiée : {}", r.id());
+                let res = self.card_change(scope, m, &r, &msg, Some(expect), &[], edit).await;
+                (r, "edit", res)
+            }
+            PageWrite::Delete(id) => {
+                let r = Ref::parse(id).map_err(|_| unknown())?;
+                let expect = expect.ok_or_else(need_expect)?;
+                // A skill's folder goes whole (its files on main).
+                let also: Vec<String> = match &r {
+                    Ref::Skill(n) => self.files(&self.page_repo(scope, m), &format!("skills/{n}")).await.map_err(unreachable)?.files.into_iter().map(|f| f.path).collect(),
+                    _ => Vec::new(),
+                };
+                let msg = format!("Fiche supprimée : {}", r.id());
+                let res = self
+                    .card_change(scope, m, &r, &msg, Some(expect), &also, |now| match now {
+                        Some(_) => Ok(None),
+                        None => Err(format!("no card {}", r.id())),
+                    })
+                    .await;
+                (r, "delete", res)
+            }
+        };
+        let res = res.map_err(page_err)?;
+        let status = if res.ends_with(": unchanged") {
+            "unchanged"
+        } else if res.contains(": proposed on ") {
+            "proposed"
+        } else {
+            "saved"
+        };
+        tracing::info!(login = m.login, scope = ?scope, card = r.id(), verb, status, "memory card written from the page");
+        let message = match (verb, status) {
+            (_, "unchanged") => "Rien n'a changé.",
+            ("add", "proposed") => "Proposée : un admin de l'équipe accepte cette fiche avant qu'elle s'applique.",
+            ("add", _) => "Fiche ajoutée.",
+            ("edit", "proposed") => "Proposé : votre changement attend un admin de l'équipe.",
+            ("edit", _) => "Fiche enregistrée.",
+            (_, "proposed") => "Suppression proposée : un admin de l'équipe la confirme.",
+            _ => "Fiche supprimée.",
+        };
+        Ok(json!({ "status": status, "message": message, "id": r.id() }))
+    }
+
+    /// A card's proposal as the page shows it (§12.4): the card on main
+    /// (`before`), at the head shown (`after`) and where the branch left
+    /// main (`base`, with a conflict only); `change` (added, modified,
+    /// deleted), `same` (main has it already: « déjà dans la mémoire »),
+    /// `conflict` (main changed the card since the branch left), `main`
+    /// (the commit main was read at: « Remplacer » checks it).
+    pub(crate) async fn card_proposal_view(&self, id: &str, head: &str) -> Result<Value, String> {
+        let r = Ref::parse(id)?;
+        let path = r.path(true);
+        let org = self.org.clone();
+        let (now, main) = self.read(&org, "main", &path).await?;
+        let after = self.file_at(&org, head, &path).await?;
+        let res = self.get("merge-base", &[("repo", &org), ("from", "main"), ("to", head)]).await?;
+        let from = if res.status().is_success() { res.text().await.unwrap_or_default().trim().to_string() } else { String::new() };
+        let base = if from.is_empty() { now.clone() } else { self.file_at(&org, &from, &path).await? };
+        let same = now == after;
+        let conflict = !same && base != now;
+        let change = match (&now, &after) {
+            (None, Some(_)) => "added",
+            (Some(_), None) => "deleted",
+            _ => "modified",
+        };
+        Ok(json!({
+            "change": change,
+            "same": same,
+            "conflict": conflict,
+            "main": main,
+            "before": card_view(&r, &path, now.as_deref()),
+            "after": card_view(&r, &path, after.as_deref()),
+            "base": if conflict { card_view(&r, &path, base.as_deref()) } else { Value::Null },
+        }))
+    }
+
+    /// « Remplacer par la proposition » (§12.4, a conflict): the card as the
+    /// head shown (`expect`) has it, written on main in one commit (on main
+    /// as read), then the branch deleted (unless it moved meanwhile: what
+    /// came since stays proposed). `main_seen`: the main the page showed;
+    /// the card changed there since: refused ("main changed:").
+    pub(crate) async fn replace_card(&self, m: &Member, login: &str, id: &str, expect: &str, main_seen: Option<&str>) -> Result<String, String> {
+        admin_only(m)?;
+        let r = Ref::parse(id)?;
+        let (b, head, heads) = self.proposal_at(&format!("{PROPOSAL}{login}/{}", r.id()), expect).await?;
+        let main = heads.iter().find(|(n, _)| n == "main").map(|(_, c)| c.clone()).ok_or("no main")?;
+        let org = self.org.clone();
+        let path = r.path(true);
+        let text = self.file_at(&org, &head, &path).await?;
+        if let Some(seen) = main_seen.map(str::trim).filter(|s| !s.is_empty() && !main.starts_with(*s)) {
+            let then = self.file_at(&org, seen, &path).await.map_err(|_| "main changed: unknown commit".to_string())?;
+            if then != self.file_at(&org, &main, &path).await? {
+                return Err("main changed: the card changed on main since it was shown".into());
+            }
+        }
+        let (title, thread) = self.card_proposal_meta(&r, &head).await;
+        let t = thread.map(|t| format!("\nWagu-Thread: {t}")).unwrap_or_default();
+        let msg = format!("Fiche remplacée par la proposition : {} (proposition de {login})\n\nWagu-Proposal: {login}{t}", title.chars().take(160).collect::<String>());
+        self.commit(&org, "main", m, &msg, vec![json!({ "path": path, "content": text })], Some(&main))
+            .await
+            .map_err(|e| if moved(&e) { "main changed: main moved meanwhile".to_string() } else { e })?;
+        match self.post("branch-delete", json!({ "repo": org, "name": b, "expect": head })).await {
+            Ok(_) => Ok(format!("replaced: {b}")),
+            Err(e) if moved(&e) => Ok(format!("replaced: {b} as shown; it changed since, and those newer changes stay proposed")),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The title and the original thread of a card's proposal (the accept
     /// commit's message, §12.4): its card at `head`, its log's trailers.
     pub(super) async fn card_proposal_meta(&self, r: &Ref, head: &str) -> (String, Option<String>) {
         let path = r.path(true);
         let title = match (r, self.file_at(&self.org, head, &path).await) {
             (Ref::Card(id), Ok(Some(t))) => parse(&path, id, &t).title,
+            // A deletion: the title main has.
+            (Ref::Card(id), Ok(None)) => match self.file(&self.org, &path).await {
+                Ok(Some(t)) => parse(&path, id, &t).title,
+                _ => r.id(),
+            },
             _ => r.id(),
         };
         let thread = match self.get("log", &[("repo", &self.org), ("range", &format!("main..{head}")), ("n", "20")]).await {
@@ -2173,6 +2516,36 @@ mod tests {
         let mut long = ok.clone();
         long.body = Some("x".repeat(SHORT_ADVISED + 1));
         assert!(validate(&long).is_ok() && advice(&long).is_some_and(|a| a.contains("make the detail a note")));
+    }
+
+    #[test]
+    fn page_editor_checks_and_views() {
+        // The page's words are French (validate's are the model's).
+        let ok = Card::new("tva", "fiches/tva.md", Kind::Fait, "TVA", "8,1 %");
+        assert!(page_check(&ok).is_ok());
+        let bad = |f: &dyn Fn(&mut Card)| {
+            let mut c = ok.clone();
+            f(&mut c);
+            page_check(&c).unwrap_err()
+        };
+        assert!(bad(&|c| c.title = " ".into()).contains("Il faut un titre"));
+        assert!(bad(&|c| c.title = "t".repeat(101)).contains("100 caractères"));
+        assert!(bad(&|c| c.body = Some(" ".into())).contains("Il faut un texte"));
+        assert!(bad(&|c| c.body = Some("x".repeat(SHORT_MAX + 1))).contains("faites-en une note"));
+        assert!(bad(&|c| c.tags = vec!["a,b".into()]).contains("sans virgule"));
+        assert!(bad(&|c| c.tags = (0..13).map(|i| i.to_string()).collect()).contains("12 étiquettes"));
+        // card_change's refusals, said for people.
+        assert_eq!(page_err(format!("{FR}Le genre.")), (StatusCode::UNPROCESSABLE_ENTITY, "Le genre.".to_string()));
+        assert_eq!(page_err("card x changed since you read it: …".into()).0, StatusCode::CONFLICT);
+        assert_eq!(page_err("refused: this looks like a key".into()).0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(page_err("no card x".into()).0, StatusCode::NOT_FOUND);
+        // A proposal's views: a card's fields and body; a skill's name and body.
+        let v = card_view(&Ref::Card("horaires".into()), "assistant/fiches/horaires.md", Some(HORAIRES));
+        assert_eq!((v["kind"].as_str(), v["title"].as_str(), v["tags"][1].as_str(), v["pin"].as_bool()), (Some("fait"), Some("Horaires de la boutique"), Some("clients"), Some(false)));
+        assert!(v["body"].as_str().unwrap().starts_with("Du mardi"));
+        let s = card_view(&Ref::Skill("devis".into()), "skills/devis/SKILL.md", Some("---\nname: devis\ndescription: Un devis\n---\n\n1. Étapes\n"));
+        assert_eq!((s["kind"].as_str(), s["title"].as_str(), s["body"].as_str()), (Some("skill"), Some("devis"), Some("1. Étapes\n")));
+        assert!(card_view(&Ref::Card("x".into()), "fiches/x.md", None).is_null());
     }
 
     fn card(id: &str, kind: Kind, pin: bool, body: &str) -> Card {
