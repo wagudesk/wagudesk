@@ -28,6 +28,22 @@
     return { names, current: running && last && !done.has(last.id) ? toolLabel(last.name).label : null, count }
   })
 
+  // The run's steps (audit 9C): the actions since the last message of the
+  // user's, each with how it went (done, failed, waiting for a yes, going).
+  const steps = $derived.by(() => {
+    const out = [], results = new Map(), gated = new Set(gates.map((g) => g.id))
+    for (const m of messages) for (const p of m.parts) if (p.type === 'tool_result') results.set(p.id, p)
+    for (const m of messages) {
+      if (m.role === 'user' && m.parts.some((p) => p.type === 'text')) out.length = 0
+      for (const p of m.parts) {
+        if (p.type !== 'tool_call') continue
+        const r = results.get(p.id)
+        out.push({ id: p.id, label: toolLabel(p.name).label, state: r ? (r.ok ? 'ok' : 'fail') : gated.has(p.id) ? 'wait' : running ? 'run' : 'cut' })
+      }
+    }
+    return out.slice(-25)
+  })
+
   // Links in the answers and the tools' results (newest first, once each).
   const URL_RE = /https?:\/\/[^\s<>"'`)\]}]+/g
   const links = $derived.by(() => {
@@ -83,6 +99,17 @@
       {#if calls.count}<p class="sub">{calls.count === 1 ? '1 action' : `${calls.count} actions`} dans cette conversation.</p>{/if}
     </section>
 
+    {#if steps.length}
+      <section>
+        <h2>Déroulé</h2>
+        <ol class="steps">
+          {#each steps as st (st.id)}
+            <li data-state={st.state}><button class="lnk" onclick={() => jump(st.id)}><span class="mark" aria-hidden="true">{st.state === 'ok' ? '✓' : st.state === 'fail' ? '✗' : st.state === 'wait' ? '!' : st.state === 'run' ? '…' : '–'}</span>{st.label}</button></li>
+          {/each}
+        </ol>
+      </section>
+    {/if}
+
     {#if credit}
       <section>
         <h2>Crédit IA de l'équipe</h2>
@@ -127,6 +154,13 @@
 </aside>
 
 <style>
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 13px; }
+  .steps .lnk { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; }
+  .mark { width: 16px; flex: none; text-align: center; font-weight: 700; color: var(--muted); }
+  .steps [data-state='ok'] .mark { color: var(--ok); }
+  .steps [data-state='fail'] .mark { color: var(--danger); }
+  .steps [data-state='wait'] .mark { color: var(--warn); }
+  .steps [data-state='run'] .mark { color: var(--accent-text); }
   .panel { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--sand); }
   header { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 6px 16px; }
   header strong { font: 600 15px var(--title); }

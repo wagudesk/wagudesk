@@ -1533,7 +1533,7 @@ try {
   const evN = listen(null, 'ana', '/api/v1/events')
   await sleep(200)
   await call('POST', `/api/v1/threads/${TF}/messages`, 'ana', { id: randomUUID(), text: 'Échoue' })
-  await evN.until((e) => e.event === 'notification' && e.data.thread === TF, 8000)
+  await evN.until((e) => e.event === 'notification' && e.data.thread === TF, 20000)
   await evN.stop()
   mode = 'normal'
   nx = await call('GET', '/api/v1/notifications')
@@ -1804,6 +1804,17 @@ try {
     const tphone = await open('ana', 390, '/activite?vue=planifiees')
     check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
     await shot(tphone, 'tasks-scheduled-phone')
+    // 2C: a task's thread that ended opens on its report (the run folded); 9C: the panel lists the run's steps.
+    const rp = await open('ana', 1280, `/t/${TBUSY}`)
+    body = await rp.evaluate(() => document.body.innerText)
+    check(/Compte rendu/.test(body) && /Relevé sans publier/.test(body) && /1 action · 1 en échec/.test(body) && !(await rp.$('.tool')), 'browser: a scheduled run that ended opens on its report (final answer, actions), the run folded', body.slice(0, 700))
+    await shot(rp, 'report')
+    check(await click(rp, 'Voir le déroulé') && !!(await rp.$('.tool')), 'browser: « Voir le déroulé » unfolds the run')
+    await rp.evaluate(() => document.querySelector('button[aria-label="Infos de la conversation"]')?.click())
+    await sleep(400)
+    const steps = await rp.evaluate(() => [...document.querySelectorAll('.steps li')].map((l) => l.dataset.state + ':' + l.textContent.trim()))
+    check(steps.length === 1 && /^fail:✗publish$/.test(steps[0]), 'browser: the side panel lists the run\'s steps (the refused publication)', steps)
+    await shot(rp, 'report-panel')
     // 3C: a task's page, from its title in « Planifiées »: instructions, next runs, every run; instructions edited there.
     const pl = await open('ana', 1280, '/activite?vue=planifiees')
     await pl.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})

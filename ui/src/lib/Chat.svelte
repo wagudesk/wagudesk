@@ -47,6 +47,18 @@
   let origin = $state(null)
   // The thread's first message: in a thread the machine started, what the model was told (Opening.svelte).
   const firstUser = $derived(messages.find((m) => m.role === 'user')?.id ?? null)
+  // A task's thread that ended (audit 2C): its report first (the final
+  // answer, how many actions), the run itself folded. Only while nobody
+  // wrote in it but its opening.
+  const report = $derived.by(() => {
+    if (kind === 'chat' || running) return null
+    if (messages.filter((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text')).length !== 1) return null
+    const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'text' && p.text.trim()))
+    if (!last) return null
+    const calls = messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_call')
+    return { text: last.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n'), steps: calls.length, failed: calls.filter((c) => view.results.get(c.id)?.ok === false).length }
+  })
+  let showSteps = $state(false)
   let scroller = $state()
   let atBottom = $state(true)
   let stop = null
@@ -352,9 +364,11 @@
           {#if turn.role === 'user'}
             {#if kind !== 'chat' && turn.m.id === firstUser}
               <Opening {kind} {origin} text={turn.m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')} />
+              {#if report}{@render reportCard()}{/if}
             {:else}
               {@render user(turn.m)}
             {/if}
+          {:else if report && !showSteps}
           {:else}
             <div class="assistant">
               <div class="avatar" aria-hidden="true">{initial}</div>
@@ -401,6 +415,16 @@
     {/if}
   {/if}
 </div>
+
+{#snippet reportCard()}
+  <div class="report">
+    <div class="rhead"><Icon name="check" size={15} /> <strong>Compte rendu</strong>
+      <span class="rmeta">{report.steps ? `${report.steps} action${report.steps > 1 ? 's' : ''}` : 'sans action'}{report.failed ? ` · ${report.failed} en échec` : ''}</span>
+      <button class="rtoggle" aria-expanded={showSteps} onclick={() => (showSteps = !showSteps)}>{showSteps ? 'Masquer le déroulé' : 'Voir le déroulé'}</button>
+    </div>
+    {#if !showSteps}<div class="rbody"><Markdown text={report.text} /></div>{/if}
+  </div>
+{/snippet}
 
 {#snippet user(m, waiting = false)}
   <div class="user" class:sending={m.sending} class:queued={waiting}>
@@ -507,6 +531,12 @@
 
   /* Shown 1.8 times bigger (it grows over its padding, from the left), and closer to the input below. */
   .working { display: inline-flex; padding: 2px 0; margin-bottom: -10px; }
+  .report { align-self: stretch; border: 1px solid var(--wg-line); border-radius: var(--wg-radius-md); background: var(--wg-surface); padding: 12px 14px; display: grid; gap: 8px; }
+  .rhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ok); }
+  .rhead strong { color: var(--wg-text); }
+  .rmeta { font-size: 13px; color: var(--wg-muted); }
+  .rtoggle { margin-left: auto; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 13px; cursor: pointer; padding: 0; }
+  .rbody :global(.md) { margin: 0; }
   .working :global(.pd) { transform: scale(1.8); transform-origin: left center; }
   .working { align-items: center; gap: 8px; }
   .step { margin-left: 26px; font-size: 13px; color: var(--wg-muted); animation: fadein .4s ease both; }
