@@ -200,6 +200,24 @@ définitions planifiées vivent en mémoire git (§5).
   `tz:` (consigne « Ta mémoire »), écrit l'heure telle qu'on la dit, sans
   la convertir en UTC.
 
+**Événement métier (BACKLOG.md 04, fait le 2026-12-12).** Une tâche dont
+l'en-tête porte `event: facture-echue` (avec `mailbox:` et, si besoin,
+`subject:`) passe par le même planificateur, la même clé
+`(tâche, échéance)`, le même fil `scheduled` et le même « un seul passage
+à la fois ». Le passage n'appelle pas le modèle : wgd-agent
+(`agent/src/dunning.rs`) appelle lui-même mcp-compta
+(`compta_overdue_invoices`) et mcp-mail (`mail_accounts`, `mail_draft`)
+avec le jeton de `owner`. Son compte rendu est la réponse du fil.
+- un brouillon de premier rappel par facture : registre
+  `wgd_agent.reminders` `(facture, rappel)` ; la facture est relue juste
+  avant le brouillon ; rien n'est jamais envoyé ;
+- `failed` avec la raison quand la boîte manque ou n'est pas accessible,
+  ou quand la comptabilité ou la messagerie ne répondent pas ; `done` sinon ;
+  aucune notification quand rien n'est neuf (`Outcome::quiet`) ;
+- après un redémarrage, ce fil n'est pas repris par le modèle : ses
+  brouillons en cours deviennent `uncertain` (à vérifier, jamais refaits
+  seuls). Le passage suivant repart du registre.
+
 ## 6. Lot 4 : une VM sans onglet (« bun run »)
 
 Un service **`vm-runner`** par stack (Bun ou Node + `unkernel/node`, même

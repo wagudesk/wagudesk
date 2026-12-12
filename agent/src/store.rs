@@ -147,6 +147,25 @@ create table if not exists wgd_agent.skill_suggestions (
   decided_at timestamptz
 );
 create index if not exists skill_suggestions_login on wgd_agent.skill_suggestions (login, path);
+-- Business events (dunning.rs, docs/BACKLOG.md 04): the thread of a pass
+-- (not resumed after a restart), and one row per (invoice, reminder):
+-- preparing, drafted, settled (paid or cancelled before the draft),
+-- uncertain (the draft may or may not exist: never retried).
+alter table wgd_agent.threads add column if not exists event text;
+create table if not exists wgd_agent.reminders (
+  invoice_id bigint not null,
+  reminder int not null,
+  invoice_ref text not null,
+  status text not null,
+  task text not null,
+  thread_id uuid references wgd_agent.threads(id) on delete set null,
+  mailbox text,
+  recipient text,
+  detail text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (invoice_id, reminder)
+);
 -- Lowercase without accents: translated before lower(), which knows only
 -- ASCII under a C locale (both lists the same length, or translate drops).
 create or replace function wgd_agent.fold(t text) returns text language sql immutable parallel safe as $f$

@@ -1660,6 +1660,116 @@ try {
   await call('DELETE', `/api/v1/threads/${T03L}`, 'lea')
   check(psql0(`select count(*) from wgd_agent.skill_suggestions where thread_id = '${T03L}'`) === '0', 'B03: a deleted thread, its suggestions gone')
 
+  // ---------- Backlog 04 ----------
+  // A Dolibarr invoice past due → a draft of its first reminder, no model. Fakes of mcp-compta
+  // (compta_overdue_invoices: paid and cancelled ones never in it) and mcp-mail (mail_accounts, mail_draft).
+  const inv04 = {
+    11: { ref: 'FA2611-0011', customer: 'Boulangerie Dupont', email: 'compta@dupont.example', due: '2026-11-20', days_late: 22, total_ttc: '1200.00', remaining: '700.00', st: 'unpaid' },
+    12: { ref: 'FA2611-0012', customer: 'Déjà Payé SA', email: 'a@paye.example', due: '2026-11-21', days_late: 21, total_ttc: '500.00', remaining: '0.00', st: 'paid' },
+    13: { ref: 'FA2611-0013', customer: 'Annulé Sàrl', email: 'a@annule.example', due: '2026-11-22', days_late: 20, total_ttc: '300.00', remaining: '300.00', st: 'cancelled' },
+    14: { ref: 'FA2611-0014', customer: 'Sans Adresse', email: '', due: '2026-11-23', days_late: 19, total_ttc: '90.00', remaining: '90.00', st: 'unpaid' },
+    15: { ref: 'FA2611-0015', customer: 'Paie Pendant', email: 'a@pendant.example', due: '2026-11-24', days_late: 18, total_ttc: '80.00', remaining: '80.00', st: 'unpaid', payOnList: true },
+    16: { ref: 'FA2611-0016', customer: 'Boîte Lente', email: 'a@lent.example', due: '2026-11-25', days_late: 17, total_ttc: '60.00', remaining: '60.00', st: 'unpaid' },
+  }
+  const drafts04 = [], calls04 = []
+  const row04 = (id) => ({ id: Number(id), ref: inv04[id].ref, customer_id: '1', customer: inv04[id].customer, email: inv04[id].email, due: inv04[id].due, days_late: inv04[id].days_late, total_ttc: inv04[id].total_ttc, remaining: inv04[id].remaining })
+  const biz = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const login = BEARERS[(req.headers.authorization || '').replace(/^Bearer /, '')]
+      if (!login) { res.writeHead(401); return res.end('unknown bearer') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'b1' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      const text = (t, isError = false) => reply({ content: [{ type: 'text', text: t }], isError })
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-biz', version: '1' } })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      if (m.method === 'tools/list') return reply({ tools: [] })
+      const { name, arguments: a = {} } = m.params
+      calls04.push({ login, path: req.url, name, args: a })
+      if (name === 'compta_overdue_invoices') {
+        const late = (id) => inv04[id].st === 'unpaid' && Number(inv04[id].remaining) > 0
+        if (a.id) return text(JSON.stringify({ today: '2026-12-12', invoices: late(a.id) ? [row04(a.id)] : [] }))
+        const list = Object.keys(inv04).filter(late).map(row04)
+        // Paid right after the list was read: the check just before the draft sees it.
+        for (const id of Object.keys(inv04)) if (inv04[id].payOnList) { inv04[id].st = 'paid'; inv04[id].remaining = '0.00' }
+        return text(JSON.stringify({ today: '2026-12-12', invoices: list }))
+      }
+      if (name === 'mail_accounts') return text(login === 'ana' ? 'compta: compta@atelier.example (shared by the team; read, drafts, send)' : 'no mailbox is connected for you (the wagudesk operator adds them)')
+      if (name === 'mail_draft') {
+        if (a.to?.[0] === 'a@lent.example') return text('the mail server did not answer within 60 s', true)
+        drafts04.push({ login, ...a })
+        return text(`Draft saved in ${a.account} / Drafts (not sent)`)
+      }
+      if (name === 'mail_send') return text('NEVER', true)
+      text(`unknown tool ${name}`, true)
+    })
+  })
+  await new Promise((ok) => biz.listen(0, '127.0.0.1', ok))
+  const tools04 = readFileSync(join(dir, 'tools.json'), 'utf8')
+  const tj = JSON.parse(tools04)
+  tj.servers.push({ name: 'compta', url: `http://127.0.0.1:${biz.address().port}/compta/mcp` }, { name: 'mail', url: `http://127.0.0.1:${biz.address().port}/mail/mcp` })
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(tj))
+  repos.workspace.main.files['tasks/relances.md'] = '---\nschedule: 0 7 * * 1-5\nowner: ana\ntitle: Relances clients\nevent: facture-echue\nmailbox: compta\nsubject: Rappel facture {facture}\n---\nBonjour {client},\n\nSauf erreur, la facture {facture} échue le {echeance} présente un solde de {reste} CHF.\n'
+  repos.workspace.main.commit = newId()
+  const pass04 = async (scope, path, login = 'ana') => {
+    const r = await call('POST', '/api/v1/schedules/run', login, { scope, path })
+    let th = null
+    for (let i = 0; i < 80 && !['done', 'failed'].includes(th?.status); i++) { await sleep(100); th = (await call('GET', `/api/v1/threads/${r.json?.thread}`)).json?.thread }
+    return { r, id: r.json?.thread, th, msgs: (await call('GET', `/api/v1/threads/${r.json?.thread}`)).json?.messages ?? [] }
+  }
+  const ledger04 = () => psql0(`select string_agg(invoice_id || ':' || reminder || ':' || status, ',' order by invoice_id) from wgd_agent.reminders`)
+  const notes04 = async (th) => ((await call('GET', '/api/v1/notifications')).json?.notifications ?? []).filter((n) => n.thread === th)
+  const reqs04 = requests.length
+  x = await call('GET', '/api/v1/schedules')
+  check(sOf(x.json, 'tasks/relances.md')?.event === 'facture-echue' && sOf(x.json, 'tasks/relances.md')?.mailbox === 'compta', 'B04: the event task is listed with its event and mailbox', sOf(x.json, 'tasks/relances.md'))
+  let p04 = await pass04('team', 'tasks/relances.md')
+  const rep1 = textOf(p04.msgs.filter((m) => m.role === 'assistant').at(-1))
+  check(p04.th?.status === 'done' && drafts04.length === 1 && drafts04[0].login === 'ana' && drafts04[0].account === 'compta' && JSON.stringify(drafts04[0].to) === '["compta@dupont.example"]' && drafts04[0].subject === 'Rappel facture FA2611-0011' && /Bonjour Boulangerie Dupont,/.test(drafts04[0].body) && /échue le 20\.11\.2026 présente un solde de 700\.00 CHF/.test(drafts04[0].body),
+    'B04: an overdue invoice: a draft of its first reminder in the configured mailbox, as the owner, the template filled in', [p04.th, drafts04])
+  check(!calls04.some((c) => c.name === 'mail_send') && requests.length === reqs04, 'B04: nothing sent, no model asked (no credit)', [calls04.map((c) => c.name), requests.length - reqs04])
+  check(!drafts04.some((d) => /paye|annule/.test(d.to?.[0] || '')) && ledger04() === '11:1:drafted,15:1:settled,16:1:uncertain', 'B04: paid or cancelled: nothing; paid before preparation: no draft; no address: no row', ledger04())
+  check(calls04.some((c) => c.name === 'compta_overdue_invoices' && c.args.id === 15) && !drafts04.some((d) => d.to?.[0] === 'a@pendant.example'), 'B04: each invoice read again just before its draft', calls04.filter((c) => c.args.id))
+  check(/Brouillons préparés dans compta/.test(rep1) && /FA2611-0011/.test(rep1) && /Pas d'adresse e-mail[\s\S]*FA2611-0014/.test(rep1) && /Résultat incertain[\s\S]*FA2611-0016/.test(rep1) && /Réglé ou annulé avant la préparation[\s\S]*FA2611-0015/.test(rep1),
+    'B04: the report in the task\'s thread: drafted, no address (not guessed), uncertain, paid meanwhile', rep1)
+  let n04 = await notes04(p04.id)
+  check(n04.length === 1 && n04[0].status === 'done' && n04[0].kind === 'scheduled' && /1 brouillon de relance dans compta/.test(n04[0].summary || '') && /sans adresse du client : FA2611-0014/.test(n04[0].summary || ''), 'B04: the person in charge notified, with what it came to', n04)
+  // Detected again: no second draft for this first reminder; the uncertain one not retried blindly.
+  p04 = await pass04('team', 'tasks/relances.md')
+  check(p04.th?.status === 'done' && drafts04.length === 1 && ledger04() === '11:1:drafted,15:1:settled,16:1:uncertain', 'B04: detected again: still one draft, the uncertain one not retried', [drafts04.length, ledger04()])
+  check(/déjà relancée/.test(textOf(p04.msgs.filter((m) => m.role === 'assistant').at(-1))) && /FA2611-0014/.test(p04.th?.summary || ''), 'B04: the one without address told again', p04.th?.summary)
+  // The address filled in Dolibarr: drafted at the next pass.
+  inv04[14].email = 'compta@sansadresse.example'
+  p04 = await pass04('team', 'tasks/relances.md')
+  check(drafts04.length === 2 && drafts04[1].to?.[0] === 'compta@sansadresse.example' && /^11:1:drafted,14:1:drafted,/.test(ledger04()), 'B04: the address filled in: drafted at the next pass', [drafts04.at(-1), ledger04()])
+  // Nothing new: done quietly, no notification.
+  p04 = await pass04('team', 'tasks/relances.md')
+  n04 = await notes04(p04.id)
+  check(p04.th?.status === 'done' && /Aucune nouvelle facture/.test(p04.th?.summary || '') && n04.length === 0 && drafts04.length === 2, 'B04: nothing new: done, no notification', [p04.th, n04])
+  // No mailbox configured, or one the owner cannot use: blocked, said, nothing prepared.
+  repos['user-ana'].main.files['tasks/relances-sans-boite.md'] = '---\nschedule: 0 7 * * 1\nevent: facture-echue\n---\nBonjour {client}\n'
+  repos['user-ana'].main.files['tasks/relances-autre.md'] = '---\nschedule: 0 7 * * 1\nevent: facture-echue\nmailbox: direction\n---\nBonjour {client}\n'
+  repos['user-ana'].main.commit = newId()
+  inv04[17] = { ref: 'FA2611-0017', customer: 'Nouveau', email: 'a@nouveau.example', due: '2026-11-26', days_late: 16, total_ttc: '10.00', remaining: '10.00', st: 'unpaid' }
+  p04 = await pass04('me', 'tasks/relances-sans-boite.md')
+  n04 = await notes04(p04.id)
+  check(p04.th?.status === 'failed' && /aucune boîte n'est configurée/.test(p04.th?.summary || '') && n04[0]?.status === 'failed' && drafts04.length === 2 && !/17:/.test(ledger04()), 'B04: no mailbox: the task says it is blocked, guesses nothing', [p04.th, n04])
+  p04 = await pass04('me', 'tasks/relances-autre.md')
+  check(p04.th?.status === 'failed' && /la boîte « direction » n'existe pas ou ana ne peut pas l'utiliser/.test(p04.th?.summary || '') && drafts04.length === 2 && !/17:/.test(ledger04()), 'B04: a mailbox the owner cannot use: blocked', p04.th)
+  // A header that is not an event wagudesk knows: refused when written.
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/mails.md', content: '---\nschedule: 0 7 * * 1\nevent: nouveau-mail\nmailbox: compta\n---\nx\n' } }, { text: 'Non.' })
+  t = await turn(T03, { text: 'Surveille mes mails' })
+  check(result(t)?.ok === false && /not an event wagudesk watches/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/mails.md'], 'B04: an unknown event refused at writing', result(t))
+  // Cleanup: the fakes off, these threads and their notifications gone.
+  delete repos['user-ana'].main.files['tasks/relances-sans-boite.md']; delete repos['user-ana'].main.files['tasks/relances-autre.md']
+  repos['user-ana'].main.commit = newId()
+  delete repos.workspace.main.files['tasks/relances.md']
+  repos.workspace.main.commit = newId()
+  writeFileSync(join(dir, 'tools.json'), tools04)
+  for (const id of psql0(`select string_agg(t.id::text, ' ') from wgd_agent.threads t where t.event is not null`).split(' ').filter(Boolean)) await call('DELETE', `/api/v1/threads/${id}`)
+  biz.close()
+
   // ---------- Backlog 01: notifications ----------
   let nx = await call('GET', '/api/v1/notifications')
   const nOf = (j, th, st) => j?.notifications?.find((n) => n.thread === th && (!st || n.status === st))

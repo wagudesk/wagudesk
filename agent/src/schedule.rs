@@ -12,6 +12,9 @@
 //! title: Relevé du lundi   (optional; else the first `# ` line, else the name)
 //! enabled: true            (optional, default true)
 //! max_turns: 20            (optional, 1-200; else AGENT_MAX_TURNS)
+//! event: facture-echue     (optional: a business event, watched without
+//! mailbox: compta           the model, dunning.rs; the body is then the
+//! subject: Rappel …         drafts' text)
 //! ---
 //! Ce que l'assistant fait, comme on le lui écrirait.
 //! ```
@@ -350,6 +353,13 @@ pub struct Def {
     pub enabled: bool,
     pub max_turns: Option<u32>,
     pub body: String,
+    /// A business event the task watches instead of asking the model
+    /// (dunning.rs): `event: facture-echue`.
+    pub event: Option<String>,
+    /// The mailbox its drafts go to (`mailbox:`, an id of mail_accounts).
+    pub mailbox: Option<String>,
+    /// The drafts' subject (`subject:`), with the same {fields} as the body.
+    pub subject: Option<String>,
 }
 
 impl Def {
@@ -434,6 +444,7 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         _ => return Err(format!("{path}: starts with a header between two `---` lines (schedule, owner…)")),
     };
     let (mut schedule, mut owner, mut title, mut enabled, mut max_turns, mut at, mut zone) = (None, None, None, true, None, None, None);
+    let (mut event, mut mailbox, mut subject) = (None, None, None);
     for f in crate::memory::cards::fields(head) {
         let (k, v) = f.map_err(|line| format!("{path}: {line:?} is not `key: value`"))?;
         let v = v.trim();
@@ -453,7 +464,15 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
             "max_turns" => {
                 max_turns = Some(v.parse::<u32>().ok().filter(|n| (1..=MAX_TURNS_CAP).contains(n)).ok_or_else(|| format!("{path}: max_turns from 1 to {MAX_TURNS_CAP}"))?)
             }
-            other => return Err(format!("{path}: unknown key {other:?} (schedule, at, tz, owner, title, enabled, max_turns)")),
+            "event" => {
+                if !crate::dunning::EVENTS.contains(&v) {
+                    return Err(format!("{path}: event: {v:?} is not an event wagudesk watches ({})", crate::dunning::EVENTS.join(", ")));
+                }
+                event = Some(v.to_string());
+            }
+            "mailbox" => mailbox = Some(v.to_string()).filter(|x| !x.is_empty()),
+            "subject" => subject = Some(v.to_string()).filter(|x| !x.is_empty()),
+            other => return Err(format!("{path}: unknown key {other:?} (schedule, at, tz, owner, title, enabled, max_turns, event, mailbox, subject)")),
         }
     }
     let (tz_set, tz) = (zone.is_some(), zone.unwrap_or_else(tz));
@@ -466,6 +485,9 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         (Some(_), Some(_)) => return Err(format!("{path}: schedule (recurring) or at (once), not both")),
         (None, None) => return Err(format!("{path}: no schedule (e.g. `schedule: 0 8 * * 1`, Mondays at 8:00, or `at: 2026-12-18 09:00`, once)")),
     };
+    if event.is_none() && (mailbox.is_some() || subject.is_some()) {
+        return Err(format!("{path}: mailbox and subject go with an event (e.g. `event: facture-echue`)"));
+    }
     if body.is_empty() {
         return Err(format!("{path}: no instructions after the header"));
     }
@@ -491,6 +513,9 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         enabled,
         max_turns,
         body: body.to_string(),
+        event,
+        mailbox,
+        subject,
     })
 }
 
@@ -709,11 +734,12 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
     if r.rows_affected() == 0 {
         return Ok(None);
     }
-    sqlx::query("insert into wgd_agent.threads (id, owner, title, kind, max_turns) values ($1, $2, $3, 'scheduled', $4)")
+    sqlx::query("insert into wgd_agent.threads (id, owner, title, kind, max_turns, event) values ($1, $2, $3, 'scheduled', $4, $5)")
         .bind(thread)
         .bind(&d.owner)
         .bind(format!("⏰ {}", d.title))
         .bind(d.max_turns.map(|n| n as i32))
+        .bind(&d.event)
         .execute(&mut *tx)
         .await?;
     sqlx::query("update wgd_agent.schedule_runs set thread_id = $3 where task = $1 and due = $2").bind(d.key()).bind(due).bind(thread).execute(&mut *tx).await?;
@@ -723,16 +749,30 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
         None => "la mémoire de l'équipe".to_string(),
     };
     let how = if trigger == "manual" { "lancée à la main".to_string() } else { format!("planifiée `{}`", d.src()) };
-    let text = format!(
-        "Tâche planifiée « {} » ({whose} : {}, {how}). Personne ne suit cette conversation en direct : fais la tâche, puis termine par un court compte rendu (ce qui a été fait, ce qui attend une décision).\n\n{}",
-        d.title, d.path, d.body
-    );
+    let text = match &d.event {
+        // Watched by wgd-agent itself (dunning.rs): no model, no credit.
+        Some(_) => format!(
+            "Tâche « {} » ({whose} : {}, {how}) : relance des factures échues. Wagudesk lit la comptabilité et prépare lui-même un brouillon de premier rappel par facture, sans l'assistant ; rien n'est envoyé.",
+            d.title, d.path
+        ),
+        None => format!(
+            "Tâche planifiée « {} » ({whose} : {}, {how}). Personne ne suit cette conversation en direct : fais la tâche, puis termine par un court compte rendu (ce qui a été fait, ce qui attend une décision).\n\n{}",
+            d.title, d.path, d.body
+        ),
+    };
     let message = oi_kit_provider_types::conversation::message::Message::user().with_text(text).with_id(Uuid::new_v4().to_string());
     let client = Uuid::parse_str(message.id.as_deref().unwrap_or_default()).unwrap_or_else(|_| Uuid::new_v4());
     app.db.add_user_message(thread, client, &message, &d.title).await?;
     let live = app.live(thread);
     if let Some(cancel) = live.start() {
-        tokio::spawn(crate::run::run_task(app.clone(), thread, d.owner.clone(), live, cancel, trigger));
+        match d.event {
+            Some(_) => {
+                tokio::spawn(crate::dunning::run(app.clone(), thread, d.clone(), live, cancel, trigger));
+            }
+            None => {
+                tokio::spawn(crate::run::run_task(app.clone(), thread, d.owner.clone(), live, cancel, trigger));
+            }
+        }
     }
     tracing::info!(task = d.key(), owner = d.owner, due, trigger, %thread, "scheduled task started");
     Ok(Some(thread))
@@ -905,6 +945,7 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
                         // A one-off whose time went (it stays, its run in the history).
                         "passed": d.once().is_some() && d.next_after(now).is_none(),
                         "owner_member": app.members.get().iter().any(|x| x.login == d.owner),
+                        "event": d.event, "mailbox": d.mailbox,
                         "last": last, "can_run": see, "can_toggle": if scope == "me" { true } else { is_admin(&m) },
                     }))
                 }

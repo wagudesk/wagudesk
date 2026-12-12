@@ -301,7 +301,9 @@ impl Run {
         // reading a sub-agent's answer then settles a notification that exists.
         let (title, kind) = app.tasks.active.lock().unwrap().get(&self.thread).map(|s| (s.title.clone(), s.kind.clone())).unwrap_or_default();
         let told = if o.status == "failed" { o.reason.as_deref().or(summary.as_deref()) } else { summary.as_deref() };
-        crate::notify::on_finish(app, &self.owner, self.thread, self.id, o.status, title.as_deref(), &kind, told).await;
+        if !o.quiet {
+            crate::notify::on_finish(app, &self.owner, self.thread, self.id, o.status, title.as_deref(), &kind, told).await;
+        }
         set_thread(app, self.thread, o.status, summary.as_deref()).await;
         let step = app.tasks.active.lock().unwrap().remove(&self.thread).unwrap_or_default();
         let mut s = step;
@@ -323,6 +325,9 @@ pub struct Outcome {
     pub error: Option<String>,
     pub summary: Option<String>,
     pub gates: Vec<Value>,
+    /// Nothing worth a notification (a business event's pass that found
+    /// nothing: dunning.rs).
+    pub quiet: bool,
 }
 
 /// What the assistant last said, in a few lines.
@@ -478,8 +483,11 @@ pub async fn recover(app: &Arc<App>) -> Result<()> {
 async fn recover_thread(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str) -> Result<()> {
     let conv = app.db.conversation(thread).await?;
     let member = app.members.get().iter().any(|m| m.login == owner);
+    // A business event's pass (dunning.rs) is never resumed by the model:
+    // its drafts half made are told, the next pass starts afresh.
+    let event = crate::dunning::on_restart(app, thread).await?;
     let what = match recovery(&conv, trigger) {
-        Recovery::Resume if !member => Recovery::GiveUp,
+        Recovery::Resume if !member || event => Recovery::GiveUp,
         r => r,
     };
     tracing::info!(%thread, owner, ?what, "run cut by a restart");
