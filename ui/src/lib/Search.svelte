@@ -51,7 +51,7 @@
   const who = (r) => (r.role === 'user' ? 'Vous' : app.me?.assistant || 'Assistant')
 </script>
 
-<div class="search">
+<div class="side-search">
   <label class="box">
     <Icon name="search" size={15} />
     <input bind:this={input} bind:value={q} {onkeydown} type="search" placeholder="Rechercher dans les messages" aria-label="Rechercher dans les conversations" autocomplete="off" spellcheck="false" />
@@ -78,8 +78,8 @@
 </div>
 
 <style>
-  .search { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
-  .search:has(.results) { flex: 1; }
+  .side-search { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
+  .side-search:has(.results) { flex: 1; }
   .box { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 6px 0 10px; border: 1px solid var(--wg-line); border-radius: 9px; background: var(--wg-surface); color: var(--wg-muted); }
   .box:focus-within { border-color: var(--accent); }
   .box input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--wg-text); font: inherit; font-size: 13px; outline: none; }

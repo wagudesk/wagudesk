@@ -29,7 +29,7 @@ const TOOLS = {
   mail_draft: 'Brouillon', mail_send: 'Envoi d\'un mail',
   dns_zones: 'Domaines', dns_records: 'Enregistrements DNS', dns_add: 'Ajout DNS', dns_update: 'Modification DNS', dns_delete: 'Suppression DNS',
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
-  list_tools: 'Liste des outils', task_history: 'Tâches passées', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
+  list_tools: 'Liste des outils', task_history: 'Tâches passées', conversation_search: 'Recherche dans les conversations', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
   skill_suggest: 'Suggestion de skill',
   task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
