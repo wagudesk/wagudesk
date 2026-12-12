@@ -5,7 +5,7 @@
 **lot 3 codé le 2026-12-11** sans les scripts (planificateur, définitions
 `tasks/*.md` en mémoire, « Planifiées » dans « Tâches » :
 `agent/src/schedule.rs`, docs/PROJECT.md §4), **lot 2 codé le 2026-12-11**
-(sous-agents : `agent/src/subtasks.rs`), lot 4 à faire. La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
+(sous-agents : `agent/src/subtasks.rs`), **lot 4 codé le 2026-12-12** (VM serveur : `runner/`, sans les scripts). La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
 « laisser tourner en fond », « background agents », « exécuter un agent via
 bun run (schedules, VM dispo) », « Workspace : mémoire complète, tâches
 passées et récurrentes, scripts, scheduler », « Lot 3 : mémoire » (la part
@@ -195,6 +195,45 @@ sans onglet (et les scripts planifiés).
   éprouvée : la limite réelle est le conteneur.
 - **Coût** : CPU et RAM du serveur, le contraire de la VM « gratuite » du
   navigateur : réservé aux tâches qui en ont besoin, plafonné par équipe.
+
+**Mise en œuvre (2026-12-12, branche `wip/vm-runner`).** Vérifié d'abord :
+unkernel 0.3 démarre l'image du navigateur (`alpine-dev.erofs`) sous Node
+24 en 0,9 s, sur un disque fichier par membre (créé depuis le modèle
+embarqué, 4 Gio creux, 2 Mio réels au départ) ; les fichiers restent d'un
+démarrage à l'autre une fois `sync` fait.
+- **Qui prend quoi** : une tâche `scheduled` ou `background` utilise la VM
+  serveur, toujours (pas l'onglet même ouvert : deux disques au hasard
+  seraient incompréhensibles) ; une conversation (`chat`) garde la VM de
+  son onglet, comme aujourd'hui (D3 : pas de VM serveur pour
+  l'interactif) ; un sous-agent n'a pas d'espace de code (M9).
+- **Service `vm-runner`** (`runner/runner.mjs`, image Bun 1.3 alpine +
+  unkernel + `ops.js` partagé avec le cadre du navigateur) : une
+  WebSocket vers l'agent (`/vm/runner`, clé `RUNNER_KEY` à part
+  d'`INTERNAL_KEY` : un runner compromis ne fabrique pas de jetons
+  mcp-git), multiplexée par login ; une VM par membre démarrée au premier
+  appel, arrêtée après `RUNNER_IDLE_S` sans appel (600 ; pas tant qu'une
+  commande de fond tourne, `RUNNER_MAX_S` au plus), `RUNNER_MAX_VMS` en
+  même temps (2) ; `sync` toutes les 2 s et à l'arrêt. L'image de la VM :
+  téléchargée chez l'agent au démarrage (`/vm/alpine-dev.erofs`, la même
+  que les navigateurs), gardée dans le volume.
+- **Réseau** : le WISP de l'agent (`/vm/wisp/`, la même politique de
+  sortie ; la clé du runner en en-tête), rien d'autre : le conteneur ne
+  joint que l'agent.
+- **Conteneur** : utilisateur non root, racine en lecture seule, volume
+  `/data` (disques et image), `cap_drop: ALL`, `no-new-privileges`,
+  limites CPU, mémoire et pids. Allumé par équipe (`[modules] runner`,
+  éteint par défaut : il coûte du CPU et de la RAM au serveur).
+- **Ensuite** : les `scripts/` des tâches planifiées (un `script:` dans
+  l'en-tête : lancé dans la VM serveur sans modèle, la sortie dans le fil).
+- **Fait (2026-12-12)**, testé : `tests/vm-runner.mjs` (18/18, une vraie VM
+  sous Bun : démarrage, fichiers gardés après un arrêt et un redémarrage du
+  runner, tâche de fond, adresse privée refusée, `vm_get`, arrêt au repos,
+  clé exigée sur `/vm/runner` et le WISP), puis la stack locale (image,
+  racine en lecture seule, réseau : l'agent seul joignable, ni mcp-git ni
+  Postgres ni Internet ; une tâche planifiée du vrai modèle a lancé
+  `vm_exec` : Alpine aarch64 démarrée en 1,9 s). Allumé par équipe :
+  `[modules] runner = true` (page superadmin « VM serveur »), éteint
+  partout pour l'instant. Reste : les `scripts/`.
 
 ## 7. Ordre et dépendances
 

@@ -6,6 +6,7 @@
 
   const MODULES = [
     ['code', 'Espace de code', 'la VM dans le chat (Terminal, Fichiers)'],
+    ['runner', 'VM serveur', 'l\'espace de code des tâches planifiées et de fond, sur le serveur (son CPU et sa mémoire)'],
     ['mail', 'Mail', 'les boîtes de customer.toml (mots de passe : « Secrets »)'],
     ['dns', 'DNS', 'les zones de customer.toml (jeton : « Secrets »)'],
     ['compta', 'Compta', 'le Dolibarr de l\'équipe (clé : « Secrets »)'],

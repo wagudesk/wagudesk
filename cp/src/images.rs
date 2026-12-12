@@ -37,7 +37,7 @@ pub use crate::shards::Image;
 
 /// The services of a customer's stack (stack/compose.yml) that run our
 /// images; their images: the shards that hold them (stack/shards.toml).
-pub const CUSTOMER: &[&str] = &["mcp-site", "mcp-git", "mcp-compta", "mcp-mail", "mcp-dns", "mcp-llm", "agent"];
+pub const CUSTOMER: &[&str] = &["mcp-site", "mcp-git", "mcp-compta", "mcp-mail", "mcp-dns", "mcp-llm", "agent", "vm-runner"];
 /// The server's sign-in and LLM keys (stack/auth/compose.yml).
 pub const AUTH: &[&str] = &["auth"];
 pub const LLM: &[&str] = &["llm"];
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn prune_keeps_current_and_n() {
-        let image = Image { name: "agent".into(), env: "WGD_IMAGE_AGENT".into(), srcs: vec![], services: vec![], bins: vec![], context: None, multicall: None };
+        let image = Image { name: "agent".into(), env: "WGD_IMAGE_AGENT".into(), srcs: vec![], services: vec![], bins: vec![], context: None, dockerfile: None, multicall: None };
         let r = Ref { image, reference: "wagudesk/agent:abc".into() };
         let s = prune_script(2, &[r], &["agent".into(), "mcp".into()], false);
         assert!(s.contains("cur='wagudesk/agent:abc'"));

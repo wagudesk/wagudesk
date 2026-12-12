@@ -1,0 +1,237 @@
+// vm-runner (docs/BACKGROUND.md §6, lot 4): the code workspace's machine on
+// the server, for the tasks nobody watches (scheduled, background). The
+// same VM as in the members' browsers (unkernel, the image the agent serves
+// at /vm/alpine-dev.erofs) and the same operations (ops.js, shared with the
+// browser's frame), driven by the agent over one WebSocket.
+//
+// Protocol (JSON text frames, multiplexed by login):
+//   agent -> runner  {"id": n, "login": "...", "op": "use|exec|read|...", "args": {...}}
+//   runner -> agent  {"id": n, "ok": true, "result": ...} | {"id": n, "ok": false, "error": "..."}
+//   runner -> agent  {"event": "state", "login": "...", "state": "booting|ready|error|off", "text": "..."}
+//
+// One machine per member, booted at their first call, on a disk file of
+// their own (DATA/disks/<login>.img: made from unkernel's bundled template,
+// sparse; kept until the member's machine is reset). Stopped after IDLE_S
+// without a call (not while a background command runs; MAX_S at most),
+// at most MAX_VMS at once. Written data reaches the disk within ~2 s, and
+// on every stop (sync). Its network: the agent's WISP (the same egress
+// policy as the browsers'), nothing else.
+//
+// env: RUNNER_AGENT (http://agent:3000), RUNNER_KEY (the agent's
+// RUNNER_KEY), RUNNER_DATA (/data), RUNNER_IDLE_S (600), RUNNER_MAX_S
+// (3600), RUNNER_MAX_VMS (2), RUNNER_CPUS (1), RUNNER_MEMORY_MIB (1024).
+import { createKernel, bundledBoot, createImageFromKwsparse, bundledKernelUrl } from 'unkernel/node'
+import { createOps, cut } from './ops.js'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, createWriteStream, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import { Readable } from 'node:stream'
+
+const env = (k, d) => process.env[k]?.trim() || d
+const num = (k, d) => { const n = Number(env(k, '')); return Number.isFinite(n) && n > 0 ? n : d }
+const AGENT = env('RUNNER_AGENT', 'http://agent:3000').replace(/\/+$/, '')
+const KEY = env('RUNNER_KEY', '')
+const DATA = env('RUNNER_DATA', '/data')
+const IDLE_S = num('RUNNER_IDLE_S', 600)
+const MAX_S = num('RUNNER_MAX_S', 3600)
+const MAX_VMS = num('RUNNER_MAX_VMS', 2)
+const CPUS = num('RUNNER_CPUS', 1)
+const MEMORY_MIB = num('RUNNER_MEMORY_MIB', 1024)
+const WS = AGENT.replace(/^http/, 'ws')
+const LOGIN = /^[A-Za-z0-9._-]{1,64}$/
+const log = (...a) => console.log(new Date().toISOString(), ...a)
+
+if (KEY.length < 32) { console.error('RUNNER_KEY: missing or too short'); process.exit(2) }
+for (const d of ['disks', 'image']) mkdirSync(join(DATA, d), { recursive: true })
+
+const { ops: fileOps, run, WORK, AS_USER, AS_ROOT } = createOps()
+const BASH = '/bin/bash'
+
+// ---------- the image: the agent's, kept here by its ETag ----------
+let image = null
+async function fetchImage() {
+  const url = `${AGENT}/vm/alpine-dev.erofs`
+  const head = await fetch(url, { method: 'HEAD' })
+  if (!head.ok) throw new Error(`image: ${url} answered ${head.status}`)
+  const tag = (head.headers.get('etag') || head.headers.get('last-modified') || 'x').replace(/[^A-Za-z0-9.-]/g, '')
+  const path = join(DATA, 'image', `alpine-dev-${tag}.erofs`)
+  if (!existsSync(path)) {
+    log('image: downloading', url)
+    const r = await fetch(url)
+    if (!r.ok || !r.body) throw new Error(`image: ${url} answered ${r.status}`)
+    await pipeline(Readable.fromWeb(r.body), createWriteStream(`${path}.part`))
+    renameSync(`${path}.part`, path)
+    for (const f of readdirSync(join(DATA, 'image'))) if (join(DATA, 'image', f) !== path) rmSync(join(DATA, 'image', f), { force: true })
+    log('image: kept', path, statSync(path).size, 'bytes')
+  }
+  return path
+}
+
+let template = null
+async function diskTemplate() {
+  template ??= bundledBoot(await WebAssembly.compile(readFileSync(bundledKernelUrl))).datadisk
+  if (!template) throw new Error('unkernel: no bundled data disk template')
+  return template
+}
+
+// ---------- the machines ----------
+/** login -> { kernel, booting, last, busy, started, info } */
+const vms = new Map()
+
+function state(login, s, text = '') {
+  send({ event: 'state', login, state: s, text })
+}
+
+async function boot(login) {
+  const t0 = performance.now()
+  state(login, 'booting', 'Démarrage de la machine serveur…')
+  image ??= await fetchImage()
+  const disk = join(DATA, 'disks', `${login}.img`)
+  if (!existsSync(disk)) await createImageFromKwsparse(disk, await diskTemplate())
+  const kernel = await createKernel({
+    worker: true,
+    cpus: CPUS,
+    memoryMiB: MEMORY_MIB,
+    distro: image,
+    disks: [{ kind: 'file', path: disk }],
+    net: { kind: 'net', backend: { kind: 'wisp', servers: `${WS}/vm/wisp/`, headers: { 'x-wgd-runner-key': KEY } } },
+    onDiskError: (i, e) => log(login, `disk ${i}:`, e),
+  })
+  for (let i = 0; ; i++) {
+    try { await kernel.exec('/bin/sh', ['-c', 'true'], { ...AS_ROOT, timeout: 60_000 }); break }
+    catch (e) { if (i > 300) throw e; await new Promise((r) => setTimeout(r, 200)) }
+  }
+  // Written data reaches the disk within ~2 s; a sync at every stop.
+  await kernel.exec('/bin/sh', ['-c', 'sysctl -qw vm.dirty_expire_centisecs=200 vm.dirty_writeback_centisecs=100 2>/dev/null; true'], AS_ROOT)
+  await kernel.exec(BASH, ['-c', `mkdir -p ${WORK}`], AS_USER)
+  const df = await run(kernel, 'df -m / | tail -n 1', [], { as: AS_ROOT, cwd: '/' }).catch(() => null)
+  const diskMiB = Number(df?.out?.trim().split(/\s+/)[1]) || 0
+  const info = { seconds: (performance.now() - t0) / 1000, diskMiB }
+  log(login, `booted in ${info.seconds.toFixed(1)} s`)
+  state(login, 'ready', `Machine serveur prête (${info.seconds.toFixed(1)} s)`)
+  return { kernel, info }
+}
+
+async function machine(login) {
+  let m = vms.get(login)
+  if (!m) {
+    if (vms.size >= MAX_VMS) throw new Error(`the server's machines are all in use (${MAX_VMS} at once): try again in a few minutes`)
+    m = { kernel: null, booting: null, last: Date.now(), busy: 0, started: Date.now(), info: null }
+    vms.set(login, m)
+    m.booting = boot(login).then((b) => { m.kernel = b.kernel; m.info = b.info; return m }).catch((e) => {
+      vms.delete(login)
+      state(login, 'error', String(e?.message ?? e))
+      throw e
+    })
+  }
+  return m.kernel ? m : m.booting
+}
+
+async function stop(login, why) {
+  const m = vms.get(login)
+  if (!m) return false
+  vms.delete(login)
+  try {
+    const k = m.kernel ?? (await m.booting.catch(() => null))?.kernel
+    if (k) {
+      await k.exec('/bin/sh', ['-c', 'sync'], { ...AS_ROOT, timeout: 30_000 }).catch(() => {})
+      await k.stop?.()
+    }
+  } catch (e) { log(login, 'stop:', e?.message ?? e) }
+  log(login, 'stopped:', why)
+  state(login, 'off')
+  return true
+}
+
+/** A background command still running (ops.js jobs). */
+async function jobsRunning(kernel) {
+  const r = await run(kernel, 'for j in "$HOME"/.wgd/jobs/*; do [ -d "$j" ] && [ ! -f "$j/exit" ] && kill -0 "$(cat "$j/wpid" 2>/dev/null)" 2>/dev/null && echo run; done; true', [], { timeoutMs: 20_000 }).catch(() => null)
+  return !!r?.out?.includes('run')
+}
+
+setInterval(async () => {
+  const now = Date.now()
+  for (const [login, m] of vms) {
+    if (!m.kernel || m.busy) continue
+    if (now - m.started > MAX_S * 1000) { await stop(login, `on for ${MAX_S} s (the most)`); continue }
+    if (now - m.last > IDLE_S * 1000 && !(await jobsRunning(m.kernel))) await stop(login, `idle for ${IDLE_S} s`)
+  }
+}, 30_000).unref()
+
+// ---------- the operations ----------
+const ops = {
+  async use(kernel, { packages = [], repo = null } = {}, m) {
+    const lines = [`Server machine ready (booted in ${m.info.seconds.toFixed(1)} s): Alpine Linux (aarch64), ${CPUS} CPU, ${MEMORY_MIB} MiB of memory${m.info.diskMiB ? `, ${m.info.diskMiB} MiB disk` : ''}, user \`user\` (sudo), working directory ${WORK}. This task runs without the user's page: this machine is on the server, its files are this member's and kept between tasks (${WORK} may hold earlier work, look before you start); they are NOT the files of the user's browser workspace (exchange through git). It stops after ${Math.round(IDLE_S / 60)} min without a call: commit and push what matters.`]
+    if (packages.length) {
+      const r = await run(kernel, 'apk add --no-progress -q "$@"', packages, { as: AS_ROOT, cwd: '/', merge: true, timeoutMs: 400_000 })
+      if (r.code !== 0) throw new Error(`apk add failed (exit ${r.code}):\n${cut(r.out)}`)
+      lines.push(`installed: ${packages.join(' ')}`)
+    }
+    if (repo) {
+      const r = await run(kernel, 'if [ -z "$(ls -A .)" ]; then d=.; else d=$(basename "$1" .git); fi; git clone -q -- "$1" "$d" && cd "$d" && pwd',
+        [repo], { merge: true, timeoutMs: 400_000 })
+      if (r.code !== 0) throw new Error(`git clone failed (exit ${r.code}):\n${cut(r.out)}`)
+      const dir = r.out.trim().split('\n').pop()
+      const head = await run(kernel, 'git log --oneline -1; git ls-files | wc -l', [], { merge: true, cwd: dir })
+      lines.push(`cloned ${repo} into ${dir}: ${head.out.trim().replace('\n', ', ')} files`)
+    }
+    return lines.join('\n')
+  },
+  ...fileOps,
+}
+
+async function handle({ id, login, op, args }) {
+  try {
+    if (!LOGIN.test(login ?? '')) throw new Error('bad login')
+    if (op === 'stop') return reply(id, { ok: true, result: (await stop(login, 'asked')) ? 'Server machine stopped (its files stay on the server).' : 'The server machine was not running.' })
+    if (op === 'reset') {
+      await stop(login, 'reset')
+      rmSync(join(DATA, 'disks', `${login}.img`), { force: true })
+      return reply(id, { ok: true, result: 'Server machine reset: its disk is gone.' })
+    }
+    const f = ops[op]
+    if (!f) throw new Error(`unknown operation: ${op}`)
+    const m = await machine(login)
+    m.busy++
+    try { reply(id, { ok: true, result: await f(m.kernel, args ?? {}, m) }) }
+    finally { m.busy--; m.last = Date.now() }
+  } catch (e) {
+    reply(id, { ok: false, error: String(e?.message ?? e) })
+  }
+}
+
+// ---------- the agent ----------
+let ws = null
+const send = (o) => { if (ws?.readyState === 1) ws.send(JSON.stringify(o)) }
+const reply = (id, o) => send({ id, ...o })
+let retry = 1000
+
+function connect() {
+  ws = new WebSocket(`${WS}/vm/runner`, { headers: { 'x-wgd-runner-key': KEY } })
+  ws.onopen = () => {
+    retry = 1000
+    log('connected to', WS)
+    for (const [login, m] of vms) state(login, m.kernel ? 'ready' : 'booting')
+  }
+  ws.onmessage = (e) => {
+    let m
+    try { m = JSON.parse(String(e.data)) } catch { return }
+    if (m.id != null && m.op) void handle(m)
+  }
+  ws.onclose = () => {
+    log(`agent gone, again in ${retry / 1000} s`)
+    setTimeout(connect, retry)
+    retry = Math.min(retry * 2, 30_000)
+  }
+  ws.onerror = () => {}
+}
+
+async function shutdown() {
+  log('stopping')
+  await Promise.all([...vms.keys()].map((l) => stop(l, 'runner stopping')))
+  process.exit(0)
+}
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)
+
+connect()

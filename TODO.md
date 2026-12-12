@@ -36,7 +36,7 @@
 - [x] interface de gestion des pemrission des outils agents (fait : page « Confirmations », règles de l'équipe dans `assistant/permissions.toml`, admins seulement)
 - [ ] outil de gestion de calendrier / events (infomaniak calendar?)
 - [x] background agents: un moyen de demarrer des sub agents, et une interface pour voir leur avancement (fait : `task_start`/`task_wait`, carte « Sous-agent », docs/BACKGROUND.md §4)
-- [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lots 1, 2 et 3 faits, lot 3 sans les scripts ; lot 4)
+- [ ] Tâches en fond, sous-agents, tâches planifiées, VM serveur : conception validée dans docs/BACKGROUND.md (lots 1 à 4 faits, la VM serveur éteinte par défaut ; reste : les scripts des tâches planifiées)
 - [x] Mémoire de l'agent (workspace : faits, préférences, notes, skills, tâches passées et récurrentes, scripts) : proposition dans docs/MEMORY.md, M1–M11 décidées, lots 1 (écritures sûres), 2 (index des notes, budget du prompt, skills communs), 3 (recherche `memory_search`, tâches passées `task_history`) et 4 (page « Mémoire », carte « Retenu » avec « Oublier », sous-agents en lecture seule) faits, puis 5 (membre parti) et 6 (tâches planifiées, protection de la mémoire sur GitHub) le 2026-12-11
 - [ ] executer un agent via bun run (gestion de schedules avec la vm dispo) permet aussi de lancer l'agent independemment du tab browser (lancer une tache, aller boire un cafe / deco reco le browser)
 - [ ] Sauvegardes en ligne : créer le bucket Infomaniak, clés dans gopass `wagudesk/backup/s3` (`access_key`, `secret_key`), puis `[backup] enabled = true` et `wgd backup install`
@@ -96,7 +96,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 14. Modèle par tâche ou sous-agent, fournisseur de secours (M–L) — existe : modèle de l'équipe, BYOK
 - [ ] 15. Catalogue et import de skills (M–L)
 - [ ] 16. Import depuis un autre assistant (M)
-- [ ] 17. Exécution persistante hors du navigateur (L) — = lot 4 de docs/BACKGROUND.md (VM serveur)
+- [ ] 17. Exécution persistante hors du navigateur (L) — la VM serveur existe (lot 4, 2026-12-12) pour les tâches planifiées et de fond ; manque : lancer un job depuis le chat sans tâche, journaux et conservation affichés
 - [ ] 18. Actions composées sans le modèle (L)
 - [ ] 19. API et CLI de pilotage, IDE (M–L)
 - [ ] 20. Voix et transcription (M)

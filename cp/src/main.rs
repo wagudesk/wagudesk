@@ -766,7 +766,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, compta: false, mail: false, dns: false }
+        Modules { code: true, runner: false, compta: false, mail: false, dns: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -776,6 +776,11 @@ pub struct Modules {
     /// On unless `code = false`.
     #[serde(default = "yes")]
     pub code: bool,
+    /// The code workspace on the server too, for scheduled and background
+    /// tasks (vm-runner, docs/BACKGROUND.md §6): the server's CPU and
+    /// memory. Off unless `runner = true` (and `code` on).
+    #[serde(default)]
+    pub runner: bool,
     /// Accounting: the customer's Dolibarr through mcp-compta.
     #[serde(default)]
     pub compta: bool,
@@ -954,25 +959,36 @@ impl Ctx {
     /// The code workspace's settings for compose (the agent: agent/src/vm):
     /// VM=on|off from customer.toml [modules] code, GIT_IP (mcp-git, .15 of
     /// the customer's network), INTERNAL_KEY (between the stack's servers:
-    /// mcp-git's tokens, mcp-llm's credit; gopass <id>/internal-key, made once).
+    /// mcp-git's tokens, mcp-llm's credit; gopass <id>/internal-key, made once);
+    /// with [modules] runner (and code): RUNNER_KEY (the vm-runner's and the
+    /// agent's only, apart from INTERNAL_KEY: gopass <id>/runner-key, made
+    /// once) and COMPOSE_PROFILES=runner (the vm-runner service); else empty.
     fn vm_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
-        let on = self.customer_file(id).map(|cf| cf.modules.code).unwrap_or(true);
+        let cf = self.customer_file(id).ok();
+        let on = cf.as_ref().map(|cf| cf.modules.code).unwrap_or(true);
+        let runner = on && cf.as_ref().is_some_and(|cf| cf.modules.runner);
         let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
         let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
-        let ipath = self.secret(id, "internal-key");
-        let internal = match secret_get(&ipath) {
-            Ok(k) if k.len() >= 32 => k,
-            _ => {
-                let k = random_hex(32);
-                secret_put(&ipath, &k)?;
-                k
+        let made_once = |name: &str| -> Result<String> {
+            let path = self.secret(id, name);
+            match secret_get(&path) {
+                Ok(k) if k.len() >= 32 => Ok(k),
+                _ => {
+                    let k = random_hex(32);
+                    secret_put(&path, &k)?;
+                    Ok(k)
+                }
             }
         };
+        let internal = made_once("internal-key")?;
+        let runner_key = if runner { made_once("runner-key")? } else { String::new() };
         Ok(vec![
             ("VM", if on { "on" } else { "off" }.into()),
             // mcp-git (the code repositories): .15.
             ("GIT_IP", format!("{net}.15")),
             ("INTERNAL_KEY", internal),
+            ("RUNNER_KEY", runner_key),
+            ("COMPOSE_PROFILES", if runner { "runner" } else { "" }.into()),
         ])
     }
     /// Accounting (mcp-compta): COMPTA_IP (.14 of the customer's network) and,
