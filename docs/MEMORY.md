@@ -7,7 +7,8 @@ passées), 4 (page « Mémoire », carte « Retenu », lecture seule des sous-ag
 (départ d'un membre) codés** (§9). Avant ça, rien de
 ce qui est proposé ici n'était codé ; ce qui existait est décrit au §1
 (les numéros de ligne y datent d'avant le lot 1 ; `CONTEXT_MAX` n'existe
-plus depuis le lot 2). Regroupe
+plus depuis le lot 2). **La mémoire en fiches** (audit 10C) : proposition
+à décider au §12 (2026-12-12), rien de codé. Regroupe
 trois entrées de TODO.md : « Workspace : la mémoire de l'agent complet,
 ses skills, ses tâches passées, ses tâches récurrentes, ses scripts, un
 scheduler… », « Mémoire de l'agent (workspace) : à concevoir » et « Lot 3 :
@@ -838,3 +839,465 @@ mémoire perso.
 **Reste** : déployer (`wgd --debug release`, avec accord) ; les scripts
 (`scripts/`, VM serveur : BACKGROUND.md lot 4) ; les sous-agents (lot 2) ;
 l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
+
+## 12. La mémoire en fiches (audit 10C) : proposition à décider
+
+État : **proposition, rien de codé** (2026-12-12). L'audit de l'interface
+(option 10C, « complète », choisie par l'utilisateur) demande que la
+mémoire devienne des **fiches** : des faits, des préférences, des notes,
+des skills et des tâches, chacun une fiche triée, modifiable une par une,
+par une proposition pour un membre. Aujourd'hui la mémoire est faite de
+fichiers Markdown libres (§3) : un `context.md` qui grossit, des
+`notes/*.md`, `skills/`, `tasks/`. Ce chapitre dit comment passer de l'un
+à l'autre en gardant ce qui marche (git comme seule source, D5/D6 et M1 à
+M11), et pose les questions à trancher (§12.9, **Q1…**).
+
+Ce qui ne change pas : deux dépôts dans mcp-git (`workspace` pour
+l'équipe, `user-<login>` pour chacun), les instantanés par commit
+(`snapshot`, `agent/src/memory.rs`), le gate sur l'équipe (`ALWAYS_ASK`),
+les propositions `wagu/memoire-<login>` qu'une admin tranche, le filtre à
+secrets (M8), la lecture seule des sous-agents (M9), la recherche lexicale
+(M5), `assistant.toml` et `permissions.toml` (des réglages, pas des
+fiches), `scripts/` (des fichiers).
+
+Ce qui change : M11 disait « pas d'éditeur » ; 10C le contredit pour les
+fiches (et seulement elles : la page modifie une fiche, pas un fichier
+quelconque). À noter comme décision **M12** une fois ce chapitre validé.
+
+### 12.1 Le modèle : une fiche
+
+Une fiche = une chose retenue, d'un seul genre, avec un titre. Cinq genres :
+
+| Genre (`kind`) | Pour quoi | Taille | Dans le prompt | Équipe | Perso | Où |
+|---|---|---|---|---|---|---|
+| `fait` | ce qui est vrai : horaires, offre, qui fait quoi, son rôle | court (≤ 600 caractères conseillés, 2 Kio au plus) | **en entier** (budget) | oui | oui | `fiches/` |
+| `preference` | comment faire : tutoiement, format aimé, « on vouvoie les clients » | court (idem) | **en entier** (budget) | oui (règle de la maison) | oui | `fiches/` |
+| `note` | le détail d'un sujet : fournisseurs, FAQ, décisions | long (64 Kio au plus) | le titre (index) ; en entier si `pin` | oui | oui | `fiches/` |
+| `skill` | une procédure | inchangé | index (inchangé) | oui | oui | `skills/<nom>/SKILL.md` |
+| `tache` | une tâche planifiée | inchangé | index (inchangé) | oui | oui | `tasks/<nom>.md` |
+
+Les champs d'une fiche :
+
+- **`id`** : stable, jamais réécrit. C'est le nom du fichier : le titre
+  à la création réduit en `[a-z0-9-]` (accents repliés par `fold`, déjà
+  là), 48 caractères au plus, `-2`, `-3`… si le nom est pris. Changer le
+  titre ne change pas l'id (pas de renommage, l'historique reste sur un
+  seul chemin). Pour un skill, l'id est `skill/<nom>` ; pour une tâche,
+  `tache/<nom>` (leurs chemins actuels). Une fiche se désigne par
+  `(scope, id)`, p. ex. `team:horaires-boutique`.
+- **`kind`**, **`title`** (100 caractères au plus, une ligne), le
+  **corps** (Markdown).
+- **`tags`** (facultatif) : quelques mots, pour filtrer dans la page.
+- **`pin`** (facultatif) : une note toujours en entier dans le prompt
+  (dans le budget) ; un fait ou une préférence l'est déjà.
+- **provenance** : `source` = `conversation`, `tache`, `page`, `migration`,
+  `github`, `espace-de-code` (posé par le serveur, pas par le modèle) et
+  `thread` (l'id du fil, comme le trailer `Wagu-Thread`).
+- **dates et auteur** : `created`, `updated` posés par le serveur à chaque
+  écriture par un outil ou la page (une édition à la main peut les
+  oublier : la page montre alors la date du dernier commit). **Qui** :
+  l'auteur du commit (git le dit, `log?path=`, avec les trailers) ; pas
+  recopié dans le fichier (Q5).
+- **scope** : pas un champ, **le dépôt** (`workspace` = équipe,
+  `user-<login>` = perso), comme aujourd'hui. Passer une fiche de « moi »
+  à « équipe » = une création dans l'équipe (proposition pour un membre)
+  puis, une fois acceptée, la suppression chez soi (« Partager avec
+  l'équipe », §12.6).
+
+Pourquoi faits **et** préférences séparés : c'est le tri que la page et
+le prompt montrent (« ce qui est vrai » / « comment faire »), et la
+préférence est ce que la carte « Retenu » montre le plus souvent. Pas de
+genre de plus (Q2).
+
+### 12.2 Le format dans git : un fichier par fiche
+
+**Un fichier par fiche**, Markdown avec un en-tête entre deux lignes
+`---`, comme `tasks/*.md` (`agent/src/schedule.rs`, l'en-tête en tête du
+module) et `SKILL.md` :
+
+```text
+assistant/fiches/horaires-boutique.md   (équipe ; perso : fiches/<id>.md)
+---
+kind: fait
+title: Horaires de la boutique
+tags: boutique, clients
+source: conversation
+thread: 0b7c1e52-…
+created: 2026-12-12
+updated: 2026-12-14
+---
+Du mardi au samedi, 9 h – 18 h 30 ; fermé le lundi.
+Le samedi de Pâques : fermé l'après-midi.
+```
+
+- **Chemins** : équipe `assistant/fiches/<id>.md` (sous `assistant/` :
+  déjà dans `TEAM_PATHS`, déjà gardé contre un push GitHub par `guarded`
+  de mcp-git, §7, déjà dans les sauvegardes) ; perso `fiches/<id>.md`.
+  Un seul dossier pour les trois genres faits/préférences/notes : changer
+  le genre d'une fiche ne la déplace pas. `fiches/README.md` (le mode
+  d'emploi du format, pour qui ouvre le dossier) n'est pas une fiche.
+- **L'en-tête** : des lignes `clé: valeur`, sans YAML complet (pas de
+  liste entre crochets, `tags` séparés par des virgules), lu par le même
+  petit lecteur que les tâches : on sort la lecture de l'en-tête de
+  `schedule::parse` et de `skill_meta` (`memory.rs`) dans une fonction
+  commune (`frontmatter(text) -> (Vec<(clé, valeur)>, corps)`), utilisée
+  par les trois. Une clé inconnue est gardée telle quelle à la réécriture
+  (rien ne se perd si un humain en ajoute une).
+- **Pourquoi pas des fichiers groupés** (un `faits.md` avec des sections,
+  ou un `cards.toml`) : un fichier par fiche donne gratuitement
+  l'historique par fiche (`log?path=`, déjà là), le diff par fiche dans
+  une proposition, l'acceptation par fiche (§12.4), l'annulation par
+  fiche, et **supprime les écritures concurrentes** du §1 (manque 4) :
+  deux runs qui retiennent chacun un fait écrivent deux fichiers, sans
+  conflit. Le prix : beaucoup de petits fichiers (borne : 300 fiches par
+  dépôt, §12.3) ; mcp-git et l'instantané lisent déjà fichier par
+  fichier.
+- **Skills et tâches** gardent leur format et leur place : ce **sont**
+  déjà des fiches à en-tête. La couche « fiches » les lit (`skill_meta`,
+  `schedule::parse`) et les montre comme des fiches de genre `skill` et
+  `tache`, sans les déplacer (le planificateur, `skill_read`, la page
+  « Planifiées » / « Activité » ne changent pas). Un skill reste un
+  dossier (`SKILL.md` + modèles) : sa fiche couvre tout le dossier.
+- **Lisible par un humain** : GitHub montre un en-tête `---` en tableau
+  au-dessus du texte ; dans l'espace de code (onglet « Fichiers »), c'est
+  un fichier texte court. On peut créer une fiche à la main : un fichier
+  dans `fiches/` **sans** en-tête est lu comme une note, titre = première
+  ligne non vide sans `#` (comme `note_title` aujourd'hui) ; un en-tête
+  illisible (genre inconnu, titre vide) : la fiche est montrée « à
+  réparer » dans la page avec son texte brut, et entre dans le prompt
+  comme une note (titre = id), jamais ignorée en silence. Un push depuis
+  l'espace de code ou GitHub reste soumis à la même règle qu'aujourd'hui
+  (`main` pour sa mémoire ; proposition pour l'équipe, §7).
+
+### 12.3 Le prompt et les outils
+
+**Le prompt** (`Memory::render`) garde ses étages et ses budgets (M2),
+avec des fiches à la place des fichiers :
+
+1. **Faits et préférences, en entier**, chaque mémoire dans son budget
+   (équipe 8 Kio, perso 4 Kio : `TEAM_CONTEXT_BUDGET`,
+   `MY_CONTEXT_BUDGET`, les mêmes que pour les `context.md`), une ligne
+   ou un petit paragraphe chacune :
+
+   ```text
+   # Ce que tu sais de l'équipe (ses fiches)
+   - [horaires-boutique] Horaires de la boutique : Du mardi au samedi, 9 h – 18 h 30 ; fermé le lundi. …
+   - [vouvoyer-clients] (préférence) On vouvoie les clients : …
+   - … et 7 fiches de plus, titre seulement (card_read) : [livraisons] Livraisons ; [tva] TVA …
+   ```
+
+   Ordre **stable** (épinglées, puis préférences, puis faits, puis par
+   id), pas « les plus récentes d'abord » : le prompt change moins d'un
+   tour à l'autre (cache du fournisseur). Au-delà du budget, les fiches
+   qui restent passent en index (id + titre), puis « … et N de plus »
+   comme aujourd'hui (`index`) : jamais coupé en silence.
+2. **Index** (60 lignes × 160 caractères, M2) : les notes (`[id] (à qui)
+   : titre`, les notes épinglées en entier dans le budget), les skills et
+   les tâches comme aujourd'hui.
+3. À la demande : `card_read`, `memory_search` (rend désormais
+   `[scope] fiche <id>:ligne`), `task_history`.
+
+Le corps d'un fait trop long (au-delà de 600 caractères) n'est pas coupé
+à l'écriture : le résultat avertit « fais-en une note et garde un résumé »
+(comme l'avertissement de budget du lot 1, `budget()`, M10).
+
+**Les outils** (serveur `memory`) : des opérations sur les fiches, qui
+parlent en `(scope, id)` et laissent le serveur écrire l'en-tête :
+
+| Outil | Ce qu'il fait |
+|---|---|
+| `card_list(scope?, kind?, tag?)` | id, genre, titre, date ; lecture |
+| `card_read(scope, id)` | l'en-tête, le corps, `[commit …]` en première ligne (comme `memory_read`) ; lecture |
+| `card_add(scope, kind, title, body, tags?, pin?)` | crée la fiche, choisit l'id, pose `source`, `thread`, dates ; rend `<chemin>: saved (<12 hex>)` |
+| `card_edit(scope, id, old?, new?, title?, kind?, tags?, pin?, body?, expect?)` | un passage exact (`old`/`new`, comme `memory_edit`) **ou** le corps entier avec `expect` ; les champs donnés remplacent les autres |
+| `card_delete(scope, id)` | supprime (une proposition pour un membre côté équipe) |
+
+- Gate : `card_add+scope=team`, `card_edit+scope=team`,
+  `card_delete+scope=team` dans `ALWAYS_ASK` (`agent/src/tools.rs`) ;
+  `card_list`/`card_read` dans `memory::READ_ONLY`, les trois autres dans
+  `memory::WRITES` (le jeu lecture seule des sous-agents suit, M9) ;
+  libellés dans `ui/src/lib/tools.js`.
+- Les écritures passent par les mêmes chemins qu'aujourd'hui : `target`
+  (main, ou la proposition du membre), `change_on` avec `expect`,
+  `no_secret` sur le titre, le corps et le fichier entier, le trailer
+  `Wagu-Thread`, 3 essais si la branche bouge (`TRIES`).
+- **Carte « Retenu »** (M3) : `card_add`/`card_edit` en scope `me` rendent
+  la même forme `<chemin>: saved (<12 hex>)` que `change_on` (le contrat
+  de `remembered()` dans `ui/src/lib/tools.js`) ; la carte montre le
+  titre et le genre de la fiche au lieu du chemin.
+- **Compatibilité pour le modèle** : `memory_list`, `memory_read`,
+  `memory_search`, `memory_write`, `memory_edit`, `memory_append`,
+  `memory_delete` **restent**, pour les fichiers (fichiers d'un skill,
+  `scripts/`, un fichier inconnu) ; sur `fiches/*.md` ils vérifient
+  l'en-tête (refus clair : « utilise card_edit »). Pendant la transition,
+  un `memory_append` sur `context.md` ou `assistant/context.md` d'une
+  mémoire **déjà migrée** crée une fiche `fait` (titre = la première
+  ligne, coupée) et le dit : « enregistré comme fiche <id> ; la prochaine
+  fois, card_add ». Ce raccourci part un mois après la dernière migration
+  (Q6). Le mode d'emploi de `render` et `stack/persona/invariants.md`
+  (« Ta mémoire ») parlent fiches dès qu'une mémoire est migrée, fichiers
+  sinon (les deux coexistent pendant le passage, §12.5).
+- Bornes : 300 fiches par dépôt (au-delà, `card_add` refuse : « range ou
+  regroupe ») ; l'instantané lit les fiches (corps complet des faits et
+  préférences, l'en-tête et le titre des notes) en parallèle par 8 comme
+  `corpus`, au nouveau commit seulement.
+
+### 12.4 Modifier une fiche : direct, proposition, conflits, annuler
+
+- **Direct** : sa propre mémoire (le membre), celle de l'équipe (une
+  admin), sur `main`, comme aujourd'hui.
+- **Proposition** (un membre sur l'équipe) : sur **sa** branche
+  `wagu/memoire-<login>` comme aujourd'hui (`target`, une branche par
+  membre, pas par fiche : Q1). Ce qui change, c'est **la lecture** de la
+  proposition (`Memory::proposals`) : au lieu d'un bloc, une liste de
+  fiches, chacune « ajoutée », « modifiée » ou « supprimée », avec l'avant
+  et l'après **champ par champ** (titre, genre, corps en diff). Une fiche
+  de la proposition = un fichier `assistant/fiches/<id>.md` (ou un
+  dossier `skills/<nom>/`, un `tasks/<nom>.md`) changé sur la branche
+  depuis sa base **et** différent de `main` (on compare les contenus, pas
+  seulement l'historique : une fiche déjà acceptée ou refusée disparaît
+  de la liste).
+- **Accepter une fiche** (admin) : le contenu de cette fiche à la `head`
+  montrée est commité sur `main` (un commit, `expect` = le `main` lu,
+  auteur = le membre qui a proposé, message « Fiche acceptée : <titre>
+  (proposition de ana) », trailers `Wagu-Proposal: ana` et le
+  `Wagu-Thread` d'origine s'il y en a un). Pas de fusion de branche : les
+  opérations actuelles de mcp-git suffisent (`file` à un commit,
+  `commit` avec `expect`, `mcp/git/src/internal.rs`). **Refuser une
+  fiche** : sur la branche du membre, un commit remet la version de
+  `main` (ou supprime la fiche si elle était nouvelle). Quand plus aucune
+  fiche ne diffère, la branche est effacée (`branch-delete` avec
+  `expect`, comme `accept`). « Tout accepter » / « Tout refuser »
+  restent (`Memory::accept`, `reject` : fusion ou suppression de la
+  branche, inchangés).
+- **Tranché tel que montré** (la règle de la revue du §9) : chaque
+  décision porte la `head` montrée **et** l'empreinte de la fiche sur
+  `main` montrée (`main_at`) ; si l'une a bougé : 409 « la fiche a changé
+  depuis : rechargez ».
+- **Conflit** : la fiche a changé sur `main` depuis que le membre l'a
+  proposée (une admin l'a modifiée entre-temps). La page montre les trois
+  (base, `main`, proposition) et propose « Remplacer par la proposition »
+  ou « Refuser » ; pas de fusion ligne à ligne. Les fiches courtes rendent
+  ce cas rare et lisible.
+- **Les propositions GitHub** (`wagu/memoire-github-<commit>`, §7) se
+  lisent et se tranchent de la même façon, fiche par fiche.
+- **Historique et « Annuler »** : l'historique d'une fiche est
+  `GET /{scope}/log?path=<chemin de la fiche>` (existe). « Revenir à
+  cette version » écrit le contenu de la fiche à ce commit-là (un commit
+  normal, `Wagu-Revert: <commit>`), au lieu d'un `revert` git : un commit
+  qui touche plusieurs fiches (la migration, une proposition fusionnée)
+  ne bloque pas, et il n'y a pas de conflit. « Oublier » de la carte
+  « Retenu » garde le `revert` du commit (`undo` ; un outil de fiche n'en
+  touche qu'une). Les règles de `undo` restent : sa mémoire par le
+  membre, l'équipe par une admin ; un membre propose le retour en arrière.
+
+### 12.5 La migration
+
+De `context.md`, `notes/` et `assistant/context.md`, `assistant/notes/`
+vers des fiches ; `skills/` et `tasks/` ne bougent pas (déjà des fiches).
+
+- **Ce qui se fait seul, sans modèle** (`cards::migrate`, déterministe,
+  testable, sans coût) :
+  - chaque note `notes/<x>.md` → `fiches/<x>.md`, genre `note`, titre =
+    la première ligne `# …`, corps inchangé, `source: migration` (même
+    contenu sous un autre chemin : git y voit un renommage et `log
+    --follow` garde l'historique) ;
+  - chaque `context.md` est découpé : une section `## Titre` → une fiche
+    (titre = le titre de section) ; hors section, un élément de liste de
+    premier niveau → une fiche (titre = son début, 60 caractères) ; un
+    paragraphe → une fiche ; un morceau de plus de 600 caractères → une
+    `note`. Genre par défaut `fait` ; un morceau qui commence par
+    « Préfère », « Toujours », « Jamais », « Ne pas », « Tutoie »… →
+    `preference` (liste fermée de mots, pas de devinette) ;
+  - le texte n'est jamais réécrit : la concaténation des corps redonne le
+    `context.md` d'origine aux espaces près (testé).
+- **Ce qui est aidé** (facultatif, coûte du crédit) : un bouton « Ranger
+  avec l'assistant » lance un fil (genre `chat`) qui relit les fiches
+  issues de la migration et propose des fusions, de meilleurs titres, des
+  genres corrigés, avec les outils de fiche (donc la carte « Retenu » pour
+  le perso, le gate et les propositions pour l'équipe). Jamais lancé seul
+  (Q3).
+- **Aperçu, puis un seul commit** : `POST /api/v1/memory/{scope}/migrate
+  {dry_run: true}` rend les fiches qui seraient créées (la page les
+  montre) ; `{dry_run: false, expect}` fait **un** commit « Mémoire
+  passée en fiches » avec le trailer `Wagu-Migration: 1`. L'équipe : une
+  admin ; le perso : le membre (ou automatiquement, Q4).
+- **Réversible** : défaire = le `revert` de ce commit (le même `undo`
+  qu'aujourd'hui) tant que rien n'a touché ces fichiers depuis ; sinon
+  « Revenir aux fichiers » réécrit un `context.md` à partir des fiches
+  actuelles (faits et préférences dans l'ordre du prompt, une section
+  par fiche) et remet les notes dans `notes/` : rien ne se perd, la
+  forme peut changer.
+- **Fichiers inconnus** (tout ce qui n'est ni `assistant.toml`,
+  `permissions.toml`, `context.md`, `notes/`, `fiches/`, `skills/`,
+  `tasks/`, `scripts/`, ni un `README.md`) : **pas touchés**, listés dans
+  la page sous « Autres fichiers » (comme aujourd'hui) et lisibles par
+  `memory_read`. Un fichier non Markdown dans `notes/` (une pièce jointe)
+  reste où il est, et la note qui le cite voit son lien relatif ajusté
+  (`../notes/<f>`).
+- **Qui est en quel format** : une mémoire est « en fiches » dès que son
+  dossier `fiches/` (ou `assistant/fiches/`) existe. `render` sait lire les
+  deux pendant le passage : les fiches **et** un `context.md` resté là
+  (montré comme aujourd'hui, avec un avertissement dans la page). Rien
+  n'est cassé si l'équipe est migrée et un membre pas encore.
+- **Déploiement par équipe** : une ligne `memory = "cards"` dans
+  `customer.toml` (`[agent]`), passée à l'agent comme les autres
+  réglages (`AGENT_MEMORY_CARDS`). Sans elle : rien ne change (pas
+  d'outils de fiche, pas de migration). Avec : les outils de fiche
+  apparaissent, la page propose la migration à l'admin. Ordre : wagulu
+  (la nôtre), puis lagouttedor avec son accord ; le gabarit
+  (`template/workspace/assistant/`) passe en fiches pour les nouvelles
+  équipes (un `fiches/README.md` et une fiche d'exemple à la place de
+  `context.md`).
+
+### 12.6 La page « Mémoire » en fiches
+
+`ui/src/routes/memoire/+page.svelte`, mêmes onglets « Ma mémoire » /
+« Équipe » et même adresse (`?scope=&card=` à la place de `?path=`) :
+
+- **Les fiches** en liste de cartes, groupées par genre (Faits,
+  Préférences, Notes, Skills, Tâches), chacune : titre, genre, début du
+  corps, étiquettes, date et auteur du dernier changement, lien
+  « conversation » (d'après `thread`, rendu à son seul propriétaire comme
+  `log` le fait déjà avec `Db::owned_threads`). Le corps en Markdown par
+  `md.js` (déjà sûr : HTML brut en texte, DOMPurify).
+- **Filtres et recherche** : genre (puces), étiquette, « épinglées »,
+  « depuis une conversation / une tâche / à la main », recherche dans le
+  titre et le corps (dans la page, sur les fiches chargées : quelques
+  centaines au plus) ; tri « récentes » par défaut, ou A-Z. Une jauge
+  « faits et préférences : 5,1 Kio sur 8 dans le prompt » (ce qui
+  n'entre pas est marqué « titre seulement »).
+- **Modifier** : un petit éditeur par fiche (titre, genre, étiquettes,
+  épingler, corps en texte), « Enregistrer » pour sa mémoire et pour une
+  admin, **« Proposer »** pour un membre sur l'équipe (« Votre
+  proposition attend un admin » ensuite, la fiche marquée « proposée »).
+  « Nouvelle fiche », « Supprimer » / « Proposer la suppression »,
+  « Partager avec l'équipe » (une fiche perso → proposition dans
+  l'équipe ; supprimée chez soi après acceptation, sur demande).
+  Un skill s'édite de même (nom, description, étapes) ; une tâche renvoie
+  vers sa page (audit 3C : elle a déjà son éditeur d'instructions,
+  `set_task_body`).
+- **Historique d'une fiche** et « Revenir à cette version » (§12.4).
+- **Propositions** : par membre, puis par fiche (avant / après, diff du
+  corps, « a changé depuis » en cas de conflit), « Accepter » /
+  « Refuser » par fiche, et « Tout accepter » / « Tout refuser ».
+- **Réglages** (`assistant.toml`), « Confirmations », skills communs,
+  « Autres fichiers » : comme aujourd'hui.
+
+API (sous `/api/v1/memory`, `agent/src/memory_api.rs`, mêmes règles :
+le dépôt perso vient de l'appelant, les POST en JSON seulement) :
+`GET /{scope}/cards` → `{commit, cards:[{id, kind, title, tags, pin,
+body?, path, created, updated, source, thread?, author, broken?}],
+budget:{used, max}, legacy:[…]}` ; `POST /{scope}/cards` (créer) ;
+`POST /{scope}/cards/{id}` `{expect, title?, kind?, tags?, pin?, body?}` ;
+`POST /{scope}/cards/{id}/delete {expect}` ; `POST
+/{scope}/cards/{id}/restore {commit}` ; `GET /proposals` gagne
+`cards:[{id, change, before, after, main_at, conflict}]` ; `POST
+/proposals/{login}/cards/{id}/{accept|reject} {expect, main_at}` ;
+`POST /{scope}/migrate {dry_run, expect?}`.
+
+### 12.7 Risques, et ce qui n'en fait pas partie
+
+Risques :
+
+- **La migration abîme le sens** : un `context.md` écrit en prose a des
+  phrases qui se suivent ; coupé en fiches, une phrase peut perdre son
+  contexte. Parade : l'aperçu avant, un seul commit, le retour arrière,
+  le texte jamais réécrit, l'aide facultative.
+- **Deux formats en même temps** : le modèle peut écrire un
+  `context.md` dans une mémoire migrée. Parade : outils de fiche
+  seulement quand la mémoire est migrée, le raccourci du §12.3, le mode
+  d'emploi qui suit le format.
+- **Beaucoup de petites fiches** : le prompt grossit d'un id et d'un
+  titre par fiche (≈ 10 tokens chacune). Parade : les budgets de M2,
+  l'index au-delà, la borne de 300, l'avertissement « regroupe ».
+- **Éditions à la main** (GitHub, espace de code) qui cassent un en-tête.
+  Parade : lecture tolérante, fiche « à réparer » visible, jamais perdue.
+- **Plus de clics pour l'admin** (accepter fiche par fiche) :
+  « Tout accepter » reste.
+- **Le contrat de la carte « Retenu »** (forme du résultat d'outil) :
+  gardé tel quel, testé par `tests/agent.mjs`.
+- **Coût de lecture** : un `file` par fiche à chaque nouveau commit
+  (comme les notes aujourd'hui) ; à 300 fiches, quelques centaines de
+  petites requêtes en loopback une fois par commit. Si c'est trop : une
+  route `files?content=1` dans mcp-git (un aller-retour), pas avant.
+
+Hors champ : embeddings (M5) ; extraction automatique de souvenirs en
+fin de run (option C du §8, écartée) ; expiration ou oubli automatique ;
+commentaires ou votes sur une fiche ; fiches partagées entre équipes ;
+`scripts/`, `assistant.toml` et `permissions.toml` en fiches ; édition à
+plusieurs en temps réel ; fusion ligne à ligne d'un conflit.
+
+### 12.8 Les lots
+
+Chaque lot : `cargo build` puis `cargo test` (agent), `tests/agent.mjs`
+(avec Chromium pour ce qui touche la page), docs dans le même
+changement ; déploiement seulement avec accord.
+
+1. **Format et lecture** (`agent/src/cards.rs`) : `frontmatter` commun
+   (pris dans `schedule.rs` et `skill_meta`), lire et écrire une fiche
+   (clés inconnues gardées), id depuis un titre, lecture tolérante ; la
+   liste des fiches d'un instantané (fiches, skills, tâches) ; `render`
+   avec les fiches (en entier dans le budget, puis index) quand
+   `fiches/` existe, rien de changé sinon. *Tests* : aller-retour de
+   l'en-tête, fiche sans en-tête, en-tête cassé, ids (accents, doublons) ;
+   le prompt d'une mémoire avec fiches (ordre stable, coupe au budget,
+   « titre seulement ») et d'une mémoire sans (identique à avant).
+2. **Outils de fiche** : `card_list/read/add/edit/delete`, gate, jeux
+   lecture seule, `source`/dates posés par le serveur, carte « Retenu »,
+   le raccourci `memory_append` sur `context.md`, refus d'un
+   `memory_write` qui casse un en-tête, `memory_search` qui nomme les
+   fiches, réglage `AGENT_MEMORY_CARDS`. *Tests* : deux `card_add` à la
+   suite depuis deux fils sans conflit, un secret dans un titre refusé,
+   un membre qui propose, `card_edit` avec un `expect` périmé refusé, le
+   sous-agent sans `card_add`.
+3. **Migration** : `cards::migrate` (aperçu, commit unique, retour
+   arrière, « Revenir aux fichiers »), route `migrate`. *Tests* : des
+   `context.md` types (sections, listes, prose, très long), une note
+   avec pièce jointe, fichiers inconnus intacts, le texte retrouvé à
+   l'identique, le revert qui redonne les fichiers octet pour octet.
+4. **Page en fiches, en lecture** : liste, filtres, recherche, jauge,
+   historique d'une fiche, « Revenir à cette version », aperçu et bouton
+   de migration. *Tests* : API dans `tests/agent.mjs`, Chromium
+   (téléphone compris).
+5. **Modifier et proposer par fiche** : éditeur, routes de fiche,
+   propositions lues par fiche, accepter / refuser une fiche, conflits,
+   « Partager avec l'équipe ». *Tests* : accepter une fiche sur deux
+   laisse l'autre proposée ; refuser la dernière efface la branche ; une
+   `head` ou un `main_at` qui a bougé → 409 ; le conflit montré ; une
+   proposition GitHub tranchée par fiche.
+6. **Passage** : persona et mode d'emploi, gabarit en fiches,
+   PROJECT.md, puis wagulu migrée et vérifiée en vrai
+   (`tests/run-persona.sh`), puis lagouttedor avec accord ; le raccourci
+   retiré un mois après.
+
+### 12.9 Questions à trancher
+
+1. **Q1. Propositions : une branche par membre ou une par fiche ?**
+   Recommandé : **une par membre** (`wagu/memoire-<login>`, inchangée),
+   tranchée fiche par fiche en comparant les contenus (§12.4). Une
+   branche par fiche multiplie les branches (et leur miroir GitHub) et
+   change `proposal_branch`, la synchro GitHub et la page pour peu de
+   gain.
+2. **Q2. Quels genres ?** Recommandé : **fait, préférence, note** (plus
+   skill et tâche tels qu'ils sont). Pas de « règle » ni de « contact » à
+   part : une préférence d'équipe est la règle de la maison, les
+   étiquettes font le reste.
+3. **Q3. Découper les `context.md` : seul ou avec le modèle ?**
+   Recommandé : **déterministe par défaut** (sections, listes,
+   paragraphes, texte intact, sans coût), plus le bouton facultatif
+   « Ranger avec l'assistant » qui coûte du crédit et passe par les
+   outils normaux.
+4. **Q4. Les mémoires perso : migrées toutes seules ou par chacun ?**
+   Recommandé : **toutes seules**, au premier message du membre après le
+   passage de l'équipe (déterministe), avec un avis dans la page « Ta
+   mémoire est passée en fiches » et « Annuler » ; personne n'a à y
+   penser, et rien n'est perdu.
+5. **Q5. Que garder dans l'en-tête ?** Recommandé : `kind`, `title`,
+   `tags`, `pin`, `source`, `thread`, `created`, `updated` (posés par le
+   serveur) ; **pas** l'auteur (git le sait, et une copie divergerait).
+6. **Q6. Les anciens outils pour le modèle ?** Recommandé : **garder les
+   `memory_*`** pour les fichiers (skills, scripts, inconnus), le
+   raccourci « `memory_append` sur `context.md` → fiche » pendant un mois
+   après la dernière migration, puis le retirer ; pas de renommage des
+   outils de fichier.
