@@ -1,77 +1,91 @@
-# Reprise : où on en est (pause du 2026-12-12)
+# Reprise : où on en est (nuit du 2026-12-12)
 
-Mis en pause en plein lot « Plus tard » de l'audit de l'interface (artefact :
-https://claude.ai/artifact/CKxDi84uxjvQN57PrspNu3). Ce fichier sert à reprendre
-sans relire la conversation.
+Ce fichier sert à reprendre sans relire la conversation. Travail fait en
+parallèle par plusieurs tâches, chacune sur sa branche, puis réunies sur une
+branche d'intégration.
 
 ## État des branches
 
 | Où | Quoi | État |
 |---|---|---|
-| `main` (`9954a6d`) | lots UI-1 et UI-2 de l'audit, VM serveur (lot 4), notifications (01), Planifiées gérables (02) | poussé, **déployé** le 2026-12-12 (lagouttedor, wagulu ; VM serveur allumée pour wagulu seulement) |
-| `wip/ui-3` (`e82f3d8`) | « Plus tard » : 1C/4C page « Activité », 3C page par tâche, 2C compte rendu + 9C déroulé dans le panneau, 6C sous-agent à côté | commité, testé (agent 406/406 avec Chromium), **pas mergé, pas poussé** |
-| `wip/ui-3-push` (au-dessus de `wip/ui-3`) | 5C Web Push | **fini** (le commit WIP remplacé), testé (agent 423/423 avec Chromium), **pas mergé, pas poussé** |
+| `main` (`9954a6d`) | UI-1 et UI-2 de l'audit, VM serveur (lot 4), notifications (01), Planifiées gérables (02) | poussé, **déployé** le 2026-12-12 |
+| **`integ/ui-3`** | tout ce qui suit, réuni et testé ensemble | **à relire puis merger dans `main`** ; pas poussé, pas déployé |
 
-## 5C Web Push : fait
+Contenu de `integ/ui-3` (au-dessus de `main`) :
 
-Fait :
-- `agent/src/push.rs` : clé VAPID créée une fois et gardée en base
-  (`wgd_agent.push_vapid`), abonnements par appareil (`wgd_agent.push_subs`,
-  états voulus), envoi chiffré (RFC 8291, crate `web-push-native`) à chaque
-  notification (`notify.rs on_finish`), sans le texte du résultat ; 404/410
-  supprime l'abonnement ; endpoints limités aux services de push
-  (`PUSH_HOSTS` en ajoute ; `http://hôte` pour un faux service de test).
-- Routes : `GET /api/v1/push`, `POST /push/subscribe`, `/push/unsubscribe`, `/push/test`.
-- Tests unitaires (3) verts ; `tests/agent.mjs` : un faux service de push,
-  la notification **déchiffrée** côté appareil (titre, « Échec », lien), le
-  filtre par état, le 410, le test, la désinscription, la reprise d'un
-  appareil par un autre compte, 10 appareils au plus : verts.
-- UI : `ui/static/push-sw.js` (affiche, ouvre le fil au clic, contrôle les
-  pages tout de suite), `PushSettings.svelte` (« Sur cet appareil » dans
-  l'onglet Notifications ; au moins un état coché).
-- Après relecture : pas de redirection suivie, port 443 seulement ; un
-  endpoint ne change de compte qu'avec les mêmes clés ; 10 appareils par
-  compte (le plus ancien part) ; envoi en parallèle ; rien pour qui n'est
-  plus membre ; la page coupe l'appareil avant « Se déconnecter » ; textes
-  en « vous ».
+1. UI-3 « Plus tard » de l'audit : page « Activité » (1C/4C), page par tâche
+   (3C), compte rendu + déroulé (2C/9C), sous-agent à côté (6C).
+2. **5C notifications sur l'appareil** (Web Push) : « Sur cet appareil » dans
+   Notifications ; titre et état seulement, jamais le contenu.
+3. **Correctifs de la relecture** (une relecture complète de la branche) :
+   - une faille corrigée : la page d'une tâche laissait un membre lire
+     n'importe quel fichier du dépôt d'équipe ;
+   - la confirmation d'une tâche n'est plus cachée par le compte rendu ;
+   - la 2ᵉ proposition d'un membre sur une même tâche n'est plus refusée ;
+   - le clic sur une notification ouvre bien le fil ;
+   - abonnements push nettoyés à la déconnexion, plafonnés, sans redirection ;
+   - petits défauts (vue à côté qui affichait un autre fil, Ctrl-clic, « 1 min 60 »).
+4. **Fiche 05** : tâches ponctuelles (`at:`) et fuseau horaire par tâche
+   (`tz:`) ; heure inexistante ou en double au changement d'heure refusée à
+   l'écriture ; rattrapage limité à 10 minutes.
+5. **7C éditeur complet** : onglets, état git dans l'arborescence,
+   « Différences » avec HEAD (pas de bouton commit).
+6. **10C mémoire en fiches** : proposition et décisions (docs/MEMORY.md §12),
+   **lot 1** (format et lecture des fiches, derrière `AGENT_MEMORY_CARDS`,
+   rien ne change sans ce réglage).
+7. **Fiche 03** : suggestion de skill après une tâche réussie (outil
+   `skill_suggest`, carte « Skill proposé » ; rien n'est écrit sans le clic
+   de la personne).
 
-Reste : un essai réel sur un téléphone après déploiement (iPhone : PWA
-ajoutée à l'écran d'accueil d'abord).
+Tests sur `integ/ui-3` : `cargo test` 65/65 ; `tests/agent.mjs` avec Chromium
+500/500 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` sur la pile
+locale wagulu reconstruite depuis cette branche : 58/58.
 
-## Ce qui reste du lot « Plus tard »
+## Décisions de l'utilisateur sur la mémoire en fiches (2026-12-12)
 
-- **7C éditeur complet** : onglets multiples, état git dans l'arborescence, vue
-  des différences avant commit (Editor.svelte, opérations dans `agent/vm-web/ops.js`).
-- **10C mémoire en fiches, version complète** (décision de l'utilisateur) :
-  nouveau format des fichiers de mémoire, migration, modification par fiche via
-  propositions. À concevoir d'abord (écrire la proposition dans docs/MEMORY.md
-  et la faire valider) : c'est le plus gros morceau.
-- 8C terminal serveur : **refusé** (D3 reste). 1C/4C : fait (« Activité »).
+Q1 une branche de proposition **par fiche** ; Q2 fait, préférence, note (+
+skills et tâches lus comme fiches) ; Q3 découpage automatique sans modèle ;
+Q4 mémoire perso migrée automatiquement avec « Annuler » ; Q5 pas d'auteur
+dans l'en-tête ; Q6 outils `memory_*` **remplacés tout de suite** par les
+outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md §12.
 
-Ensuite : merger `wip/ui-3` (+ push) dans `main`, pousser, déployer avec OK.
+## En cours ou à faire ensuite
+
+- Mémoire en fiches lot 2 (outils `card_*` pour l'assistant, une branche de
+  proposition par fiche) : en cours au moment d'écrire ceci (voir plus bas).
+- Fiche 04 (déclencheur : facture Dolibarr échue → brouillon de relance) :
+  en cours ; peut s'arrêter à une note de conception s'il manque l'accès
+  Dolibarr ou la boîte mail.
+- Ensuite pour la mémoire en fiches : lot 3 (migration), lot 4 (page en
+  lecture), lot 5 (édition et propositions par fiche), lot 6 (mise en service
+  par équipe : wagulu d'abord).
+- Après déploiement : essai réel des notifications sur téléphone (iPhone :
+  ajouter WaguDesk à l'écran d'accueil d'abord) ; voir si la suggestion de
+  skill arrive au bon moment avec un vrai modèle.
+- Issues GitHub : fiches 03 (#6), 04 (#7), 05 (#5), 7C (#27), 10C (#28) à
+  fermer une fois mergées dans `main`.
 
 ## Comment tester
 
 ```sh
 nix develop -c cargo build -p wgd-agent && (cd ui && nix shell nixpkgs#nodejs -c npm run build)
-# agent + navigateur (Chromium et puppeteer-core : chemins locaux, voir la mémoire du projet)
 env -u LD_LIBRARY_PATH WGD_AGENT_BIN=target/debug/wgd-agent AGENT_UI_DIR=ui/build SHOTS=/tmp/shots \
   CHROMIUM=<chromium> PUPPETEER=<puppeteer-core>/lib/esm/puppeteer/puppeteer-core.js \
   nix shell nixpkgs#nodejs nixpkgs#postgresql -c sh -c 'unset LD_LIBRARY_PATH; node tests/agent.mjs'
-# VM serveur (vraie VM sous Bun)
 (cd runner && bun install); VM_IMAGE=<alpine-dev.erofs> nix shell nixpkgs#nodejs nixpkgs#postgresql nixpkgs#bun -c node tests/vm-runner.mjs
-# espace de code dans Chromium, sur la pile locale (wgd --debug up wagulu d'abord)
+# espace de code : wgd --debug up wagulu, puis
 CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh wagulu esteban
 ```
 
 ## Pièges notés
 
 - Ne jamais modifier le dépôt pendant `wgd release` : les images sont faites
-  depuis l'arbre de travail (une étiquette `-dirty` = des changements non
-  commités sont partis). Déployer depuis un `main` propre.
+  depuis l'arbre de travail. Déployer depuis un `main` propre.
 - `cargo test` ne reconstruit pas le binaire : `cargo build` avant les tests
   de bout en bout.
-- La VM de l'espace de code est Alpine : `find` de BusyBox (pas de `-printf`),
-  et une écriture vide sans stdin (corrigé dans `ops.js`).
-- Le faux modèle des tests : un identifiant par réponse (sinon des messages
-  en double cassent la page) ; un modèle en échec est réessayé 3 fois (~10 s).
+- `tests/agent.mjs` est un seul module : deux blocs qui déclarent le même
+  `const` l'empêchent de démarrer (arrivé en réunissant les branches).
+- Les worktrees des tâches parallèles ne partaient pas toujours de la bonne
+  branche : vérifier la base (`git log -1`) en premier.
+- La VM de l'espace de code est Alpine (BusyBox) ; une écriture vide sans
+  stdin bloquait (corrigé dans `ops.js`).
