@@ -36,9 +36,19 @@ Contenu de `integ/ui-3` (au-dessus de `main`) :
 7. **Fiche 03** : suggestion de skill après une tâche réussie (outil
    `skill_suggest`, carte « Skill proposé » ; rien n'est écrit sans le clic
    de la personne).
+8. **Mémoire en fiches, lots 2 et 3** (toujours derrière `AGENT_MEMORY_CARDS`) :
+   outils `card_*` pour l'assistant, une branche de proposition par fiche ;
+   migration (aperçu, un commit, « Revenir aux fichiers », migration perso
+   automatique avec « Annuler »).
+9. **Fiche 04** : une facture Dolibarr échue donne un brouillon de relance,
+   **sans le modèle** (zéro crédit) ; une tâche `event: facture-echue`,
+   `mailbox:` ; un brouillon par facture, rien n'est envoyé ; blocages signalés.
+   Nouvel outil `compta_overdue_invoices` dans mcp-compta (à redéployer).
+10. **Filtre de secrets** : un mot de passe après une étiquette
+   (« Wi-Fi : password = … ») est maintenant repéré.
 
-Tests sur `integ/ui-3` : `cargo test` 65/65 ; `tests/agent.mjs` avec Chromium
-500/500 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` sur la pile
+Tests sur `integ/ui-3` : `cargo test` agent 83/83 (+ compta, secrets) ; `tests/agent.mjs` avec Chromium
+568/568 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` sur la pile
 locale wagulu reconstruite depuis cette branche : 58/58.
 
 ## Décisions de l'utilisateur sur la mémoire en fiches (2026-12-12)
@@ -51,19 +61,18 @@ outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md 
 
 ## En cours ou à faire ensuite
 
-- Mémoire en fiches lot 2 (outils `card_*` pour l'assistant, une branche de
-  proposition par fiche) : en cours au moment d'écrire ceci (voir plus bas).
-- Fiche 04 (déclencheur : facture Dolibarr échue → brouillon de relance) :
-  en cours ; peut s'arrêter à une note de conception s'il manque l'accès
-  Dolibarr ou la boîte mail.
-- Ensuite pour la mémoire en fiches : lot 3 (migration), lot 4 (page en
-  lecture), lot 5 (édition et propositions par fiche), lot 6 (mise en service
-  par équipe : wagulu d'abord).
+- Mémoire en fiches : lot 4 (page en fiches, en lecture, écran de migration)
+  en cours au moment d'écrire ceci ; puis lot 5 (édition et propositions par
+  fiche), lot 6 (mise en service par équipe : wagulu d'abord ; `memory_append`
+  retiré de la liste quand le réglage devient la règle).
+- Fiche 04 en vrai : redéployer mcp-compta et l'agent, une boîte avec un
+  dossier Brouillons, une tâche d'équipe, un essai sur de vraies données
+  (attention : une échéance stockée à minuit local peut relancer un jour tôt).
 - Après déploiement : essai réel des notifications sur téléphone (iPhone :
   ajouter WaguDesk à l'écran d'accueil d'abord) ; voir si la suggestion de
   skill arrive au bon moment avec un vrai modèle.
-- Issues GitHub : fiches 03 (#6), 04 (#7), 05 (#5), 7C (#27), 10C (#28) à
-  fermer une fois mergées dans `main`.
+- Issues GitHub : fiches 03 (#6), 04 (#7), 05 (#5), 7C (#27) à fermer une
+  fois mergées dans `main` ; 10C (#28) quand les 6 lots y sont.
 
 ## Comment tester
 
