@@ -36,10 +36,12 @@ Contenu de `integ/ui-3` (au-dessus de `main`) :
 7. **Fiche 03** : suggestion de skill après une tâche réussie (outil
    `skill_suggest`, carte « Skill proposé » ; rien n'est écrit sans le clic
    de la personne).
-8. **Mémoire en fiches, lots 2 et 3** (toujours derrière `AGENT_MEMORY_CARDS`) :
+8. **Mémoire en fiches, lots 2, 3 et 4** (toujours derrière `AGENT_MEMORY_CARDS`) :
    outils `card_*` pour l'assistant, une branche de proposition par fiche ;
    migration (aperçu, un commit, « Revenir aux fichiers », migration perso
-   automatique avec « Annuler »).
+   automatique avec « Annuler ») ; la page « Mémoire » en fiches (lecture,
+   filtres, jauge du budget, historique et « Revenir à cette version »,
+   écran de migration pour une admin).
 9. **Fiche 04** : une facture Dolibarr échue donne un brouillon de relance,
    **sans le modèle** (zéro crédit) ; une tâche `event: facture-echue`,
    `mailbox:` ; un brouillon par facture, rien n'est envoyé ; blocages signalés.
@@ -47,8 +49,8 @@ Contenu de `integ/ui-3` (au-dessus de `main`) :
 10. **Filtre de secrets** : un mot de passe après une étiquette
    (« Wi-Fi : password = … ») est maintenant repéré.
 
-Tests sur `integ/ui-3` : `cargo test` agent 83/83 (+ compta, secrets) ; `tests/agent.mjs` avec Chromium
-568/568 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` sur la pile
+Tests sur `integ/ui-3` : `cargo test` agent 84/84 (+ compta, secrets) ; `tests/agent.mjs` avec Chromium
+594/594 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` sur la pile
 locale wagulu reconstruite depuis cette branche : 58/58.
 
 ## Décisions de l'utilisateur sur la mémoire en fiches (2026-12-12)
@@ -61,9 +63,8 @@ outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md 
 
 ## En cours ou à faire ensuite
 
-- Mémoire en fiches : lot 4 (page en fiches, en lecture, écran de migration)
-  en cours au moment d'écrire ceci ; puis lot 5 (édition et propositions par
-  fiche), lot 6 (mise en service par équipe : wagulu d'abord ; `memory_append`
+- Mémoire en fiches : lot 5 (éditeur M12, propositions par fiche dans la
+  page) en cours au moment d'écrire ceci ; puis lot 6 (mise en service par équipe : wagulu d'abord ; `memory_append`
   retiré de la liste quand le réglage devient la règle).
 - Fiche 04 en vrai : redéployer mcp-compta et l'agent, une boîte avec un
   dossier Brouillons, une tâche d'équipe, un essai sur de vraies données
