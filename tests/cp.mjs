@@ -380,7 +380,7 @@ try {
   check(task.state === 'done' && !after.some((m) => m.login === 'max') && !existsSync(join(VAULT, 'wagudesk/acme/mcp/max.age')), 'remove (by the new admin): gone from the agent, bearer removed', JSON.stringify(task))
   const today = new Date().toISOString().slice(0, 10)
   const departed = join(USERS, `.departed/max-${today}.git`)
-  check(!existsSync(join(USERS, 'max.git')) && existsSync(join(departed, 'HEAD')) && existsSync(join(USERS, 'ana.git')) && task.log.some((l) => l.includes(`archived to repos/users/.departed/max-${today}.git`) && /30 days: pending/.test(l)),
+  check(!existsSync(join(USERS, 'max.git')) && existsSync(join(departed, 'HEAD')) && existsSync(join(USERS, 'ana.git')) && task.log.some((l) => l.includes(`archived to repos/users/.departed/max-${today}.git`) && /erased by mcp-git after 30 days/.test(l)),
     "remove: max's personal memory archived (dated), ana's kept, the purge said pending", JSON.stringify(task.log))
 
   // BYOK.
