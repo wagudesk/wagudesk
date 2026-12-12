@@ -24,17 +24,20 @@
 
   // The conversations (chats) by age: today, yesterday, this week, older.
   // The rest (sub-agents, scheduled and background runs) is in « Activité ».
+  // Those another member shared with me apart, first (docs/BACKLOG.md 09).
   const isChat = (t) => !t.kind || t.kind === 'chat'
   const groups = $derived.by(() => {
     const now = new Date(), day = 86400000
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-    const g = [['Aujourd\'hui', []], ['Hier', []], ['7 derniers jours', []], ['Plus ancien', []]]
+    const g = [['Partagées avec vous', []], ['Aujourd\'hui', []], ['Hier', []], ['7 derniers jours', []], ['Plus ancien', []]]
     for (const t of app.threads.filter(isChat)) {
+      if (t.shared_by) { g[0][1].push(t); continue }
       const at = new Date(t.updated_at).getTime()
-      g[at >= start ? 0 : at >= start - day ? 1 : at >= start - 7 * day ? 2 : 3][1].push(t)
+      g[at >= start ? 1 : at >= start - day ? 2 : at >= start - 7 * day ? 3 : 4][1].push(t)
     }
     return g.filter(([, l]) => l.length)
   })
+  const ROLE = { read: 'lecture', write: 'participation' }
 
   async function remove(t) {
     if (!confirm(`Supprimer la conversation « ${t.title || 'Sans titre'} » ?`)) return
@@ -85,12 +88,16 @@
 </script>
 
 {#snippet threadRow(t, nested = false)}
-  <div class="thread" class:on={t.id === current} class:nested>
-    <a href="{base}/t/{t.id}" title={t.title || 'Sans titre'}>
+  <div class="thread" class:on={t.id === current} class:nested class:shared-in={t.shared_by}>
+    <a href="{base}/t/{t.id}" title={t.shared_by ? `${t.title || 'Sans titre'} · partagée par ${t.shared_by_name}` : t.title || 'Sans titre'}>
       {#if t.running}<span class="live" aria-label="en cours"></span>{:else if waitingIds.has(t.id)}<span class="wait" aria-label="attend votre confirmation"></span>{/if}
-      <span class="title">{nested ? (t.title || 'Sans titre').replace(/^↳\s*/, '') : t.title || 'Sans titre'}</span>
+      <span class="title-col">
+        <span class="title">{nested ? (t.title || 'Sans titre').replace(/^↳\s*/, '') : t.title || 'Sans titre'}</span>
+        {#if t.shared_by}<span class="by">Partagé par {t.shared_by_name} · {ROLE[t.role] ?? t.role}{t.follow === app.me?.login ? ' · suivi' : ''}</span>{/if}
+      </span>
+      {#if t.shared}<span class="sh" title="Partagée avec {t.shared} personne{t.shared > 1 ? 's' : ''}" aria-label="partagée"><Icon name="users" size={13} /></span>{/if}
     </a>
-    <button class="icon del" aria-label="Supprimer" title="Supprimer" onclick={() => remove(t)}><Icon name="trash" size={15} /></button>
+    {#if !t.shared_by}<button class="icon del" aria-label="Supprimer" title="Supprimer" onclick={() => remove(t)}><Icon name="trash" size={15} /></button>{/if}
   </div>
 {/snippet}
 
@@ -155,6 +162,7 @@
         <button class="icon menu only-mobile" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" />{#if badge.waiting + badge.unread}<span class="dot-badge"></span>{/if}</button>
         <h2 class="t" title={heading}>{heading}</h2>
         {#if app.me?.code}<button class="icon only-mobile" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
+        {#if current && app.view?.id === current && app.view.access === 'owner' && (app.view.kind ?? 'chat') === 'chat'}<button class="icon share-btn" aria-label="Partager la conversation" title="Partager la conversation" onclick={() => setPref('panel', true)}><Icon name="users" /></button>{/if}
         {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" title="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}
         <a class="icon only-mobile" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
       </header>
@@ -167,7 +175,7 @@
     <div class="toast" role="status" data-status={notes.toast.status}>
       <a href="{base}/t/{notes.toast.thread}" onclick={() => (notes.toast = null)}>
         <strong>{notes.toast.title || 'Sans titre'}</strong>
-        <span>{({ done: 'Finie', failed: 'Échec', waiting: 'Attend ta confirmation', interrupted: 'Interrompue' })[notes.toast.status] ?? notes.toast.status}{notes.toast.summary ? ` · ${notes.toast.summary}` : ''}</span>
+        <span>{({ done: 'Finie', failed: 'Échec', waiting: 'Attend ta confirmation', interrupted: 'Interrompue', shared: 'Partagée avec vous', follow: 'Suivi confié' })[notes.toast.status] ?? notes.toast.status}{notes.toast.summary ? ` · ${notes.toast.summary}` : ''}</span>
       </a>
       <button class="icon" aria-label="Fermer" onclick={() => (notes.toast = null)}><Icon name="close" size={14} /></button>
     </div>
@@ -188,6 +196,9 @@
   .thread:hover, .thread.on { background: var(--wg-surface); }
   .thread.on a { font-weight: 550; }
   .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title-col { flex: 1; min-width: 0; display: grid; }
+  .by { font-size: 11.5px; color: var(--wg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sh { flex: none; display: inline-flex; color: var(--wg-muted); }
   .live { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1.4s infinite; }
   @keyframes pulse { 50% { opacity: .35; } }
   .del { width: 28px; height: 28px; opacity: 0; position: absolute; right: 4px; background: var(--sand-2); }

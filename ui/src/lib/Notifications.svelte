@@ -20,8 +20,8 @@
     return () => { clearInterval(t); notes.onPage = false }
   })
 
-  const WHAT = { done: 'Finie', failed: 'Échec', waiting: 'Attend ta confirmation', interrupted: 'Interrompue' }
-  const ICON = { done: 'check', failed: 'alert', waiting: 'shield', interrupted: 'alert' }
+  const WHAT = { done: 'Finie', failed: 'Échec', waiting: 'Attend ta confirmation', interrupted: 'Interrompue', shared: 'Partagée avec vous', follow: 'Suivi confié' }
+  const ICON = { done: 'check', failed: 'alert', waiting: 'shield', interrupted: 'alert', shared: 'users', follow: 'users' }
   const KIND = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent' }
   const when = (d) => {
     const t = new Date(d), s = Math.round((now - t.getTime()) / 1000)

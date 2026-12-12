@@ -19,7 +19,8 @@
 //!   call still running, or approved and never run, is « résultat inconnu »,
 //!   never a success. A later run of that call writes over it.
 //!
-//! Kept: the date, the requester (the thread's owner: the run is theirs),
+//! Kept: the date, the requester (the member whose run it was: the
+//! thread's owner, or a participant of a shared thread, docs/BACKLOG.md 09),
 //! the approver (who answered the gate), the action, its target and the
 //! object's reference, from a short list of each tool's arguments (never a
 //! mail's body, a code, a payload), and the first line of the result. Any
@@ -27,7 +28,9 @@
 //! JOURNAL_DAYS (365), with the thread deleted or the member gone.
 //!
 //! Who reads it (GET /api/v1/journal): an admin, the whole team's; a
-//! member, the actions she asked for or approved.
+//! member, the actions she asked for or approved, and those of her own
+//! threads (a participant's, in a thread she shared). The conversation is
+//! linked for who may open it (its owner, its invitees while shared).
 
 use crate::App;
 use crate::tools::{DEFAULT_ASK, asks};
@@ -292,10 +295,10 @@ pub fn outcome(tool: &str, result: Result<(bool, &str), (i32, &str)>) -> (&'stat
 
 /// Insert or update the entry of (thread, call): its details on insert,
 /// and what `set` says either way.
-async fn upsert(app: &App, thread: Uuid, call: &str, owner: &str, e: &Entry, state: &str, approver: Option<&str>, asked: bool, detail: Option<&str>, started: bool) -> anyhow::Result<()> {
+async fn upsert(app: &App, thread: Uuid, call: &str, requester: &str, e: &Entry, state: &str, approver: Option<&str>, asked: bool, detail: Option<&str>, started: bool) -> anyhow::Result<()> {
     sqlx::query(
         "insert into wgd_agent.journal (id, thread_id, call_id, kind, tool, action, target, reference, requester, origin, approver, asked, state, detail, decided_at, started_at)
-         select $1, $2, $3, $4, $5, $6, $7, $8, coalesce(t.owner, $9), coalesce(t.kind, 'chat'), $10, $11, $12, $13,
+         select $1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(t.kind, 'chat'), $10, $11, $12, $13,
                 case when $11 then now() end, case when $14 then now() end
          from (select 1) one left join wgd_agent.threads t on t.id = $2
          on conflict (thread_id, call_id) do update set
@@ -315,7 +318,7 @@ async fn upsert(app: &App, thread: Uuid, call: &str, owner: &str, e: &Entry, sta
     .bind(&e.action)
     .bind(&e.target)
     .bind(&e.reference)
-    .bind(owner)
+    .bind(requester)
     .bind(approver)
     .bind(asked)
     .bind(state)
@@ -327,12 +330,14 @@ async fn upsert(app: &App, thread: Uuid, call: &str, owner: &str, e: &Entry, sta
 }
 
 /// The gate's answer to a call (`args`: the call's, as the gate showed
-/// it): refused, or approved by `who` and waiting to run. `why`: a refusal
-/// that was not a click (the member wrote instead).
-pub async fn decide(app: &App, thread: Uuid, call: &str, name: &str, args: Option<&Map<String, Value>>, who: &str, allow: bool, why: Option<&str>) {
+/// it), asked by `requester` (whose run it is): refused, or approved by
+/// `who` and waiting to run. `why`: a refusal that was not a click (the
+/// member wrote instead, her access was taken back).
+#[allow(clippy::too_many_arguments)]
+pub async fn decide(app: &App, thread: Uuid, call: &str, name: &str, args: Option<&Map<String, Value>>, requester: &str, who: &str, allow: bool, why: Option<&str>) {
     let Some(e) = entry(name, args) else { return };
     let (state, detail) = if allow { ("approved", None) } else { ("refused", why) };
-    if let Err(err) = upsert(app, thread, call, who, &e, state, Some(who), true, detail, false).await {
+    if let Err(err) = upsert(app, thread, call, requester, &e, state, Some(who), true, detail, false).await {
         tracing::warn!(%thread, call, "journal: {err:#}");
     }
 }
@@ -457,8 +462,10 @@ async fn list_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<F
     let admin = crate::api::is_admin(&m);
     let limit = f.limit.unwrap_or(LIST_MAX).clamp(1, LIST_MAX);
     let rows = sqlx::query(
-        "select j.*, t.title as thread_title, t.owner as thread_owner from wgd_agent.journal j left join wgd_agent.threads t on t.id = j.thread_id
-         where ($1 or j.requester = $2 or j.approver = $2)
+        "select j.*, t.title as thread_title, t.owner as thread_owner,
+                exists (select 1 from wgd_agent.shares s where s.thread_id = j.thread_id and s.login = $2) as shared_with_me
+         from wgd_agent.journal j left join wgd_agent.threads t on t.id = j.thread_id
+         where ($1 or j.requester = $2 or j.approver = $2 or t.owner = $2)
            and ($3::text is null or j.kind = $3)
            and ($4::text is null or j.state = $4 or ($4 = 'pending' and j.state in ('approved', 'running')))
            and ($5::text is null or j.requester = $5 or j.approver = $5)
@@ -490,9 +497,10 @@ async fn list_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<F
         .iter()
         .take(limit as usize)
         .map(|r| {
-            // The conversation: linked for its owner only (the others may not open it).
+            // The conversation: linked for who may open it (its owner, its
+            // invitees while shared); the others may not.
             let owner: Option<String> = r.get("thread_owner");
-            let mine = owner.as_deref() == Some(m.login.as_str());
+            let mine = owner.as_deref() == Some(m.login.as_str()) || r.get::<bool, _>("shared_with_me");
             json!({
                 "id": r.get::<Uuid, _>("id"),
                 "at": r.get::<DateTime<Utc>, _>("created_at"),

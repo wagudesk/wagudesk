@@ -276,9 +276,47 @@ before the switch; the code is the reference).
   Kept 365 days (the hourly purge), also after the thread is deleted or
   the member gone. `GET /api/v1/journal?kind=&state=&person=&from=&to=&before=&limit=`:
   an admin reads the team's, a member the actions she asked for or
-  approved; the conversation is linked for its owner only. The page:
+  approved, and those done in her own threads (a participant's, in a
+  thread she shared); the conversation is linked for who may open it
+  (its owner, its invitees while shared). The requester is the member
+  the run was for (a participant of a shared thread, below). The page:
   « Activité » › « Journal » (filters by type, state, person for admins,
   dates; kept in the address), linked from « Confirmations ».
+- **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
+  `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
+  `threads.follow`; `messages.author`): a conversation's owner invites a
+  member to read it or take part, gives the follow-up to herself or an
+  invitee, takes an invitation back; an invitee may leave. Only `chat`
+  threads. Access (`api::readable` / `writable`, `Db::access`): someone
+  not invited gets 404 everywhere (as for an unknown thread), an invitee
+  without the right 403. Read: the thread, its tool results, files,
+  events, notifications; write: also messages. **A participant's run is
+  hers** (`Live::actor`, `runs.owner`, `Session::owner`): her tools and
+  bearer, her memory and the team's, never the owner's. Its gates wait
+  for her and only her (`api::gate_actor`: the last run's member); a
+  participant neither answers nor refuses (by writing: 409) the owner's;
+  only the run's member steers or stops it (the owner may stop any). Not
+  for an invitee: deleting, sharing, the follow-up, attaching files (they
+  live in the owner's directory), sub-agents (`subtasks::parent_of`).
+  Each message says who wrote it (`author`, on the API and the stream).
+  Notifications: an invitation (`shared`), a follow-up (`follow`), and
+  who follows it up (else the owner) hears of the end of a run someone
+  else asked for (`notify::also_told`); pushed to all her devices for
+  `shared`/`follow`. Search and `conversation_search` read shared threads
+  while shared (`shared_by`), `task_history` with `thread` too. Revoked
+  (by the owner, by leaving, or the member gone from `members.json`,
+  checked every 5 s by `share::spawn`): the row, her follow-up, her
+  notifications of it go; her event stream of it ends (`revoked`); her
+  run in it stops; a gate waiting for her is refused (journal:
+  « accès retiré »). API: `GET /api/v1/threads/{id}/shares`, `PUT|DELETE
+  …/shares/{login}` (`{role, acknowledged}`: a new invitation needs
+  `acknowledged: true`, the page's warning), `PUT …/follow {login|null}`;
+  `GET /threads` adds the threads shared with me (`shared_by`,
+  `shared_by_name`, `role`, `follow`) and, for mine, `shared` (how many
+  people). The page: the panel « Infos » › « Partage » (warning before
+  inviting), an icon « Partager » in the top bar, « Partagées avec vous »
+  in the sidebar, the author above each message of a shared thread, read
+  only said so.
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -314,10 +352,12 @@ before the switch; the code is the reference).
     calling thread left out. `thread=<id>`: its last 5 runs and its last
     messages, the user's and the assistant's texts only (no tool calls or
     results), 1500 characters each, 12 000 in all, marked as data. Someone
-    else's thread is refused like an unknown one (M4). No gate (a read).
+    else's thread is refused like an unknown one (M4), unless it is
+    shared with the member (docs/BACKLOG.md 09). No gate (a read).
   - `conversation_search` (query, limit; docs/BACKLOG.md 08,
     `agent/src/search.rs`): words, "phrase" or -word in the text of the
-    member's own past messages (hers and the assistant's text blocks of a
+    member's own past messages and those of threads shared with her
+    (`shared_by`; hers and the assistant's text blocks of a
     visible message; no tool calls or results, no thinking), French,
     accents folded; a stored generated column `messages.doc` with its GIN
     index `messages_fts`. Snippets (`ts_headline` on the folded text,
@@ -1900,3 +1940,4 @@ Known issues:
 | 2026-12-10 | "Envoyer maintenant" = steering (oi-kit `SteerOperation`: the message joins at the next step boundary, same run), not cancel + resend | cancelling cuts a tool call in flight and loses the text being written; a step is short, and Stop stays for "stop now" |
 | 2026-12-10 | Chat files: uploaded raw to the thread, then named by the message; kept in the `attach` volume beside image_read's images, path `/workspace/attachments/<thread>/<id>` for the model and the tools | no base64 in the JSON body (20 MB files), one place for every chat attachment, the same path for image_read and the coming vm_put/vm_get |
 | 2026-12-12 | Journal of sensitive actions (backlog 10): one table in the agent, written at the gate's answer and around each call (`Source::decorate`), not per tool; an answer it cannot read as done, or no answer, is « résultat inconnu »; admins read the team's, members what they asked for or approved | one place that sees every tool call and every yes; a failure or a cut after the yes is never shown as a success; the same admin/member split as the rest of the agent (a member's conversation stays hers) |
+| 2026-12-12 | Shared conversations (backlog 09): an invitee's run is hers (her tools, bearer and memory, never the owner's); a gate waits for the member whose run asked, and only her; someone not invited gets 404, an invitee without the right 403; a new invitation needs the warning acknowledged; revoking (or leaving the team) ends her stream, stops her run, refuses her gate | nobody gains a right through a share (a participant can only do what she could already do, the owner's actions stay the owner's); the thread's existence is not told; the search and the journal follow the same access |

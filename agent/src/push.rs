@@ -109,15 +109,20 @@ pub fn payload(title: Option<&str>, status: &str, thread: uuid::Uuid) -> Value {
         "failed" => "Échec",
         "waiting" => "Attend votre confirmation",
         "interrupted" => "Interrompue",
+        // A shared thread (docs/BACKLOG.md 09).
+        "shared" => "Partagée avec vous",
+        "follow" => "Vous en avez le suivi",
         s => s,
     };
     json!({ "title": title.unwrap_or("Tâche").trim_start_matches("↳ ").to_string(), "body": what, "url": format!("t/{thread}"), "tag": thread.to_string() })
 }
 
-/// To each of `login`'s devices that wants `status`, in the background.
+/// To each of `login`'s devices that wants `status`, in the background;
+/// a status the devices do not choose (a share: `shared`, `follow`) to all.
 pub fn send(app: Arc<App>, login: String, status: String, body: Value) {
     tokio::spawn(async move {
-        if let Err(e) = send_now(&app, &login, Some(&status), &body).await {
+        let only = STATUSES.contains(&status.as_str()).then_some(status.as_str());
+        if let Err(e) = send_now(&app, &login, only, &body).await {
             tracing::warn!(login, "push: {e:#}");
         }
     });

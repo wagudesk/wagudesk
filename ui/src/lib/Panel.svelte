@@ -8,8 +8,10 @@
   import { app } from './state.svelte.js'
   import { prefs, setPref, narrow, TOOL_MODES } from './prefs.svelte.js'
   import { toolLabel } from './tools.js'
+  import Share from './Share.svelte'
 
-  let { id, messages = [], running = false, gates = [], queued = [], failure = '', files = [] } = $props()
+  /** gatesFor: the name of whom the open gates wait for, when not me (a shared thread); onshare: its sharing changed. */
+  let { id, messages = [], running = false, gates = [], queued = [], failure = '', files = [], gatesFor = null, onshare = () => {} } = $props()
 
   const close = () => setPref('panel', false)
 
@@ -86,7 +88,7 @@
       {#if running}
         <p class="st run"><span class="spin"></span>{calls.current ? `En cours : ${calls.current}` : 'Wagu répond…'}</p>
       {:else if gates.length}
-        <p class="st wait"><Icon name="shield" size={14} /> En attente de votre accord</p>
+        <p class="st wait"><Icon name="shield" size={14} /> {gatesFor ? `En attente de l'accord de ${gatesFor}` : 'En attente de votre accord'}</p>
         <ul class="list">
           {#each gates as g (g.id)}<li><button class="lnk" onclick={() => jump(g.id)}>{toolLabel(g.name).label}</button></li>{/each}
         </ul>
@@ -98,6 +100,8 @@
       {#if queued.length}<p class="sub">{queued.length === 1 ? '1 message attend' : `${queued.length} messages attendent`} la prochaine étape.</p>{/if}
       {#if calls.count}<p class="sub">{calls.count === 1 ? '1 action' : `${calls.count} actions`} dans cette conversation.</p>{/if}
     </section>
+
+    <Share {id} onchange={onshare} />
 
     {#if steps.length}
       <section>

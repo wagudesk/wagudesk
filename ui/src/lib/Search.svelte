@@ -48,7 +48,9 @@
     const opts = d.getFullYear() === now.getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }
     return d.toLocaleDateString('fr-CH', opts)
   }
-  const who = (r) => (r.role === 'user' ? 'Vous' : app.me?.assistant || 'Assistant')
+  const who = (r) => (r.role === 'user' ? (r.shared_by ? 'Message' : 'Vous') : app.me?.assistant || 'Assistant')
+  // A conversation shared with me (docs/BACKLOG.md 09): its owner's name.
+  const sharedBy = (r) => r.shared_by && (app.threads.find((t) => t.id === r.thread)?.shared_by_name ?? r.shared_by)
 </script>
 
 <div class="side-search">
@@ -67,6 +69,7 @@
         {#each results as r (r.thread + ':' + (r.message ?? r.at))}
           <a class="hit" href={href(r)} onclick={() => (app.side = false)}>
             <span class="head"><span class="title">{r.title || 'Sans titre'}</span><span class="date">{when(r.at)}</span></span>
+            {#if r.shared_by}<span class="by">Partagé par {sharedBy(r)}</span>{/if}
             <span class="snip"><span class="who">{who(r)} :</span> {#each r.snippet as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}</span>
           </a>
         {:else}
@@ -91,6 +94,7 @@
   .head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   .title { flex: 1; min-width: 0; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .date { flex: none; font-size: 11.5px; color: var(--wg-muted); }
+  .by { font-size: 11.5px; color: var(--wg-muted); }
   .snip { color: var(--wg-muted); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .who { color: var(--wg-text); }
   mark { background: var(--accent-soft); color: var(--accent-text); border-radius: 3px; padding: 0 1px; }

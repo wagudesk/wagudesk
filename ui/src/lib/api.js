@@ -31,6 +31,11 @@ export const api = {
   create: (id) => call('PUT', `/threads/${id}`),
   thread: (id) => call('GET', `/threads/${id}`),
   remove: (id) => call('DELETE', `/threads/${id}`),
+  // Shared conversations (agent/src/share.rs, docs/BACKLOG.md 09): role "read" or "write".
+  shares: (id) => call('GET', `/threads/${id}/shares`),
+  share: (id, login, role, acknowledged) => call('PUT', `/threads/${id}/shares/${encodeURIComponent(login)}`, { role, acknowledged }),
+  unshare: (id, login) => call('DELETE', `/threads/${id}/shares/${encodeURIComponent(login)}`),
+  follow: (id, login) => call('PUT', `/threads/${id}/follow`, { login }),
   // Full-text search of my messages (agent/src/search.rs): [{thread, title, kind, message, role, at, snippet: [{text, hit}]}].
   search: (q, limit) => call('GET', `/search?${new URLSearchParams({ q, ...(limit ? { limit } : {}) })}`).then((r) => r.results),
   send: (id, msg) => call('POST', `/threads/${id}/messages`, msg),
@@ -130,11 +135,11 @@ export function listen(id, on, onLost) {
   return () => es.close()
 }
 
-/** The member's events across their threads (tasks, task, gate, resync, notification, notifications_read).
+/** The member's events across their threads (tasks, task, gate, resync, notification, notifications_read, threads: my list of conversations changed, a share).
  *  On a lost connection: `onLost` (the caller reopens; `tasks` comes again). */
 export function listenTasks(on, onLost) {
   const es = new EventSource(`${base}/api/v1/events`)
-  for (const name of ['tasks', 'task', 'gate', 'resync', 'notification', 'notifications_read']) {
+  for (const name of ['tasks', 'task', 'gate', 'resync', 'notification', 'notifications_read', 'threads']) {
     es.addEventListener(name, (e) => {
       try { on(name, JSON.parse(e.data)) } catch (err) { console.warn(name, err) }
     })

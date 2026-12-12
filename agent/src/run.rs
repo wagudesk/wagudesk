@@ -44,11 +44,27 @@ pub struct Live {
     /// Messages sent while the run goes, for its next step. Its lock also
     /// guards `running` against a message arriving as the run ends.
     pub steer: SteerQueue,
+    /// Whose run it is (docs/BACKLOG.md 09): the member whose rights it
+    /// has, the only one who may add to it or stop it besides the owner.
+    /// None: not said yet (the thread's owner).
+    pub actor: Mutex<Option<String>>,
 }
 
 impl Live {
     pub fn new() -> Self {
-        Self { tx: broadcast::channel(1024).0, partial: Mutex::new(Conversation::empty()), cancel: Mutex::new(CancellationToken::new()), running: AtomicBool::new(false), steer: Default::default() }
+        Self { tx: broadcast::channel(1024).0, partial: Mutex::new(Conversation::empty()), cancel: Mutex::new(CancellationToken::new()), running: AtomicBool::new(false), steer: Default::default(), actor: Mutex::new(None) }
+    }
+
+    /// Claims the thread for a run of `login`'s (None: one is running).
+    pub fn start_as(&self, login: &str) -> Option<CancellationToken> {
+        let c = self.start()?;
+        *self.actor.lock().unwrap() = Some(login.to_string());
+        Some(c)
+    }
+
+    /// Whose run is going (or went last).
+    pub fn actor(&self) -> Option<String> {
+        self.actor.lock().unwrap().clone()
     }
 
     pub fn send(&self, name: &'static str, data: Value) {
@@ -67,6 +83,7 @@ impl Live {
         }
         let c = CancellationToken::new();
         *self.cancel.lock().unwrap() = c.clone();
+        *self.actor.lock().unwrap() = None;
         Some(c)
     }
 
@@ -162,11 +179,14 @@ impl EffectHandler<Session, Effect> for Runtime {
             }
         }
         let messages = merged.messages();
-        self.app.db.add_messages(self.thread, messages).await?;
+        // Whose they are: the member the run is for (a shared thread's
+        // participant, docs/BACKLOG.md 09), her messages sent meanwhile too.
+        self.app.db.add_messages_by(self.thread, messages, Some(&self.owner)).await?;
         *self.live.partial.lock().unwrap() = Conversation::empty();
         self.task.on_messages(messages).await;
         for m in messages {
-            if let Some(v) = crate::view::message(m) {
+            if let Some(mut v) = crate::view::message(m) {
+                v["author"] = json!(self.owner);
                 self.live.send("message", v);
             }
         }
@@ -227,6 +247,7 @@ pub async fn run(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, ca
 /// sent meanwhile ("envoyer maintenant") join at the next step; one sent
 /// as the last step ended gives another round of the same run (one row).
 pub async fn run_task(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live>, cancel: CancellationToken, trigger: &'static str) {
+    *live.actor.lock().unwrap() = Some(owner.clone());
     let task = match crate::tasks::begin(&app, thread, &owner, trigger, &live, &cancel).await {
         Ok(Some(t)) => Arc::new(t),
         Ok(None) => {
@@ -250,8 +271,11 @@ pub async fn run_task(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live
             // Stopped with messages still queued: kept in the thread, unanswered.
             let left: Vec<Message> = q.drain(..).map(Message::with_steer).collect();
             if !left.is_empty() {
-                match app.db.add_messages(thread, &left).await {
-                    Ok(()) => left.iter().filter_map(crate::view::message).for_each(|v| live.send("message", v)),
+                match app.db.add_messages_by(thread, &left, Some(&owner)).await {
+                    Ok(()) => left.iter().filter_map(crate::view::message).for_each(|mut v| {
+                        v["author"] = json!(owner);
+                        live.send("message", v)
+                    }),
                     Err(e) => tracing::warn!(%thread, "queued messages: {e:#}"),
                 }
             }
@@ -265,7 +289,7 @@ pub async fn run_task(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live
         // Sent as the last step ended: another round. Writing instead of
         // answering a gate refuses its calls, as for a new message.
         if outcome.status == "waiting" {
-            match crate::api::close_gates(&app, thread).await {
+            match crate::api::close_gates(&app, thread, &owner, None).await {
                 Ok(ids) => ids.into_iter().for_each(|id| live.send("gate", json!({ "id": id, "answer": "deny" }))),
                 Err(e) => {
                     tracing::error!(%thread, "closing gates: {e:#}");

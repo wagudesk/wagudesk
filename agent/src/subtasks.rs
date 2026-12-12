@@ -160,7 +160,7 @@ pub async fn start(app: &Arc<App>, owner: &str, parent: Option<Uuid>, s: Start) 
         .map_err(|e| e.to_string())?;
     let message = oi_kit_provider_types::conversation::message::Message::user().with_text(opening(instructions)).with_id(Uuid::new_v4().to_string());
     let client = Uuid::parse_str(message.id.as_deref().unwrap_or_default()).unwrap_or_else(|_| Uuid::new_v4());
-    app.db.add_user_message(thread, client, &message, title).await.map_err(|e| e.to_string())?;
+    app.db.add_user_message(thread, client, &message, title, None).await.map_err(|e| e.to_string())?;
     let live = app.live(thread);
     if let Some(cancel) = live.start() {
         tokio::spawn(crate::run::run_task(app.clone(), thread, owner.to_string(), live, cancel, "agent"));
@@ -337,7 +337,7 @@ async fn stop(app: &App, owner: &str, c: &Child) {
         return;
     }
     if c.status.as_deref() == Some("waiting") {
-        if let Err(e) = crate::api::close_gates(app, c.id).await {
+        if let Err(e) = crate::api::close_gates(app, c.id, owner, None).await {
             tracing::warn!(thread = %c.id, "closing a sub-agent's gates: {e:#}");
         }
         let summary = "Arrêtée par l'assistant.";

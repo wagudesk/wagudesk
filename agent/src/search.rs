@@ -2,12 +2,16 @@
 //! text of the messages she sees (store.rs `message_text`: the user's and
 //! the assistant's texts, no tool calls or results, no thinking), French,
 //! accents and case folded, words, "exact phrases" and -excluded words
-//! (websearch syntax). Only her own threads: another member's, even a
-//! team task's run an admin may open, never comes out, not even as a
-//! snippet; a deleted thread's messages go with it (on delete cascade).
+//! (websearch syntax). Only her own threads and those shared with her
+//! while they are (docs/BACKLOG.md 09; `shared_by` names their owner):
+//! another member's, even a team task's run an admin may open, never
+//! comes out, not even as a snippet; nor a shared one once its invitation
+//! is taken back; a deleted thread's messages go with it (on delete
+//! cascade).
 //!
 //! GET /api/v1/search?q=…&limit=… -> {results: [{thread, title, kind,
-//! message, role, at, snippet: [{text, hit}]}]}: best match first, at most
+//! message, role, at, snippet: [{text, hit}], shared_by}], names: {login:
+//! name}}: best match first, at most
 //! PER_THREAD messages of a thread; `message` is the message's id (the
 //! page scrolls to it: /t/{thread}?m={message}). The assistant's tool,
 //! `conversation_search` (builtin.rs), reads the same, the calling thread
@@ -55,6 +59,8 @@ pub struct Hit {
     pub role: String,
     pub at: DateTime<Utc>,
     pub snippet: Vec<Seg>,
+    /// A thread shared with her: its owner.
+    pub shared_by: Option<String>,
 }
 
 /// A piece of a snippet: a match (`hit`) or the text around it.
@@ -83,14 +89,15 @@ pub async fn search(app: &App, owner: &str, query: &str, exclude: Option<Uuid>, 
     let rows = sqlx::query(
         "with q as (select websearch_to_tsquery('french', wgd_agent.fold($2)) as q),
          found as (
-           select m.seq, m.thread_id, m.body->>'id' as mid, m.body->>'role' as role, m.created_at, t.title, t.kind,
+           select m.seq, m.thread_id, m.body->>'id' as mid, m.body->>'role' as role, m.created_at, t.title, t.kind, t.owner,
                   ts_rank(m.doc, q.q) as rank,
                   row_number() over (partition by m.thread_id order by ts_rank(m.doc, q.q) desc, m.seq desc) as n
            from wgd_agent.messages m join wgd_agent.threads t on t.id = m.thread_id, q
-           where t.owner = $1 and m.doc @@ q.q and ($3::uuid is null or t.id <> $3)
+           where (t.owner = $1 or exists (select 1 from wgd_agent.shares s where s.thread_id = t.id and s.login = $1))
+             and m.doc @@ q.q and ($3::uuid is null or t.id <> $3)
          ),
          best as (select * from found where n <= $5 order by rank desc, seq desc limit $4)
-         select b.thread_id, b.mid, b.role, b.created_at, b.title, b.kind, wgd_agent.message_text(m.body) as text,
+         select b.thread_id, b.mid, b.role, b.created_at, b.title, b.kind, b.owner, wgd_agent.message_text(m.body) as text,
                 ts_headline('french', wgd_agent.fold(wgd_agent.message_text(m.body)), q.q, $6) as hl
          from best b join wgd_agent.messages m on m.seq = b.seq, q
          order by b.rank desc, b.seq desc",
@@ -108,6 +115,7 @@ pub async fn search(app: &App, owner: &str, query: &str, exclude: Option<Uuid>, 
         .map(|r| {
             let text: String = r.get("text");
             let hl: String = r.get("hl");
+            let thread_owner: String = r.get("owner");
             Hit {
                 thread: r.get("thread_id"),
                 title: r.get("title"),
@@ -116,6 +124,7 @@ pub async fn search(app: &App, owner: &str, query: &str, exclude: Option<Uuid>, 
                 role: r.get("role"),
                 at: r.get("created_at"),
                 snippet: snippet(&text, &hl),
+                shared_by: (thread_owner != owner).then_some(thread_owner),
             }
         })
         .collect())
@@ -234,7 +243,7 @@ fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
 }
 
-/// GET /api/v1/search?q=…: the member's own messages (see above).
+/// GET /api/v1/search?q=…: the member's messages, hers and shared with her (see above).
 async fn list(State(app): State<Arc<App>>, h: HeaderMap, Query(p): Query<Params>) -> Response {
     let m = match crate::api::who(&app, &h) {
         Ok(m) => m,
@@ -245,7 +254,11 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap, Query(p): Query<Params>
         Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
     };
     match search(&app, &m.login, &q, None, p.limit.unwrap_or(LIMIT).clamp(1, MAX)).await {
-        Ok(hits) => Json(json!({ "results": hits })).into_response(),
+        Ok(hits) => {
+            // The owners of the threads shared with her, by name.
+            let names: serde_json::Map<String, serde_json::Value> = hits.iter().filter_map(|h| h.shared_by.clone()).map(|l| (l.clone(), json!(crate::api::name_of(&app, &l)))).collect();
+            Json(json!({ "results": hits, "names": names })).into_response()
+        }
         Err(e) => {
             tracing::error!("search: {e:#}");
             err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne")

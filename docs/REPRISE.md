@@ -91,8 +91,12 @@ outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md 
   mail ? 365 jours et un export ? un membre voit-il les actions d'équipe qui
   le concernent ? (Si un outil change ses mots de réussite, ses succès
   passent en « résultat inconnu » : `success_prefixes` dans journal.rs.)
-- Fiche 09 (sessions partagées) : à faire après la 08 ; la recherche devra
-  suivre les accès partagés.
+- Fiche 09 (sessions partagées) : **faite sur `feat/09-share`** (au-dessus de
+  `integ/ui-3`, pas mergée ; agent/src/share.rs ; `tests/agent.mjs` 711/711).
+  Choix : une participante agit avec ses accès et sa mémoire, jamais ceux du
+  créateur ; une confirmation attend la personne dont la réponse l'a
+  demandée, elle seule ; révoquer retire fil, résultats, recherche,
+  notifications (docs/BACKLOG.md 09). À relire puis merger dans `integ/ui-3`.
 - Fiche 04 en vrai : redéployer mcp-compta et l'agent, une boîte avec un
   dossier Brouillons, une tâche d'équipe, un essai sur de vraies données
   (attention : une échéance stockée à minuit local peut relancer un jour tôt).

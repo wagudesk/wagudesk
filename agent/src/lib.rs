@@ -38,6 +38,7 @@ mod notify;
 mod push;
 mod schedule;
 mod search;
+mod share;
 mod subtasks;
 mod suggest;
 mod view;
@@ -217,6 +218,8 @@ pub async fn main() -> Result<()> {
     }
     // Scheduled tasks and the departed members' threads (schedule.rs).
     schedule::spawn(app.clone());
+    // Shared threads: the members gone lose their invitations (share.rs).
+    share::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

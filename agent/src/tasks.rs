@@ -484,7 +484,10 @@ pub async fn recover(app: &Arc<App>) -> Result<()> {
 
 async fn recover_thread(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str) -> Result<()> {
     let conv = app.db.conversation(thread).await?;
-    let member = app.members.get().iter().any(|m| m.login == owner);
+    // Resumed as the member it ran for: still one, and still allowed to
+    // write in it (a shared thread's participant, docs/BACKLOG.md 09).
+    let member = app.members.get().iter().any(|m| m.login == owner)
+        && app.db.access(thread, owner).await?.is_some_and(|a| a.role != crate::store::Role::Read);
     // A business event's pass (dunning.rs) is never resumed by the model:
     // its drafts half made are told, the next pass starts afresh.
     let event = crate::dunning::on_restart(app, thread).await?;
@@ -527,7 +530,11 @@ pub async fn list(app: &App, owner: &str) -> Result<Vec<Value>> {
         "select t.id, t.title, t.kind, t.status, t.summary, t.updated_at, r.id as run_id, r.trigger, r.status as run_status, r.reason, r.started_at, r.ended_at, r.calls, r.input_tokens, r.output_tokens, r.cost
          from wgd_agent.threads t
          left join lateral (select * from wgd_agent.runs where thread_id = t.id order by started_at desc limit 1) r on true
-         where t.owner = $1 and t.status is not null
+         where t.status is not null
+           -- Hers: those whose last run was hers (its gates wait for her),
+           -- in her threads or one shared with her (docs/BACKLOG.md 09).
+           and coalesce(r.owner, t.owner) = $1
+           and (t.owner = $1 or exists (select 1 from wgd_agent.shares s where s.thread_id = t.id and s.login = $1))
          order by (t.status = any($2)) desc, t.updated_at desc limit 60",
     )
     .bind(owner)

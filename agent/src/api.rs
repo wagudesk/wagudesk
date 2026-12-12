@@ -56,6 +56,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::push::router(app.clone()))
         .merge(crate::suggest::router(app.clone()))
         .merge(crate::search::router(app.clone()))
+        .merge(crate::share::router(app.clone()))
         .merge(crate::journal::router(app.clone()))
         .merge(crate::tasks::router(app));
     match ui {
@@ -227,22 +228,32 @@ async fn set_permissions(State(app): St, h: HeaderMap, Json(req): Json<Permissio
     }
 }
 
+/// My threads, then those shared with me (docs/BACKLOG.md 09: `shared_by`,
+/// its owner, and `role`, read or write); mine that are shared say with
+/// how many people (`shared`) and who follows them up.
 async fn threads(State(app): St, h: HeaderMap) -> Response {
     let m = member!(app, h);
-    match app.db.threads(&m.login).await {
-        Ok(ts) => {
-            let live = app.live.lock().unwrap();
-            let list: Vec<Value> = ts
-                .into_iter()
-                .map(|t| {
-                    let running = live.get(&t.id).is_some_and(|l| l.running.load(Ordering::SeqCst));
-                    json!({ "id": t.id, "title": t.title, "updated_at": t.updated_at, "running": running, "status": t.status, "kind": t.kind, "parent": t.parent })
-                })
-                .collect();
-            Json(json!({ "threads": list })).into_response()
-        }
-        Err(e) => internal(e),
-    }
+    let (ts, shared, mine) = match tokio::try_join!(app.db.threads(&m.login), app.db.shared_with(&m.login), app.db.my_shares(&m.login)) {
+        Ok(x) => x,
+        Err(e) => return internal(e),
+    };
+    let members = app.members.get();
+    let name = |l: &str| members.iter().find(|x| x.login == l).map(|x| if x.name.is_empty() { x.login.clone() } else { x.name.clone() }).unwrap_or_else(|| l.to_string());
+    let live = app.live.lock().unwrap();
+    let running = |id: &Uuid| live.get(id).is_some_and(|l| l.running.load(Ordering::SeqCst));
+    let mut list: Vec<Value> = ts
+        .into_iter()
+        .map(|t| {
+            let (n, follow) = mine.get(&t.id).cloned().unwrap_or((0, None));
+            json!({ "id": t.id, "title": t.title, "updated_at": t.updated_at, "running": running(&t.id), "status": t.status, "kind": t.kind, "parent": t.parent, "shared": n, "follow": follow })
+        })
+        .collect();
+    list.extend(shared.into_iter().map(|a| {
+        let t = a.thread;
+        json!({ "id": t.id, "title": t.title, "updated_at": t.updated_at, "running": running(&t.id), "status": t.status, "kind": t.kind, "parent": t.parent,
+                "shared_by": a.owner, "shared_by_name": name(&a.owner), "role": a.role.as_str(), "follow": a.follow })
+    }));
+    Json(json!({ "threads": list })).into_response()
 }
 
 async fn create(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -258,19 +269,67 @@ async fn create(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     }
 }
 
-/// The thread as `m` may read it: theirs, or, for an admin, a team task's
-/// run as another member (read only): the thread, and its owner when it
-/// is not theirs.
-async fn readable(app: &App, m: &Member, id: Uuid) -> anyhow::Result<Option<(crate::store::Thread, Option<String>)>> {
-    if let Some(t) = app.db.thread(id, &m.login).await? {
-        return Ok(Some((t, None)));
+/// A thread as a member may open it.
+pub(crate) struct Seen {
+    pub thread: crate::store::Thread,
+    pub owner: String,
+    /// owner, write (shared to take part), read (shared to read), team (a
+    /// team task's run an admin reads).
+    pub role: &'static str,
+    pub follow: Option<String>,
+}
+
+impl Seen {
+    pub fn writes(&self) -> bool {
+        matches!(self.role, "owner" | "write")
+    }
+}
+
+/// The thread as `m` may read it: hers, shared with her (docs/BACKLOG.md
+/// 09), or, for an admin, a team task's run as another member (read
+/// only). None for anyone else, as for an unknown thread (404: its
+/// existence is not told).
+pub(crate) async fn readable(app: &App, m: &Member, id: Uuid) -> anyhow::Result<Option<Seen>> {
+    if let Some(a) = app.db.access(id, &m.login).await? {
+        return Ok(Some(Seen { thread: a.thread, owner: a.owner, role: a.role.as_str(), follow: a.follow }));
     }
     if is_admin(m) {
         if let Some((t, owner)) = app.db.team_task_thread(id).await? {
-            return Ok(Some((t, Some(owner))));
+            return Ok(Some(Seen { thread: t, owner, role: "team", follow: None }));
         }
     }
     Ok(None)
+}
+
+/// The thread `m` may write in (hers, or shared to take part): 404 for
+/// anyone who may not open it (an admin reading a team task's run too,
+/// as before sharing), 403 for an invitee who may only read.
+async fn writable(app: &App, m: &Member, id: Uuid) -> Result<Seen, Response> {
+    match readable(app, m, id).await {
+        Ok(Some(s)) if s.writes() => Ok(s),
+        Ok(Some(s)) if s.role == "team" => Err(err(StatusCode::NOT_FOUND, "fil inconnu")),
+        Ok(Some(_)) => Err(err(StatusCode::FORBIDDEN, "lecture seule : vous pouvez lire cette conversation, pas y écrire")),
+        Ok(None) => Err(err(StatusCode::NOT_FOUND, "fil inconnu")),
+        Err(e) => Err(internal(e)),
+    }
+}
+
+/// A member's name as the page shows it.
+pub(crate) fn name_of(app: &App, login: &str) -> String {
+    app.members.get().iter().find(|x| x.login == login).map(|x| if x.name.is_empty() { x.login.clone() } else { x.name.clone() }).unwrap_or_else(|| login.to_string())
+}
+
+/// Whom the thread's open gates wait for: the member whose run asked
+/// (the call runs with her rights), else its owner.
+pub(crate) async fn gate_actor(app: &App, thread: Uuid, owner: &str) -> String {
+    match app.db.last_actor(thread).await {
+        Ok(Some(a)) => a,
+        Ok(None) => owner.to_string(),
+        Err(e) => {
+            tracing::warn!(%thread, "gate's member: {e:#}");
+            owner.to_string()
+        }
+    }
 }
 
 async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -279,13 +338,14 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         Ok(i) => i,
         Err(r) => return r,
     };
-    let (t, other) = match readable(&app, &m, id).await {
+    let seen = match readable(&app, &m, id).await {
         Ok(Some(t)) => t,
         Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
         Err(e) => return internal(e),
     };
-    // Opened by its owner: its notifications are read (notify.rs).
-    if other.is_none() {
+    let t = seen.thread.clone();
+    // Opened by its owner or an invitee: her notifications of it are read (notify.rs).
+    if seen.role != "team" {
         crate::notify::read_thread(&app, &m.login, id).await;
     }
     let conv = match app.db.conversation(id).await {
@@ -293,8 +353,26 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         Err(e) => return internal(e),
     };
     let live = app.live(id);
-    let messages = crate::view::messages(&conv);
+    // Who wrote each message (docs/BACKLOG.md 09).
+    let authors = app.db.authors(id).await.unwrap_or_default();
+    let mut messages = crate::view::messages(&conv);
+    for v in messages.iter_mut() {
+        if let Some(a) = v["id"].as_str().and_then(|i| authors.get(i)) {
+            v["author"] = json!(a);
+        }
+    }
     let gates = crate::view::pending_gates(&conv);
+    let gates_for = if gates.is_empty() { None } else { Some(gate_actor(&app, id, &seen.owner).await) };
+    // Its sharing (docs/BACKLOG.md 09): who may open it, how; who follows it up; the names.
+    let shares = if seen.role == "team" { vec![] } else { app.db.shares(id).await.unwrap_or_default() };
+    let mut people: Vec<String> = vec![seen.owner.clone()];
+    people.extend(shares.iter().map(|s| s.login.clone()));
+    people.extend(authors.values().cloned());
+    people.extend(gates_for.clone());
+    people.sort();
+    people.dedup();
+    let names: serde_json::Map<String, Value> = people.iter().map(|l| (l.clone(), json!(name_of(&app, l)))).collect();
+    let actor = if live.running.load(Ordering::SeqCst) { live.actor().or_else(|| Some(seen.owner.clone())) } else { None };
     // Where it comes from (the page's banner): a scheduled task's
     // definition and how it started, a sub-agent's parent conversation.
     let mut origin = json!(null);
@@ -312,7 +390,12 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         let title: Option<String> = sqlx::query_scalar("select title from wgd_agent.threads where id = $1").bind(p).fetch_optional(app.db.pool()).await.ok().flatten().flatten();
         origin = json!({ "parent": p, "parent_title": title });
     }
-    Json(json!({ "thread": t, "origin": origin, "readonly": other.is_some(), "owner": other, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued() })).into_response()
+    let other = (seen.role == "team").then(|| seen.owner.clone());
+    Json(json!({
+        "thread": t, "origin": origin, "readonly": !seen.writes(), "owner": other, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued(),
+        "access": seen.role, "thread_owner": seen.owner, "follow": seen.follow, "shares": shares, "names": names, "gates_for": gates_for, "actor": actor,
+    }))
+    .into_response()
 }
 
 async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -321,6 +404,13 @@ async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         Ok(i) => i,
         Err(r) => return r,
     };
+    // Only its owner deletes it: an invitee is told no, anyone else that it does not exist.
+    match readable(&app, &m, id).await {
+        Ok(Some(s)) if s.role == "owner" => {}
+        Ok(Some(s)) if s.role != "team" => return err(StatusCode::FORBIDDEN, "seule la personne qui a créé la conversation peut la supprimer"),
+        Ok(_) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
+        Err(e) => return internal(e),
+    }
     let live = app.live(id);
     live.cancel.lock().unwrap().cancel();
     match app.db.delete_thread(id, &m.login).await {
@@ -384,10 +474,13 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     if let Err(r) = images(&req.images) {
         return r;
     }
-    match app.db.thread(thread, &m.login).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
-        Err(e) => return internal(e),
+    let seen = match writable(&app, &m, thread).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    // Files live with the thread's owner (files.rs): only she attaches them.
+    if !req.files.is_empty() && seen.owner != m.login {
+        return err(StatusCode::FORBIDDEN, "seule la personne qui a créé la conversation peut y joindre des fichiers");
     }
     // The same message again (a retry): nothing new.
     match app.db.has_client_message(thread, client).await {
@@ -429,11 +522,19 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     // A run going: "envoyer maintenant", the message waits for its next step.
     let queue = live.steer.lock().await;
     let cancel = if live.running.load(Ordering::SeqCst) {
+        // Only into one's own run: it has its member's rights (docs/BACKLOG.md 09).
+        let actor = live.actor().unwrap_or_else(|| seen.owner.clone());
+        if actor != m.login {
+            return err(StatusCode::CONFLICT, &format!("une réponse est en cours pour {} : attendez qu'elle finisse", name_of(&app, &actor)));
+        }
         let mut queue = queue;
         if queue.iter().any(|q| q.id == message.id) {
             return (StatusCode::OK, Json(json!({ "run": false, "duplicate": true }))).into_response();
         }
-        let shown = crate::view::message(&message);
+        let shown = crate::view::message(&message).map(|mut v| {
+            v["author"] = json!(m.login);
+            v
+        });
         queue.push_back(message);
         queue.extend(notes);
         drop(queue);
@@ -444,12 +545,24 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
         tracing::info!(thread = %thread, login = m.login, "message for the next step");
         return (StatusCode::ACCEPTED, Json(json!({ "run": true, "queued": true }))).into_response();
     } else {
-        let Some(c) = live.start() else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
+        // A confirmation waits for another participant: her action is
+        // hers to refuse (its owner may still write, which refuses it).
+        if seen.owner != m.login {
+            if let Ok(conv) = app.db.conversation(thread).await {
+                if !crate::view::pending_gates(&conv).is_empty() {
+                    let actor = gate_actor(&app, thread, &seen.owner).await;
+                    if actor != m.login {
+                        return err(StatusCode::CONFLICT, &format!("une confirmation attend la réponse de {}", name_of(&app, &actor)));
+                    }
+                }
+            }
+        }
+        let Some(c) = live.start_as(&m.login) else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
         drop(queue);
         c
     };
     // Writing instead of answering a gate: its calls are refused.
-    if let Err(e) = close_gates(&app, thread).await {
+    if let Err(e) = close_gates(&app, thread, &m.login, None).await {
         live.running.store(false, Ordering::SeqCst);
         return internal(e);
     }
@@ -461,7 +574,7 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
         let f = &req.files[0];
         format!("Fichier : {}", if f.name.trim().is_empty() { crate::files::display_name(&f.id) } else { f.name.trim() })
     };
-    match app.db.add_user_message(thread, client, &message, &title).await {
+    match app.db.add_user_message(thread, client, &message, &title, Some(&m.login)).await {
         Ok(true) => {}
         Ok(false) => {
             live.running.store(false, Ordering::SeqCst);
@@ -472,11 +585,12 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
             return internal(e);
         }
     }
-    if let Some(v) = crate::view::message(&message) {
+    if let Some(mut v) = crate::view::message(&message) {
+        v["author"] = json!(m.login);
         live.send("message", v);
     }
     if !notes.is_empty() {
-        if let Err(e) = app.db.add_messages(thread, &notes).await {
+        if let Err(e) = app.db.add_messages_by(thread, &notes, Some(&m.login)).await {
             live.running.store(false, Ordering::SeqCst);
             return internal(e);
         }
@@ -514,9 +628,9 @@ async fn attach(app: &App, login: &str, thread: Uuid, client: Uuid, list: &[Imag
     Ok(Message::user().with_text(note).agent_only().with_generated_id_if_missing())
 }
 
-/// Refuses the calls of the gates still open (the user wrote instead);
-/// their ids.
-pub(crate) async fn close_gates(app: &App, thread: Uuid) -> anyhow::Result<Vec<String>> {
+/// Refuses the calls of the gates still open: `by` wrote instead (or took
+/// the access of the member they waited for back: `why`); their ids.
+pub(crate) async fn close_gates(app: &App, thread: Uuid, by: &str, why: Option<&str>) -> anyhow::Result<Vec<String>> {
     use rmcp::model::{CallToolResult, ContentBlock};
     let conv = app.db.conversation(thread).await?;
     let open = crate::view::pending_gates(&conv);
@@ -527,16 +641,18 @@ pub(crate) async fn close_gates(app: &App, thread: Uuid) -> anyhow::Result<Vec<S
     let mut ids = Vec::new();
     for g in &open {
         let id = g["id"].as_str().unwrap_or_default();
-        m = m.with_tool_response(id, Ok(CallToolResult::error(vec![ContentBlock::text("L'utilisateur n'a pas confirmé : il a écrit un nouveau message à la place.")])));
+        m = m.with_tool_response(id, Ok(CallToolResult::error(vec![ContentBlock::text(why.unwrap_or("L'utilisateur n'a pas confirmé : il a écrit un nouveau message à la place."))])));
         ids.push(id.to_string());
     }
     app.db.add_messages(thread, &[m.with_generated_id_if_missing()]).await?;
-    // The journal (journal.rs): refused by its owner, who wrote instead.
+    // The journal (journal.rs): asked by the member whose run it was,
+    // refused by who wrote instead.
     let owner: Option<String> = sqlx::query_scalar("select owner from wgd_agent.threads where id = $1").bind(thread).fetch_optional(app.db.pool()).await?;
     if let Some(owner) = owner {
+        let requester = gate_actor(app, thread, &owner).await;
         for g in &open {
-            let why = Some("Pas confirmée : un nouveau message a été écrit à la place.");
-            crate::journal::decide(app, thread, g["id"].as_str().unwrap_or_default(), g["name"].as_str().unwrap_or_default(), g["args"].as_object(), &owner, false, why).await;
+            let why = Some(if why.is_some() { "Pas confirmée : l'accès à la conversation a été retiré." } else { "Pas confirmée : un nouveau message a été écrit à la place." });
+            crate::journal::decide(app, thread, g["id"].as_str().unwrap_or_default(), g["name"].as_str().unwrap_or_default(), g["args"].as_object(), &requester, by, false, why).await;
         }
     }
     Ok(ids)
@@ -556,13 +672,18 @@ async fn gate(State(app): St, h: HeaderMap, Path((id, call)): Path<(String, Stri
         Ok(t) => t,
         Err(r) => return r,
     };
-    match app.db.thread(thread, &m.login).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
-        Err(e) => return internal(e),
+    let seen = match writable(&app, &m, thread).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    // A gate waits for the member whose run asked: the call runs with her
+    // rights, so only she says yes (docs/BACKLOG.md 09), not even the owner.
+    let actor = gate_actor(&app, thread, &seen.owner).await;
+    if actor != m.login {
+        return err(StatusCode::FORBIDDEN, &format!("cette confirmation attend la réponse de {}", name_of(&app, &actor)));
     }
     let live = app.live(thread);
-    let Some(cancel) = live.start() else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
+    let Some(cancel) = live.start_as(&m.login) else { return err(StatusCode::CONFLICT, "une réponse est en cours") };
     let conv = match app.db.conversation(thread).await {
         Ok(c) => c,
         Err(e) => {
@@ -580,7 +701,7 @@ async fn gate(State(app): St, h: HeaderMap, Path((id, call)): Path<(String, Stri
         return internal(e);
     }
     // The journal of sensitive actions (journal.rs): who answered, how.
-    crate::journal::decide(&app, thread, &call, open["name"].as_str().unwrap_or_default(), open["args"].as_object(), &m.login, req.allow, None).await;
+    crate::journal::decide(&app, thread, &call, open["name"].as_str().unwrap_or_default(), open["args"].as_object(), &m.login, &m.login, req.allow, None).await;
     let answer = if req.allow { "allow" } else { "deny" };
     live.send("gate", json!({ "id": call, "answer": answer }));
     tracing::info!(thread = %thread, login = m.login, call, answer, "gate");
@@ -640,12 +761,15 @@ async fn cancel(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         Ok(i) => i,
         Err(r) => return r,
     };
-    match app.db.thread(id, &m.login).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return err(StatusCode::NOT_FOUND, "fil inconnu"),
-        Err(e) => return internal(e),
-    }
+    let seen = match writable(&app, &m, id).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let live = app.live(id);
+    // Its owner stops any run of it; a participant, her own.
+    if seen.owner != m.login && live.actor().is_some_and(|a| a != m.login) {
+        return err(StatusCode::FORBIDDEN, "seule la personne qui a lancé cette réponse peut l'arrêter");
+    }
     let running = live.running.load(Ordering::SeqCst);
     live.cancel.lock().unwrap().cancel();
     Json(json!({ "cancelled": running })).into_response()
@@ -664,6 +788,7 @@ async fn events(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     }
     let live = app.live(id);
     let rx = live.tx.subscribe();
+    let me = m.login.clone();
     let first: Vec<run::Event> = if live.running.load(Ordering::SeqCst) {
         let mut v = vec![("run", json!({ "status": "running" }))];
         if let Some(p) = live.partial() {
@@ -673,15 +798,19 @@ async fn events(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     } else {
         vec![]
     };
-    let live_events = BroadcastStream::new(rx).filter_map(|r| async move {
-        match r {
-            Ok(ev) => Some(ev),
-            Err(e) => {
-                tracing::warn!("listener: {e}");
-                None
+    // Her access taken back (share.rs): the stream ends there.
+    let live_events = BroadcastStream::new(rx)
+        .filter_map(|r| async move {
+            match r {
+                Ok(ev) => Some(ev),
+                Err(e) => {
+                    tracing::warn!("listener: {e}");
+                    None
+                }
             }
-        }
-    });
+        })
+        .take_while(move |(name, data): &run::Event| futures::future::ready(!(*name == "revoked" && data["login"] == me.as_str())))
+        .filter(|(name, _): &run::Event| futures::future::ready(*name != "revoked"));
     let stream = futures::stream::iter(first)
         .chain(live_events)
         .map(|(name, data): run::Event| Ok::<_, Infallible>(Event::default().event(name).data(data.to_string())));

@@ -762,7 +762,7 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
     };
     let message = oi_kit_provider_types::conversation::message::Message::user().with_text(text).with_id(Uuid::new_v4().to_string());
     let client = Uuid::parse_str(message.id.as_deref().unwrap_or_default()).unwrap_or_else(|_| Uuid::new_v4());
-    app.db.add_user_message(thread, client, &message, &d.title).await?;
+    app.db.add_user_message(thread, client, &message, &d.title, None).await?;
     let live = app.live(thread);
     if let Some(cancel) = live.start() {
         match d.event {

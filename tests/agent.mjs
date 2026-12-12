@@ -3191,6 +3191,222 @@ try {
     check(j10Err.length === 0, 'browser: the journal without page errors', j10Err)
     await j10B.close()
   }
+  // ---------- Backlog 09: shared conversations (share.rs) ----------
+  // Ana's thread (a tool result in it), shared with Léa to take part and
+  // Max to read; another thread of hers stays private. Uses the j10 server
+  // above for the gates (proposal_publish asks).
+  const c09Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  repoOf('user-ana').main.files['context.md'] = (repoOf('user-ana').main.files['context.md'] ?? '') + '- Mémoire d\'Ana (C09-ANA-MEM).\n'
+  repoOf('user-ana').main.commit = newId()
+  repoOf('user-lea').main.files['context.md'] = (repoOf('user-lea').main.files['context.md'] ?? '') + '- Mémoire de Léa (C09-LEA-MEM).\n'
+  repoOf('user-lea').main.commit = newId()
+  const c09T = randomUUID(), c09Priv = randomUUID()
+  await call('PUT', `/api/v1/threads/${c09T}`)
+  await call('PUT', `/api/v1/threads/${c09Priv}`)
+  script.push({ text: 'Le fournisseur du zorglubium est la Fonderie Brun.' })
+  await turn(c09T, { text: 'Qui fournit le zorglubium (C09-SECRET) ?' })
+  script.push({ tool: 'site__echo', args: { text: 'C09-OUTIL' } }, { text: 'Fait.' })
+  await turn(c09T, { text: 'Fais écho C09' })
+  script.push({ text: 'Noté.' })
+  await turn(c09Priv, { text: 'Mon quetzalprive à moi seule' })
+  const c09Get = (login, path = '') => call('GET', `/api/v1/threads/${c09T}${path}`, login)
+  // Not shared yet: another member gets 404 everywhere, as for an unknown thread.
+  let c09x = await Promise.all([c09Get('lea'), c09Get('lea', '/shares'), c09Get('lea', '/files'), call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x' }), call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'lea', { role: 'write', acknowledged: true })])
+  check(c09x.every((r) => r.status === 404), 'C09: not shared: 404 for another member (thread, shares, files, writing, sharing)', c09x.map((r) => r.status))
+  // Sharing: the warning acknowledged, another member, read or write.
+  c09x = await Promise.all([
+    call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'ana', { role: 'write' }),
+    call('PUT', `/api/v1/threads/${c09T}/shares/eve`, 'ana', { role: 'read', acknowledged: true }),
+    call('PUT', `/api/v1/threads/${c09T}/shares/ana`, 'ana', { role: 'read', acknowledged: true }),
+    call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'ana', { role: 'owner', acknowledged: true }),
+  ])
+  check(c09x.every((r) => r.status === 422) && /visibles/.test(c09x[0].json?.error || ''), 'C09: sharing refused without the warning acknowledged, to a non-member, to oneself, as owner (422)', c09x.map((r) => [r.status, r.json?.error]))
+  c09x = await call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'ana', { role: 'write', acknowledged: true })
+  check(c09x.status === 200 && c09x.json?.shares?.length === 1 && c09x.json.shares[0].login === 'lea' && c09x.json.shares[0].role === 'write' && c09x.json.manage === true, 'C09: Ana shares her thread with Léa to take part', c09x.json)
+  // Max invited from the page (the warning shown first), else by the API.
+  let c09MaxShared = false
+  const c09Browser = process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR
+  let c09B = null
+  const c09Err = []
+  const c09Open = async (who, width, path, wait) => {
+    const p = await (await c09B.createBrowserContext()).newPage()
+    p.on('pageerror', (e) => c09Err.push(`${path}: ${e.message}`))
+    p.on('dialog', (d) => d.accept())
+    await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+    await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+    await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+    if (wait) await p.waitForSelector(wait, { timeout: 10_000 }).catch(() => {})
+    await sleep(500)
+    return p
+  }
+  if (c09Browser) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    c09B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const p = await c09Open('ana', 1280, `/t/${c09T}`, '.user')
+    await p.click('.share-btn').catch(() => {})
+    await p.waitForSelector('section.share select[aria-label="Membre à inviter"]', { timeout: 5000 }).catch(() => {})
+    await p.select('section.share select[aria-label="Membre à inviter"]', 'max').catch(() => {})
+    await p.evaluate(() => [...document.querySelectorAll('section.share button')].find((b) => b.textContent.trim() === 'Inviter')?.click())
+    await sleep(300)
+    const warn = await p.evaluate(() => document.querySelector('section.share .warn')?.innerText ?? '')
+    check(/Max/.test(warn) && /verra toute la conversation, y compris les résultats d'outils/.test(warn) && c09Psql(`select count(*) from wgd_agent.shares where thread_id = '${c09T}' and login = 'max'`) === '0', 'browser: « Inviter » warns first that the thread and its tool results become visible; nothing shared yet', warn)
+    await snap(p, join(process.env.SHOTS, 'share-warning.png'))
+    await p.evaluate(() => [...document.querySelectorAll('section.share .warn button')].find((b) => b.textContent.trim() === 'Partager')?.click())
+    await sleep(800)
+    const people = await p.evaluate(() => [...document.querySelectorAll('section.share .people .who')].map((e) => e.textContent.trim()))
+    c09MaxShared = c09Psql(`select role from wgd_agent.shares where thread_id = '${c09T}' and login = 'max'`) === 'read'
+    check(c09MaxShared && people.includes('Max') && people.includes('Léa'), 'browser: « Partager » invites Max to read; the panel lists the people', people)
+    await snap(p, join(process.env.SHOTS, 'share-panel.png'))
+  }
+  if (!c09MaxShared) await call('PUT', `/api/v1/threads/${c09T}/shares/max`, 'ana', { role: 'read', acknowledged: true })
+  // Their lists: the shared thread, said so; never Ana's other thread.
+  c09x = await call('GET', '/api/v1/threads', 'lea')
+  const c09InLea = c09x.json?.threads?.find((t) => t.id === c09T)
+  check(c09InLea?.shared_by === 'ana' && c09InLea.shared_by_name === 'Ana Lopes' && c09InLea.role === 'write' && !c09x.json.threads.some((t) => t.id === c09Priv), 'C09: Léa\'s list shows the thread « partagé par Ana Lopes », not Ana\'s other thread', c09InLea)
+  c09x = await call('GET', '/api/v1/threads', 'ana')
+  check(c09x.json?.threads?.find((t) => t.id === c09T)?.shared === 2, 'C09: Ana\'s list says with how many people her thread is shared')
+  c09x = await Promise.all([call('GET', `/api/v1/threads/${c09Priv}`, 'lea'), call('GET', `/api/v1/threads/${c09Priv}`, 'max')])
+  check(c09x.every((r) => r.status === 404), 'C09: the invitees see no other private thread (404)', c09x.map((r) => r.status))
+  c09x = await c09Get('max')
+  check(c09x.status === 200 && c09x.json.access === 'read' && c09x.json.readonly === true && c09x.json.thread_owner === 'ana' && JSON.stringify(c09x.json.messages).includes('C09-OUTIL') && c09x.json.names?.ana === 'Ana Lopes',
+    'C09: Max reads the thread and its tool results, read only', [c09x.status, c09x.json?.access])
+  c09x = await call('GET', '/api/v1/notifications', 'lea')
+  check(c09x.json?.notifications?.some((n) => n.thread === c09T && n.status === 'shared' && /Ana Lopes vous l'a partagée : participer/.test(n.summary || '')), 'C09: Léa is told it was shared with her (a notification)', c09x.json?.notifications?.[0])
+  // Search: the shared thread for its invitees, said whose; never the private one.
+  c09x = await call('GET', `/api/v1/search?q=${encodeURIComponent('zorglubium')}`, 'lea')
+  check(c09x.json?.results?.some((r) => r.thread === c09T && r.shared_by === 'ana') && c09x.json.names?.ana === 'Ana Lopes', 'C09: Léa\'s search finds the shared thread (« partagé par »)', c09x.json)
+  c09x = await call('GET', `/api/v1/search?q=${encodeURIComponent('quetzalprive')}`, 'lea')
+  check(c09x.status === 200 && c09x.json.results.length === 0, 'C09: …and nothing of Ana\'s private thread', c09x.json)
+  // Léa takes part: her run has her tools (her bearer) and her memory, not Ana's; her name on her message.
+  let c09Req = requests.length
+  script.push({ tool: 'site__echo', args: { text: 'C09-LEA' } }, { text: 'Fait pour Léa.' })
+  let c09t = await turn(c09T, { text: 'Fais écho pour moi' }, 'lea')
+  const c09Sys = JSON.stringify(requests[c09Req]?.messages?.[0] ?? '')
+  check(c09t.end?.status === 'done' && mcpCalls.at(-1)?.login === 'lea' && mcpCalls.at(-1)?.args?.text === 'C09-LEA', 'C09: a participant\'s message runs with her own tools (her bearer)', [c09t.end, mcpCalls.at(-1)])
+  check(/C09-LEA-MEM/.test(c09Sys) && !/C09-ANA-MEM/.test(c09Sys), 'C09: …and her memory, never the owner\'s', c09Sys.slice(0, 600))
+  c09x = await c09Get('max')
+  const c09Users = (c09x.json?.messages ?? []).filter((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text'))
+  check(c09Users.find((m) => /Fais écho pour moi/.test(textOf(m)))?.author === 'lea' && c09Users.find((m) => /zorglubium/.test(textOf(m)))?.author === 'ana' && c09t.events.some((e) => e.event === 'message' && e.data.role === 'user' && e.data.author === 'lea'),
+    'C09: each message says who wrote it (in the thread and on the stream)', c09Users.map((m) => [m.author, textOf(m).slice(0, 20)]))
+  // Her assistant finds the shared thread too (conversation_search), said whose.
+  const c09LeaOwn = randomUUID()
+  await call('PUT', `/api/v1/threads/${c09LeaOwn}`, 'lea')
+  script.push({ tool: 'agent__conversation_search', args: { query: 'zorglubium' } }, { text: 'Trouvé.' })
+  c09t = await turn(c09LeaOwn, { text: 'Cherche le zorglubium' }, 'lea')
+  const c09Found = c09t.parts.find((p) => p.type === 'tool_result')?.text ?? ''
+  check(c09Found.includes(c09T) && /shared by Ana Lopes/.test(c09Found), 'C09: conversation_search reads the shared thread for its invitee', c09Found.slice(0, 400))
+  // Ana's gate waits for Ana: Léa may neither answer it nor refuse it by writing; Max reads only.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_c09_ana', args: { proposal: 'c09-ana' } }, { text: 'Publié C09.' })
+  c09t = await turn(c09T, { text: 'Publie c09' })
+  c09x = await c09Get('lea')
+  check(c09t.end?.status === 'waiting' && c09x.json?.gates_for === 'ana', 'C09: Ana\'s run waits for Ana\'s yes (gates_for)', [c09t.end, c09x.json?.gates_for])
+  c09x = await Promise.all([
+    call('POST', `/api/v1/threads/${c09T}/gates/call_c09_ana`, 'lea', { allow: true }),
+    call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'Non, ne publie pas' }),
+    call('POST', `/api/v1/threads/${c09T}/gates/call_c09_ana`, 'max', { allow: true }),
+    call('POST', `/api/v1/threads/${c09T}/messages`, 'max', { id: randomUUID(), text: 'x' }),
+    call('POST', `/api/v1/threads/${c09T}/cancel`, 'max'),
+  ])
+  check(c09x[0].status === 403 && /Ana Lopes/.test(c09x[0].json?.error || '') && c09x[1].status === 409 && c09x[2].status === 403 && c09x[3].status === 403 && c09x[4].status === 403 && !j10Calls.some((c) => c.args?.proposal === 'c09-ana'),
+    'C09: the owner\'s gate: a participant cannot answer (403) nor refuse it by writing (409); a reader can do nothing (403)', c09x.map((r) => [r.status, r.json?.error]))
+  c09t = await turn(c09T, { gate: 'call_c09_ana', allow: true })
+  check(c09t.end?.status === 'done' && j10Calls.at(-1)?.login === 'ana' && j10Calls.at(-1)?.args?.proposal === 'c09-ana', 'C09: Ana answers her own gate, the call runs as her', j10Calls.at(-1))
+  // Léa's gate waits for Léa (her rights), not for Ana.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_c09_lea', args: { proposal: 'c09-lea' } }, { text: 'Publié pour Léa.' })
+  c09t = await turn(c09T, { text: 'Publie pour moi' }, 'lea')
+  const c09LeaTasks = (await call('GET', '/api/v1/tasks', 'lea')).json?.tasks ?? []
+  const c09AnaTasks = (await call('GET', '/api/v1/tasks', 'ana')).json?.tasks ?? []
+  check(c09t.end?.status === 'waiting' && c09LeaTasks.some((t) => t.id === c09T && t.status === 'waiting') && !c09AnaTasks.some((t) => t.id === c09T && t.status === 'waiting'), 'C09: a participant\'s gate is in her tasks, not the owner\'s', [c09t.end, c09LeaTasks.map((t) => [t.id === c09T, t.status])])
+  c09x = await call('POST', `/api/v1/threads/${c09T}/gates/call_c09_lea`, 'ana', { allow: true })
+  check(c09x.status === 403 && /Léa/.test(c09x.json?.error || ''), 'C09: the owner cannot answer a participant\'s gate (403)', c09x.json)
+  c09t = await turn(c09T, { gate: 'call_c09_lea', allow: true }, 'lea')
+  check(c09t.end?.status === 'done' && j10Calls.at(-1)?.login === 'lea' && j10Calls.at(-1)?.args?.proposal === 'c09-lea', 'C09: Léa answers her gate, the call runs as her', j10Calls.at(-1))
+  // The journal: Léa asked and approved; the owner sees it in her thread, Léa with the link, Max not at all.
+  const c09Jid = c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_lea'`)
+  const c09Ja = ((await j10Get('lea')).json?.entries ?? []).find((e) => e.id === c09Jid)
+  const c09Jmax = ((await j10Get('max')).json?.entries ?? []).find((e) => e.id === c09Jid)
+  const c09Jana = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Jid)
+  check(c09Ja?.requester === 'lea' && c09Ja.approver === 'lea' && c09Ja.state === 'executed' && c09Ja.thread === c09T && c09Jana?.requester === 'lea' && c09Jana.thread === c09T && !c09Jmax,
+    'C09: the journal: requested and approved by the participant; linked for who may open the thread; not shown to a reader', [c09Ja, c09Jmax])
+  c09x = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_ana'`))
+  check(c09x?.requester === 'ana' && c09x.approver === 'ana', 'C09: the owner\'s own action: hers', c09x)
+  // Participating is not owning: no delete, share, follow-up, taking another out, files.
+  c09x = await Promise.all([
+    call('DELETE', `/api/v1/threads/${c09T}`, 'lea'),
+    call('PUT', `/api/v1/threads/${c09T}/shares/max`, 'lea', { role: 'write', acknowledged: true }),
+    call('PUT', `/api/v1/threads/${c09T}/follow`, 'lea', { login: 'lea' }),
+    call('DELETE', `/api/v1/threads/${c09T}/shares/max`, 'lea'),
+    fetch(`${BASE}/api/v1/threads/${c09T}/files?name=a.txt`, { method: 'POST', headers: { ...H('lea'), 'Content-Type': 'text/plain' }, body: 'x' }),
+    call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x', files: [{ id: 'abcdef01-a.txt' }] }),
+  ])
+  check(c09x.every((r) => r.status === 403) && c09Psql(`select count(*) from wgd_agent.threads where id = '${c09T}'`) === '1' && c09Psql(`select role from wgd_agent.shares where thread_id = '${c09T}' and login = 'max'`) === 'read',
+    'C09: « participer » does not give the owner\'s rights (delete, share, follow-up, revoke another, files: 403)', c09x.map((r) => r.status))
+  // The follow-up: given to Léa (told), she hears of the thread's next run.
+  c09x = await call('PUT', `/api/v1/threads/${c09T}/follow`, 'ana', { login: 'eve' })
+  check(c09x.status === 422, `C09: the follow-up goes to the owner or an invitee (${c09x.status})`)
+  c09x = await call('PUT', `/api/v1/threads/${c09T}/follow`, 'ana', { login: 'lea' })
+  check(c09x.status === 200 && c09x.json?.follow === 'lea' && (await call('GET', '/api/v1/threads', 'lea')).json?.threads?.find((t) => t.id === c09T)?.follow === 'lea', 'C09: Ana gives Léa the follow-up', c09x.json)
+  script.push({ text: 'Suite C09.' })
+  await turn(c09T, { text: 'On continue' })
+  for (let i = 0; i < 20; i++) {
+    c09x = (await call('GET', '/api/v1/notifications', 'lea')).json?.notifications ?? []
+    if (c09x.some((n) => n.thread === c09T && n.status === 'done')) break
+    await sleep(150)
+  }
+  check(c09x.some((n) => n.thread === c09T && n.status === 'follow') && c09x.some((n) => n.thread === c09T && n.status === 'done'), 'C09: who follows it up is told (the follow-up, then the end of the owner\'s run)', c09x.filter((n) => n.thread === c09T).map((n) => n.status))
+  // The page as Léa (participant) and Max (reader, on a phone).
+  if (c09B) {
+    const p = await c09Open('lea', 1280, `/t/${c09T}`, '.user .author')
+    const side = await p.evaluate(() => [...document.querySelectorAll('nav.threads .group')].map((g) => g.textContent.trim()).join('|') + ' :: ' + ([...document.querySelectorAll('nav.threads .thread .by')].map((e) => e.textContent).join('|')))
+    const authors = await p.evaluate(() => [...document.querySelectorAll('.user .author')].map((e) => e.textContent.trim()))
+    const foot = await p.evaluate(() => document.querySelector('.foot')?.innerText ?? '')
+    check(/Partagées avec vous/.test(side) && /Partagé par Ana Lopes · participation · suivi/.test(side) && !side.includes('quetzal'), 'browser: Léa\'s sidebar: « Partagées avec vous », « Partagé par Ana Lopes »', side)
+    check(authors.includes('Ana Lopes') && authors.includes('Vous') && /vos accès/.test(foot) && await p.evaluate(() => !!document.querySelector('.composer, textarea')), 'browser: Léa sees who wrote each message, may write, is told her accesses are used', [authors, foot])
+    await snap(p, join(process.env.SHOTS, 'share-participant.png'))
+    const ph = await c09Open('max', 390, `/t/${c09T}`, '.user')
+    const mfoot = await ph.evaluate(() => document.querySelector('.foot')?.innerText ?? '')
+    check(/Lecture seule : conversation partagée par Ana Lopes/.test(mfoot) && await ph.evaluate(() => !document.querySelector('.foot textarea') && document.documentElement.scrollWidth <= 390), 'browser (reader, phone): read only, said so, no input, fits', mfoot)
+    await snap(ph, join(process.env.SHOTS, 'share-reader-phone.png'))
+  }
+  // Revoked while her gate waits: her stream ends, her gate is refused (journal), the thread and its results are gone for her, search included.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_c09_cut', args: { proposal: 'c09-cut' } })  // no answer after: the run stops at the gate
+  c09t = await turn(c09T, { text: 'Publie encore' }, 'lea')
+  const c09Stream = (async () => {
+    const res = await fetch(`${BASE}/api/v1/threads/${c09T}/events`, { headers: H('lea') })
+    const rd = res.body.getReader()
+    for (;;) { const { done } = await rd.read(); if (done) return true }
+  })().catch(() => true)
+  await sleep(300)
+  c09x = await call('DELETE', `/api/v1/threads/${c09T}/shares/lea`, 'ana')
+  const c09Ended = await Promise.race([c09Stream, sleep(3000).then(() => false)])
+  check(c09t.end?.status === 'waiting' && c09x.status === 200 && c09x.json?.shares?.length === 1 && c09Ended, 'C09: Ana takes Léa\'s invitation back: Léa\'s open stream of it ends', [c09t.end, c09x.status, c09Ended])
+  const c09Cut = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_cut'`))
+  c09x = await c09Get('ana')
+  check(c09Cut?.state === 'refused' && c09Cut.requester === 'lea' && c09Cut.approver === 'ana' && /retiré/.test(c09Cut.detail || '') && c09x.json?.gates?.length === 0 && c09x.json?.follow === null && !j10Calls.some((c) => c.args?.proposal === 'c09-cut'),
+    'C09: her waiting gate is refused (journal: « accès retiré »), her follow-up goes', [c09Cut, c09x.json?.gates, c09x.json?.follow])
+  c09x = await Promise.all([c09Get('lea'), c09Get('lea', '/shares'), c09Get('lea', '/files'), call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x' }), call('GET', `/api/v1/threads/${c09T}/events`, 'lea')])
+  check(c09x.every((r) => r.status === 404), 'C09: revoked: 404 for her everywhere', c09x.map((r) => r.status))
+  c09x = await Promise.all([call('GET', '/api/v1/threads', 'lea'), call('GET', `/api/v1/search?q=zorglubium`, 'lea'), call('GET', '/api/v1/notifications', 'lea')])
+  check(!c09x[0].json?.threads?.some((t) => t.id === c09T) && c09x[1].status === 200 && !c09x[1].json.results.some((r) => r.thread === c09T) && !c09x[2].json?.notifications?.some((n) => n.thread === c09T), 'C09: …gone from her list, her search and her notifications', [c09x[1].json, c09x[2].json?.notifications?.filter((n) => n.thread === c09T)])
+  script.push({ tool: 'agent__conversation_search', args: { query: 'zorglubium' } }, { text: 'Rien.' })
+  c09t = await turn(c09LeaOwn, { text: 'Cherche encore le zorglubium' }, 'lea')
+  check(c09t.parts.some((p) => p.type === 'tool_result') && !(c09t.parts.find((p) => p.type === 'tool_result').text ?? '').includes(c09T), 'C09: …and from her assistant\'s search', c09t.parts.find((p) => p.type === 'tool_result'))
+  check((await c09Get('ana')).json?.messages?.some((m) => m.author === 'lea'), 'C09: what she wrote stays, with her name')
+  // A member gone from the team loses all her shares (within seconds), even when she comes back.
+  const c09Members = readFileSync(join(dir, 'members.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify(JSON.parse(c09Members).filter((m) => m.login !== 'max')))
+  for (let i = 0; i < 50 && c09Psql(`select count(*) from wgd_agent.shares where login = 'max'`) !== '0'; i++) await sleep(200)
+  const c09Gone = c09Psql(`select count(*) from wgd_agent.shares where login = 'max'`)
+  writeFileSync(join(dir, 'members.json'), c09Members)
+  await sleep(1100)
+  check(c09Gone === '0' && (await c09Get('max')).status === 404, `C09: a member removed from the team loses her shares, for good (${c09Gone})`)
+  c09x = await call('DELETE', `/api/v1/threads/${c09T}/shares/max`, 'ana')
+  check(c09x.status === 404, `C09: nothing left to take back (${c09x.status})`)
+  check(script.length === 0, 'C09: the fake model\'s script used up (nothing left for the next blocks)', script)
+  if (c09B) {
+    check(c09Err.length === 0, 'browser: sharing without page errors', c09Err)
+    await c09B.close()
+  }
   writeFileSync(join(dir, 'tools.json'), j10Tools)
   j10Srv.close()
 
