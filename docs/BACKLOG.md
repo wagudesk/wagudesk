@@ -102,6 +102,13 @@ Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, Ope
 - **MVP :** indexer le texte des messages accessibles, prendre en charge les mots et expressions exactes, afficher les extraits et ouvrir directement le message trouvé. L’assistant peut s’appuyer sur ces extraits en citant le fil d’origine.
 - **Acceptation :** une phrase présente seulement dans le corps d’un ancien message est retrouvable. Une conversation supprimée ou dont l’accès est révoqué ne ressort plus, pas même sous forme d’extrait.
 
+**Fait (2026-12-12, branche feat/08-search), choix.**
+- **Ce qui est indexé** : le texte que la personne voit, celui de ses messages et des réponses de l’assistant. Les appels d’outils, leurs résultats (mails, pages, comptabilité…), les réflexions et les messages internes ne le sont pas. Postgres seul, sans service de plus : une colonne générée `messages.doc` (tsvector français, accents et casse enlevés par `wgd_agent.fold`, comme `task_history`) et son index GIN `messages_fts`, posés au démarrage comme le reste du schéma. Les messages existants sont indexés à la mise à jour.
+- **Recherche** : des mots (tous présents), une « expression exacte » entre guillemets (dans l’ordre), `-mot` pour exclure ; meilleurs résultats d’abord, trois messages au plus par fil. Extrait : `ts_headline` de Postgres, ramené sur le texte d’origine (accents et majuscules tels qu’écrits), mots trouvés marqués.
+- **Accès** : seulement les fils dont la personne est propriétaire, rien d’autre, pas même un extrait. Un fil supprimé emporte ses messages et leur index (`on delete cascade`) ; ceux d’un membre parti partent avec la purge. Les passages d’une tâche d’équipe qu’une admin peut ouvrir en lecture n’entrent pas dans sa recherche : à revoir avec le partage (09), où l’accès sera défini fil par fil.
+- **Page** : un champ « Rechercher dans les messages » en haut de la liste des conversations. Les résultats prennent sa place (titre du fil, date, qui parle, extrait) ; Échap efface. Un clic ouvre le fil sur le message (`/t/<fil>?m=<message>`), centré et marqué un instant ; le déroulé d’une tâche de fond se déplie s’il le cachait.
+- **Assistant** : l’outil `conversation_search` (serveur `agent`, lecture, sans confirmation) donne les extraits avec le titre, la date et l’identifiant du fil, à citer ; le fil qui demande est laissé de côté. `task_history` avec `thread` lit ensuite le fil entier.
+
 ### 09. Sessions collaboratives
 
 **Effort :** M–L · **Utilité :** forte en équipe · **Référence :** OpenClaw

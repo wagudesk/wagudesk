@@ -282,6 +282,19 @@ before the switch; the code is the reference).
     messages, the user's and the assistant's texts only (no tool calls or
     results), 1500 characters each, 12 000 in all, marked as data. Someone
     else's thread is refused like an unknown one (M4). No gate (a read).
+  - `conversation_search` (query, limit; docs/BACKLOG.md 08,
+    `agent/src/search.rs`): words, "phrase" or -word in the text of the
+    member's own past messages (hers and the assistant's text blocks of a
+    visible message; no tool calls or results, no thinking), French,
+    accents folded; a stored generated column `messages.doc` with its GIN
+    index `messages_fts`. Snippets (`ts_headline` on the folded text,
+    mapped back onto the text as written, matches in bold) with the
+    thread's title, kind, id and date, to cite; at most 3 messages per
+    thread; the calling thread left out; marked as data. No gate. The
+    page's search uses the same (`GET /api/v1/search?q=…&limit=…` →
+    `{results: [{thread, title, kind, message, role, at, snippet: [{text,
+    hit}]}]}`; the sidebar's « Rechercher dans les messages », a result
+    opens `/t/<thread>?m=<message>`, that message centred and marked).
 - **Confirmations (gate rules)**: rules in force = the team's
   (`assistant/permissions.toml` in its workspace, main) if present, else
   the operator's (`tools.json` `ask`), else `DEFAULT_ASK` (publishing,

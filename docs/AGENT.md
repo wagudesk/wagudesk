@@ -113,6 +113,7 @@ le recopier.
 | GET | `/api/v1/threads/{id}/files/{file}` | un fichier que l'assistant a remis (`vm_get`), en téléchargement ; le propriétaire du fil seulement (docs/PROJECT.md §11c) |
 | POST | `/api/v1/threads/{id}/cancel` | arrête le run en cours |
 | GET | `/api/v1/threads/{id}/events` | flux SSE du fil (ci-dessous) |
+| GET | `/api/v1/search?q=…&limit=…` | recherche plein texte dans le texte de mes messages (docs/BACKLOG.md 08) : `{results: [{thread, title, kind, message, role, at, snippet: [{text, hit}]}]}`, meilleurs d'abord ; 422 sans un mot |
 
 Un **message** :
 

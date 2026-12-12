@@ -84,7 +84,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 
 - [ ] 06. Procédures en plusieurs étapes, avec pause et reprise (L) — existe : gates persistés, reprise après redémarrage ; manque : modèle d'étapes, confirmation liée au contenu exact
 - [ ] 07. Messagerie bidirectionnelle, un canal pilote (M)
-- [ ] 08. Recherche plein texte des conversations (M) — existe : `task_history` sur titre et résumé ; manque : le corps des messages, les extraits
+- [x] 08. Recherche plein texte des conversations (M) — fait le 2026-12-12 sur la branche feat/08-search (agent/src/search.rs, champ « Rechercher dans les messages » de la barre latérale, outil `conversation_search`) : le texte visible des messages (le vôtre et celui de l'assistant, pas les résultats d'outils), en français sans accents, mots, « expression exacte », -mot ; extraits tels qu'écrits avec les mots trouvés marqués, un clic ouvre le fil sur le message ; ses propres fils seulement, un fil supprimé part avec ses messages. Pas encore : les fils d'une tâche d'équipe qu'une admin peut lire (à voir avec 09)
 - [ ] 09. Sessions collaboratives (M–L) — existe : une admin lit le fil d'une tâche d'équipe ; manque : inviter, lire/participer, révoquer
 - [ ] 10. Journal des actions sensibles (M–L) — rien en dehors des logs
 - [ ] 11. Connecteurs administrables, dont MCP (L) — existe : serveurs MCP posés par `wgd` (tools.json) ; manque : catalogue, activation par une admin
