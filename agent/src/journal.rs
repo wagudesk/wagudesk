@@ -488,7 +488,8 @@ fn checked(q: Result<Query<Filter>, axum::extract::rejection::QueryRejection>) -
 /// - those she asked for (requester) or answered the gate of (approver);
 /// - those done in her own threads (her conversations, her tasks' runs,
 ///   their sub-agents), whoever asked (a participant, in a thread she shared);
-/// - those done in a thread shared with her, while it is (docs/BACKLOG.md
+/// - those done in a thread shared with her (shared_access: a share, a
+///   shared scheduled task, a shared parent), while it is (docs/BACKLOG.md
 ///   09: the invitation taken back, or her leaving the team, ends it);
 /// - those done by a team scheduled task she is in charge of now (its
 ///   `owner:`), in any of its runs, also those that ran as its former owner.
@@ -498,7 +499,7 @@ fn checked(q: Result<Query<Filter>, axum::extract::rejection::QueryRejection>) -
 /// is in charge of (schedule.rs `team_tasks_of`). `j`: the journal, `t`
 /// its thread (left join: a thread deleted leaves the first rule only).
 const SEES: &str = "($1 or j.requester = $2 or j.approver = $2 or t.owner = $2
-    or exists (select 1 from wgd_agent.shares s where s.login = $2 and s.thread_id in (j.thread_id, t.parent))
+    or exists (select 1 from wgd_agent.shared_access s where s.login = $2 and s.thread_id in (j.thread_id, t.parent))
     or exists (select 1 from wgd_agent.schedule_runs r where r.task = any($3) and r.thread_id in (j.thread_id, t.parent)))";
 
 /// Who reads: the member, whether admin, the team tasks she is in charge of.
