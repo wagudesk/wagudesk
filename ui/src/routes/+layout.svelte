@@ -24,13 +24,14 @@
 
   // The conversations (chats) by age: today, yesterday, this week, older.
   // The rest (sub-agents, scheduled and background runs) is in « Activité ».
-  // Those another member shared with me apart, first (docs/BACKLOG.md 09).
+  // Those another member shared with me apart, first (docs/BACKLOG.md 09;
+  // any kind: a task's run shared on its own too).
   const isChat = (t) => !t.kind || t.kind === 'chat'
   const groups = $derived.by(() => {
     const now = new Date(), day = 86400000
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
     const g = [['Partagées avec vous', []], ['Aujourd\'hui', []], ['Hier', []], ['7 derniers jours', []], ['Plus ancien', []]]
-    for (const t of app.threads.filter(isChat)) {
+    for (const t of app.threads.filter((t) => isChat(t) || t.shared_by)) {
       if (t.shared_by) { g[0][1].push(t); continue }
       const at = new Date(t.updated_at).getTime()
       g[at >= start ? 1 : at >= start - day ? 2 : at >= start - 7 * day ? 3 : 4][1].push(t)
@@ -162,7 +163,7 @@
         <button class="icon menu only-mobile" aria-label="Conversations" onclick={() => { app.side = true; refreshThreads() }}><Icon name="menu" />{#if badge.waiting + badge.unread}<span class="dot-badge"></span>{/if}</button>
         <h2 class="t" title={heading}>{heading}</h2>
         {#if app.me?.code}<button class="icon only-mobile" class:on={vm.open} aria-label="Terminal" aria-pressed={vm.open} onclick={() => show(!vm.open)}><Icon name="terminal" /></button>{/if}
-        {#if current && app.view?.id === current && app.view.access === 'owner' && (app.view.kind ?? 'chat') === 'chat'}<button class="icon share-btn" aria-label="Partager la conversation" title="Partager la conversation" onclick={() => setPref('panel', true)}><Icon name="users" /></button>{/if}
+        {#if current && app.view?.id === current && app.view.access === 'owner' && app.view.kind !== 'sub'}<button class="icon share-btn" aria-label="Partager la conversation" title="Partager la conversation" onclick={() => setPref('panel', true)}><Icon name="users" /></button>{/if}
         {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" title="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}
         <a class="icon only-mobile" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
       </header>

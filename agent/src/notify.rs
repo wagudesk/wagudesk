@@ -70,7 +70,7 @@ pub async fn on_finish(app: &Arc<App>, owner: &str, thread: Uuid, run: Uuid, sta
         return;
     }
     let r = sqlx::query(
-        "select t.owner, t.follow, exists (select 1 from wgd_agent.shares s where s.thread_id = t.id) as shared,
+        "select t.owner, t.follow, exists (select 1 from wgd_agent.shared_access s where s.thread_id = t.id) as shared,
                 exists (select 1 from wgd_agent.shares s where s.thread_id = t.id and s.login = t.follow) as follow_invited
          from wgd_agent.threads t where t.id = $1",
     )

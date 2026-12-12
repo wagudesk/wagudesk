@@ -49,6 +49,11 @@
 //! POST /api/v1/schedules/enabled {scope, path, enabled} -> {ok, message}
 //! POST /api/v1/schedules/schedule {scope, path, schedule | at, tz?} -> {ok, message}
 //! GET  /api/v1/schedules/preview?schedule=|at=&tz= -> {tz, next, text, notes}
+//! GET  /api/v1/schedules/task?scope=&path=&of=   -> the task's page (`of`: the
+//!      member whose own task it is, when shared with me)
+//! PUT  /api/v1/schedules/shares {scope, path, login, role, acknowledged}
+//!      (the member it runs as: shares its runs, docs/BACKLOG.md 09)
+//! DELETE /api/v1/schedules/shares {scope, path, login, of?} (she, or herself)
 
 use crate::memory::Scope;
 use crate::{App, Member};
@@ -685,6 +690,19 @@ async fn all_defs(app: &App) -> Vec<Result<Def, (String, Option<String>, String)
     out
 }
 
+/// The keys (`team:<path>`) of the team's tasks `login` is in charge of
+/// now (their `owner:`): the journal shows her their runs (journal.rs).
+pub async fn team_tasks_of(app: &App, login: &str) -> Vec<String> {
+    let Some(mem) = app.memory.clone() else { return vec![] };
+    match mem.task_files(None).await {
+        Ok(files) => files.into_iter().filter_map(|(p, t)| parse(&p, &t, None).ok()).filter(|d| d.owner == login).map(|d| d.key()).collect(),
+        Err(e) => {
+            tracing::warn!("scheduled tasks of the team: {e}");
+            vec![]
+        }
+    }
+}
+
 /// A run of the task is still going (queued, running, or waiting for a
 /// confirmation): no second one (BACKLOG.md 02).
 #[derive(Debug)]
@@ -878,6 +896,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/schedules/preview", get(preview))
         .route("/api/v1/schedules/task", get(task_page))
         .route("/api/v1/schedules/body", post(set_body))
+        .route("/api/v1/schedules/shares", axum::routing::put(share_task).delete(unshare_task))
         .with_state(app)
 }
 
@@ -912,6 +931,8 @@ async fn last_run(app: &App, key: &str) -> anyhow::Result<Option<Value>> {
     }))
 }
 
+/// GET /api/v1/schedules: the team's tasks, mine, and the other members'
+/// own tasks shared with me (docs/BACKLOG.md 09: `of`, `shared`).
 async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
     let m = match crate::api::who(&app, &h) {
         Ok(m) => m,
@@ -920,40 +941,65 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
     let Some(mem) = app.memory.clone() else { return err(StatusCode::CONFLICT, "la mémoire n'est pas joignable") };
     let tz = tz();
     let now = Utc::now();
-    let mut out = Vec::new();
-    for (login, scope) in [(None, "team"), (Some(m.login.as_str()), "me")] {
-        let files = match mem.task_files(login).await {
+    let shared_with_me = app.db.tasks_shared_with(&m.login).await.unwrap_or_default();
+    // (repository's member, scope, whose own task when not mine, path, text)
+    let mut sources: Vec<(Option<String>, &'static str, Option<String>, String, String)> = Vec::new();
+    for (login, scope) in [(None, "team"), (Some(m.login.clone()), "me")] {
+        let files = match mem.task_files(login.as_deref()).await {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!("schedules: {e}");
                 return err(StatusCode::BAD_GATEWAY, "la mémoire ne répond pas (mcp-git) : réessayez dans un instant");
             }
         };
-        for (path, text) in files {
-            match parse(&path, &text, login) {
-                Ok(d) => {
-                    let see = may_run(&m, &d);
-                    let mut last = if see { last_run(&app, &d.key()).await.unwrap_or(None) } else { None };
-                    // The thread opens for its owner, and (read only) for an admin when it is the team's.
-                    if let Some(l) = last.as_mut().filter(|l| l["owner"].as_str() != Some(&m.login) && !(scope == "team" && is_admin(&m))) {
-                        l["thread"] = Value::Null;
-                    }
-                    let next = if d.enabled { d.next_after(now) } else { None };
-                    out.push(json!({
-                        "scope": scope, "path": d.path, "title": d.title, "schedule_text": d.describe(), "owner": d.owner, "enabled": d.enabled,
-                        "max_turns": d.max_turns, "next": next, "next_text": next.map(|n| when_fr(n, d.tz)),
-                        "tz": d.tz.name(), "tz_set": d.tz_set, "notes": d.notes(now),
-                        "schedule": match &d.when { When::Cron(c) => Some(c.src.clone()), When::Once(_) => None },
-                        "at": d.once().map(|a| a.format("%Y-%m-%d %H:%M").to_string()),
-                        // A one-off whose time went (it stays, its run in the history).
-                        "passed": d.once().is_some() && d.next_after(now).is_none(),
-                        "owner_member": app.members.get().iter().any(|x| x.login == d.owner),
-                        "event": d.event, "mailbox": d.mailbox,
-                        "last": last, "can_run": see, "can_toggle": if scope == "me" { true } else { is_admin(&m) },
-                    }))
+        sources.extend(files.into_iter().map(|(p, t)| (login.clone(), scope, None, p, t)));
+    }
+    let mut seen_keys = std::collections::HashSet::new();
+    for (key, _, _) in &shared_with_me {
+        if let Some(("me", Some(o), p)) = key_parts(key) {
+            if seen_keys.insert(key.clone()) {
+                // Gone from her memory: nothing to show.
+                if let Ok((t, _)) = mem.task_file(Some(&o), &p).await {
+                    sources.push((Some(o.clone()), "me", Some(o), p, t));
                 }
-                Err(e) => out.push(json!({ "scope": scope, "path": path, "error": e, "can_run": false, "can_toggle": false })),
             }
+        }
+    }
+    let mut out = Vec::new();
+    for (login, scope, of, path, text) in sources {
+        match parse(&path, &text, login.as_deref()) {
+            Ok(d) => {
+                let see = may_run(&m, &d);
+                let key = d.key();
+                let sharers: Vec<(&String, &crate::store::Role)> = shared_with_me.iter().filter(|(k, _, _)| *k == key).map(|(_, by, r)| (by, r)).collect();
+                let by_sharer = |o: Option<&str>| o.is_some_and(|o| sharers.iter().any(|(by, _)| by.as_str() == o));
+                let mut last = if see || !sharers.is_empty() { last_run(&app, &key).await.unwrap_or(None) } else { None };
+                // An invitee: only a run it was shared for.
+                if !see && last.as_ref().is_some_and(|l| !by_sharer(l["owner"].as_str())) {
+                    last = None;
+                }
+                // The thread opens for its owner, (read only) for an admin when it is the team's, for an invitee.
+                if let Some(l) = last.as_mut().filter(|l| l["owner"].as_str() != Some(&m.login) && !(scope == "team" && is_admin(&m)) && !by_sharer(l["owner"].as_str())) {
+                    l["thread"] = Value::Null;
+                }
+                let next = if d.enabled { d.next_after(now) } else { None };
+                let shared = sharers.first().map(|(by, r)| json!({ "by": by, "by_name": crate::api::name_of(&app, by), "role": r.as_str() }));
+                out.push(json!({
+                    "scope": scope, "of": of, "path": d.path, "title": d.title, "schedule_text": d.describe(), "owner": d.owner, "enabled": d.enabled,
+                    "max_turns": d.max_turns, "next": next, "next_text": next.map(|n| when_fr(n, d.tz)),
+                    "tz": d.tz.name(), "tz_set": d.tz_set, "notes": d.notes(now),
+                    "schedule": match &d.when { When::Cron(c) => Some(c.src.clone()), When::Once(_) => None },
+                    "at": d.once().map(|a| a.format("%Y-%m-%d %H:%M").to_string()),
+                    // A one-off whose time went (it stays, its run in the history).
+                    "passed": d.once().is_some() && d.next_after(now).is_none(),
+                    "owner_member": app.members.get().iter().any(|x| x.login == d.owner),
+                    "event": d.event, "mailbox": d.mailbox, "shared": shared,
+                    "last": last, "can_run": see, "can_toggle": of.is_none() && (scope == "me" || is_admin(&m)),
+                }))
+            }
+            // Someone else's broken task: not hers to fix, not shown.
+            Err(_) if of.is_some() => {}
+            Err(e) => out.push(json!({ "scope": scope, "path": path, "error": e, "can_run": false, "can_toggle": false })),
         }
     }
     Json(json!({ "tz": tz.name(), "tasks": out, "can_admin": is_admin(&m) })).into_response()
@@ -1105,6 +1151,9 @@ async fn preview(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Query
 struct TaskQuery {
     scope: String,
     path: String,
+    /// Another member's own task shared with me: whose.
+    #[serde(default)]
+    of: Option<String>,
 }
 
 /// GET /api/v1/schedules/task?scope=&path= (audit 3C): one task's page:
@@ -1118,14 +1167,27 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         Err(r) => return r,
     };
     let Some(mem) = app.memory.clone() else { return err(StatusCode::CONFLICT, "la mémoire n'est pas joignable") };
-    let login = match q.scope.as_str() {
-        "me" => Some(m.login.as_str()),
-        "team" => None,
+    // Another member's own task: only shared with me (else unknown, as any).
+    let of = q.of.as_deref().map(str::trim).filter(|o| !o.is_empty() && *o != m.login);
+    let login = match (q.scope.as_str(), of) {
+        ("me", None) => Some(m.login.as_str()),
+        ("me", Some(o)) => Some(o),
+        ("team", None) => None,
         _ => return err(StatusCode::NOT_FOUND, "mémoire inconnue (me ou team)"),
     };
     // Only a task's file (tasks/<name>.md): not a door to the rest of a memory.
     if !task_path(&q.path) || q.path.contains("..") {
         return err(StatusCode::NOT_FOUND, "tâche inconnue");
+    }
+    if let Some(o) = of {
+        match app.db.task_shared_to(&format!("me:{o}:{}", q.path), &m.login).await {
+            Ok(s) if s.iter().any(|(by, _)| by == o) => {}
+            Ok(_) => return err(StatusCode::NOT_FOUND, "tâche inconnue"),
+            Err(e) => {
+                tracing::error!("task page: {e:#}");
+                return err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne");
+            }
+        }
     }
     let (text, commit) = match mem.task_file(login, &q.path).await {
         Ok(x) => x,
@@ -1146,8 +1208,12 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         at = n;
     }
     let see = may_run(&m, &d);
+    // Shared with me (docs/BACKLOG.md 09): by whom (the runs as that member
+    // are open to me), how.
+    let shared = app.db.task_shared_to(&d.key(), &m.login).await.unwrap_or_default();
+    let by_sharer = |owner: Option<&str>| owner.is_some_and(|o| shared.iter().any(|(by, _)| by == o));
     let mut runs = Vec::new();
-    if see {
+    if see || !shared.is_empty() {
         let rows = sqlx::query(
             "select s.created_at, s.trigger, s.thread_id, t.status, t.summary, t.owner,
                     (select coalesce(sum(r.cost), 0) from wgd_agent.runs r where r.thread_id = s.thread_id) as cost,
@@ -1159,9 +1225,13 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         .fetch_all(app.db.pool())
         .await
         .unwrap_or_default();
-        let open = |owner: Option<&str>| owner == Some(m.login.as_str()) || (d.repo_login.is_none() && is_admin(&m));
+        let open = |owner: Option<&str>| owner == Some(m.login.as_str()) || (d.repo_login.is_none() && is_admin(&m)) || by_sharer(owner);
         for r in rows {
             let owner: Option<String> = r.get("owner");
+            // An invitee sees the runs it was shared for, not the others.
+            if !see && !by_sharer(owner.as_deref()) {
+                continue;
+            }
             runs.push(json!({
                 "at": r.get::<DateTime<Utc>, _>("created_at"), "at_text": when_fr(r.get::<DateTime<Utc>, _>("created_at"), tz),
                 "trigger": r.get::<String, _>("trigger"), "status": r.get::<Option<String>, _>("status"), "summary": r.get::<Option<String>, _>("summary"),
@@ -1171,15 +1241,193 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         }
     }
     // Who may change its instructions here: one's own; the team's, an admin
-    // (on main) or a member (as a proposal).
-    let edit = if q.scope == "me" { "direct" } else if is_admin(&m) { "direct" } else { "proposal" };
+    // (on main) or a member (as a proposal); not someone else's own task.
+    let edit = if of.is_some() { "none" } else if q.scope == "me" || is_admin(&m) { "direct" } else { "proposal" };
+    let sharing = match task_sharing(&app, &m, &d, &shared).await {
+        Ok(v) => v,
+        Err(e) => return internal(e),
+    };
     Json(json!({
-        "scope": q.scope, "path": d.path, "title": d.title, "schedule": d.src(), "schedule_text": d.describe(), "owner": d.owner,
+        "scope": q.scope, "of": of, "path": d.path, "title": d.title, "schedule": d.src(), "schedule_text": d.describe(), "owner": d.owner,
         "enabled": d.enabled, "max_turns": d.max_turns, "body": d.body.trim(), "commit": commit, "tz": tz.name(), "tz_set": d.tz_set,
         "once": d.once().is_some(), "passed": d.once().is_some() && d.next_after(now).is_none(), "notes": d.notes(now),
-        "next": next, "runs": runs, "can_run": see, "can_toggle": q.scope == "me" || is_admin(&m), "edit": edit,
+        "next": next, "runs": runs, "can_run": see, "can_toggle": of.is_none() && (q.scope == "me" || is_admin(&m)), "edit": edit,
+        "history": see || !shared.is_empty(), "sharing": sharing,
     }))
     .into_response()
+}
+
+/// A task's sharing as `m` sees it on its page: for the member it runs
+/// as, her invitations and the members she may invite (`manage`); for an
+/// invitee, who shared it with her and how (`mine`).
+async fn task_sharing(app: &App, m: &Member, d: &Def, shared: &[(String, crate::store::Role)]) -> anyhow::Result<Value> {
+    let name = |l: &str| crate::api::name_of(app, l);
+    let manage = d.owner == m.login && may_run(m, d);
+    let (shares, members) = if manage {
+        let s = app.db.task_shares(&d.key(), &m.login).await?;
+        let members: Vec<Value> = app.members.get().iter().filter(|x| x.login != m.login && !s.iter().any(|y| y.login == x.login)).map(|x| json!({ "login": x.login, "name": name(&x.login) })).collect();
+        (s.iter().map(|s| json!({ "login": s.login, "name": name(&s.login), "role": s.role, "at": s.at })).collect::<Vec<_>>(), members)
+    } else {
+        (vec![], vec![])
+    };
+    let mine: Vec<Value> = shared.iter().filter(|(by, _)| *by != m.login).map(|(by, r)| json!({ "shared_by": by, "shared_by_name": name(by), "role": r.as_str() })).collect();
+    Ok(json!({ "manage": manage, "shares": shares, "members": members, "mine": mine, "owner_name": name(&d.owner) }))
+}
+
+/// A task's key in parts: (scope, the member whose own task it is, path).
+pub fn key_parts(key: &str) -> Option<(&'static str, Option<String>, String)> {
+    if let Some(p) = key.strip_prefix("team:") {
+        return Some(("team", None, p.to_string()));
+    }
+    let (l, p) = key.strip_prefix("me:")?.split_once(':')?;
+    Some(("me", Some(l.to_string()), p.to_string()))
+}
+
+/// The task a thread is a run of, in parts (key_parts); None: not one.
+pub async fn task_of_thread(app: &App, thread: Uuid) -> anyhow::Result<Option<(&'static str, Option<String>, String)>> {
+    let key: Option<String> = sqlx::query_scalar("select task from wgd_agent.schedule_runs where thread_id = $1").bind(thread).fetch_optional(app.db.pool()).await?;
+    Ok(key.as_deref().and_then(key_parts))
+}
+
+#[derive(Deserialize)]
+struct TaskShareReq {
+    scope: String,
+    path: String,
+    login: String,
+    #[serde(default)]
+    role: String,
+    /// The page warned that its runs, their tool results and its instructions become visible.
+    #[serde(default)]
+    acknowledged: bool,
+    /// Leaving another member's own task: whose.
+    #[serde(default)]
+    of: Option<String>,
+}
+
+impl TaskShareReq {
+    fn which(&self) -> Which {
+        Which { scope: self.scope.clone(), path: self.path.clone(), enabled: None, schedule: None, at: None, tz: None }
+    }
+}
+
+/// The task the member it runs as may share (403 for anyone else).
+async fn own_def(app: &App, m: &Member, r: &TaskShareReq) -> Result<Def, Response> {
+    let d = def_of(app, m, &r.which()).await?;
+    if d.owner != m.login || !may_run(m, &d) {
+        return Err(err(StatusCode::FORBIDDEN, "seule la personne au nom de qui la tâche tourne la partage"));
+    }
+    Ok(d)
+}
+
+/// PUT /api/v1/schedules/shares: the member a task runs as shares its
+/// runs (every one that ran as her, past and to come) and its page with
+/// another member, to read them or take part; or changes her right.
+async fn share_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<TaskShareReq>) -> Response {
+    use crate::store::Role;
+    let m = match crate::api::who(&app, &h) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let d = match own_def(&app, &m, &r).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(role) = Role::parse(&r.role) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "droit : read ou write") };
+    if r.login == m.login || !app.members.get().iter().any(|x| x.login == r.login) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "pas un autre membre de l'équipe");
+    }
+    let key = d.key();
+    let known = match app.db.task_shares(&key, &m.login).await {
+        Ok(s) => s.iter().any(|s| s.login == r.login),
+        Err(e) => return internal(e),
+    };
+    if !known && !r.acknowledged {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "à confirmer : les passages de la tâche, les résultats d'outils qu'ils contiennent et ses instructions seront visibles de cette personne");
+    }
+    let new = match app.db.task_share(&key, &m.login, &r.login, role).await {
+        Ok(n) => n,
+        Err(e) => return internal(e),
+    };
+    tracing::info!(task = key, owner = m.login, login = r.login, role = role.as_str(), new, "task shared");
+    if new {
+        // Told on its last run as her, if any (a notification points to a thread).
+        let last: Option<Uuid> = sqlx::query_scalar(
+            "select s.thread_id from wgd_agent.schedule_runs s join wgd_agent.threads t on t.id = s.thread_id where s.task = $1 and t.owner = $2 order by s.created_at desc limit 1",
+        )
+        .bind(&key)
+        .bind(&m.login)
+        .fetch_optional(app.db.pool())
+        .await
+        .ok()
+        .flatten();
+        if let Some(t) = last {
+            let what = format!("{} vous a partagé la tâche « {} » : {}", crate::api::name_of(&app, &m.login), d.title, if role == Role::Write { "participer" } else { "lire" });
+            crate::notify::tell(&app, &r.login, t, Uuid::new_v4(), "shared", Some(&format!("⏰ {}", d.title)), "scheduled", Some(&what)).await;
+        }
+    } else if role == Role::Read {
+        // Down to reading: in each run, her run going stops, a gate waiting for her is refused.
+        let threads: Vec<Uuid> = sqlx::query_scalar("select distinct thread_id from wgd_agent.shared_access where task = $1 and login = $2 and shared_by = $3")
+            .bind(&key)
+            .bind(&r.login)
+            .bind(&m.login)
+            .fetch_all(app.db.pool())
+            .await
+            .unwrap_or_default();
+        crate::share::settle(&app, &threads, &r.login, &m.login).await;
+    }
+    app.tasks.send_to(&r.login, "threads", json!({ "task": key }));
+    match task_sharing(&app, &m, &d, &[]).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// DELETE /api/v1/schedules/shares: the member a task runs as takes an
+/// invitation back, or an invitee leaves (`login` herself; `of`: whose
+/// own task it is). Her access to its runs goes (share::settle), unless
+/// another share still gives one.
+async fn unshare_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<TaskShareReq>) -> Response {
+    let m = match crate::api::who(&app, &h) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    if !task_path(&r.path) || r.path.contains("..") {
+        return err(StatusCode::NOT_FOUND, "tâche inconnue");
+    }
+    let (key, by, d) = if r.login == m.login {
+        let key = match (r.scope.as_str(), r.of.as_deref().map(str::trim).filter(|o| !o.is_empty())) {
+            ("team", None) => format!("team:{}", r.path),
+            ("me", Some(o)) if o != m.login => format!("me:{o}:{}", r.path),
+            _ => return err(StatusCode::NOT_FOUND, "tâche inconnue"),
+        };
+        (key, None, None)
+    } else {
+        let d = match own_def(&app, &m, &r).await {
+            Ok(d) => d,
+            Err(r) => return r,
+        };
+        (d.key(), Some(m.login.clone()), Some(d))
+    };
+    let threads = match app.db.task_unshare(&key, by.as_deref(), &r.login).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return err(StatusCode::NOT_FOUND, "pas invitée"),
+        Err(e) => return internal(e),
+    };
+    tracing::info!(task = key, by = m.login, login = r.login, runs = threads.len(), "task share taken back");
+    crate::share::settle(&app, &threads, &r.login, &m.login).await;
+    app.tasks.send_to(&r.login, "threads", json!({ "task": key, "revoked": true }));
+    match d {
+        None => Json(json!({ "left": true })).into_response(),
+        Some(d) => match task_sharing(&app, &m, &d, &[]).await {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => internal(e),
+        },
+    }
+}
+
+fn internal(e: impl std::fmt::Display) -> Response {
+    tracing::error!("schedules: {e}");
+    err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne")
 }
 
 #[derive(Deserialize)]
@@ -1216,6 +1464,20 @@ mod tests {
 
     fn at(s: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    #[test]
+    fn task_keys() {
+        // A task's key back into its page's address (a shared task's runs, docs/BACKLOG.md 09).
+        let d = parse("tasks/releve.md", "---\nschedule: 0 8 * * 1\n---\nFais le relevé.", Some("ana")).unwrap();
+        assert_eq!(d.key(), "me:ana:tasks/releve.md");
+        assert_eq!(key_parts(&d.key()), Some(("me", Some("ana".to_string()), "tasks/releve.md".to_string())));
+        let d = parse("tasks/releve.md", "---\nschedule: 0 8 * * 1\nowner: ana\n---\nFais le relevé.", None).unwrap();
+        assert_eq!(key_parts(&d.key()), Some(("team", None, "tasks/releve.md".to_string())));
+        // A path with a colon stays whole; a login cannot have one.
+        assert_eq!(key_parts("me:lea:tasks/a:b.md"), Some(("me", Some("lea".to_string()), "tasks/a:b.md".to_string())));
+        assert_eq!(key_parts("other:x"), None);
+        assert_eq!(key_parts("me:nopath"), None);
     }
 
     #[test]

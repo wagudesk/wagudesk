@@ -10,8 +10,8 @@
   import { toolLabel } from './tools.js'
   import Share from './Share.svelte'
 
-  /** gatesFor: the name of whom the open gates wait for, when not me (a shared thread); onshare: its sharing changed. */
-  let { id, messages = [], running = false, gates = [], queued = [], failure = '', files = [], gatesFor = null, onshare = () => {} } = $props()
+  /** gatesFor: the name of whom the open gates wait for, when not me (a shared thread); onshare: its sharing changed; nameOf: a login's name (a shared thread: who attached each file). */
+  let { id, messages = [], running = false, gates = [], queued = [], failure = '', files = [], gatesFor = null, onshare = () => {}, nameOf = null } = $props()
 
   const close = () => setPref('panel', false)
 
@@ -138,7 +138,7 @@
         {#if files.length}
           <ul class="list">
             {#each [...files].reverse() as f (f.id)}
-              <li><a href={api.file(id, f.id)} target="_blank" rel="noopener" title={f.name}><Icon name="file" size={14} /><span class="path">{f.name}</span><span class="size">{size(f.size)}</span></a></li>
+              <li><a href={api.file(id, f.id)} target="_blank" rel="noopener" title={f.name}><Icon name="file" size={14} /><span class="path">{f.name}</span>{#if nameOf && f.author && f.author !== app.me?.login}<span class="size by">{nameOf(f.author)}</span>{/if}<span class="size">{size(f.size)}</span></a></li>
             {/each}
           </ul>
         {:else}<p class="none">Les fichiers joints à cette conversation apparaîtront ici.</p>{/if}

@@ -3,27 +3,44 @@
 //! the follow-up of it to one of them, takes an invitation back; an
 //! invitee may leave. Table wgd_agent.shares (store.rs).
 //!
+//! What can be shared (second lot): a conversation, a scheduled or
+//! background task's run (its thread, like a conversation), and a whole
+//! scheduled task (schedule.rs `share_task`, table wgd_agent.task_shares:
+//! its page, its instructions and every run of it, past and to come, that
+//! ran as the member who shared it). A sub-agent is never shared on its
+//! own: whoever may open the thread that started it reads it (read only,
+//! whatever her right on the parent). Every check reads the view
+//! wgd_agent.shared_access (store.rs), which says how (`via`: share,
+//! task, parent). A task's run keeps running as its owner (her rights,
+//! her memory); a participant's message in it starts a run as her, its
+//! gates wait for her; the run's own gates for the owner.
+//!
 //! What an invitation gives (api.rs, `readable` / `writable`):
-//! - `read`: the thread, its messages and tool results, its files, its
-//!   events, its notifications; found by her search (search.rs) and her
-//!   assistant's (`conversation_search`, `task_history` with `thread`).
-//! - `write`: the same, and writing in it. Her message starts a run **as
-//!   her**: her tools and MCP bearer, her memory and the team's, never the
-//!   owner's (run.rs `Session::owner`, tools.rs). Its gates wait for her
-//!   (the call runs with her rights), and only her: the owner's gates
-//!   wait for the owner, a participant neither answers nor, by writing,
-//!   refuses them (409). She may stop her own run, not another's. She
-//!   cannot share, give the follow-up, delete the thread, attach files
-//!   (they live with the owner's), start sub-agents in it (subtasks.rs
-//!   checks the parent is the caller's).
+//! - `read`: the thread, its messages and tool results, its files (to
+//!   download), its events, its notifications; found by her search
+//!   (search.rs) and her assistant's (`conversation_search`,
+//!   `task_history` with `thread`).
+//! - `write`: the same, and writing in it, attaching files to her
+//!   messages (files.rs: kept in the thread's directory, each with its
+//!   author). Her message starts a run **as her**: her tools and MCP
+//!   bearer, her memory and the team's, never the owner's (run.rs
+//!   `Session::owner`, tools.rs); it reads the thread's files. Its gates
+//!   wait for her (the call runs with her rights), and only her: the
+//!   owner's gates wait for the owner, a participant neither answers nor,
+//!   by writing, refuses them (409). She may stop her own run, not
+//!   another's. She cannot share, give the follow-up, delete the thread,
+//!   start sub-agents in it (subtasks.rs checks the parent is the
+//!   caller's).
 //! - Neither gives the owner's rights, nor any other of her threads.
 //!
 //! Taken back (by the owner, by the invitee leaving, or the member gone
-//! from the team, checked every SWEEP seconds): the row goes, with her
-//! follow-up and her notifications of the thread; her open event stream
-//! of it ends (`revoked`); her run going in it is stopped; a gate
-//! waiting for her is refused (the journal says so). Her search no longer
-//! finds it. What she wrote stays in the thread, with her name.
+//! from the team, checked every SWEEP seconds): the row goes; for each
+//! thread she may no longer open (`settle`: another share may still give
+//! it), her follow-up and her notifications of it go, her open event
+//! stream of it ends (`revoked`); where she may no longer write, her run
+//! going in it is stopped and a gate waiting for her is refused (the
+//! journal says so). Her search no longer finds it. What she wrote stays
+//! in the thread, with her name.
 //!
 //! The API, every route behind the gateway (api.rs `who`); a member who
 //! may not open the thread gets 404 as for an unknown one, an invitee who
@@ -95,10 +112,40 @@ async fn sharing(app: &App, login: &str, a: &crate::store::Access) -> Result<Val
     } else {
         vec![]
     };
+    // A run of a task: the task's page (sharing the whole task is done there).
+    let task = crate::schedule::task_of_thread(app, a.thread.id).await.unwrap_or(None).map(|(scope, of, path)| json!({ "scope": scope, "of": of, "path": path }));
     Ok(json!({
-        "thread": a.thread.id, "kind": a.thread.kind, "owner": a.owner, "owner_name": name(&a.owner), "role": a.role.as_str(),
-        "follow": a.follow, "follow_name": a.follow.as_deref().map(name), "shares": list, "members": members, "manage": owner && a.thread.kind == "chat",
+        "thread": a.thread.id, "kind": a.thread.kind, "owner": a.owner, "owner_name": name(&a.owner), "role": a.role.as_str(), "via": a.via,
+        "follow": a.follow, "follow_name": a.follow.as_deref().map(name), "shares": list, "members": members, "manage": owner && shareable(&a.thread.kind),
+        "task": task,
     }))
+}
+
+/// What may be shared on its own: a conversation, a task's run; not a
+/// sub-agent (read with the thread that started it).
+pub fn shareable(kind: &str) -> bool {
+    kind != "sub"
+}
+
+/// `login` lost (or changed) a share giving `threads`: for each, what she
+/// still has decides. Nothing: her follow-up and notifications of it go,
+/// and what she was doing in it stops (`cut`, her stream told). Read
+/// only: her run in it stops, a gate waiting for her is refused. Still
+/// write (another share): nothing.
+pub async fn settle(app: &Arc<App>, threads: &[Uuid], login: &str, by: &str) {
+    for &t in threads {
+        match app.db.access(t, login).await {
+            Ok(None) => {
+                if let Err(e) = app.db.forget_thread_for(t, login).await {
+                    tracing::warn!(thread = %t, "share taken back: {e:#}");
+                }
+                cut(app, t, login, by, true).await;
+            }
+            Ok(Some(a)) if a.role == Role::Read => cut(app, t, login, by, false).await,
+            Ok(Some(_)) => {}
+            Err(e) => tracing::warn!(thread = %t, "share taken back: {e:#}"),
+        }
+    }
 }
 
 async fn list(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -129,8 +176,8 @@ async fn add(State(app): State<Arc<App>>, h: HeaderMap, Path((id, login)): Path<
     if a.role != Role::Owner {
         return err(StatusCode::FORBIDDEN, OWNER_ONLY);
     }
-    if a.thread.kind != "chat" {
-        return err(StatusCode::UNPROCESSABLE_ENTITY, "seules les conversations se partagent (pas une tâche ni un sous-agent)");
+    if !shareable(&a.thread.kind) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "un sous-agent ne se partage pas seul : partagez la conversation qui l'a lancé (il se lit avec elle)");
     }
     let Some(role) = Role::parse(&req.role) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "droit : read ou write") };
     if login == m.login || !app.members.get().iter().any(|x| x.login == login) {
@@ -152,8 +199,9 @@ async fn add(State(app): State<Arc<App>>, h: HeaderMap, Path((id, login)): Path<
         let what = format!("{} vous l'a partagée : {}", crate::api::name_of(&app, &m.login), if role == Role::Write { "participer" } else { "lire" });
         crate::notify::tell(&app, &login, a.thread.id, Uuid::new_v4(), "shared", a.thread.title.as_deref(), &a.thread.kind, Some(&what)).await;
     } else if role == Role::Read {
-        // Down to reading: her run going in it stops, a gate waiting for her is refused.
-        cut(&app, a.thread.id, &login, &m.login, false).await;
+        // Down to reading (unless a task's share still lets her write): her
+        // run going in it stops, a gate waiting for her is refused.
+        settle(&app, &[a.thread.id], &login, &m.login).await;
     }
     app.tasks.send_to(&login, "threads", json!({ "thread": a.thread.id }));
     let a = match app.db.access(a.thread.id, &m.login).await {
@@ -181,11 +229,22 @@ async fn remove(State(app): State<Arc<App>>, h: HeaderMap, Path((id, login)): Pa
     }
     match app.db.unshare(a.thread.id, &login).await {
         Ok(true) => {}
+        // Opened through its task (or its parent): left or taken back there.
+        Ok(false) if login == m.login && a.via.as_deref() == Some("task") => {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, "partagée avec toute la tâche : quittez-la depuis la page de la tâche");
+        }
+        Ok(false) if login == m.login && a.via.as_deref() == Some("parent") => {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, "un sous-agent se lit avec la conversation qui l'a lancé : quittez celle-ci");
+        }
         Ok(false) => return err(StatusCode::NOT_FOUND, "pas invitée"),
         Err(e) => return internal(e),
     }
     tracing::info!(thread = %a.thread.id, by = m.login, login, "share taken back");
-    cut(&app, a.thread.id, &login, &m.login, true).await;
+    // The thread and the sub-agents it started (read with it), unless
+    // another share (its task's) still gives them.
+    let mut threads = vec![a.thread.id];
+    threads.extend(app.db.subs_of(a.thread.id).await.unwrap_or_default());
+    settle(&app, &threads, &login, &m.login).await;
     if a.role != Role::Owner {
         return Json(json!({ "left": true })).into_response();
     }
@@ -306,4 +365,19 @@ pub fn spawn(app: Arc<App>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shareable;
+
+    #[test]
+    fn what_is_shared_on_its_own() {
+        // A conversation and a task's run (scheduled, background); never a
+        // sub-agent: it is read with the thread that started it.
+        for k in ["chat", "scheduled", "background"] {
+            assert!(shareable(k), "{k}");
+        }
+        assert!(!shareable("sub"));
+    }
 }

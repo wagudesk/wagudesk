@@ -43,7 +43,9 @@
 
   const STATUS = { queued: 'en file', running: 'en cours', waiting: 'à confirmer', done: 'finie', failed: 'échec', cancelled: 'annulée', interrupted: 'interrompue' }
   const day = (d) => new Date(d).toLocaleString('fr-CH', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  const key = (s) => `${s.scope}:${s.path}`
+  const key = (s) => `${s.scope}:${s.of ?? ''}:${s.path}`
+  // Its page (`of`: another member's own task shared with me, docs/BACKLOG.md 09).
+  const pageOf = (s) => `${base}/activite/tache?${new URLSearchParams({ scope: s.scope, path: s.path, ...(s.of ? { of: s.of } : {}) })}`
 
   async function run(s) {
     busy = key(s); error = ''; note = ''; goingThread = null
@@ -191,8 +193,9 @@
             <div class="head">
               <span class="chip" class:on={s.enabled && !s.passed}>{s.passed ? 'Passée' : s.enabled ? 'Active' : 'Coupée'}</span>
               {#if going(s)}<span class="chip run">En cours</span>{/if}
-              <a class="title" title={s.path} href="{base}/activite/tache?scope={s.scope}&path={encodeURIComponent(s.path)}">{s.title}</a>
-              <span class="whose">{s.scope === 'team' ? `équipe · au nom de ${s.owner}` : 'à moi'}</span>
+              <a class="title" title={s.path} href={pageOf(s)}>{s.title}</a>
+              <span class="whose">{s.scope === 'team' ? `équipe · au nom de ${s.owner}` : s.of ? `à ${s.shared?.by_name ?? s.of}` : 'à moi'}</span>
+              {#if s.shared}<span class="whose shared" title="Partagée avec vous"><Icon name="users" size={12} /> partagée par {s.shared.by_name} · {s.shared.role === 'write' ? 'participation' : 'lecture'}</span>{/if}
             </div>
             <div class="meta">
               <span class="when" title={s.schedule ? `cron : ${s.schedule}` : `at : ${s.at}`}>{s.schedule_text ?? s.schedule}{#if s.tz && s.tz !== tz}{' '}<span class="zone">({s.tz})</span>{/if}</span>

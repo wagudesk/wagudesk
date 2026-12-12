@@ -29,7 +29,9 @@
 //! is unknown (cut, timed out) stays `uncertain`, told, never retried
 //! blindly. No mailbox, a mailbox the owner cannot use, accounting or mail
 //! out of reach: the pass stops, `failed`, saying why. A pass that found
-//! nothing new ends quietly (no notification).
+//! nothing new ends quietly (no notification). Each draft is in the
+//! journal of sensitive actions (journal.rs): « Brouillon de relance »,
+//! asked by the task's owner, the invoice as its reference.
 //!
 //! The drafts' text is the task's body, filled in (`fill`): {client},
 //! {facture}, {montant}, {reste}, {echeance}, {jours}. A template, not the
@@ -468,7 +470,19 @@ async fn prepare(app: &App, d: &Def, thread: Uuid, mailbox: &str, subject: &str,
     // The customer's figures as they are now (a part paid meanwhile).
     let now = Invoice { email: i.email.clone(), ..now };
     let args = json!({ "account": mailbox, "to": [to], "subject": fill(subject, &now), "body": fill(&d.body, &now) });
-    match mail.call("mail_draft", args).await {
+    // In the journal of sensitive actions (journal.rs): asked by the task's
+    // owner, running until the mail server answers (a restart: unknown).
+    let call = format!("relance:{}:{REMINDER}", i.id);
+    let entry = crate::journal::entry("mail_draft", args.as_object()).map(|e| crate::journal::Entry { action: "Brouillon de relance".into(), reference: Some(format!("facture {}", now.reference)), ..e });
+    if let Some(e) = &entry {
+        crate::journal::start(app, thread, &call, &d.owner, e).await;
+    }
+    let result = mail.call("mail_draft", args).await;
+    if entry.is_some() {
+        let (state, detail) = journaled(&result);
+        crate::journal::end(app, thread, &call, state, &format!("{detail} · relance automatique, tâche « {} »", d.title)).await;
+    }
+    match result {
         Ok(_) => {
             set("drafted", None).await?;
             r.drafted.push(line(&now));
@@ -483,6 +497,16 @@ async fn prepare(app: &App, d: &Def, thread: Uuid, mailbox: &str, subject: &str,
         }
     }
     Ok(())
+}
+
+/// A draft's call as the journal reads it: saved, refused, or maybe saved
+/// (draft_unsure: never told as done, nor as not done).
+pub fn journaled(result: &Result<String, CallError>) -> (&'static str, String) {
+    match result {
+        Ok(t) => crate::journal::outcome("mail_draft", Ok((false, t))),
+        Err(e) if draft_unsure(e) => crate::journal::outcome("mail_draft", Err((-32603, e.text()))),
+        Err(e) => crate::journal::outcome("mail_draft", Ok((true, e.text()))),
+    }
 }
 
 /// A pass of `d` in its thread (schedule.rs started it): a run row like
@@ -600,6 +624,15 @@ mod tests {
         assert!(draft_unsure(&CallError::Refused("the mail server did not answer within 60 s".into())));
         assert!(draft_unsure(&CallError::Refused("internal error: panicked".into())));
         assert!(!draft_unsure(&CallError::Refused("no mailbox \"x\" for ana".into())));
+    }
+
+    #[test]
+    fn drafts_in_the_journal() {
+        let (s, d) = journaled(&Ok("Draft saved in compta / Drafts (not sent):\n\nFrom: c@a.ch\nTo: x@y.ch\n\nBonjour CORPS".into()));
+        assert_eq!((s, d.as_str()), ("executed", "Draft saved in compta / Drafts (not sent):"), "the first line only, never the preview");
+        assert_eq!(journaled(&Err(CallError::Refused("the mail server did not answer within 60 s".into()))).0, "unknown");
+        assert_eq!(journaled(&Err(CallError::Unsure("coupé".into()))).0, "unknown");
+        assert_eq!(journaled(&Err(CallError::Refused("no mailbox \"x\" for ana".into()))).0, "failed");
     }
 
     #[test]

@@ -1,9 +1,12 @@
 <script>
   // « Journal » (docs/BACKLOG.md 10, agent/src/journal.rs): the sensitive
-  // actions (site, mail, DNS, accounting, model and credit, web requests),
-  // who asked, who approved, what happened. An admin reads the team's, a
-  // member the actions she asked for or approved. Filters: type, state,
-  // person, dates; in the address (?vue=journal&type=…) so a link keeps them.
+  // actions (site, mail sends and drafts, DNS, accounting, model and
+  // credit, web requests), who asked, who approved, what happened. An admin
+  // reads the team's, a member the actions that concern her (asked for or
+  // approved by her, in her threads, in a thread shared with her, by a
+  // team task she is in charge of). Filters: type, state, person, dates; in
+  // the address (?vue=journal&type=…) so a link keeps them. « Exporter
+  // (CSV) »: the same filters, GET /api/v1/journal.csv.
   import { onMount } from 'svelte'
   import { page } from '$app/state'
   import { goto } from '$app/navigation'
@@ -69,6 +72,8 @@
     apply()
   }
   const filtered = $derived(!!(kind || st || person || from || to))
+  // The export: the filters as they are (the server applies the same reader's rules).
+  const csv = $derived(`${base}/api/v1/journal.csv?${new URLSearchParams(filters())}`)
 
   onMount(() => load())
 
@@ -82,9 +87,9 @@
 
 <div class="journal">
   <p class="hint">
-    Les actions sensibles de l'assistant : publications du site, envois de mail, changements DNS, écritures comptables, modèle et crédit, requêtes web qui modifient.
+    Les actions sensibles de l'assistant : publications du site, envois et brouillons de mail, changements DNS, écritures comptables, modèle et crédit, requêtes web qui modifient.
     Qui a demandé, qui a approuvé, ce qui s'est passé. Ni secret ni contenu des mails. Gardé un an.
-    {#if data && !data.admin}Vous voyez les actions que vous avez demandées ou approuvées ; un admin voit celles de toute l'équipe.{/if}
+    {#if data && !data.admin}Vous voyez les actions que vous avez demandées ou approuvées, celles faites dans vos conversations, dans celles partagées avec vous (tant qu'elles le sont) et par les tâches d'équipe dont vous êtes responsable ; un admin voit celles de toute l'équipe.{/if}
   </p>
 
   <form class="filters" onsubmit={(e) => { e.preventDefault(); apply() }} aria-label="Filtres du journal">
@@ -94,7 +99,7 @@
     <label><span>État</span>
       <select value={st} onchange={(e) => { st = e.currentTarget.value; apply() }}>{#each STATES as [v, t] (v)}<option value={v}>{t}</option>{/each}</select>
     </label>
-    {#if data?.admin}
+    {#if data?.admin || data?.people?.length > 1}
       <label><span>Personne</span>
         <select value={person} onchange={(e) => { person = e.currentTarget.value; apply() }}>
           <option value="">Tout le monde</option>
@@ -105,6 +110,7 @@
     <label><span>Du</span><input type="date" value={from} onchange={(e) => { from = e.currentTarget.value; apply() }} /></label>
     <label><span>Au</span><input type="date" value={to} onchange={(e) => { to = e.currentTarget.value; apply() }} /></label>
     {#if filtered}<button type="button" class="btn ghost small" onclick={reset}>Effacer les filtres</button>{/if}
+    <a class="btn ghost small export" href={csv} download title="Le journal filtré, en fichier CSV (tableur)"><Icon name="down" size={14} /> Exporter (CSV)</a>
   </form>
 
   {#if error}<div class="fail"><Icon name="alert" size={15} /> {error}</div>{/if}
@@ -125,7 +131,7 @@
           <dl>
             <div><dt>Date</dt><dd>{date(e.at)}</dd></div>
             <div><dt>Demandé par</dt><dd>{who(e.requester)}{#if e.origin !== 'chat'} · {ORIGIN[e.origin] ?? e.origin}{/if}</dd></div>
-            <div><dt>{e.state === 'refused' ? 'Refusé par' : 'Approuvé par'}</dt><dd>{#if e.approver}{who(e.approver)}{:else if e.state === 'refused'}—{:else}<span class="muted">sans confirmation (règles de l'équipe)</span>{/if}</dd></div>
+            <div><dt>{e.state === 'refused' ? 'Refusé par' : 'Approuvé par'}</dt><dd>{#if e.approver}{who(e.approver)}{:else if e.state === 'refused'}—{:else if e.tool === 'mail_draft'}<span class="muted">aucune confirmation (brouillon, rien n'est envoyé)</span>{:else}<span class="muted">sans confirmation (règles de l'équipe)</span>{/if}</dd></div>
             <div><dt>Type</dt><dd>{KIND[e.kind] ?? e.kind}{#if e.reference}{` · ${e.reference}`}{/if}</dd></div>
           </dl>
           {#if e.detail}<div class="detail">{e.detail}</div>{/if}
@@ -173,4 +179,5 @@
   .detail { font-size: 13px; color: var(--muted); background: var(--sand); border-radius: 8px; padding: 6px 8px; overflow-wrap: anywhere; }
   .open { font-size: 13px; color: var(--accent-text); }
   .more { justify-self: center; }
+  .export { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; margin-left: auto; }
 </style>

@@ -1797,6 +1797,15 @@ try {
     'B04: the report in the task\'s thread: drafted, no address (not guessed), uncertain, paid meanwhile', rep1)
   let n04 = await notes04(p04.id)
   check(n04.length === 1 && n04[0].status === 'done' && n04[0].kind === 'scheduled' && /1 brouillon de relance dans compta/.test(n04[0].summary || '') && /sans adresse du client : FA2611-0014/.test(n04[0].summary || ''), 'B04: the person in charge notified, with what it came to', n04)
+  // Backlog 10 follow-up (j10b): the reminders' drafts are in the journal, asked by the task's owner, never their body.
+  const j10bRel = async (login) => ((await call('GET', '/api/v1/journal?kind=mail', login)).json?.entries ?? []).filter((e) => e.action === 'Brouillon de relance')
+  const j10bR1 = await j10bRel('ana')
+  const j10bOk = j10bR1.find((e) => e.reference === 'facture FA2611-0011')
+  const j10bUn = j10bR1.find((e) => e.reference === 'facture FA2611-0016')
+  check(j10bR1.length === 2 && j10bOk?.state === 'executed' && j10bOk.requester === 'ana' && j10bOk.origin === 'scheduled' && j10bOk.approver === null && j10bOk.asked === false && j10bOk.tool === 'mail_draft' && j10bOk.thread === p04.id
+    && j10bOk.target === 'à compta@dupont.example · objet « Rappel facture FA2611-0011 » · dans compta' && /^Draft saved in compta.*relance automatique, tâche « Relances clients »/.test(j10bOk.detail || ''),
+    'J10b: a reminder\'s draft in the journal: « Brouillon de relance », executed, asked by the task\'s owner, no approver', j10bR1)
+  check(j10bUn?.state === 'unknown' && /a pu être faite ou non/.test(j10bUn.detail || '') && !/Boulangerie Dupont,|solde de/.test(psql0(`select coalesce(string_agg(row_to_json(j)::text, ''), '') from wgd_agent.journal j`)), 'J10b: the uncertain draft: « résultat inconnu »; no draft\'s body in the table', j10bUn)
   // Detected again: no second draft for this first reminder; the uncertain one not retried blindly.
   p04 = await pass04('team', 'tasks/relances.md')
   check(p04.th?.status === 'done' && drafts04.length === 1 && ledger04() === '11:1:drafted,15:1:settled,16:1:uncertain', 'B04: detected again: still one draft, the uncertain one not retried', [drafts04.length, ledger04()])
@@ -1809,6 +1818,18 @@ try {
   p04 = await pass04('team', 'tasks/relances.md')
   n04 = await notes04(p04.id)
   check(p04.th?.status === 'done' && /Aucune nouvelle facture/.test(p04.th?.summary || '') && n04.length === 0 && drafts04.length === 2, 'B04: nothing new: done, no notification', [p04.th, n04])
+  // J10b: a member in charge of the team task now (its owner: line) reads all its runs' actions, also those run as Ana;
+  // the conversations are not linked (she cannot open them); another member reads none of them.
+  const j10bLea0 = await j10bRel('lea')
+  repos.workspace.main.files['tasks/relances.md'] = repos.workspace.main.files['tasks/relances.md'].replace('owner: ana', 'owner: lea')
+  repos.workspace.main.commit = newId()
+  let j10bLea = []
+  for (let i = 0; i < 30 && j10bLea.length !== 3; i++) { j10bLea = await j10bRel('lea'); if (j10bLea.length !== 3) await sleep(200) }
+  const j10bMax = await j10bRel('max')
+  check(j10bLea0.length === 0 && j10bLea.length === 3 && j10bLea.every((e) => e.requester === 'ana' && e.thread === null) && j10bMax.length === 0,
+    'J10b: the team task\'s new person in charge reads its drafts (run as Ana, not linked); another member none', [j10bLea0.length, j10bLea, j10bMax.length])
+  repos.workspace.main.files['tasks/relances.md'] = repos.workspace.main.files['tasks/relances.md'].replace('owner: lea', 'owner: ana')
+  repos.workspace.main.commit = newId()
   // No mailbox configured, or one the owner cannot use: blocked, said, nothing prepared.
   repos['user-ana'].main.files['tasks/relances-sans-boite.md'] = '---\nschedule: 0 7 * * 1\nevent: facture-echue\n---\nBonjour {client}\n'
   repos['user-ana'].main.files['tasks/relances-autre.md'] = '---\nschedule: 0 7 * * 1\nevent: facture-echue\nmailbox: direction\n---\nBonjour {client}\n'
@@ -3026,6 +3047,8 @@ try {
         { name: 'dns_delete', description: 'Delete a record (two calls).', inputSchema: obj({ zone: { type: 'string' }, id: { type: 'integer' }, code: { type: 'string' }, confirmed: { type: 'boolean' } }) },
         { name: 'proposal_publish', description: 'Publish a proposal.', inputSchema: obj({ proposal: { type: 'string' } }) },
         { name: 'compta_create_invoice', description: 'Create an invoice.', inputSchema: obj({ thirdparty_id: { type: 'integer' }, lines: { type: 'array' }, confirmed: { type: 'boolean' } }) },
+        { name: 'mail_draft', description: 'Save a draft.', inputSchema: obj({ account: { type: 'string' }, to: { type: 'array', items: { type: 'string' } }, subject: { type: 'string' }, body: { type: 'string' } }) },
+        { name: 'compta_create_thirdparty', description: 'Create a customer.', inputSchema: obj({ name: { type: 'string' }, confirmed: { type: 'boolean' } }) },
       ] })
       if (m.method !== 'tools/call') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } })) }
       const { name, arguments: a = {} } = m.params
@@ -3041,6 +3064,8 @@ try {
         return text(`published \`${a.proposal}\` ("Soldes") at https://atelier.example — commit abc1234, live.`)
       }
       if (name === 'compta_create_invoice') return text('draft invoice created:\n#77 (draft) client #4, 101.00')
+      if (name === 'mail_draft') return text(`Draft saved in ${a.account} / Drafts (not sent):\n\nFrom: compta@atelier.example\nTo: ${(a.to ?? []).join(', ')}\nSubject: ${a.subject}\n\n${a.body}\n`)
+      if (name === 'compta_create_thirdparty') return text(`created: #5 ${a.name}`)
       text(`unknown tool ${name}`, true)
     })
   })
@@ -3191,6 +3216,69 @@ try {
     check(j10Err.length === 0, 'browser: the journal without page errors', j10Err)
     await j10B.close()
   }
+  // ---------- Backlog 10 follow-ups (j10b): mail drafts, the CSV export ----------
+  // A draft the model saves: no gate, « Brouillon de mail », « exécuté », never its body.
+  script.push({ tool: 'j10__mail_draft', id: 'call_j10b_draft', args: { account: 'compta', to: ['jean@client.example'], subject: 'Brouillon J10b', body: 'Bonjour, CORPS-J10B-SECRET' } }, { text: 'Brouillon enregistré.' })
+  const j10bT = await turn(j10T, { text: 'Prépare un brouillon pour Jean' })
+  const j10bD = await j10Of('call_j10b_draft')
+  check(j10bT.end?.status === 'done' && j10bD?.state === 'executed' && j10bD.kind === 'mail' && j10bD.tool === 'mail_draft' && j10bD.action === 'Brouillon de mail' && j10bD.approver === null && j10bD.asked === false && j10bD.requester === 'ana'
+    && j10bD.target === 'à jean@client.example · objet « Brouillon J10b » · dans compta' && j10bD.detail === 'Draft saved in compta / Drafts (not sent):' && !/CORPS-J10B/.test(j10Psql(`select row_to_json(j)::text from wgd_agent.journal j where call_id = 'call_j10b_draft'`)),
+    'J10b: a mail draft is journaled: « Brouillon de mail », executed, no gate, the recipients and subject, never the body', j10bD)
+  // A customer whose name a spreadsheet would run as a formula (not asked by these rules: journaled « sans confirmation »).
+  script.push({ tool: 'j10__compta_create_thirdparty', id: 'call_j10b_formula', args: { name: '=HYPERLINK("http://evil.example","x")', confirmed: true } }, { text: 'Client créé.' })
+  await turn(j10T, { text: 'Crée le client' })
+  const j10bCsv = async (login, q = {}) => {
+    const r = await fetch(`${BASE}/api/v1/journal.csv?${new URLSearchParams(q)}`, { headers: H(login) })
+    const bytes = new Uint8Array(await r.arrayBuffer())
+    // The BOM read as bytes (r.text() drops it).
+    return { status: r.status, type: r.headers.get('content-type') || '', disp: r.headers.get('content-disposition') || '', bom: bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF, text: new TextDecoder().decode(bytes) }
+  }
+  const j10bHead = '"Date";"Action";"Type";"Cible";"Référence";"Demandé par";"Origine";"Approuvé ou refusé par";"Confirmation demandée";"État";"Détail";"Décidé le";"Terminé le";"Conversation"'
+  let j10bC = await j10bCsv('ana')
+  const j10bLines = j10bC.text.replace(/^﻿/, '').split('\r\n').filter(Boolean)
+  const j10bAll = (await j10Get('ana', { limit: 100 })).json?.entries ?? []
+  check(j10bC.status === 200 && /^text\/csv; charset=utf-8/.test(j10bC.type) && /^attachment; filename="journal-\d{4}-\d{2}-\d{2}\.csv"$/.test(j10bC.disp) && j10bC.bom && j10bLines[0] === j10bHead && j10bLines.length === j10bAll.length + 1,
+    'J10b: GET /api/v1/journal.csv: a file, UTF-8 with BOM, French headers, one line per entry', [j10bC.status, j10bC.type, j10bC.disp, j10bLines[0], j10bLines.length, j10bAll.length])
+  check(j10bC.text.includes('"\'=HYPERLINK(""http://evil.example"",""x"")"') && !/;"=/.test(j10bC.text) && j10bC.text.includes('"Brouillon de mail"') && j10bC.text.includes('"Ana Lopes (ana)"') && j10bC.text.includes('"aucune confirmation (brouillon, rien n\'est envoyé)"') && !/CORPS-J10/.test(j10bC.text),
+    'J10b: CSV escaping: quotes doubled, a formula read as text (a quote first), names, no mail body', j10bC.text.split('\r\n').find((l) => /HYPERLINK/.test(l)))
+  j10bC = await j10bCsv('ana', { kind: 'mail', state: 'refused' })
+  const j10bRef = j10bC.text.replace(/^﻿/, '').split('\r\n').filter(Boolean)
+  check(j10bRef.length === 3 && j10bRef.slice(1).every((l) => /;"Refusé";/.test(l) && /;"Mail";/.test(l)), 'J10b: the CSV takes the same filters (type, state)', j10bRef)
+  j10bC = await j10bCsv('lea')
+  const j10bLeaL = j10bC.text.replace(/^﻿/, '').split('\r\n').filter(Boolean)
+  check(j10bC.status === 200 && j10bLeaL.length === 2 && /Création d'une facture/.test(j10bLeaL[1]) && /Léa|lea/.test(j10bLeaL[1]) && !/Envoi d'un mail|Brouillon/.test(j10bC.text), 'J10b: a member\'s CSV: the same reader\'s rules (her own action only)', j10bLeaL)
+  const j10bBad = await Promise.all([j10bCsv('ana', { kind: 'nope' }), j10bCsv('eve'), j10bCsv('ana', { from: 'hier' })])
+  check(j10bBad[0].status === 400 && j10bBad[1].status === 403 && j10bBad[2].status === 400, 'J10b: the CSV: unknown type or unreadable date 400, not a member 403', j10bBad.map((r) => r.status))
+  // The page: the export button carries the filters; what it downloads is the CSV.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const j10bB = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const j10bErr = []
+    const j10bP = await (await j10bB.createBrowserContext()).newPage()
+    j10bP.on('pageerror', (e) => j10bErr.push(e.message))
+    await j10bP.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await j10bP.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+    await j10bP.goto(BASE + '/activite?vue=journal&type=mail', { waitUntil: 'domcontentloaded' })
+    await j10bP.waitForSelector('.journal .entry', { timeout: 10_000 }).catch(() => {})
+    await sleep(500)
+    const j10bHref = await j10bP.evaluate(() => document.querySelector('.journal a.export')?.getAttribute('href') ?? '')
+    const j10bGot = await j10bP.evaluate(async (h) => { const r = await fetch(h); return [r.status, (await r.text()).slice(0, 400)] }, j10bHref)
+    const j10bTxt = await j10bP.evaluate(() => document.body.innerText)
+    check(/\/api\/v1\/journal\.csv\?kind=mail$/.test(j10bHref) && j10bGot[0] === 200 && j10bGot[1].replace(/^﻿/, '').startsWith('"Date";"Action"') && /Exporter \(CSV\)/.test(j10bTxt) && /Brouillon de mail/.test(j10bTxt) && /aucune confirmation \(brouillon/.test(j10bTxt),
+      'browser: « Exporter (CSV) » with the page\'s filters downloads the CSV; the draft shown, no gate', [j10bHref, j10bGot])
+    await snap(j10bP, join(process.env.SHOTS, 'journal-export.png'))
+    const j10bPh = await (await j10bB.createBrowserContext()).newPage()
+    j10bPh.on('pageerror', (e) => j10bErr.push(e.message))
+    await j10bPh.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'lea' })
+    await j10bPh.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+    await j10bPh.goto(BASE + '/activite?vue=journal', { waitUntil: 'domcontentloaded' })
+    await j10bPh.waitForSelector('.journal .entry', { timeout: 10_000 }).catch(() => {})
+    await sleep(500)
+    check(await j10bPh.evaluate(() => !!document.querySelector('.journal a.export') && document.documentElement.scrollWidth <= 390), 'browser (member, phone): the export button too, no horizontal scroll')
+    await snap(j10bPh, join(process.env.SHOTS, 'journal-export-phone.png'))
+    check(j10bErr.length === 0, 'browser: the export without page errors', j10bErr)
+    await j10bB.close()
+  }
   // ---------- Backlog 09: shared conversations (share.rs) ----------
   // Ana's thread (a tool result in it), shared with Léa to take part and
   // Max to read; another thread of hers stays private. Uses the j10 server
@@ -3326,21 +3414,25 @@ try {
   const c09Ja = ((await j10Get('lea')).json?.entries ?? []).find((e) => e.id === c09Jid)
   const c09Jmax = ((await j10Get('max')).json?.entries ?? []).find((e) => e.id === c09Jid)
   const c09Jana = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Jid)
-  check(c09Ja?.requester === 'lea' && c09Ja.approver === 'lea' && c09Ja.state === 'executed' && c09Ja.thread === c09T && c09Jana?.requester === 'lea' && c09Jana.thread === c09T && !c09Jmax,
-    'C09: the journal: requested and approved by the participant; linked for who may open the thread; not shown to a reader', [c09Ja, c09Jmax])
+  check(c09Ja?.requester === 'lea' && c09Ja.approver === 'lea' && c09Ja.state === 'executed' && c09Ja.thread === c09T && c09Jana?.requester === 'lea' && c09Jana.thread === c09T,
+    'C09: the journal: requested and approved by the participant; linked for who may open the thread', [c09Ja, c09Jana])
+  // J10b: an invitee (even a reader) reads the actions done in the thread shared with her, while it is; never Ana's other actions.
+  const j10bMaxAll = (await j10Get('max')).json?.entries ?? []
+  const j10bAnaId = c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_ana'`)
+  check(c09Jmax?.thread === c09T && j10bMaxAll.some((e) => e.id === j10bAnaId) && j10bMaxAll.length > 0 && j10bMaxAll.every((e) => e.thread === c09T),
+    'J10b: a reader of the shared thread reads its actions (the owner\'s and a participant\'s), linked; nothing of the owner\'s private threads', j10bMaxAll.map((e) => [e.tool, e.requester, e.thread]))
+  check(((await j10Get('lea')).json?.entries ?? []).some((e) => e.id === j10bAnaId), 'J10b: the participant reads the owner\'s action in the shared thread')
   c09x = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_ana'`))
   check(c09x?.requester === 'ana' && c09x.approver === 'ana', 'C09: the owner\'s own action: hers', c09x)
-  // Participating is not owning: no delete, share, follow-up, taking another out, files.
+  // Participating is not owning: no delete, share, follow-up, taking another out (files: C09b).
   c09x = await Promise.all([
     call('DELETE', `/api/v1/threads/${c09T}`, 'lea'),
     call('PUT', `/api/v1/threads/${c09T}/shares/max`, 'lea', { role: 'write', acknowledged: true }),
     call('PUT', `/api/v1/threads/${c09T}/follow`, 'lea', { login: 'lea' }),
     call('DELETE', `/api/v1/threads/${c09T}/shares/max`, 'lea'),
-    fetch(`${BASE}/api/v1/threads/${c09T}/files?name=a.txt`, { method: 'POST', headers: { ...H('lea'), 'Content-Type': 'text/plain' }, body: 'x' }),
-    call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x', files: [{ id: 'abcdef01-a.txt' }] }),
   ])
   check(c09x.every((r) => r.status === 403) && c09Psql(`select count(*) from wgd_agent.threads where id = '${c09T}'`) === '1' && c09Psql(`select role from wgd_agent.shares where thread_id = '${c09T}' and login = 'max'`) === 'read',
-    'C09: « participer » does not give the owner\'s rights (delete, share, follow-up, revoke another, files: 403)', c09x.map((r) => r.status))
+    'C09: « participer » does not give the owner\'s rights (delete, share, follow-up, revoke another: 403)', c09x.map((r) => r.status))
   // The follow-up: given to Léa (told), she hears of the thread's next run.
   c09x = await call('PUT', `/api/v1/threads/${c09T}/follow`, 'ana', { login: 'eve' })
   check(c09x.status === 422, `C09: the follow-up goes to the owner or an invitee (${c09x.status})`)
@@ -3386,6 +3478,8 @@ try {
     'C09: her waiting gate is refused (journal: « accès retiré »), her follow-up goes', [c09Cut, c09x.json?.gates, c09x.json?.follow])
   c09x = await Promise.all([c09Get('lea'), c09Get('lea', '/shares'), c09Get('lea', '/files'), call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x' }), call('GET', `/api/v1/threads/${c09T}/events`, 'lea')])
   check(c09x.every((r) => r.status === 404), 'C09: revoked: 404 for her everywhere', c09x.map((r) => r.status))
+  const j10bLeaAfter = (await j10Get('lea')).json?.entries ?? []
+  check(!j10bLeaAfter.some((e) => e.id === j10bAnaId) && j10bLeaAfter.some((e) => e.id === c09Jid && e.thread === null), 'J10b: revoked: the owner\'s actions in it gone from her journal; hers stay, no longer linked', j10bLeaAfter.map((e) => [e.tool, e.requester, e.thread]))
   c09x = await Promise.all([call('GET', '/api/v1/threads', 'lea'), call('GET', `/api/v1/search?q=zorglubium`, 'lea'), call('GET', '/api/v1/notifications', 'lea')])
   check(!c09x[0].json?.threads?.some((t) => t.id === c09T) && c09x[1].status === 200 && !c09x[1].json.results.some((r) => r.thread === c09T) && !c09x[2].json?.notifications?.some((n) => n.thread === c09T), 'C09: …gone from her list, her search and her notifications', [c09x[1].json, c09x[2].json?.notifications?.filter((n) => n.thread === c09T)])
   script.push({ tool: 'agent__conversation_search', args: { query: 'zorglubium' } }, { text: 'Rien.' })
@@ -3400,9 +3494,175 @@ try {
   writeFileSync(join(dir, 'members.json'), c09Members)
   await sleep(1100)
   check(c09Gone === '0' && (await c09Get('max')).status === 404, `C09: a member removed from the team loses her shares, for good (${c09Gone})`)
+  check(((await j10Get('max')).json?.entries ?? []).length === 0, 'J10b: her shares gone, the shared thread\'s actions gone from her journal')
   c09x = await call('DELETE', `/api/v1/threads/${c09T}/shares/max`, 'ana')
   check(c09x.status === 404, `C09: nothing left to take back (${c09x.status})`)
   check(script.length === 0, 'C09: the fake model\'s script used up (nothing left for the next blocks)', script)
+  // ---------- Backlog 09, second lot: a task's runs shared, a participant's files ----------
+  // The agent again, with the attach volume (files.rs). Ana's own task
+  // (tasks/c09b.md): one run shared on its own with Max; the whole task
+  // (page, every run as Ana, past and to come) with Léa to take part; a
+  // sub-agent of a run read with it, never shared alone. Then files: Léa
+  // (taking part) attaches one in Ana's conversation, Max (reading) only
+  // downloads it.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  const c09bWait = async (id) => {
+    let j = null
+    for (let i = 0; i < 150; i++) {
+      j = (await call('GET', `/api/v1/threads/${id}`)).json
+      if (j && !j.running && j.thread?.status && !['queued', 'running'].includes(j.thread.status)) break
+      await sleep(100)
+    }
+    return j
+  }
+  const c09bRun = async () => {
+    const r = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/c09b.md' })
+    return r.json?.thread
+  }
+  const c09bQ = (login, of) => call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/c09b.md', ...(of ? { of } : {}) })}`, login)
+  repoOf('user-ana').main.files['tasks/c09b.md'] = '---\nschedule: 0 6 1 1 *\ntitle: Veille C09B\n---\nFais la veille des prix (C09B-BODY).\n'
+  repoOf('user-ana').main.commit = newId()
+  script.push({ text: 'Veille faite : rien de neuf chez Brun (zorgveille).' })
+  const c09bRun1 = await c09bRun()
+  let c09bx = await c09bWait(c09bRun1)
+  check(c09bRun1 && c09bx?.thread?.kind === 'scheduled' && c09bx.thread.status === 'done', 'C09b: a run of Ana\'s task', c09bx?.thread)
+  // One run shared on its own (it is a thread like a conversation): Max reads it.
+  c09bx = await Promise.all([call('GET', `/api/v1/threads/${c09bRun1}`, 'max'), call('PUT', `/api/v1/threads/${c09bRun1}/shares/max`, 'ana', { role: 'read', acknowledged: true })])
+  check(c09bx[0].status === 404 && c09bx[1].status === 200 && c09bx[1].json?.manage === true && c09bx[1].json?.task?.path === 'tasks/c09b.md', 'C09b: a task\'s run is shared on its own (it was 422: conversations only)', c09bx.map((r) => [r.status, r.json?.error]))
+  c09bx = await Promise.all([call('GET', `/api/v1/threads/${c09bRun1}`, 'max'), call('GET', '/api/v1/threads', 'max'), call('GET', `/api/v1/search?q=zorgveille`, 'max'), c09bQ('max', 'ana')])
+  check(c09bx[0].status === 200 && c09bx[0].json.access === 'read' && c09bx[0].json.via === 'share' && c09bx[0].json.readonly === true && c09bx[1].json?.threads?.some((t) => t.id === c09bRun1 && t.shared_by === 'ana' && t.kind === 'scheduled') && c09bx[2].json?.results?.some((r) => r.thread === c09bRun1) && c09bx[3].status === 404,
+    'C09b: Max reads that run (in his list, his search), not the task\'s page (404)', c09bx.map((r) => r.status))
+  // The whole task, with Léa to take part: the member it runs as only, after the warning.
+  const c09bShare = (login, by, body) => call('PUT', '/api/v1/schedules/shares', by, { scope: 'me', path: 'tasks/c09b.md', login, ...body })
+  c09bx = await Promise.all([
+    c09bShare('lea', 'ana', { role: 'write' }),
+    c09bShare('eve', 'ana', { role: 'read', acknowledged: true }),
+    c09bShare('ana', 'ana', { role: 'read', acknowledged: true }),
+    c09bShare('lea', 'ana', { role: 'owner', acknowledged: true }),
+    call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'team', path: 'tasks/stock.md', login: 'max', role: 'read', acknowledged: true }),
+  ])
+  check(c09bx.slice(0, 4).every((r) => r.status === 422) && /instructions/.test(c09bx[0].json?.error || '') && c09bx[4].status === 403,
+    'C09b: sharing a task: the warning acknowledged, another member, read or write (422); a team task only by the member it runs as, not an admin (403)', c09bx.map((r) => [r.status, r.json?.error]))
+  c09bx = await c09bShare('lea', 'ana', { role: 'write', acknowledged: true })
+  check(c09bx.status === 200 && c09bx.json?.manage === true && c09bx.json.shares?.[0]?.login === 'lea' && c09bx.json.shares[0].role === 'write', 'C09b: Ana shares her task with Léa to take part', c09bx.json)
+  c09bx = await Promise.all([c09bQ('lea', 'ana'), call('GET', '/api/v1/schedules', 'lea'), call('GET', `/api/v1/threads/${c09bRun1}`, 'lea'), call('GET', '/api/v1/notifications', 'lea')])
+  const c09bPage = c09bx[0].json, c09bInList = c09bx[1].json?.tasks?.find((s) => s.path === 'tasks/c09b.md' && s.of === 'ana')
+  check(c09bx[0].status === 200 && /C09B-BODY/.test(c09bPage.body) && c09bPage.edit === 'none' && c09bPage.can_run === false && c09bPage.can_toggle === false && c09bPage.history === true && c09bPage.runs?.some((r) => r.thread === c09bRun1) && c09bPage.sharing?.mine?.[0]?.shared_by === 'ana' && c09bPage.sharing.manage === false,
+    'C09b: Léa opens the task\'s page: its instructions and runs (linked), nothing to run, toggle or edit', c09bPage)
+  check(c09bInList?.shared?.by === 'ana' && c09bInList.shared.role === 'write' && c09bInList.last?.thread === c09bRun1 && c09bInList.can_run === false, 'C09b: …in her « Planifiées », « partagée par Ana »', c09bInList)
+  check(c09bx[2].status === 200 && c09bx[2].json.access === 'write' && c09bx[2].json.via === 'task' && c09bx[2].json.readonly === false && c09bx[3].json?.notifications?.some((n) => n.status === 'shared' && n.thread === c09bRun1 && /vous a partagé la tâche « Veille C09B » : participer/.test(n.summary || '')),
+    'C09b: she may take part in its runs (via the task); told on its last run', [c09bx[2].status, c09bx[2].json?.via, c09bx[3].json?.notifications?.[0]])
+  // A run to come is hers to open too; one of its gates waits for Ana (the task runs as Ana).
+  script.push({ tool: 'j10__proposal_publish', id: 'call_c09b_task', args: { proposal: 'c09b-task' } }, { text: 'Publié C09B.' })
+  const c09bRun2 = await c09bRun()
+  for (let i = 0; i < 100 && (await call('GET', `/api/v1/threads/${c09bRun2}`)).json?.thread?.status !== 'waiting'; i++) await sleep(100)
+  c09bx = await Promise.all([call('GET', `/api/v1/threads/${c09bRun2}`, 'lea'), call('POST', `/api/v1/threads/${c09bRun2}/gates/call_c09b_task`, 'lea', { allow: true }), call('POST', `/api/v1/threads/${c09bRun2}/messages`, 'lea', { id: randomUUID(), text: 'Non' })])
+  check(c09bx[0].status === 200 && c09bx[0].json.gates_for === 'ana' && c09bx[1].status === 403 && c09bx[2].status === 409 && !j10Calls.some((c) => c.args?.proposal === 'c09b-task'),
+    'C09b: a new run is open to Léa; its gate waits for Ana: Léa can neither answer (403) nor refuse it by writing (409)', c09bx.map((r) => [r.status, r.json?.gates_for ?? r.json?.error]))
+  let c09bt = await turn(c09bRun2, { gate: 'call_c09b_task', allow: true })
+  check(c09bt.end?.status === 'done' && j10Calls.at(-1)?.login === 'ana' && j10Calls.at(-1)?.args?.proposal === 'c09b-task', 'C09b: Ana answers it, the call runs as Ana (no right gained)', j10Calls.at(-1))
+  // Léa writes in a run: her run, her tools.
+  script.push({ tool: 'site__echo', args: { text: 'C09B-LEA' } }, { text: 'Fait pour Léa (C09B).' })
+  c09bt = await turn(c09bRun1, { text: 'Refais un écho pour moi' }, 'lea')
+  check(c09bt.end?.status === 'done' && mcpCalls.at(-1)?.login === 'lea' && mcpCalls.at(-1)?.args?.text === 'C09B-LEA', 'C09b: Léa\'s message in a run of the task runs as her (her tools)', [c09bt.end, mcpCalls.at(-1)])
+  // A sub-agent of a run: read with it (read only), never shared alone.
+  const c09bSub = randomUUID()
+  c09Psql(`insert into wgd_agent.threads (id, owner, title, kind, parent) values ('${c09bSub}', 'ana', 'Sous-agent C09B', 'sub', '${c09bRun1}')`)
+  c09bx = await Promise.all([
+    call('GET', `/api/v1/threads/${c09bSub}`, 'lea'),
+    call('POST', `/api/v1/threads/${c09bSub}/messages`, 'lea', { id: randomUUID(), text: 'x' }),
+    call('PUT', `/api/v1/threads/${c09bSub}/shares/eve`, 'ana', { role: 'read', acknowledged: true }),
+    call('PUT', `/api/v1/threads/${c09bSub}/shares/lea`, 'ana', { role: 'read', acknowledged: true }),
+    call('GET', `/api/v1/threads/${c09bSub}`, 'max'),
+    call('DELETE', `/api/v1/threads/${c09bRun1}/shares/lea`, 'lea'),
+  ])
+  check(c09bx[0].status === 200 && c09bx[0].json.access === 'read' && c09bx[0].json.via === 'parent' && c09bx[1].status === 403 && c09bx[3].status === 422 && /sous-agent/.test(c09bx[3].json?.error || '') && c09bx[4].status === 200 && c09bx[5].status === 422 && /page de la tâche/.test(c09bx[5].json?.error || ''),
+    'C09b: a sub-agent is read with its parent (read only, also for Max who reads that run), not shared alone (422); a run opened through its task is left from the task\'s page (422)', c09bx.map((r) => [r.status, r.json?.via ?? r.json?.error]))
+  // Down to reading, then taken back: the runs, their sub-agent, the page, her search and list.
+  c09bx = await c09bShare('lea', 'ana', { role: 'read' })
+  check(c09bx.status === 200 && (await call('GET', `/api/v1/threads/${c09bRun1}`, 'lea')).json?.access === 'read', 'C09b: Léa down to reading (no warning again)', c09bx.json?.shares)
+  c09bx = await call('GET', `/api/v1/search?q=zorgveille`, 'lea')
+  check(c09bx.json?.results?.some((r) => r.thread === c09bRun1 && r.shared_by === 'ana'), 'C09b: her search finds the task\'s runs while shared', c09bx.json)
+  c09bx = await call('DELETE', '/api/v1/schedules/shares', 'lea', { scope: 'me', path: 'tasks/c09b.md', login: 'max' })
+  check(c09bx.status === 404, `C09b: an invitee cannot take another\'s invitation back (not her task: 404, ${c09bx.status})`)
+  c09bx = await call('DELETE', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/c09b.md', login: 'lea' })
+  check(c09bx.status === 200 && c09bx.json?.shares?.length === 0, 'C09b: Ana takes Léa\'s invitation to the task back', c09bx.json)
+  c09bx = await Promise.all([call('GET', `/api/v1/threads/${c09bRun1}`, 'lea'), call('GET', `/api/v1/threads/${c09bRun2}`, 'lea'), call('GET', `/api/v1/threads/${c09bSub}`, 'lea'), c09bQ('lea', 'ana'), call('GET', `/api/v1/threads/${c09bRun1}/files`, 'lea')])
+  check(c09bx.every((r) => r.status === 404), 'C09b: taken back: 404 for her (runs, their sub-agent, the page, files)', c09bx.map((r) => r.status))
+  c09bx = await Promise.all([call('GET', `/api/v1/search?q=zorgveille`, 'lea'), call('GET', '/api/v1/schedules', 'lea'), call('GET', '/api/v1/notifications', 'lea')])
+  check(!c09bx[0].json?.results?.some((r) => r.thread === c09bRun1) && !c09bx[1].json?.tasks?.some((s) => s.path === 'tasks/c09b.md') && !c09bx[2].json?.notifications?.some((n) => n.thread === c09bRun1),
+    'C09b: …gone from her search, her « Planifiées », her notifications', [c09bx[0].json?.results?.length, c09bx[2].json?.notifications?.filter((n) => n.thread === c09bRun1)])
+  check((await call('GET', `/api/v1/threads/${c09bRun1}`, 'max')).status === 200, 'C09b: Max keeps the run shared with him on its own')
+  // Shared again to read; she leaves herself.
+  await c09bShare('lea', 'ana', { role: 'read', acknowledged: true })
+  c09bx = await call('DELETE', '/api/v1/schedules/shares', 'lea', { scope: 'me', path: 'tasks/c09b.md', login: 'lea', of: 'ana' })
+  check(c09bx.status === 200 && c09bx.json?.left === true && (await call('GET', `/api/v1/threads/${c09bRun1}`, 'lea')).status === 404, 'C09b: Léa leaves the task herself', c09bx.json)
+
+  // Files: Léa (taking part) attaches one in Ana's conversation; it lives in
+  // the thread's directory, with her name; her run reads it; Max (reading)
+  // downloads it, attaches nothing.
+  const c09bT = randomUUID()
+  await call('PUT', `/api/v1/threads/${c09bT}`)
+  script.push({ text: 'Bonjour.' })
+  await turn(c09bT, { text: 'Fil C09B' })
+  await call('PUT', `/api/v1/threads/${c09bT}/shares/lea`, 'ana', { role: 'write', acknowledged: true })
+  await call('PUT', `/api/v1/threads/${c09bT}/shares/max`, 'ana', { role: 'read', acknowledged: true })
+  const c09bUp = (login, thread = c09bT) => fetch(`${BASE}/api/v1/threads/${thread}/files?name=${encodeURIComponent('Liste Léa.txt')}`, { method: 'POST', headers: { ...H(login), 'Content-Type': 'text/plain' }, body: 'Prix relevés (C09B-FICHIER-LEA)' }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }))
+  c09bx = await Promise.all([c09bUp('lea'), c09bUp('max'), c09bUp('lea', c09Priv)])
+  const c09bFile = c09bx[0].json?.file
+  check(c09bx[0].status === 200 && c09bFile?.author === 'lea' && c09bx[1].status === 403 && c09bx[2].status === 404 && existsSync(join(dir, 'attach', 'tenants/wgd/users/ana/attachments', c09bT, c09bFile?.id ?? 'x')) && c09Psql(`select author from wgd_agent.thread_files where thread_id = '${c09bT}'`) === 'lea',
+    'C09b: a participant attaches a file (in the thread\'s directory, her name recorded); a reader cannot (403), nor anyone not invited (404)', c09bx.map((r) => [r.status, r.json?.error]))
+  script.push({ text: 'J\'ai lu la liste de Léa.' })
+  let c09bReq = requests.length
+  c09bt = await turn(c09bT, { text: 'Voici ma liste', files: [c09bFile] }, 'lea')
+  const c09bSent = JSON.stringify(requests[c09bReq]?.messages ?? [])
+  check(c09bt.end?.status === 'done' && c09bSent.includes('C09B-FICHIER-LEA') && c09bSent.includes(`/workspace/attachments/${c09bT}/${c09bFile?.id}`), 'C09b: her message with the file: the run (hers) reads it', [c09bt.end, c09bSent.slice(-600)])
+  c09bx = await call('GET', `/api/v1/threads/${c09bT}/files`, 'max')
+  const c09bListed = c09bx.json?.files?.find((f) => f.id === c09bFile?.id)
+  const c09bDl = await fetch(`${BASE}/api/v1/threads/${c09bT}/files/${c09bFile?.id}`, { headers: H('max') })
+  check(c09bListed?.author === 'lea' && c09bListed.name === 'Liste Léa.txt' && c09bDl.status === 200 && (await c09bDl.text()).includes('C09B-FICHIER-LEA'), 'C09b: the reader lists it (with who attached it) and downloads it', c09bListed)
+  c09bx = await call('POST', `/api/v1/threads/${c09bT}/messages`, 'max', { id: randomUUID(), text: 'x', files: [c09bFile] })
+  check(c09bx.status === 403, `C09b: a reader cannot send it in a message (${c09bx.status})`)
+  // The owner's run reads it too (her thread's file).
+  script.push({ text: 'Vu aussi.' })
+  c09bReq = requests.length
+  c09bt = await turn(c09bT, { text: 'Reprends la liste de Léa', files: [{ id: c09bFile?.id, name: 'Liste Léa.txt' }] })
+  check(c09bt.end?.status === 'done' && JSON.stringify(requests[c09bReq]?.messages ?? []).includes('C09B-FICHIER-LEA'), 'C09b: Ana names Léa\'s file in her message: her run reads it', c09bt.end)
+
+  if (c09B) {
+    // Ana's task page: « Partage », the warning, Max invited from the page.
+    const p = await c09Open('ana', 1280, '/activite/tache?scope=me&path=tasks%2Fc09b.md', '.tpage h1')
+    await p.waitForSelector('[aria-label="Partage de la tâche"] select[aria-label="Membre à inviter"]', { timeout: 5000 }).catch(() => {})
+    await p.select('[aria-label="Partage de la tâche"] select[aria-label="Membre à inviter"]', 'max').catch(() => {})
+    await p.evaluate(() => [...document.querySelectorAll('[aria-label="Partage de la tâche"] button')].find((b) => b.textContent.trim() === 'Inviter')?.click())
+    await sleep(300)
+    const warn = await p.evaluate(() => document.querySelector('[aria-label="Avant de partager"]')?.innerText ?? '')
+    check(/tous ses passages, passés et à venir/.test(warn) && c09Psql(`select count(*) from wgd_agent.task_shares where login = 'max'`) === '0', 'browser: the task\'s page warns before sharing its runs', warn)
+    await snap(p, join(process.env.SHOTS, 'share-task-warning.png'))
+    await p.evaluate(() => [...document.querySelectorAll('[aria-label="Avant de partager"] button')].find((b) => b.textContent.trim() === 'Partager')?.click())
+    for (let i = 0; i < 30 && c09Psql(`select role from wgd_agent.task_shares where login = 'max'`) !== 'read'; i++) await sleep(100)
+    check(c09Psql(`select role from wgd_agent.task_shares where login = 'max'`) === 'read', 'browser: « Partager » shares the task with Max to read')
+    // Max: his « Planifiées » and the task's page, read only.
+    const ml = await c09Open('max', 1280, '/activite?vue=planifiees', '.sched')
+    const mlText = await ml.evaluate(() => document.body.innerText)
+    check(/Veille C09B/.test(mlText) && /partagée par Ana Lopes · lecture/.test(mlText), 'browser: Max\'s « Planifiées » lists Ana\'s task, « partagée par Ana Lopes »', mlText.slice(0, 600))
+    const mp = await c09Open('max', 390, '/activite/tache?scope=me&path=tasks%2Fc09b.md&of=ana', '.tpage h1')
+    const mpText = await mp.evaluate(() => document.querySelector('.tpage')?.innerText ?? '')
+    check(/Partagée par\s+Ana Lopes/.test(mpText) && /C09B-BODY/.test(mpText) && /Quitter la tâche/.test(mpText) && !/Lancer maintenant|Modifier|Couper/.test(mpText) && await mp.evaluate(() => document.querySelectorAll('.tpage table a[href*="/t/"]').length >= 2 && document.documentElement.scrollWidth <= 390),
+      'browser (phone): Max\'s page of the shared task: instructions, runs linked, nothing to run or edit, fits', mpText.slice(0, 800))
+    await snap(mp, join(process.env.SHOTS, 'share-task-invitee-phone.png'))
+    // Léa in Ana's conversation: the file she may attach, its author in the panel for Max.
+    const lp = await c09Open('lea', 1280, `/t/${c09bT}`, '.user')
+    check(await lp.evaluate(() => { const i = document.querySelector('.foot input[type=file]'); return !!i && !i.hasAttribute('accept') }), 'browser: a participant may attach any file (the composer offers it)')
+    const xp = await c09Open('max', 1280, `/t/${c09bT}`, '.user')
+    await xp.evaluate(() => { const b = document.querySelector('button[aria-label="Infos de la conversation"]'); if (b && b.getAttribute('aria-pressed') !== 'true') b.click() })
+    await sleep(400)
+    const files = await xp.evaluate(() => [...document.querySelectorAll('aside.panel .list a')].map((a) => a.innerText).join('|'))
+    check(/Liste Léa\.txt/.test(files) && /Léa/.test(files.replace('Liste Léa.txt', '')), 'browser: the panel lists Léa\'s file with her name (for Max)', files)
+    await snap(xp, join(process.env.SHOTS, 'share-files-reader.png'))
+  }
+  check(script.length === 0, 'C09b: the fake model\'s script used up', script)
   if (c09B) {
     check(c09Err.length === 0, 'browser: sharing without page errors', c09Err)
     await c09B.close()

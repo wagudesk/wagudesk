@@ -22,6 +22,8 @@
 
   const ROLE = { read: 'Lire', write: 'Participer' }
   const pickedName = $derived(s?.members?.find((m) => m.login === pick)?.name ?? pick)
+  // A task's run: its page (a whole task is shared there).
+  const taskHref = $derived(s?.task?.path ? `${base}/activite/tache?${new URLSearchParams({ scope: s.task.scope, path: s.task.path, ...(s.task.of && s.task.of !== app.me?.login ? { of: s.task.of } : {}) })}` : '')
 
   async function load() {
     try { s = await api.shares(id); failure = '' } catch (e) { failure = e.message }
@@ -59,11 +61,11 @@
   }
 </script>
 
-{#if s && (s.manage || s.shares.length || s.role !== 'owner')}
+{#if s && (s.manage || s.shares.length || s.role !== 'owner' || s.kind === 'sub')}
   <section class="share" aria-label="Partage">
     <h2>Partage</h2>
     {#if s.role !== 'owner'}
-      <p class="sub"><Icon name="users" size={14} /> Partagée par <strong>{s.owner_name}</strong> · vous pouvez {s.role === 'write' ? 'participer' : 'lire'}.</p>
+      <p class="sub"><Icon name="users" size={14} /> {s.via === 'parent' ? 'Sous-agent d\'une conversation partagée par' : s.via === 'task' ? 'Passage d\'une tâche partagée par' : 'Partagée par'} <strong>{s.owner_name}</strong> · vous pouvez {s.role === 'write' ? 'participer' : 'lire'}.</p>
       {#if s.role === 'write'}<p class="sub hint">Ce que vous demandez ici s'exécute avec vos accès à vous, pas ceux de {s.owner_name}, et reste visible de toutes les personnes de la conversation.</p>{/if}
     {/if}
     {#if s.shares.length}
@@ -110,17 +112,18 @@
       {:else}
         <div class="warn" role="alertdialog" aria-label="Avant de partager">
           <p><Icon name="alert" size={15} /> <strong>{pickedName}</strong> verra toute la conversation, y compris les résultats d'outils qu'elle contient (mails, pages, comptabilité…).</p>
-          {#if role === 'write'}<p>Participer : {pickedName} pourra écrire ici ; l'assistant agira alors avec ses accès à elle, jamais les vôtres. Elle ne pourra ni partager, ni supprimer la conversation, ni répondre à vos confirmations.</p>{:else}<p>Lire : elle ne pourra rien y écrire.</p>{/if}
+          {#if role === 'write'}<p>Participer : {pickedName} pourra écrire ici et y joindre des fichiers ; l'assistant agira alors avec ses accès à elle, jamais les vôtres. Elle ne pourra ni partager, ni supprimer la conversation, ni répondre à vos confirmations.</p>{:else}<p>Lire : elle ne pourra rien y écrire.</p>{/if}
           <div class="actions">
             <button class="btn small" disabled={busy} onclick={invite}>Partager</button>
             <button class="lnk" disabled={busy} onclick={() => (confirming = false)}>Annuler</button>
           </div>
         </div>
       {/if}
-    {:else if s.role === 'owner' && !s.manage}
-      <p class="none">Seules les conversations se partagent.</p>
+    {:else if s.role === 'owner' && s.kind === 'sub'}
+      <p class="none">Un sous-agent ne se partage pas seul : il se lit avec la conversation qui l'a lancé.</p>
     {/if}
-    {#if s.role !== 'owner'}<button class="lnk danger" disabled={busy} onclick={leave}>Quitter la conversation</button>{/if}
+    {#if taskHref}<p class="sub hint">{s.role === 'owner' ? 'Pour partager tous les passages de la tâche, passés et à venir :' : s.via === 'task' ? 'Pour la quitter :' : 'La tâche :'} <a href={taskHref}>page de la tâche</a></p>{/if}
+    {#if s.role !== 'owner' && s.via !== 'task' && s.via !== 'parent'}<button class="lnk danger" disabled={busy} onclick={leave}>Quitter la conversation</button>{/if}
     {#if failure}<p class="fail">{failure}</p>{/if}
   </section>
 {/if}
