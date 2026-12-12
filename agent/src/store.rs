@@ -214,17 +214,30 @@ create index if not exists shares_login on wgd_agent.shares (login);
 alter table wgd_agent.threads add column if not exists follow text;
 alter table wgd_agent.messages add column if not exists author text;
 -- A scheduled task shared (share.rs, docs/BACKLOG.md 09, second lot): its
--- runs' threads (schedule_runs.task), only those that ran as the member
--- who shared it (`shared_by`: never a thread of someone else), past and
--- to come, to read or take part.
+-- runs' threads (schedule_runs.task), only those that ran as `owner` (the
+-- member the task ran as when it was shared: never a thread of someone
+-- else; a team task that changes owner does not open the new owner's
+-- runs), past and to come, to read or take part. `shared_by`: who
+-- invited, the owner herself or, for a team task, an admin on her behalf.
 create table if not exists wgd_agent.task_shares (
   task text not null,
+  owner text not null,
   shared_by text not null,
   login text not null,
   role text not null,
   created_at timestamptz not null default now(),
-  primary key (task, shared_by, login)
+  primary key (task, owner, login)
 );
+-- Before admins could share a team task, who shared was always its owner.
+alter table wgd_agent.task_shares add column if not exists owner text;
+update wgd_agent.task_shares set owner = shared_by where owner is null;
+alter table wgd_agent.task_shares alter column owner set not null;
+do $m$ begin
+  if exists (select 1 from pg_constraint where conname = 'task_shares_pkey' and pg_get_constraintdef(oid) like '%shared_by%') then
+    alter table wgd_agent.task_shares drop constraint task_shares_pkey;
+    alter table wgd_agent.task_shares add primary key (task, owner, login);
+  end if;
+end $m$;
 create index if not exists task_shares_login on wgd_agent.task_shares (login);
 create index if not exists schedule_runs_thread on wgd_agent.schedule_runs (thread_id) where thread_id is not null;
 -- Who may open a thread besides its owner, and how (`via`): shared itself
@@ -232,22 +245,23 @@ create index if not exists schedule_runs_thread on wgd_agent.schedule_runs (thre
 -- of those (`parent`: read only, never shared on its own). Every access
 -- check (api.rs, search.rs, journal.rs, tasks.rs, notify.rs, files)
 -- reads this view; plain joins, so a filter on thread_id or login goes
--- down into each branch.
+-- down into each branch. Its `shared_by`: whose threads they are (a
+-- shared thread's owner; a task share's `owner`, whoever invited).
 create or replace view wgd_agent.shared_access as
   select s.thread_id, s.login, s.role, s.shared_by, s.created_at, null::text as task, 'share'::text as via
     from wgd_agent.shares s
   union all
-  select r.thread_id, ts.login, ts.role, ts.shared_by, ts.created_at, ts.task, 'task'::text
+  select r.thread_id, ts.login, ts.role, ts.owner, ts.created_at, ts.task, 'task'::text
     from wgd_agent.task_shares ts join wgd_agent.schedule_runs r on r.task = ts.task
-    join wgd_agent.threads t on t.id = r.thread_id and t.owner = ts.shared_by
+    join wgd_agent.threads t on t.id = r.thread_id and t.owner = ts.owner
   union all
   select c.id, s.login, 'read'::text, s.shared_by, s.created_at, null::text, 'parent'::text
     from wgd_agent.shares s join wgd_agent.threads c on c.parent = s.thread_id and c.kind = 'sub' and c.owner = s.shared_by
   union all
-  select c.id, ts.login, 'read'::text, ts.shared_by, ts.created_at, ts.task, 'parent'::text
+  select c.id, ts.login, 'read'::text, ts.owner, ts.created_at, ts.task, 'parent'::text
     from wgd_agent.task_shares ts join wgd_agent.schedule_runs r on r.task = ts.task
-    join wgd_agent.threads t on t.id = r.thread_id and t.owner = ts.shared_by
-    join wgd_agent.threads c on c.parent = t.id and c.kind = 'sub' and c.owner = ts.shared_by;
+    join wgd_agent.threads t on t.id = r.thread_id and t.owner = ts.owner
+    join wgd_agent.threads c on c.parent = t.id and c.kind = 'sub' and c.owner = ts.owner;
 -- Files attached in a thread (files.rs): who attached each (an invitee
 -- taking part too, docs/BACKLOG.md 09); none: its owner, from before.
 create table if not exists wgd_agent.thread_files (
@@ -301,6 +315,21 @@ pub struct Access {
     /// `task` (a run of a task shared with her), `parent` (a sub-agent of
     /// one of those, read only).
     pub via: Option<String>,
+}
+
+/// An invitation to a scheduled task (wgd_agent.task_shares).
+#[derive(Clone, Debug)]
+pub struct TaskInvite {
+    pub task: String,
+    /// Whose runs it opens (the member the task ran as when it was shared).
+    pub owner: String,
+    /// Who invited: that member, or an admin on her behalf (a team task).
+    pub shared_by: String,
+    pub role: Role,
+}
+
+fn task_invite(r: &sqlx::postgres::PgRow) -> Option<TaskInvite> {
+    Some(TaskInvite { task: r.get("task"), owner: r.get("owner"), shared_by: r.get("shared_by"), role: Role::parse(&r.get::<String, _>("role"))? })
 }
 
 /// One invitation.
@@ -521,38 +550,41 @@ impl Db {
         Ok(sqlx::query_scalar("select id from wgd_agent.threads where parent = $1 and kind = 'sub'").bind(thread).fetch_all(&self.0).await?)
     }
 
-    /// A task's invitations made by `shared_by` (the member it runs as), oldest first.
-    pub async fn task_shares(&self, task: &str, shared_by: &str) -> Result<Vec<Share>> {
-        let rows = sqlx::query("select login, role, shared_by, created_at from wgd_agent.task_shares where task = $1 and shared_by = $2 order by created_at, login")
+    /// A task's invitations to the runs that ran as `owner`, oldest first
+    /// (`shared_by`: who invited, she or an admin for the team's).
+    pub async fn task_shares(&self, task: &str, owner: &str) -> Result<Vec<Share>> {
+        let rows = sqlx::query("select login, role, shared_by, created_at from wgd_agent.task_shares where task = $1 and owner = $2 order by created_at, login")
             .bind(task)
-            .bind(shared_by)
+            .bind(owner)
             .fetch_all(&self.0)
             .await?;
         Ok(rows.iter().map(|r| Share { login: r.get("login"), role: r.get("role"), shared_by: r.get("shared_by"), at: r.get("created_at") }).collect())
     }
 
-    /// How a task is shared with `login`: each member who shared it (her
-    /// runs are the ones open to her) and the right.
-    pub async fn task_shared_to(&self, task: &str, login: &str) -> Result<Vec<(String, Role)>> {
-        let rows = sqlx::query("select shared_by, role from wgd_agent.task_shares where task = $1 and login = $2 order by created_at").bind(task).bind(login).fetch_all(&self.0).await?;
-        Ok(rows.iter().filter_map(|r| Some((r.get("shared_by"), Role::parse(&r.get::<String, _>("role"))?))).collect())
+    /// How a task is shared with `login`: whose runs each invitation opens
+    /// to her, who invited her, the right.
+    pub async fn task_shared_to(&self, task: &str, login: &str) -> Result<Vec<TaskInvite>> {
+        let rows = sqlx::query("select task, owner, shared_by, role from wgd_agent.task_shares where task = $1 and login = $2 order by created_at").bind(task).bind(login).fetch_all(&self.0).await?;
+        Ok(rows.iter().filter_map(task_invite).collect())
     }
 
-    /// The tasks shared with `login`: (task, shared_by, role).
-    pub async fn tasks_shared_with(&self, login: &str) -> Result<Vec<(String, String, Role)>> {
-        let rows = sqlx::query("select task, shared_by, role from wgd_agent.task_shares where login = $1 and shared_by <> $1 order by created_at").bind(login).fetch_all(&self.0).await?;
-        Ok(rows.iter().filter_map(|r| Some((r.get("task"), r.get("shared_by"), Role::parse(&r.get::<String, _>("role"))?))).collect())
+    /// The tasks shared with `login` (another's runs).
+    pub async fn tasks_shared_with(&self, login: &str) -> Result<Vec<TaskInvite>> {
+        let rows = sqlx::query("select task, owner, shared_by, role from wgd_agent.task_shares where login = $1 and owner <> $1 order by created_at").bind(login).fetch_all(&self.0).await?;
+        Ok(rows.iter().filter_map(task_invite).collect())
     }
 
-    /// Shares the runs of `task` that ran as `shared_by` with `login` (or
-    /// changes her right); true: she was not invited yet.
-    pub async fn task_share(&self, task: &str, shared_by: &str, login: &str, role: Role) -> Result<bool> {
+    /// Shares the runs of `task` that ran as `owner` with `login`, `by`
+    /// inviting (she or an admin), or changes her right (who invited
+    /// stays); true: she was not invited yet.
+    pub async fn task_share(&self, task: &str, owner: &str, by: &str, login: &str, role: Role) -> Result<bool> {
         let r = sqlx::query(
-            "insert into wgd_agent.task_shares (task, shared_by, login, role) values ($1, $2, $3, $4)
-             on conflict (task, shared_by, login) do update set role = excluded.role returning (xmax = 0) as new",
+            "insert into wgd_agent.task_shares (task, owner, shared_by, login, role) values ($1, $2, $3, $4, $5)
+             on conflict (task, owner, login) do update set role = excluded.role returning (xmax = 0) as new",
         )
         .bind(task)
-        .bind(shared_by)
+        .bind(owner)
+        .bind(by)
         .bind(login)
         .bind(role.as_str())
         .fetch_one(&self.0)
@@ -560,21 +592,21 @@ impl Db {
         Ok(r.get("new"))
     }
 
-    /// Takes back `login`'s invitation(s) to `task` (those of `shared_by`,
-    /// or all of hers: she leaves); the threads it opened to her (runs and
-    /// their sub-agents), to settle; None: there was none.
-    pub async fn task_unshare(&self, task: &str, shared_by: Option<&str>, login: &str) -> Result<Option<Vec<Uuid>>> {
+    /// Takes back `login`'s invitation(s) to `task` (the one to `owner`'s
+    /// runs, or all of hers: she leaves); the threads it opened to her
+    /// (runs and their sub-agents), to settle; None: there was none.
+    pub async fn task_unshare(&self, task: &str, owner: Option<&str>, login: &str) -> Result<Option<Vec<Uuid>>> {
         let mut tx = self.0.begin().await?;
         let threads: Vec<Uuid> = sqlx::query_scalar("select distinct thread_id from wgd_agent.shared_access where task = $1 and login = $2 and ($3::text is null or shared_by = $3)")
             .bind(task)
             .bind(login)
-            .bind(shared_by)
+            .bind(owner)
             .fetch_all(&mut *tx)
             .await?;
-        let r = sqlx::query("delete from wgd_agent.task_shares where task = $1 and login = $2 and ($3::text is null or shared_by = $3)")
+        let r = sqlx::query("delete from wgd_agent.task_shares where task = $1 and login = $2 and ($3::text is null or owner = $3)")
             .bind(task)
             .bind(login)
-            .bind(shared_by)
+            .bind(owner)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
