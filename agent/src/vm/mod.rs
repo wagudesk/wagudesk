@@ -64,12 +64,25 @@ pub struct Workspace {
     root: PathBuf,
     /// This server's own MCP endpoint, for its client (tools.rs).
     pub mcp_url: String,
+    /// The server's machines (vm-runner), for the tasks nobody watches.
+    runner: Arc<hub::Runner>,
+    /// What the runner shows (`x-wgd-runner-key`); None: no runner.
+    runner_key: Option<String>,
+}
+
+/// Where a call's machine is: the member's page, or the server (hub.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Host {
+    Tab,
+    Server,
 }
 
 impl Workspace {
     /// From the environment: AGENT_VM (on), AGENT_VM_DIR (default /srv/vm),
     /// GIT_URL, INTERNAL_KEY (gitlink.rs), PUBLIC_HOSTS and WISP_DENY (what
-    /// the VM may never reach, besides private ranges). None when off.
+    /// the VM may never reach, besides private ranges), RUNNER_KEY (the
+    /// vm-runner's, 32 characters at least; unset: no server machines).
+    /// None when off.
     pub async fn from_env(listen: &str) -> Option<Arc<Self>> {
         if std::env::var("AGENT_VM").ok().as_deref().map(str::trim) != Some("on") {
             return None;
@@ -87,6 +100,13 @@ impl Workspace {
             git,
             root: std::env::var("AGENT_VM_DIR").ok().filter(|s| !s.is_empty()).map_or_else(|| PathBuf::from("/srv/vm"), PathBuf::from),
             mcp_url: format!("http://127.0.0.1:{port}/mcp/vm"),
+            runner: Arc::default(),
+            runner_key: std::env::var("RUNNER_KEY").ok().map(|k| k.trim().to_string()).filter(|k| {
+                if !k.is_empty() && k.len() < 32 {
+                    tracing::warn!("RUNNER_KEY: under 32 characters, ignored (no server machines)");
+                }
+                k.len() >= 32
+            }),
         }))
     }
 }
@@ -135,6 +155,7 @@ pub fn router(app: Arc<App>) -> Router {
     let page = Router::new()
         .route("/vm/bridge", axum::routing::get(bridge))
         .route("/vm/wisp/", axum::routing::get(wisp_upgrade))
+        .route("/vm/runner", axum::routing::get(runner_upgrade))
         .with_state(app)
         .nest_service("/vm", ServeDir::new(&ws.root))
         // Shared memory for the VM's CPUs: cross-origin isolated, like the page.
@@ -201,19 +222,41 @@ async fn bridge(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUp
 
 /// The VM's network: its TCP connections, under the egress policy.
 async fn wisp_upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if let Err(r) = signed_in(&app, &headers) {
-        return r;
-    }
     let vm = app.vm.as_ref().expect("routes only when on");
+    // A member's page, or the vm-runner (its machines' network, the same policy).
+    if !runner_key_ok(vm, &headers) {
+        if let Err(r) = signed_in(&app, &headers) {
+            return r;
+        }
+    }
     let internal = vm.git.clone().map(|g| g as Arc<dyn wisp::Internal>);
     let session = wisp::Session { egress: vm.egress.clone(), internal };
     ws.on_upgrade(move |socket| wisp::serve(socket, session))
+}
+
+/// The vm-runner's key, compared in constant time (no key set: never).
+fn runner_key_ok(vm: &Workspace, headers: &HeaderMap) -> bool {
+    let Some(key) = vm.runner_key.as_deref() else { return false };
+    let given = headers.get("x-wgd-runner-key").and_then(|v| v.to_str().ok()).unwrap_or("");
+    given.len() == key.len() && given.bytes().zip(key.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The vm-runner's WebSocket (on the stack's network; its key, not a member).
+async fn runner_upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    let vm = app.vm.as_ref().expect("routes only when on");
+    if !runner_key_ok(vm, &headers) {
+        return (StatusCode::UNAUTHORIZED, "runner key required").into_response();
+    }
+    let runner = vm.runner.clone();
+    let max = FILE_MAX / 3 * 4 + (1 << 20);
+    ws.max_message_size(max).max_frame_size(max).on_upgrade(move |socket| runner.serve(socket))
 }
 
 #[derive(Clone)]
 struct Tools {
     app: Arc<App>,
     hub: Arc<hub::Hub>,
+    ws: Arc<Workspace>,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -366,7 +409,32 @@ type Parts = axum::http::request::Parts;
 #[tool_router]
 impl Tools {
     fn new(app: Arc<App>, ws: Arc<Workspace>) -> Self {
-        Self { app, hub: ws.hub.clone(), tool_router: Self::tool_router() }
+        Self { app, hub: ws.hub.clone(), ws, tool_router: Self::tool_router() }
+    }
+
+    /// Where this call's machine is: a task nobody watches (scheduled,
+    /// background) always on the server, even with the page open (two
+    /// disks taken at random would make no sense); a conversation, its
+    /// page's (docs/BACKGROUND.md D3).
+    async fn host(&self, login: &str, meta: &RequestMetaObject) -> Host {
+        let Some(t) = self.app.calls.thread(login, meta) else { return Host::Tab };
+        match sqlx::query_scalar::<_, String>("select kind from wgd_agent.threads where id = $1").bind(t).fetch_optional(self.app.db.pool()).await {
+            Ok(Some(k)) if k == "scheduled" || k == "background" => Host::Server,
+            Ok(_) => Host::Tab,
+            Err(e) => {
+                tracing::warn!(%t, "vm host: {e:#}");
+                Host::Tab
+            }
+        }
+    }
+
+    /// One operation on the machine of this call (tab or server).
+    async fn route(&self, login: &str, meta: &RequestMetaObject, op: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        match self.host(login, meta).await {
+            Host::Tab => self.hub.call(login, op, args, timeout).await,
+            Host::Server if self.ws.runner_key.is_none() => Err(hub::NO_RUNNER.into()),
+            Host::Server => self.ws.runner.call(login, op, args, timeout).await,
+        }
     }
 
     /// The caller and the thread this call comes from (tools::Calls).
@@ -376,14 +444,14 @@ impl Tools {
         thread.map(|t| (c, t)).ok_or_else(|| "this call is not part of a conversation: vm_get works from the chat only".to_string())
     }
 
-    async fn call(&self, parts: &Parts, op: &str, args: Value, timeout: Duration) -> Result<String, String> {
+    async fn call(&self, parts: &Parts, meta: &RequestMetaObject, op: &str, args: Value, timeout: Duration) -> Result<String, String> {
         let c = caller(parts)?;
         tracing::info!(login = c.login, op, "vm call");
-        self.hub.call(&c.login, op, args, timeout).await.map(text)
+        self.route(&c.login, meta, op, args, timeout).await.map(text)
     }
 
-    #[tool(description = "Start (or reuse) the code workspace: a Linux machine (Alpine, aarch64) running in the user's own browser, in their chat page. If it already runs it is reused as it is. Its files (~/work, installed packages) are kept in the user's browser between sessions and page reloads, until the user presses \"Réinitialiser\"; running programs do not survive a reload. Kept only in that browser: commit and push your work before finishing. Optionally installs extra Alpine packages and clones a public git repository (into ~/work, or ~/work/<name> when ~/work is not empty; the team's own repositories: vm_git_clone). The user can watch it with the Terminal button of the chat page.")]
-    async fn vm_use(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<UseArgs>) -> Result<String, String> {
+    #[tool(description = "Start (or reuse) the code workspace: a Linux machine (Alpine, aarch64) running in the user's own browser, in their chat page (a scheduled or background task: a machine on the server instead, with its own files per member, kept between tasks; its first answer says which). If it already runs it is reused as it is. Its files (~/work, installed packages) are kept in the user's browser between sessions and page reloads, until the user presses \"Réinitialiser\"; running programs do not survive a reload. Kept only in that browser: commit and push your work before finishing. Optionally installs extra Alpine packages and clones a public git repository (into ~/work, or ~/work/<name> when ~/work is not empty; the team's own repositories: vm_git_clone). The user can watch it with the Terminal button of the chat page.")]
+    async fn vm_use(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<UseArgs>) -> Result<String, String> {
         if let Some(bad) = a.packages.iter().find(|p| !valid_package(p)) {
             return Err(format!("not an Alpine package name: {bad:?}"));
         }
@@ -392,32 +460,32 @@ impl Tools {
                 return Err("repo must be an https:// git URL".into());
             }
         }
-        self.call(&parts, "use", json!({ "packages": a.packages, "repo": a.repo }), Duration::from_secs(600)).await
+        self.call(&parts, &meta, "use", json!({ "packages": a.packages, "repo": a.repo }), Duration::from_secs(600)).await
     }
 
     #[tool(description = "Run a shell command in the code workspace (bash -c, as `user`, sudo without password). Returns the exit code and the output (stdout and stderr merged, long output cut in the middle). Use it for git, builds, tests, searches (rg), listing files.")]
-    async fn vm_exec(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ExecArgs>) -> Result<String, String> {
+    async fn vm_exec(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<ExecArgs>) -> Result<String, String> {
         let t = a.timeout_s.unwrap_or(120).clamp(1, 600);
-        self.call(&parts, "exec", json!({ "command": a.command, "cwd": a.cwd, "timeoutMs": t * 1000 }), Duration::from_secs(t + 15)).await
+        self.call(&parts, &meta, "exec", json!({ "command": a.command, "cwd": a.cwd, "timeoutMs": t * 1000 }), Duration::from_secs(t + 15)).await
     }
 
     #[tool(description = "Read a text file of the code workspace (at most 256 KiB).")]
-    async fn vm_read(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PathArgs>) -> Result<String, String> {
-        self.call(&parts, "read", json!({ "path": a.path }), Duration::from_secs(60)).await
+    async fn vm_read(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<PathArgs>) -> Result<String, String> {
+        self.call(&parts, &meta, "read", json!({ "path": a.path }), Duration::from_secs(60)).await
     }
 
     #[tool(description = "Create a file in the code workspace, or replace it entirely. Prefer vm_replace to change part of an existing file.")]
-    async fn vm_write(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<WriteArgs>) -> Result<String, String> {
-        self.call(&parts, "write", json!({ "path": a.path, "content": a.content }), Duration::from_secs(60)).await
+    async fn vm_write(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<WriteArgs>) -> Result<String, String> {
+        self.call(&parts, &meta, "write", json!({ "path": a.path, "content": a.content }), Duration::from_secs(60)).await
     }
 
     #[tool(description = "Replace one exact passage of a file in the code workspace. `old` must be copied exactly from vm_read and appear exactly once.")]
-    async fn vm_replace(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ReplaceArgs>) -> Result<String, String> {
-        self.call(&parts, "replace", json!({ "path": a.path, "old": a.old, "new": a.new }), Duration::from_secs(60)).await
+    async fn vm_replace(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<ReplaceArgs>) -> Result<String, String> {
+        self.call(&parts, &meta, "replace", json!({ "path": a.path, "old": a.old, "new": a.new }), Duration::from_secs(60)).await
     }
 
     #[tool(description = "Clone one of the team's repositories (server Git: repo_list) into ~/work/<folder> of the code workspace, on a branch, with git access as the user: commit there, then `git push` saves the work in the team's repository, under its rules (protected branches; for the website, its branch wagu/<proposal id> must still build: a push that breaks the site is refused with the reason). Hugo is installed: `hugo` in sites/main builds the site to check. The access lasts 8 hours: call it again on the same folder to renew it (also fetches).")]
-    async fn vm_git_clone(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<CloneArgs>) -> Result<String, String> {
+    async fn vm_git_clone(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<CloneArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
         let safe = |s: &str, extra: &str| !s.is_empty() && s.len() <= 100 && !s.starts_with(['-', '.', '/']) && !s.contains("..") && s.chars().all(|ch| ch.is_ascii_alphanumeric() || extra.contains(ch));
         if !safe(&a.repo, "-_") {
@@ -447,7 +515,7 @@ impl Tools {
              if [ -n '{branch}' ]; then git switch -q '{branch}' 2>/dev/null || git switch -q -c '{branch}' --track 'origin/{branch}'; fi\n\
              git status -sb | head -1; git log -1 --format='last commit: %h %an: %s'"
         );
-        let out = self.call(&parts, "exec", json!({ "command": command, "cwd": "/tmp", "timeoutMs": 300_000 }), Duration::from_secs(315)).await?;
+        let out = self.call(&parts, &meta, "exec", json!({ "command": command, "cwd": "/tmp", "timeoutMs": 300_000 }), Duration::from_secs(315)).await?;
         let out = out.replace(&token, "<token>");
         if out.starts_with("exit 0") {
             Ok(out)
@@ -457,7 +525,7 @@ impl Tools {
     }
 
     #[tool(description = "Put a binary file into the code workspace: a file the user attached in the chat (`attachment`: its /workspace/attachments/<thread>/<file> path, as given in the conversation) or bytes in base64 (`base64`). At most 16 MiB. For text you write yourself: vm_write.")]
-    async fn vm_put(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PutArgs>) -> Result<String, String> {
+    async fn vm_put(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<PutArgs>) -> Result<String, String> {
         use base64::Engine;
         let c = caller(&parts)?;
         let data = match (&a.attachment, &a.base64) {
@@ -484,7 +552,7 @@ impl Tools {
             }
             _ => return Err("give either `attachment` or `base64`".into()),
         };
-        self.call(&parts, "put", json!({ "path": a.path, "data": data }), Duration::from_secs(180)).await
+        self.call(&parts, &meta, "put", json!({ "path": a.path, "data": data }), Duration::from_secs(180)).await
     }
 
     #[tool(description = "Hand a file of the code workspace to the user: it is copied out of the machine (at most 16 MiB) and kept with this conversation, and you get a download link that only this user can open. Put that link in your answer as given (a Markdown link). For anything the user should get: a build, an export, an archive (zip a folder first).")]
@@ -493,7 +561,7 @@ impl Tools {
         let (c, thread) = self.thread(&parts, &meta)?;
         let name = file_name(a.name.as_deref().unwrap_or(""), &a.path);
         tracing::info!(login = c.login, %thread, op = "get", "vm call");
-        let got = self.hub.call(&c.login, "get", json!({ "path": a.path }), Duration::from_secs(320)).await?;
+        let got = self.route(&c.login, &meta, "get", json!({ "path": a.path }), Duration::from_secs(320)).await?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(got["data"].as_str().unwrap_or("").as_bytes())
             .map_err(|_| "the workspace sent an unreadable file".to_string())?;
@@ -513,34 +581,43 @@ impl Tools {
     }
 
     #[tool(description = "Start a long command in the code workspace without waiting for it (builds, test suites): it runs in the background (bash -c, as `user`), its output (stdout and stderr) goes to a file, and you get a job id at once. Check it later with vm_job (state, exit code, the last lines; with `filter`, only the lines that match). Stopped after `timeout_s`. Background jobs end if the user reloads the chat page.")]
-    async fn vm_exec_background(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<BgArgs>) -> Result<String, String> {
+    async fn vm_exec_background(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<BgArgs>) -> Result<String, String> {
         let t = a.timeout_s.unwrap_or(300).clamp(1, 3600);
         if a.description.chars().count() > 200 || a.filter.as_deref().is_some_and(|f| f.len() > 500) {
             return Err("description: 200 characters at most; filter: 500".into());
         }
         let id = format!("j{}", &Uuid::new_v4().simple().to_string()[..8]);
         let args = json!({ "id": id, "description": a.description, "command": a.command, "outpath": a.outpath, "timeoutS": t, "filter": a.filter, "cwd": a.cwd });
-        let out = self.call(&parts, "bg", args, Duration::from_secs(45)).await?;
+        let out = self.call(&parts, &meta, "bg", args, Duration::from_secs(45)).await?;
         Ok(format!("{out}\nCheck it with vm_job(id: \"{id}\")."))
     }
 
     #[tool(description = "A background job of the code workspace (vm_exec_background): its state (running, finished with its exit code, timed out) and the last lines of its output (only those matching its filter, or `filter` here). `stop: true` stops it. Without `id`: the list of jobs.")]
-    async fn vm_job(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<JobArgs>) -> Result<String, String> {
+    async fn vm_job(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<JobArgs>) -> Result<String, String> {
         if a.id.as_deref().is_some_and(|i| i.is_empty() || i.len() > 40 || !i.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')) {
             return Err("id: a job id from vm_exec_background (e.g. j1a2b3c4d)".into());
         }
         let args = json!({ "id": a.id, "lines": a.lines.unwrap_or(40).clamp(1, 500), "filter": a.filter, "stop": a.stop });
-        self.call(&parts, "job", args, Duration::from_secs(45)).await
+        self.call(&parts, &meta, "job", args, Duration::from_secs(45)).await
     }
 
     #[tool(description = "Stop the code workspace machine. Its files stay in the user's browser: the next vm_use starts it again with them.")]
-    async fn vm_stop(&self, Extension(parts): Extension<Parts>, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
-        self.call(&parts, "stop", json!({}), Duration::from_secs(30)).await
+    async fn vm_stop(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        self.call(&parts, &meta, "stop", json!({}), Duration::from_secs(30)).await
     }
 
     #[tool(description = "Whether the user's chat page is connected (needed for the code workspace) and the state of its machine.")]
-    async fn vm_status(&self, Extension(parts): Extension<Parts>, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+    async fn vm_status(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
+        if self.host(&c.login, &meta).await == Host::Server {
+            if self.ws.runner_key.is_none() || !self.ws.runner.connected() {
+                return Ok(hub::NO_RUNNER.into());
+            }
+            return Ok(match self.ws.runner.status(&c.login) {
+                None => "this task uses the server machine (not the user's page): not started yet, vm_use starts it".into(),
+                Some((state, text)) => format!("server machine: {state}{}", if text.is_empty() { String::new() } else { format!(" ({text})") }),
+            });
+        }
         Ok(match self.hub.status(&c.login) {
             None => hub::NO_TAB.to_string(),
             Some((state, text)) => format!("page connected; machine: {state}{}", if text.is_empty() { String::new() } else { format!(" ({text})") }),

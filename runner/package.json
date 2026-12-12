@@ -1,0 +1,9 @@
+{
+  "name": "wgd-vm-runner",
+  "private": true,
+  "type": "module",
+  "description": "The code workspace's machine on the server (docs/BACKGROUND.md §6): unkernel under Bun, driven by wgd-agent.",
+  "dependencies": {
+    "unkernel": "0.3.0-261130-3ef745b"
+  }
+}

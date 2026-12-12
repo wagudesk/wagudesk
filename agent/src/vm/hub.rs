@@ -135,3 +135,111 @@ impl Hub {
         // `pending` dropped here: the calls still waiting get an error.
     }
 }
+
+pub const NO_RUNNER: &str = "This task runs without the user's page, and the team has no server machine (vm-runner, module `runner`): the code workspace cannot be used here. Do the task without it, or say what needs the user's page open.";
+
+/// The server's machines (vm-runner, docs/BACKGROUND.md §6): one WebSocket
+/// for the stack, its calls multiplexed by login. The same frames as a
+/// tab's, with `login` in each.
+#[derive(Default)]
+pub struct Runner {
+    conn: Mutex<Option<(u64, mpsc::UnboundedSender<Message>, Pending)>>,
+    /// Per login: the last state its machine reported.
+    states: Mutex<HashMap<String, (String, String)>>,
+    next: AtomicU64,
+}
+
+impl Runner {
+    pub fn connected(&self) -> bool {
+        self.conn.lock().unwrap().is_some()
+    }
+
+    /// One operation on `login`'s server machine (booted by the runner if need be).
+    pub async fn call(&self, login: &str, op: &str, args: Value, timeout: Duration) -> Reply {
+        let (tx, pending) = {
+            let c = self.conn.lock().unwrap();
+            let (_, tx, p) = c.as_ref().ok_or_else(|| NO_RUNNER.to_string())?;
+            (tx.clone(), p.clone())
+        };
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (otx, orx) = oneshot::channel();
+        pending.lock().unwrap().insert(id, otx);
+        let msg = json!({ "id": id, "login": login, "op": op, "args": args }).to_string();
+        if tx.send(Message::Text(msg.into())).is_err() {
+            pending.lock().unwrap().remove(&id);
+            return Err(NO_RUNNER.into());
+        }
+        match tokio::time::timeout(timeout, orx).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) => Err("The server machine's runner went away during the call (restarted?): try again.".into()),
+            Err(_) => {
+                pending.lock().unwrap().remove(&id);
+                Err(format!("No answer from the server machine within {} s.", timeout.as_secs()))
+            }
+        }
+    }
+
+    /// The last state of `login`'s server machine (None: never started since the runner connected).
+    pub fn status(&self, login: &str) -> Option<(String, String)> {
+        self.states.lock().unwrap().get(login).cloned()
+    }
+
+    /// Serve the runner until it goes away (a new connection replaces the old).
+    pub async fn serve(self: Arc<Self>, socket: WebSocket) {
+        let (mut sink, mut stream) = socket.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        let conn_id = self.next.fetch_add(1, Ordering::Relaxed);
+        let pending: Pending = Arc::default();
+        if let Some((_, old, _)) = self.conn.lock().unwrap().replace((conn_id, tx.clone(), pending.clone())) {
+            let _ = old.send(Message::Close(None));
+        }
+        self.states.lock().unwrap().clear();
+        tracing::info!(conn_id, "vm-runner connected");
+        let writer = tokio::spawn(async move {
+            while let Some(m) = rx.recv().await {
+                let close = matches!(m, Message::Close(_));
+                if sink.send(m).await.is_err() || close {
+                    break;
+                }
+            }
+        });
+        let keepalive = {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(25)).await;
+                    if tx.send(Message::Ping(Vec::new().into())).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        while let Some(Ok(msg)) = stream.next().await {
+            let text = match msg {
+                Message::Text(t) => t,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+            if v["event"] == "state" {
+                if let Some(login) = v["login"].as_str() {
+                    let s = (v["state"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string());
+                    self.states.lock().unwrap().insert(login.to_string(), s);
+                }
+                continue;
+            }
+            let Some(id) = v["id"].as_u64() else { continue };
+            if let Some(waiter) = pending.lock().unwrap().remove(&id) {
+                let reply = if v["ok"] == true { Ok(v["result"].clone()) } else { Err(v["error"].as_str().unwrap_or("the server machine reported an error").to_string()) };
+                let _ = waiter.send(reply);
+            }
+        }
+        keepalive.abort();
+        writer.abort();
+        let mut c = self.conn.lock().unwrap();
+        if c.as_ref().map(|(i, _, _)| *i) == Some(conn_id) {
+            *c = None;
+        }
+        tracing::info!(conn_id, "vm-runner gone");
+    }
+}
