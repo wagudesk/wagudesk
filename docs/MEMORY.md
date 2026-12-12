@@ -847,7 +847,7 @@ l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
 
 État : **décidé le 2026-12-12** ; les lots 1 (format et lecture), 2 (outils de fiche), 3
 (migration), 4 (la page en fiches, en lecture) et 5 (l'éditeur et les
-propositions par fiche) sont codés, le lot 6 (le passage) reste (§12.8).
+propositions par fiche) sont codés ; le code du lot 6 (wgd, gabarit, persona) aussi, le passage des équipes reste à faire, à la main (§12.8, PROJECT.md « Memory as cards »).
 Les réponses de l'utilisateur aux questions du §12.9 :
 
 - **Q1** : **une branche par fiche** pour les propositions d'un membre
@@ -1887,6 +1887,50 @@ changement ; déploiement seulement avec accord.
    `customer.toml` `memory = "cards"` câblé par wgd, PROJECT.md, puis
    wagulu migrée et vérifiée en vrai (`tests/run-persona.sh`), puis
    lagouttedor avec accord. (Plus de raccourci à retirer : Q6.)
+
+   **Fait (code du lot 6, branche `feat/cards-lot6-prep`, rien en
+   production)** :
+   - `customer.toml` `[agent] memory = "cards"` (ou `"files"`, le défaut)
+     lu par wgd (`CustomerFile.agent`, `MemoryMode` : toute autre valeur,
+     ou une autre clé sous `[agent]`, refusée) et passé à l'agent comme
+     `AGENT_MEMORY_CARDS=cards` (vide sinon) par `agent_env`
+     (`cp/src/agent.rs`), donc à `wgd up`, `deploy`, `release` ;
+     `stack/compose.yml` le transmet. `wgd team <id> set --memory
+     cards|files` (un commit dans `customer.toml` ; `files` retire la
+     ligne), `wgd team <id> create … --memory cards`, `wgd new-customer …
+     --memory cards` ; l'API de wgd-cp prend `memory` (création, réglages)
+     et le montre (`GET /v1/teams/<id>`) ; pas encore de bouton dans la
+     page superadmin.
+   - Le gabarit tient **les deux formes** : `assistant/context.md` et
+     `notes/README.md` (fichiers), `assistant/fiches/README.md` (le même
+     texte que `readme(true)`, testé) et une fiche d'exemple
+     `assistant/fiches/l-equipe.md` (un `fait`). `new-customer` garde
+     l'une et retire l'autre (`memory_form`) : le plus simple qui reste
+     juste. Un gabarit par réglage aurait voulu deux dépôts modèles sur
+     GitHub ; laisser la migration de l'agent faire le travail aurait fait
+     du texte d'exemple de `context.md` une fausse fiche, et pas tout seul
+     (la migration de l'équipe se fait par une admin). Un gabarit publié
+     avant (sans `fiches/`) : l'équipe part en fichiers, wgd le dit.
+   - Avec le drapeau, `memory_append` **n'est plus dans la liste** des
+     outils (Q6, `Tools::routes`), pas seulement refusé : une mémoire
+     encore en fichiers ajoute avec `memory_edit` (`old` = la dernière
+     ligne, `new` = elle plus l'ajout) ou `memory_write`, et son mode
+     d'emploi le dit (`cards::FILES_ADD`, dans les deux modes d'emploi) ;
+     sans le drapeau, rien ne change.
+   - `stack/persona/invariants.md` (« Ta mémoire ») vaut pour les deux
+     formes (fiches ou notes ; « une chose par fiche » ou « un
+     context.md… »). La page : le « pas d'éditeur » ne reste que pour une
+     équipe sans le drapeau ; avec, le texte dit que les fiches se
+     modifient dans la page.
+   - PROJECT.md §11b « Memory as cards » : le réglage, les nouvelles
+     équipes, la marche à suivre (wagulu, puis lagouttedor avec accord)
+     et le retour (« Revenir aux fichiers » pour chaque mémoire, **puis
+     seulement** `--memory files`).
+   - Reste (à la main, avec accord) : release, `wgd publish-template`,
+     wagulu passée et vérifiée en vrai (`tests/run-persona.sh`), puis
+     lagouttedor. Connu : la mémoire perso **vide** d'un membre (dépôt
+     sans commit) n'est pas migrée seule ; elle reste en fichiers jusqu'à
+     sa première écriture, puis passe en fiches au message suivant.
 
 ### 12.9 Questions tranchées (2026-12-12)
 

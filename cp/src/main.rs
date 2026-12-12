@@ -65,6 +65,10 @@ enum Command {
         /// Email domain of the customer's users (SSO restriction).
         #[arg(long)]
         domain: String,
+        /// The assistant's memory: files (default) or cards (customer.toml
+        /// [agent] memory; the workspace starts in that form).
+        #[arg(long, default_value = "files", value_parser = parse_memory)]
+        memory: MemoryMode,
     },
     /// Rebuild a customer's local state on this machine (workspace clone,
     /// customer.env from gopass `stack-env`).
@@ -376,6 +380,9 @@ enum TeamCommand {
         admin: Option<String>,
         #[arg(long)]
         admin_name: Option<String>,
+        /// The assistant's memory: files (default) or cards.
+        #[arg(long, default_value = "files", value_parser = parse_memory)]
+        memory: MemoryMode,
     },
     Set {
         #[arg(long)]
@@ -389,6 +396,10 @@ enum TeamCommand {
         /// How many sites the team may have (main included), or "default".
         #[arg(long)]
         sites_max: Option<String>,
+        /// The assistant's memory: cards or files (customer.toml [agent]
+        /// memory; docs/PROJECT.md, « Memory as cards »).
+        #[arg(long, value_parser = parse_memory)]
+        memory: Option<MemoryMode>,
     },
 }
 
@@ -697,6 +708,41 @@ pub struct CustomerFile {
     /// [sites] max: how many sites (main included); cp/src/sites.rs.
     #[serde(default)]
     pub sites: SitesSettings,
+    /// [agent]: the team's assistant (wgd-agent).
+    #[serde(default)]
+    pub agent: AgentSettings,
+}
+/// customer.toml [agent] (only what wgd passes on to wgd-agent).
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSettings {
+    /// How the assistant keeps its memory: "files" (default: context.md,
+    /// notes/) or "cards" (docs/MEMORY.md §12: AGENT_MEMORY_CARDS=cards).
+    #[serde(default)]
+    pub memory: MemoryMode,
+}
+/// customer.toml [agent] memory.
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryMode {
+    #[default]
+    Files,
+    Cards,
+}
+impl MemoryMode {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim() {
+            "files" => Ok(MemoryMode::Files),
+            "cards" => Ok(MemoryMode::Cards),
+            x => bail!("memory {x:?}: files or cards"),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemoryMode::Files => "files",
+            MemoryMode::Cards => "cards",
+        }
+    }
 }
 #[derive(Deserialize, Default)]
 pub struct SitesSettings {
@@ -1195,7 +1241,7 @@ fn main() -> Result<()> {
     let operator = || "operator".to_string();
     match cli.cmd {
         Command::PublishTemplate => publish_template(&ctx),
-        Command::NewCustomer { id, name, domain } => new_customer(&ctx, &id, &name, &domain),
+        Command::NewCustomer { id, name, domain, memory } => new_customer(&ctx, &id, &name, &domain, memory),
         Command::Restore { id } => restore(&ctx, &id),
         Command::BackupEnv { id } => backup_env(&ctx, &id),
         Command::Up { id } => up(&ctx, &id),
@@ -1285,12 +1331,13 @@ fn main() -> Result<()> {
         Command::Team { id, cmd, by, remote } => {
             let by = by.unwrap_or_else(operator);
             match cmd {
-                TeamCommand::Create { name, domain, admin, admin_name } => {
+                TeamCommand::Create { name, domain, admin, admin_name, memory } => {
                     let admin = admin.as_deref().zip(admin_name.as_deref());
-                    team::create_cmd(&ctx, &id, &name, &domain, admin, &by, remote)
+                    team::create_cmd(&ctx, &id, &name, &domain, admin, memory, &by, remote)
                 }
-                TeamCommand::Set { name, modules, monthly_usd, sites_max } => {
+                TeamCommand::Set { name, modules, monthly_usd, sites_max, memory } => {
                     let mut s = team_settings(name, &modules, monthly_usd.as_deref())?;
+                    s.memory = memory;
                     s.sites_max = match sites_max.as_deref() {
                         None => None,
                         Some("default") => Some(None),
@@ -1351,12 +1398,47 @@ fn publish_template(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str) -> Result<()> {
-    new_customer_with(ctx, id, name, domain, None, "operator")
+fn new_customer(ctx: &Ctx, id: &str, name: &str, domain: &str, memory: MemoryMode) -> Result<()> {
+    new_customer_with(ctx, id, name, domain, None, memory, "operator")
+}
+
+/// clap's `--memory files|cards`.
+pub fn parse_memory(s: &str) -> Result<MemoryMode> {
+    MemoryMode::parse(s)
+}
+
+/// A new workspace's memory in one form (docs/MEMORY.md §12.5): the
+/// template holds both, `assistant/context.md` + `assistant/notes/` (files)
+/// and `assistant/fiches/` (cards); the other one goes. Cards: customer.toml
+/// [agent] memory = "cards" too. A template published before it had
+/// fiches/ (`wgd publish-template` not run since): the files form stays,
+/// the admin passes it in cards from the « Mémoire » page.
+fn memory_form(ws: &Path, memory: MemoryMode) -> Result<()> {
+    let a = ws.join("assistant");
+    let cards = memory == MemoryMode::Cards && a.join("fiches/README.md").exists();
+    if memory == MemoryMode::Cards && !cards {
+        println!("the template has no assistant/fiches/ (run `wgd publish-template`): the memory starts in files");
+    }
+    let gone: &[&str] = if cards { &["context.md", "notes"] } else { &["fiches"] };
+    for g in gone {
+        let p = a.join(g);
+        if p.is_dir() {
+            fs::remove_dir_all(&p)?;
+        } else if p.exists() {
+            fs::remove_file(&p)?;
+        }
+    }
+    if memory == MemoryMode::Cards {
+        let file = ws.join("customer.toml");
+        let text = team::edit_settings(&fs::read_to_string(&file)?, &team::Settings { memory: Some(MemoryMode::Cards), ..Default::default() })?;
+        fs::write(&file, text)?;
+        println!("memory: cards");
+    }
+    Ok(())
 }
 
 /// new-customer, and its first admin (email, name) in customer.toml.
-pub fn new_customer_with(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str) -> Result<()> {
+pub fn new_customer_with(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, memory: MemoryMode, by: &str) -> Result<()> {
     valid_new_id(ctx, id)?;
     // Its number first: nothing is made when there is none (or a team's
     // customer.env cannot be read).
@@ -1404,6 +1486,7 @@ pub fn new_customer_with(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: O
         fs::write(&file, text)?;
         println!("first admin: {email}");
     }
+    memory_form(&ws, memory)?;
 
     // 4. Encrypted secrets file from the example (no values yet). Nothing
     //    reads it (the stack's secrets are in gopass or the vault): without
@@ -1779,5 +1862,40 @@ mod tests {
         assert_eq!(free_net_in(&set(&[1, 3])).unwrap(), 2);
         // 250 is wgd-auth's bridge: never given.
         assert!(free_net_in(&(1..=249).collect()).is_err());
+    }
+
+    /// The template's memory in both forms; a new workspace keeps one.
+    #[test]
+    fn memory_forms() {
+        let tpl = Path::new(env!("CARGO_MANIFEST_DIR")).join("../template/workspace");
+        let ws = std::env::temp_dir().join(format!("wgd-memory-form-{}", std::process::id()));
+        let copy = |dst: &Path| {
+            let _ = fs::remove_dir_all(dst);
+            fs::create_dir_all(dst.join("assistant/notes")).unwrap();
+            fs::create_dir_all(dst.join("assistant/fiches")).unwrap();
+            for f in ["customer.toml", "assistant/assistant.toml", "assistant/context.md", "assistant/notes/README.md", "assistant/fiches/README.md", "assistant/fiches/l-equipe.md"] {
+                fs::copy(tpl.join(f), dst.join(f)).unwrap_or_else(|e| panic!("template/workspace/{f}: {e}"));
+            }
+        };
+        let parsed = |dst: &Path| toml::from_str::<CustomerFile>(&fs::read_to_string(dst.join("customer.toml")).unwrap()).unwrap();
+        // Files (the default): fiches/ goes, customer.toml as it was.
+        copy(&ws);
+        let before = fs::read_to_string(ws.join("customer.toml")).unwrap();
+        memory_form(&ws, MemoryMode::Files).unwrap();
+        assert!(ws.join("assistant/context.md").exists() && ws.join("assistant/notes/README.md").exists() && !ws.join("assistant/fiches").exists());
+        assert_eq!(fs::read_to_string(ws.join("customer.toml")).unwrap(), before);
+        assert_eq!(parsed(&ws).agent.memory, MemoryMode::Files);
+        // Cards: context.md and notes/ go, fiches/ stays, [agent] memory = "cards".
+        copy(&ws);
+        memory_form(&ws, MemoryMode::Cards).unwrap();
+        assert!(!ws.join("assistant/context.md").exists() && !ws.join("assistant/notes").exists());
+        assert!(ws.join("assistant/fiches/README.md").exists() && ws.join("assistant/fiches/l-equipe.md").exists() && ws.join("assistant/assistant.toml").exists());
+        assert_eq!(parsed(&ws).agent.memory, MemoryMode::Cards);
+        // A template without fiches/ (not published again): files kept, the flag set.
+        copy(&ws);
+        fs::remove_dir_all(ws.join("assistant/fiches")).unwrap();
+        memory_form(&ws, MemoryMode::Cards).unwrap();
+        assert!(ws.join("assistant/context.md").exists() && parsed(&ws).agent.memory == MemoryMode::Cards);
+        let _ = fs::remove_dir_all(&ws);
     }
 }

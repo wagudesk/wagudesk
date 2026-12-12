@@ -2,8 +2,9 @@
   // What the assistant keeps (docs/MEMORY.md §7, lot 4): the member's own
   // memory and the team's, each file, its history (with the conversation
   // that wrote it), undo, and the members' proposals for the team's. Also
-  // the « Configuration » view of BACKGROUND.md §5. No editor (M11): to
-  // change it, ask the assistant, or the code workspace / GitHub.
+  // the « Configuration » view of BACKGROUND.md §5. Files: no editor (M11):
+  // to change them, ask the assistant, or the code workspace / GitHub; a
+  // memory in cards has the card editor (lot 5, M12, below).
   // Memory content may come from a web page the assistant read: Markdown
   // goes through md.js (raw HTML as text, safe links, DOMPurify), the rest
   // is text, never {@html}.
@@ -518,6 +519,16 @@
       <p class="lead">
         Ce que l'assistant retient de vous et de l'équipe, une fiche par chose retenue. Modifiez une fiche ici ou demandez-le à l'assistant ;
         pour l'équipe, un membre propose et un admin accepte.
+      </p>
+    {:else if inCards}
+      <p class="lead">
+        Les fichiers de la mémoire : réglages, pièces jointes, autres fichiers. Les fiches se modifient dans « Les fiches » ;
+        ces fichiers-ci, en le demandant à l'assistant, ou depuis l'espace de code ou GitHub.
+      </p>
+    {:else if cards}
+      <p class="lead">
+        Ce que l'assistant retient de vous et de l'équipe, et d'où ça vient, encore en fichiers. Une fois la mémoire passée en fiches,
+        chaque fiche se modifie ici ; d'ici là, demandez à l'assistant, ou passez par l'espace de code ou GitHub pour l'équipe.
       </p>
     {:else}
       <p class="lead">

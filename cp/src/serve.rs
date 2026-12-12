@@ -234,6 +234,13 @@ fn create_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, b: &Value) -> Reply {
         }
         args.extend([format!("--admin={admin}"), format!("--admin-name={admin_name}")]);
     }
+    // The memory: "files" (default) or "cards" (the workspace starts so).
+    if let Some(v) = b.get("memory") {
+        match v.as_str().map(crate::MemoryMode::parse) {
+            Some(Ok(m)) => args.push(format!("--memory={}", m.as_str())),
+            _ => return err(422, "memory: \"files\" or \"cards\""),
+        }
+    }
     start(ctx, st, &id, "team.create", &by, args, None)
 }
 
@@ -266,6 +273,7 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
                         "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
                         "modules": { "code": cf.modules.code, "runner": cf.modules.runner, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns },
+                        "memory": cf.agent.memory.as_str(),
                         "monthly_usd": cf.llm.monthly_usd, "superadmin": team::is_superadmin(ctx, by),
                         "sites": crate::sites::list(ctx, id).iter().map(|n| json!({ "name": n, "url": crate::sites::url(ctx, id, n) })).collect::<Vec<_>>(),
                         "sites_max": crate::sites::max(ctx, id), "sites_max_set": cf.sites.max,
@@ -463,6 +471,16 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                     }
                     None => return err(422, "sites: a whole number, or null for the default"),
                 },
+            }
+            // The memory: "cards" or "files" (customer.toml [agent] memory).
+            if let Some(v) = b.get("memory") {
+                match v.as_str().map(crate::MemoryMode::parse) {
+                    Some(Ok(m)) => {
+                        set.memory = Some(m);
+                        args.extend(["--memory".into(), m.as_str().into()]);
+                    }
+                    _ => return err(422, "memory: \"files\" or \"cards\""),
+                }
             }
             if let Err(e) = team::edit_settings(&text(), &set) {
                 return err(422, format!("{e:#}"));

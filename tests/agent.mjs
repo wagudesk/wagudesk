@@ -2132,6 +2132,9 @@ try {
   check(s.includes(orgCtx) && /- \[livraisons\] \(équipe\) : Livraisons/.test(s) && !s.includes('CARD-NOTE-BODY') && /- \[paul\] \(équipe\) : paul \(à réparer : genre inconnu : contact/.test(s) && !/CARD-README|CARD-BROKEN-BODY/.test(s) && /assistant\/fiches\/<id>\.md \(scope "team"\)/.test(s),
     'cards: the context.md left there, notes by title in the index, a broken card « à réparer », not the README', s)
   check(s.includes(anaCtx) && !/ses fiches : fiches\//.test(s), 'cards: a member not in cards yet: her context.md as before', s.slice(s.indexOf('# Ce que tu sais de Ana')).slice(0, 200))
+  const l6How = s.slice(s.indexOf('# Ta mémoire'))
+  check(/encore en fichiers : context\.md/.test(l6How) && /Pour ajouter, memory_edit : old/.test(l6How) && !/memory_append/.test(l6How),
+    'cards lot 6: a memory still in files with the flag: the how-to adds with memory_edit, never memory_append', l6How.slice(0, 1600))
   // Ana's own memory in cards (her context.md still there: both shown).
   repos['user-ana'].main.files['fiches/rdv-matin.md'] = '---\nkind: preference\ntitle: Rendez-vous le matin\n---\nPlutôt le matin (CARD-ANA).\n'
   repos['user-ana'].main.files['fiches/idees.md'] = 'Idées de cadeaux\nCARD-ANA-NOTE\n'
@@ -2201,6 +2204,10 @@ try {
   ctools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
   s = sysOf(reqs0)
   check(['card_list', 'card_read', 'card_add', 'card_edit', 'card_delete'].every((n) => ctools.includes(`memory__${n}`)), 'cards lot 2: the card tools advertised (server memory)', ctools.filter((n) => /memory__/.test(n)))
+  // Lot 6 (Q6, replaced right away): with the flag memory_append is not listed; the others are.
+  const l6Tools = ctools.filter((n) => /memory__/.test(n))
+  check(!l6Tools.includes('memory__memory_append') && ['memory_list', 'memory_read', 'memory_edit', 'memory_write', 'memory_delete', 'memory_search'].every((n) => l6Tools.includes(`memory__${n}`)),
+    'cards lot 6: with AGENT_MEMORY_CARDS, memory_append not in the tool list (memory_edit, memory_write still there)', l6Tools)
   check(/card_add \(kind, title, body/.test(s) && /en fiches \(fiches\/<id>\.md\)/.test(s) && /en fiches \(assistant\/fiches\/<id>\.md\)/.test(s) && !/memory_append/.test(s.slice(s.indexOf('# Ta mémoire'))), 'cards lot 2: the how-to speaks cards (card_add, card_edit), no memory_append', s.slice(s.indexOf('# Ta mémoire'), s.indexOf('# Ta mémoire') + 600))
   const rdv = anaFiles()['fiches/rendez-vous-le-matin.md'] || ''
   check(t.end?.status === 'done' && /^fiches\/rendez-vous-le-matin\.md: saved \([0-9a-f]{12}\)\ncard: me:rendez-vous-le-matin$/.test(result(t)?.text || '') && rdv.startsWith('---\nkind: preference\ntitle: Rendez-vous le matin\ntags: agenda\nsource: conversation\nthread: ' + CT1) && dateRe.test(rdv) && rdv.endsWith('---\nAna préfère les rendez-vous le matin (CARD2-RDV).\n'),
@@ -2234,8 +2241,8 @@ try {
   script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'x\n', expect: repos['user-ana'].main.commit } }, { tool: 'memory__memory_edit', args: { scope: 'me', path: 'fiches/atelier.md', old: 'Les', new: 'Des' } }, { tool: 'memory__memory_append', args: { scope: 'me', path: 'scripts/notes.txt', text: 'x' } }, { tool: 'memory__memory_read', args: { scope: 'me', path: 'fiches/atelier.md' } }, { tool: 'memory__memory_write', args: { scope: 'me', path: 'scripts/rapport.sh', content: 'echo ok (CARD2-SCRIPT)\n' } }, { tool: 'memory__memory_read', args: { scope: 'me', path: 'context.md' } }, { text: 'Fini.' })
   t = await turn(CT1, { text: 'Les fichiers' })
   let rs2 = t.parts.filter((p) => p.type === 'tool_result')
-  check(rs2.length === 6 && rs2[0].ok === false && /context\.md: this memory is in cards: card_read/.test(rs2[0].text) && rs2[1].ok === false && /is in cards/.test(rs2[1].text) && rs2[2].ok === false && /memory_append is gone/.test(rs2[2].text) && rs2[3].ok === false && /is in cards/.test(rs2[3].text),
-    'memory in cards: memory_write on context.md, memory_edit on a card, memory_append, memory_read of a card: refused', rs2.map((r) => r.text))
+  check(rs2.length === 6 && rs2[0].ok === false && /context\.md: this memory is in cards: card_read/.test(rs2[0].text) && rs2[1].ok === false && /is in cards/.test(rs2[1].text) && rs2[2].ok === false && !('scripts/notes.txt' in anaFiles()) && rs2[3].ok === false && /is in cards/.test(rs2[3].text),
+    'memory in cards: memory_write on context.md, memory_edit on a card, memory_append (not listed with the flag, lot 6), memory_read of a card: refused', rs2.map((r) => r.text))
   check(rs2[4].ok === true && /CARD2-SCRIPT/.test(anaFiles()['scripts/rapport.sh'] || '') && rs2[5].ok === true && /\[commit /.test(rs2[5].text), 'memory in cards: memory_write on scripts/ written, memory_read of the context.md left there read', [rs2[4].text, rs2[5].text?.slice(0, 80)])
   script.push({ tool: 'memory__memory_search', args: { query: 'Lausanne', scope: 'me' } }, { tool: 'memory__card_list', args: { scope: 'me', kind: 'fait' } }, { text: 'Trouvé.' })
   t = await turn(CT1, { text: 'Cherche' })
@@ -2342,6 +2349,16 @@ try {
   const m3Cards = (r, d) => Object.keys(repos[r].main.files).filter((p) => p.startsWith(d) && p.endsWith('.md'))
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  // Lot 6: the flag on, both memories still in files: their how-to,
+  // without memory_append (not listed), and no migration at a message.
+  script.push({ text: 'Bonjour.' })
+  reqs0 = requests.length
+  const l6Ops = gitOps.length
+  await turn(TK, { text: 'Bonjour' })
+  const l6Files = sysOf(reqs0).slice(sysOf(reqs0).indexOf('# Ta mémoire'))
+  const l6Listed = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  check(/des fichiers que tu lis et écris avec memory_list, memory_read, memory_edit, memory_write et memory_delete/.test(l6Files) && /Pour ajouter, memory_edit : old/.test(l6Files) && !/memory_append/.test(l6Files) && !l6Listed.includes('memory__memory_append') && gitOps.length === l6Ops,
+    'cards lot 6: flag on, both memories in files: the files how-to without memory_append, nothing migrated', [l6Files.slice(0, 1400), l6Listed.filter((n) => /memory__/.test(n))])
   // The preview: nothing written; an admin's only.
   let m3Ops = gitOps.length
   x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })

@@ -148,6 +148,12 @@ from the pages is deployed by wgd-cp itself and needs no release.
 A first deploy of a team stays `wgd deploy <id>` (`--teams` only takes
 deployed teams).
 
+A release never turns a team's memory into cards: that is the team's
+setting (`wgd team <id> set --memory cards --remote`), one team at a time,
+after a release that carries it and `wgd publish-template`; the order
+(wagulu, then lagouttedor with its agreement) and the way back are in
+docs/PROJECT.md §11b « Memory as cards ».
+
 ## One team, the images
 
 ```sh

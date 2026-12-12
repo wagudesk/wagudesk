@@ -547,6 +547,10 @@ pub(crate) fn budget(set: &CardSet, context: &str, max: usize) -> Budget {
     Budget { used: legacy + used, max, legacy, titles: over.iter().map(|c| c.id.clone()).collect() }
 }
 
+/// How to change a memory still in files when the flag is on: memory_append
+/// is not listed then (Q6), memory_edit adds after a passage.
+pub(crate) const FILES_ADD: &str = "Pour ajouter, memory_edit : old, la dernière ligne du fichier (ou le passage après lequel ajouter) telle quelle ; new, la même suivie de l'ajout. Pour changer un passage, memory_edit ; memory_write réécrit tout le fichier (ou en crée un) : lis-le d'abord (memory_read donne le commit à passer en expect).";
+
 /// How to use the memory (`render`'s « Ta mémoire ») when one of them is
 /// in cards (`team`, `me`): the card tools; a memory not in cards yet
 /// keeps its files and the memory_* tools (§12.3: per memory).
@@ -564,7 +568,7 @@ pub(crate) fn howto(who: &str, team: bool, me: bool, team_rule: &str) -> String 
     let files = if team && me {
         String::new()
     } else {
-        " Dans une mémoire encore en fichiers : un context.md reste court (ce qui sert à chaque fois), le détail va dans une note (un sujet par fichier, première ligne `# Titre`) ; pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier (memory_read donne le commit à passer en expect).".to_string()
+        format!(" Dans une mémoire encore en fichiers : un context.md reste court (ce qui sert à chaque fois), le détail va dans une note (un sujet par fichier, première ligne `# Titre`). {FILES_ADD}")
     };
     format!(
         "Tu as deux mémoires :\n{me_line}\n{team_line}\n\
@@ -2674,7 +2678,23 @@ mod tests {
         assert!(both.contains("en fiches (fiches/<id>.md)") && both.contains("en fiches (assistant/fiches/<id>.md)") && both.contains("Ana est admin."));
         // The team's not in cards yet: its files and the memory_* tools.
         let mixed = howto("Ana", false, true, "Ana n'est pas admin.");
-        assert!(mixed.contains("encore en fichiers : assistant/context.md") && mixed.contains("memory_append") && mixed.contains("en fiches (fiches/<id>.md)"), "{mixed}");
+        assert!(mixed.contains("encore en fichiers : assistant/context.md") && mixed.contains("en fiches (fiches/<id>.md)"), "{mixed}");
+        // memory_append is not listed with the flag (Q6): memory_edit adds.
+        assert!(!mixed.contains("memory_append") && mixed.contains("Pour ajouter, memory_edit"), "{mixed}");
+    }
+
+    /// The new team's template in cards (template/workspace/assistant/fiches,
+    /// wgd keeps it for `memory = "cards"`): its README is the one the
+    /// migration writes, its card a short fact.
+    #[test]
+    fn template_in_cards() {
+        assert_eq!(include_str!("../../template/workspace/assistant/fiches/README.md"), readme(true));
+        let t = include_str!("../../template/workspace/assistant/fiches/l-equipe.md").replace("{{WGD_CUSTOMER_NAME}}", "La Goutte d'Or");
+        let c = parse("assistant/fiches/l-equipe.md", "l-equipe", &t);
+        assert!(c.broken.is_none() && c.kind == Kind::Fait && c.title == "La Goutte d'Or en bref", "{c:?}");
+        assert!(c.body.as_deref().is_some_and(|b| b.contains("métier") && b.len() <= 600));
+        let files = ["assistant/fiches/README.md".to_string(), "assistant/fiches/l-equipe.md".to_string()];
+        assert!(has_cards(&files, true));
     }
 
     /// The pieces, lead then body, give the text back (but for blank space).

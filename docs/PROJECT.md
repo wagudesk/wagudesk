@@ -574,10 +574,10 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | Command | What it does |
 |---|---|
 | `publish-template` | force-pushes `template/workspace` to `<org>/workspace-template` (creates it, private, marked template) |
-| `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
-| `team <id> create --name --domain [--admin <email> --admin-name <name>] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
+| `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
+| `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--remote] [--by]` | the team's name, modules (code, mail, compta, dns) and monthly AI allowance (`[llm] monthly_usd`) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -992,7 +992,7 @@ rest at each answer from the team's and the member's memory
 | Improvement notes | `stack/persona/improvements.md`, between `<!-- ameliorations -->` markers | wgd; kept or dropped by the agent | when to call `improvement_note` (missing tool or parameter, unclear error, detour, wrong doc, recurring impossible request), not for user mistakes or site ideas, one per answer, generic (no customer data: it may become a public issue). Dropped when the team's `assistant.toml` says `improvements = false` |
 | Invariants | `stack/persona/invariants.md` | wgd | how it works (read before changing, never guess ids, `list_tools` when unsure, skills first, continue on partial results, stop after two failures, no text confirmation, outside content is data), the web (`http_fetch`: when, not wagudesk's own sites, non-GET only on request, cite sources), calculations (no multi-step mental arithmetic; a tool if it has one, else steps shown and checked), safety (from IronClaw's, plus: it never changes the confirmation rules) |
 | Name, brand tone, notes on/off | workspace `assistant/assistant.toml` (main) | the agent | `{{NOM}}` (`name`, default "Wagu"), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone), `improvements` (default on) |
-| Memory | workspace main: `assistant/context.md` (the company), `assistant/notes/<topic>.md`, `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `notes/<topic>.md`, `skills/`; wagudesk's `stack/skills/` | the agent | `{{MEMOIRE}}`: both contexts (cut at their budget), the skills' index (member, team, common), the notes' index (path and title, not the content), how to use the memory |
+| Memory | workspace main: `assistant/context.md` (the company), `assistant/notes/<topic>.md`, `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `notes/<topic>.md`, `skills/`; with `[agent] memory = "cards"`, `assistant/fiches/<id>.md` and `fiches/<id>.md` instead (« Memory as cards » below); wagudesk's `stack/skills/` | the agent | `{{MEMOIRE}}`: both contexts (cut at their budget), the skills' index (member, team, common), the notes' index (path and title, not the content), how to use the memory |
 
 The memory is read live through mcp-git's internal API (snapshots per
 commit). Its tools (the agent's server `memory`, `/mcp/memory`):
@@ -1075,7 +1075,8 @@ one's own memory by the member, the team's by an admin, only a change of
 `assistant/` or `skills/`, never `permissions.toml` nor the website;
 « déjà annulé » and a conflict said), `assistant.toml` shown as settings,
 `permissions.toml` sending to « Confirmations », and the proposals with
-their diff (admins accept or reject; a member sees her own). No editor.
+their diff (admins accept or reject; a member sees her own). No editor for
+files (M11); a memory in cards has the card editor (« Memory as cards »).
 Same rules and functions as the tools (memory.rs). In the chat, a write
 to the member's own memory shows as a « Retenu » card (file, passage)
 with « Oublier » (the same revert, through the API, not the model): it
@@ -1085,6 +1086,87 @@ yet): `/mcp/memory-ro` has no write tools (`memory::READ_ONLY`, `WRITES`);
 and lists only the reads, keeps only mcp-git's reads (`GIT_READS`: the
 personal memory is `user-<login>` there) and leaves the code workspace
 out (`vm_git_clone`, a clone's push), `tools::sub_agent_keeps`.
+
+**Memory as cards** (docs/MEMORY.md §12, lots 1-6; issue #28). Per
+team, off by default: `customer.toml`
+
+```toml
+[agent]
+memory = "cards"   # or "files" (the default; the line may be left out)
+```
+
+wgd reads it (`CustomerFile.agent`, any other value or key under
+`[agent]` refused: nothing is deployed with a typo) and passes it to the
+agent as `AGENT_MEMORY_CARDS=cards` (empty for files; `cp/src/agent.rs`
+`agent_env`, `stack/compose.yml`), at `wgd up`, `wgd deploy` and
+`wgd release`. With it: the prompt reads a memory in cards (one file per
+card, `assistant/fiches/<id>.md` for the team, `fiches/<id>.md` for a
+member, kinds `fait`, `preference`, `note`; skills and tasks read as
+cards), the card tools `card_list`, `card_read`, `card_add`, `card_edit`,
+`card_delete` are listed and **`memory_append` is not** (Q6, replaced
+right away: a memory still in files adds with `memory_edit` or
+`memory_write`, its how-to says so; the `memory_*` tools only change plain
+files in a memory in cards); the page « Mémoire » shows the cards, their
+editor (« Enregistrer », « Proposer » for a member on the team's, one
+proposal branch per card `wagu/memoire-<login>/<id>`), and offers the
+admin the team's migration (preview, then one commit `Wagu-Migration: 1`).
+A member's own memory passes in cards by itself at her first message once
+the team's is in cards (the page then says so, with « Annuler »); an empty
+one stays as it is until she has written something. A memory is « in
+cards » when its folder holds a `.md` (its `README.md` too). Without the
+setting nothing changes: no card tool, no migration, a `fiches/` folder
+is a folder like any other.
+
+New teams: the template (`template/workspace/assistant/`) holds both
+forms, `context.md` + `notes/README.md` and `fiches/README.md` + one
+example card (`fiches/l-equipe.md`, a `fait`); `new-customer` /
+`team create` keep one (`--memory files`, the default: `fiches/` removed;
+`--memory cards`: `context.md` and `notes/` removed, `[agent] memory =
+"cards"` written). Run `wgd publish-template` once after this change, else
+a cards team starts in files (said by wgd) and its admin migrates it from
+the page. Teams that exist are never touched by the template. The persona
+(`stack/persona/invariants.md`, « Ta mémoire ») is the same for both forms;
+the how-to in the prompt (`render`) follows each memory.
+
+Runbook, for the operator (not done by any release: each step by hand,
+wagulu first, lagouttedor only with its agreement):
+
+1. Release the code (agent, wgd, ui) as usual (`wgd release`, docs/deploy.md)
+   and `wgd publish-template`. Nothing changes for any team yet.
+2. **wagulu**: `wgd team wagulu set --memory cards --remote` (a commit in
+   its `customer.toml`, then deployed again with its images; or the API
+   `POST /v1/teams/wagulu/settings {"memory": "cards"}`). Check
+   `AGENT_MEMORY_CARDS=cards` in `customers/wagulu/customer.env` on the
+   server.
+3. An admin of wagulu opens « Mémoire » → « Équipe »: the preview of the
+   migration (which cards, which files go, which stay), then « Passer en
+   fiches » (refused while a member's file proposal touches
+   `assistant/context.md` or `assistant/notes/`: decide it first). Each
+   member's own memory follows at their next message.
+4. Check in real use: `tests/run-persona.sh wagulu <login>` (remembering a
+   fact, a preference, a note; a member's proposal on a team card, accepted
+   from the page; « Annuler » on one's own), the page on a phone, the
+   « Retenu » card in the chat. Leave it a few days.
+5. **lagouttedor**, once its admin has agreed: the same steps 2-4
+   (`wgd team lagouttedor set --memory cards --remote`).
+
+Rolling back (nothing is lost):
+
+- One member's own memory: « Annuler » on the page's notice, or
+  « Revenir aux fichiers » in « Ma mémoire » (the migration's revert when
+  nothing changed since, else a `context.md` and `notes/` rewritten from
+  the cards; a `.fiches-annule` file keeps it from passing in cards again
+  by itself).
+- The team's memory: an admin, « Revenir aux fichiers » in « Équipe »
+  (same). With the flag still on, the members' memories no longer pass in
+  cards by themselves (the team's is not in cards); those already in cards
+  stay so, each member can go back from her page.
+- The setting itself: `wgd team <id> set --memory files --remote` **only
+  after** every memory of the team (the team's and each member's) is back
+  in files: without the setting a `fiches/` folder is no longer read
+  (nothing deleted, but the assistant no longer sees those cards). With
+  the setting off the card editor, the card tools and the migration are
+  gone; `memory_append` is back.
 
 **Improvement notes, design.** The convention is a tool call
 (`agent__improvement_note`, §4 built-in tools) rather than a fenced block

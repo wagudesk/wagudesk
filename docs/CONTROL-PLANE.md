@@ -310,7 +310,7 @@ CLI et en service.
 ### Phase 4 : équipes depuis la page superadmin (créer, modifier : codé, testé ici ; supprimer : §12.1)
 
 - **Créer** : `wgd team <id> create --name … --domain … [--admin <e-mail>
-  --admin-name <nom>]` = `new-customer` (le premier admin écrit dans
+  --admin-name <nom>] [--memory files|cards]` = `new-customer` (le premier admin écrit dans
   `customer.toml` avant le premier push, commit au nom du superadmin),
   puis avec `--remote` : `deploy`, `sync-users`, `connect-mcp`, en une
   tâche. API `POST /v1/teams {by, id, name, domain, admin_email,
@@ -331,12 +331,15 @@ CLI et en service.
   (rien ne le lit). Les clés de la nouvelle équipe sont dans le coffre ; le
   laptop les a après `wgd secrets export`, et son état local avec
   `wgd restore <id>` s'il en a besoin.
-- **Modifier** : `wgd team <id> set [--name] [--module code|mail|compta|dns=on|off]…
+- **Modifier** : `wgd team <id> set [--name] [--module code|runner|mail|compta|dns=on|off]… [--memory cards|files]
   [--monthly-usd <n>|default]` : commit dans `customer.toml`, puis
   redéploiement avec les mêmes images. « Forfait » = l'allocation IA
   mensuelle `[llm] monthly_usd` (de plus de 0 à 1000 $ ; vide = celle de
   `wagudesk.toml`). API `POST /v1/teams/<id>/settings` (superadmins), page
-  superadmin : panneau « Réglages de l'équipe ». Les boîtes mail et zones
+  superadmin : panneau « Réglages de l'équipe ». La mémoire en fiches
+  (`[agent] memory`, `--memory`, API `{"memory": "cards"|"files"}`, pas encore
+  de bouton dans la page) : docs/PROJECT.md §11b « Memory as cards » (le
+  passage et le retour, équipe par équipe). Les boîtes mail et zones
   DNS restent réglées par l'opérateur dans `customer.toml`.
 - **Échec en route** : si la création échoue après `new-customer` (dépôt
   et état faits), la recréer est refusée (l'équipe existe) ; on finit par

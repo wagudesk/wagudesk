@@ -7,7 +7,7 @@ yes: this history is the audit log.
 | Path | What |
 |---|---|
 | `customer.toml` | customer, users and roles, enabled modules |
-| `assistant/` | the assistant's settings and memory: `assistant.toml`, `context.md` (in its prompt), `notes/<topic>.md` (detail, only their titles in its prompt) |
+| `assistant/` | the assistant's settings and memory: `assistant.toml`, then either `context.md` (in its prompt) and `notes/<topic>.md` (detail, only their titles in its prompt), or, when `customer.toml` `[agent]` says `memory = "cards"`, `fiches/<id>.md` (one card each: a fact, a preference or a note) |
 | `sites/<name>/` | websites (Hugo); see `sites/README.md` |
 | `customer.toml` `[[mail.accounts]]` | mail accounts (no passwords) |
 | `customer.toml` `[dns]` | DNS zones and provider (no token) |

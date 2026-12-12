@@ -1029,12 +1029,21 @@ impl Memory {
             format!("{who} n'est pas admin : ce que tu y écris devient sa proposition, qu'un admin de l'équipe validera ; dis-le-lui.")
         };
         // A memory in cards (cards.rs) is read and written with the card
-        // tools; the files' how-to stays for one that is not (yet).
+        // tools; the files' how-to stays for one that is not (yet). With
+        // the flag, memory_append is not listed (Q6): memory_edit adds.
+        let (tools, add) = if cards::enabled() {
+            ("memory_list, memory_read, memory_edit, memory_write et memory_delete", cards::FILES_ADD)
+        } else {
+            (
+                "memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete",
+                "Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect).",
+            )
+        };
         let files_howto = format!(
-            "Tu as deux mémoires, des fichiers que tu lis et écris avec memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete :\n\
+            "Tu as deux mémoires, des fichiers que tu lis et écris avec {tools} :\n\
              - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
              - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise ; assistant/notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
-             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill : quand une tâche en plusieurs étapes vient de réussir, qu'elle reviendra et qu'aucun skill ne la couvre, propose-la une fois, à la fin, avec skill_suggest (rien n'est enregistré sans {who}) ; si {who} demande lui-même un skill, écris-le (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire."
+             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill : quand une tâche en plusieurs étapes vient de réussir, qu'elle reviendra et qu'aucun skill ne la couvre, propose-la une fois, à la fin, avec skill_suggest (rien n'est enregistré sans {who}) ; si {who} demande lui-même un skill, écris-le (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). {add} Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire."
         );
         let howto = if org_cards.is_some() || mine_cards.is_some() { cards::howto(&who, org_cards.is_some(), mine_cards.is_some(), &team_rule) } else { files_howto };
         mem.push_str(&format!(
@@ -1700,9 +1709,18 @@ impl Tools {
         Self { app, mem, tool_router: Self::routes() }
     }
 
-    /// The memory tools, and the card tools with AGENT_MEMORY_CARDS (cards.rs).
+    /// The memory tools, and the card tools with AGENT_MEMORY_CARDS (cards.rs):
+    /// then memory_append is gone (Q6, replaced right away: a fact or a
+    /// preference is a card; a memory still in files adds with memory_edit
+    /// or memory_write).
     fn routes() -> ToolRouter<Self> {
-        if cards::enabled() { Self::tool_router() + Self::card_router() } else { Self::tool_router() }
+        if cards::enabled() {
+            let mut r = Self::tool_router() + Self::card_router();
+            r.remove_route("memory_append");
+            r
+        } else {
+            Self::tool_router()
+        }
     }
 
     /// The tools without WRITES (a sub-agent's, M9): listed and callable.
@@ -1865,10 +1883,7 @@ impl Tools {
     async fn memory_append(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<AppendArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
-        // Gone in a memory in cards (Q6): a fact or a preference is a card.
-        if self.mem.in_cards(a.scope, &m).await? {
-            return Err("this memory is in cards: memory_append is gone there; keep a fact, a preference or a note with card_add, change one with card_edit".into());
-        }
+        // Not listed with AGENT_MEMORY_CARDS (routes, Q6).
         if a.text.trim().is_empty() {
             return Err("text is empty".into());
         }
@@ -1878,7 +1893,7 @@ impl Tools {
         self.rewrite(&m, a.scope, &p, &msg, |now| Ok(appended(now.unwrap_or_default(), &a.text))).await
     }
 
-    #[tool(description = "Write a file of a memory, whole (Markdown): a new file, or a rewrite (then pass the commit memory_read gave as expect; to add or change a passage, memory_append and memory_edit are safer). \"me\": what you keep about this user (context.md: facts and preferences; skills/<name>/SKILL.md; notes/…), saved at once, without asking. \"team\": what holds for the whole team (assistant/context.md, assistant/notes/…, skills/<name>/SKILL.md only), after the user confirms; from an admin it applies at once, from a member it becomes their proposal (wagu/memoire-<login>) that an admin accepts.")]
+    #[tool(description = "Write a file of a memory, whole (Markdown): a new file, or a rewrite (then pass the commit memory_read gave as expect; to add or change a passage, memory_edit, or memory_append where listed, is safer). \"me\": what you keep about this user (context.md: facts and preferences; skills/<name>/SKILL.md; notes/…), saved at once, without asking. \"team\": what holds for the whole team (assistant/context.md, assistant/notes/…, skills/<name>/SKILL.md only), after the user confirms; from an admin it applies at once, from a member it becomes their proposal (wagu/memoire-<login>) that an admin accepts.")]
     async fn memory_write(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<WriteArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
@@ -1897,7 +1912,7 @@ impl Tools {
         };
         if let Some(now) = &now {
             match a.expect.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-                None => return Err(format!("`{p}` exists: read it first (memory_read) and pass the commit it gives as expect, or use memory_append / memory_edit")),
+                None => return Err(format!("`{p}` exists: read it first (memory_read) and pass the commit it gives as expect, or use {}", if cards::enabled() { "memory_edit" } else { "memory_append / memory_edit" })),
                 // A commit id only: a branch name ("main", "HEAD") is the tip,
                 // always "unchanged" (the lost update §5 prevents).
                 Some(e) if !commit_id(e) => return Err(format!("expect {e:?} is not a commit: read `{p}` again (memory_read) and pass the commit it gives")),
