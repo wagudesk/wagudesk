@@ -56,6 +56,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::push::router(app.clone()))
         .merge(crate::suggest::router(app.clone()))
         .merge(crate::search::router(app.clone()))
+        .merge(crate::journal::router(app.clone()))
         .merge(crate::tasks::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
@@ -144,7 +145,7 @@ fn valid_repo(r: &str) -> bool {
     r.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
 }
 
-fn is_admin(m: &Member) -> bool {
+pub(crate) fn is_admin(m: &Member) -> bool {
     m.role == "admin" || m.role == "owner"
 }
 
@@ -530,6 +531,14 @@ pub(crate) async fn close_gates(app: &App, thread: Uuid) -> anyhow::Result<Vec<S
         ids.push(id.to_string());
     }
     app.db.add_messages(thread, &[m.with_generated_id_if_missing()]).await?;
+    // The journal (journal.rs): refused by its owner, who wrote instead.
+    let owner: Option<String> = sqlx::query_scalar("select owner from wgd_agent.threads where id = $1").bind(thread).fetch_optional(app.db.pool()).await?;
+    if let Some(owner) = owner {
+        for g in &open {
+            let why = Some("Pas confirmée : un nouveau message a été écrit à la place.");
+            crate::journal::decide(app, thread, g["id"].as_str().unwrap_or_default(), g["name"].as_str().unwrap_or_default(), g["args"].as_object(), &owner, false, why).await;
+        }
+    }
     Ok(ids)
 }
 
@@ -561,15 +570,17 @@ async fn gate(State(app): St, h: HeaderMap, Path((id, call)): Path<(String, Stri
             return internal(e);
         }
     };
-    if !crate::view::pending_gates(&conv).iter().any(|g| g["id"] == call.as_str()) {
+    let Some(open) = crate::view::pending_gates(&conv).into_iter().find(|g| g["id"] == call.as_str()) else {
         live.running.store(false, Ordering::SeqCst);
         return err(StatusCode::NOT_FOUND, "aucune confirmation en attente pour cet appel");
-    }
+    };
     let permission = if req.allow { Permission::AllowOnce } else { Permission::DenyOnce };
     if let Err(e) = app.db.add_messages(thread, &[confirmation_response_message(&call, permission)]).await {
         live.running.store(false, Ordering::SeqCst);
         return internal(e);
     }
+    // The journal of sensitive actions (journal.rs): who answered, how.
+    crate::journal::decide(&app, thread, &call, open["name"].as_str().unwrap_or_default(), open["args"].as_object(), &m.login, req.allow, None).await;
     let answer = if req.allow { "allow" } else { "deny" };
     live.send("gate", json!({ "id": call, "answer": answer }));
     tracing::info!(thread = %thread, login = m.login, call, answer, "gate");

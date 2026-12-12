@@ -65,6 +65,11 @@ outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md 
 
 ## En cours ou à faire ensuite
 
+- **Fiche 10, journal des actions sensibles** : sur `feat/10-journal`
+  (au-dessus de `integ/ui-3`), à relire puis merger. agent/src/journal.rs,
+  « Activité » › « Journal », lien depuis « Confirmations » ; détail dans
+  docs/PROJECT.md (Agent container, « Journal of sensitive actions »).
+
 - Mémoire en fiches : reste le **lot 6, à décider par l'utilisateur** (il touche la prod) :
   brancher `[agent] memory = "cards"` de customer.toml sur `AGENT_MEMORY_CARDS`
   dans cp/, passer le modèle d'équipe (template/workspace/assistant/) en

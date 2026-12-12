@@ -287,6 +287,8 @@ impl Run {
     /// member told (`task`, and `gate` when it waits for them).
     pub async fn finish(&self, o: Outcome) {
         let app = &self.app;
+        // Its sensitive actions without an answer: result unknown (journal.rs).
+        crate::journal::settle(app, self.thread, o.status == "waiting").await;
         if let Err(e) = sqlx::query("update wgd_agent.runs set status = $2, reason = $3, ended_at = now() where id = $1")
             .bind(self.id)
             .bind(o.status)

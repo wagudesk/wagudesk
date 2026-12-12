@@ -198,7 +198,8 @@ before the switch; the code is the reference).
   and `events` (below), `memory` (the page « Mémoire », §11b:
   `{me|team}/files`, `/file?path=`, `/log?path=`, `POST /revert {commit}`,
   `proposals`, `POST proposals/{login}/{accept|reject} {expect}`: the
-  head shown, 409 if it moved); `/health`.
+  head shown, 409 if it moved), `journal` (the sensitive actions,
+  below); `/health`.
   Unknown paths serve the chat page.
 - **Tasks** (`tasks.rs`, docs/BACKGROUND.md lot 1): each run of a thread
   has its row in `wgd_agent.runs` (trigger, status, reason, calls, tokens,
@@ -246,6 +247,38 @@ before the switch; the code is the reference).
   recorded with the run's thread (`tools::Calls`, `Source::decorate`):
   the own servers learn which thread a call comes from (vm_get files its
   result there, the memory's commits name it).
+- **Journal of sensitive actions** (`journal.rs`, docs/BACKLOG.md 10,
+  table `wgd_agent.journal`, one row per (thread, tool call)): « who
+  asked, who approved, what happened » for the site's publications,
+  mail sends, DNS changes, accounting writes, the team's model and
+  credit, and web requests other than GET. A call is journaled when it
+  matches a rule of `DEFAULT_ASK` (the confirming call of the two-call
+  tools) or `http_fetch+method!=GET`, whatever the team's rules: a call
+  the team stopped asking for is journaled « sans confirmation ». The
+  memory's changes are not (their own history). Hooked at the central
+  points, not per tool: the gate's answer (`api::gate`: refused, or
+  approved by whom; `close_gates`: refused, the member wrote instead),
+  the call itself (`Source::decorate`: running, then the outcome), the
+  run's end (`Run::finish`) and the start (`journal::recover`): a call
+  still running, or approved and never run, becomes « résultat
+  inconnu ». Outcome (`journal::outcome`): an MCP error or `isError`:
+  « échoué »; no answer (timeout, connection lost, cut): « résultat
+  inconnu », never a success; an answer starting with the tool's known
+  success words (`Sent from`, `Added:`, `published `, `draft invoice
+  created`…): « exécuté »; one that says nothing was done (a stale
+  code: `Not sent…`, the change shown again): « échoué »; any other
+  answer: « résultat inconnu ». Kept: the requester (the thread's
+  owner), the approver, the origin (conversation, scheduled task,
+  sub-agent), the action, a target and a reference built from a short
+  list of each tool's arguments (recipients and subject, never a mail's
+  body, a code or a payload; a web request's host only), the result's
+  first line; anything that looks like a secret (`wgd_secrets`) masked.
+  Kept 365 days (the hourly purge), also after the thread is deleted or
+  the member gone. `GET /api/v1/journal?kind=&state=&person=&from=&to=&before=&limit=`:
+  an admin reads the team's, a member the actions she asked for or
+  approved; the conversation is linked for its owner only. The page:
+  « Activité » › « Journal » (filters by type, state, person for admins,
+  dates; kept in the address), linked from « Confirmations ».
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -1866,3 +1899,4 @@ Known issues:
 | 2026-12-10 | Code workspace: files handed to the user (`vm_get`) kept in Postgres with their thread, downloaded by its owner only (always as an attachment); the call's thread found through the tool call id (`Source::decorate` + oi-kit's `_meta`); background jobs in the VM (`vm_exec_background`, `vm_job`); machine size per user in the browser's localStorage; a CodeMirror 6 editor beside the terminal rather than VS Code | access control by a join, deleted with the thread, backed up; the size depends on the device; code-server cannot run usefully in an emulated in-browser VM nor be reached from the page, VS Code web needs its own host page and a bridge filesystem |
 | 2026-12-10 | "Envoyer maintenant" = steering (oi-kit `SteerOperation`: the message joins at the next step boundary, same run), not cancel + resend | cancelling cuts a tool call in flight and loses the text being written; a step is short, and Stop stays for "stop now" |
 | 2026-12-10 | Chat files: uploaded raw to the thread, then named by the message; kept in the `attach` volume beside image_read's images, path `/workspace/attachments/<thread>/<id>` for the model and the tools | no base64 in the JSON body (20 MB files), one place for every chat attachment, the same path for image_read and the coming vm_put/vm_get |
+| 2026-12-12 | Journal of sensitive actions (backlog 10): one table in the agent, written at the gate's answer and around each call (`Source::decorate`), not per tool; an answer it cannot read as done, or no answer, is « résultat inconnu »; admins read the team's, members what they asked for or approved | one place that sees every tool call and every yes; a failure or a cut after the yes is never shown as a success; the same admin/member split as the rest of the agent (a member's conversation stays hers) |

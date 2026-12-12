@@ -42,6 +42,8 @@ export const api = {
   // Notifications (agent/src/notify.rs): {ids} or {all: true}.
   notifications: () => call('GET', '/notifications'),
   notificationsRead: (which) => call('POST', '/notifications/read', which),
+  // The journal of sensitive actions (agent/src/journal.rs): {kind, state, person, from, to, before}.
+  journal: (f = {}) => call('GET', `/journal?${new URLSearchParams(f)}`),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),

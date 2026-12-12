@@ -835,6 +835,9 @@ pub fn spawn(app: Arc<App>) {
                 if let Err(e) = crate::notify::purge(&app).await {
                     tracing::warn!("old notifications: {e:#}");
                 }
+                if let Err(e) = crate::journal::purge(&app).await {
+                    tracing::warn!("old journal entries: {e:#}");
+                }
             }
         }
     });

@@ -3002,6 +3002,197 @@ try {
   x = await call('POST', m5Cards, 'ana', { kind: 'fait', title: 'x', body: 'x' })
   check(x.status === 404, `without AGENT_MEMORY_CARDS: no card editor (${x.status})`)
 
+  // ---------- Backlog 10: the journal of sensitive actions (journal.rs) ----------
+  // A fake server with the sensitive tools (their real names, their real answers' first words);
+  // the operator's rules ask for mail, DNS and publications, not for the invoice (journaled « sans confirmation »).
+  const j10Calls = []
+  const j10Srv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', async () => {
+      const login = BEARERS[(req.headers.authorization || '').replace(/^Bearer /, '')]
+      if (!login) { res.writeHead(401); return res.end('unknown bearer') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { if (res.destroyed) return; res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'j10' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      const text = (t, isError = false) => reply({ content: [{ type: 'text', text: t }], isError })
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-j10', version: '1' } })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      const obj = (props) => ({ type: 'object', properties: props })
+      if (m.method === 'tools/list') return reply({ tools: [
+        { name: 'mail_send', description: 'Send a mail (two calls).', inputSchema: obj({ to: { type: 'array', items: { type: 'string' } }, subject: { type: 'string' }, body: { type: 'string' }, code: { type: 'string' }, confirmed: { type: 'boolean' } }) },
+        { name: 'dns_delete', description: 'Delete a record (two calls).', inputSchema: obj({ zone: { type: 'string' }, id: { type: 'integer' }, code: { type: 'string' }, confirmed: { type: 'boolean' } }) },
+        { name: 'proposal_publish', description: 'Publish a proposal.', inputSchema: obj({ proposal: { type: 'string' } }) },
+        { name: 'compta_create_invoice', description: 'Create an invoice.', inputSchema: obj({ thirdparty_id: { type: 'integer' }, lines: { type: 'array' }, confirmed: { type: 'boolean' } }) },
+      ] })
+      if (m.method !== 'tools/call') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } })) }
+      const { name, arguments: a = {} } = m.params
+      j10Calls.push({ login, name, args: a })
+      if (name === 'mail_send') {
+        if (a.to?.[0] === 'lent@client.example') { await sleep(4000); return text('Sent from compta@atelier.example to lent@client.example.') }
+        if (a.code === 'perime') return text('Not sent: the message differs from the one the code was given for. Show the user this message exactly:\n\nBody: CORPS-J10-PREVIEW\nThen call mail_send again with code: "k9" and confirmed: true')
+        return text(`Sent from compta@atelier.example to ${(a.to ?? []).join(', ')}.`)
+      }
+      if (name === 'dns_delete') return text('zone atelier.example is locked at the registrar', true)
+      if (name === 'proposal_publish') {
+        if (a.proposal === 'p-lent') await sleep(6000)
+        return text(`published \`${a.proposal}\` ("Soldes") at https://atelier.example — commit abc1234, live.`)
+      }
+      if (name === 'compta_create_invoice') return text('draft invoice created:\n#77 (draft) client #4, 101.00')
+      text(`unknown tool ${name}`, true)
+    })
+  })
+  await new Promise((ok) => j10Srv.listen(0, '127.0.0.1', ok))
+  const j10Tools = readFileSync(join(dir, 'tools.json'), 'utf8')
+  const j10Tj = JSON.parse(j10Tools)
+  j10Tj.servers.push({ name: 'j10', url: `http://127.0.0.1:${j10Srv.address().port}/mcp`, timeout: 2 })
+  j10Tj.ask = [...j10Tj.ask, 'mail_send+code', 'dns_delete+code', 'proposal_publish']
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(j10Tj))
+  const j10Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const j10Get = async (login = 'ana', q = {}) => call('GET', `/api/v1/journal?${new URLSearchParams(q)}`, login)
+  const j10Of = async (call_, login = 'ana') => {
+    const id = j10Psql(`select id from wgd_agent.journal where call_id = '${call_}'`)
+    return ((await j10Get(login)).json?.entries ?? []).find((e) => e.id === id)
+  }
+  // The POST approved in lot 2 above (refused by the egress policy): a web request, failed, its host only.
+  const j10Web = ((await j10Get('ana', { kind: 'web' })).json?.entries ?? []).find((e) => e.tool === 'http_fetch')
+  check(j10Web?.state === 'failed' && j10Web.target === 'POST 169.254.169.254' && j10Web.approver === 'ana' && /private or internal/.test(j10Web.detail || ''), 'B10: the web POST approved earlier is in the journal: failed, the host only', j10Web)
+  j10Psql('delete from wgd_agent.journal')
+  const j10T = randomUUID()
+  await call('PUT', `/api/v1/threads/${j10T}`)
+  const j10Mail = (to, code, id) => ({ tool: 'j10__mail_send', id, args: { to: [to], subject: 'Devis J10', body: 'Bonjour, CORPS-J10-SECRET', code, confirmed: true } })
+  // Approved, done: who asked, who approved, the target without the mail's body or code.
+  script.push(j10Mail('jean@client.example', 'k1', 'call_j10_ok'), { text: 'Envoyé.' })
+  let j10t = await turn(j10T, { text: 'Envoie le devis à Jean' })
+  check(j10t.end?.status === 'waiting' && !j10Calls.length, 'B10: the send waits for the yes, nothing sent', j10t.end)
+  let j10e = await j10Of('call_j10_ok')
+  check(j10e === undefined && j10Psql(`select count(*) from wgd_agent.journal`) === '0', 'B10: a question asked is not an action yet', j10e)
+  j10t = await turn(j10T, { gate: 'call_j10_ok', allow: true })
+  j10e = await j10Of('call_j10_ok')
+  check(j10t.end?.status === 'done' && j10e?.state === 'executed' && j10e.kind === 'mail' && j10e.action === "Envoi d'un mail" && j10e.requester === 'ana' && j10e.approver === 'ana' && j10e.asked === true && j10e.decided_at && j10e.ended_at && j10e.thread === j10T && /^Sent from/.test(j10e.detail),
+    'B10: approved and sent: « exécuté », requester, approver, dates, the conversation', j10e)
+  check(j10e?.target === 'à jean@client.example · objet « Devis J10 »' && !/CORPS-J10|k1/.test(JSON.stringify(j10e)) && !/CORPS-J10/.test(j10Psql(`select row_to_json(j)::text from wgd_agent.journal j`)), 'B10: the target, never the mail\'s body nor its code (not even in the table)', j10e?.target)
+  // Refused with the button; refused by writing instead.
+  script.push(j10Mail('paul@client.example', 'k2', 'call_j10_no'), { text: 'Bien, je n\'envoie pas.' })
+  await turn(j10T, { text: 'Envoie à Paul' })
+  await turn(j10T, { gate: 'call_j10_no', allow: false })
+  j10e = await j10Of('call_j10_no')
+  check(j10e?.state === 'refused' && j10e.approver === 'ana' && !j10Calls.some((c) => c.args.to?.[0] === 'paul@client.example'), 'B10: refused: « refusé », by whom, nothing sent', j10e)
+  script.push(j10Mail('luc@client.example', 'k3', 'call_j10_wrote'), { text: 'D\'accord, autre chose.' })
+  await turn(j10T, { text: 'Envoie à Luc' })
+  await turn(j10T, { text: 'Non, laisse tomber' })
+  j10e = await j10Of('call_j10_wrote')
+  check(j10e?.state === 'refused' && /nouveau message/.test(j10e.detail || ''), 'B10: a new message instead of the yes: « refusé », said why', j10e)
+  // Approved, then the action fails: never shown as done.
+  script.push({ tool: 'j10__dns_delete', id: 'call_j10_dns', args: { zone: 'atelier.example', id: 42, code: 'd1', confirmed: true } }, { text: 'Échec.' })
+  await turn(j10T, { text: 'Supprime l\'enregistrement 42' })
+  await turn(j10T, { gate: 'call_j10_dns', allow: true })
+  j10e = await j10Of('call_j10_dns')
+  check(j10e?.state === 'failed' && j10e.kind === 'dns' && j10e.target === 'enregistrement #42 (atelier.example)' && /locked/.test(j10e.detail || '') && j10e.approver === 'ana', 'B10: approved, then failed: « échoué » with the error', j10e)
+  // Approved, but the code no longer matched: the tool did nothing, whatever the yes.
+  script.push(j10Mail('eve@client.example', 'perime', 'call_j10_stale'), { text: 'Le message a changé.' })
+  await turn(j10T, { text: 'Envoie à Eve' })
+  await turn(j10T, { gate: 'call_j10_stale', allow: true })
+  j10e = await j10Of('call_j10_stale')
+  check(j10e?.state === 'failed' && /Rien n'a été fait/.test(j10e.detail || '') && !/CORPS-J10/.test(j10e.detail || ''), 'B10: approved but « Not sent » (stale code): « échoué », not « exécuté »', j10e)
+  // Approved, no answer in time (the server's timeout): « résultat inconnu », never a success.
+  script.push(j10Mail('lent@client.example', 'k4', 'call_j10_slow'), { text: 'Pas de réponse.' })
+  await turn(j10T, { text: 'Envoie à Lent' })
+  await turn(j10T, { gate: 'call_j10_slow', allow: true })
+  j10e = await j10Of('call_j10_slow')
+  check(j10e?.state === 'unknown' && /a pu être faite ou non/.test(j10e.detail || ''), 'B10: approved, timed out: « résultat inconnu », said to check', j10e)
+  // Not asked (the team's rules): journaled all the same, « sans confirmation ».
+  script.push({ tool: 'j10__compta_create_invoice', id: 'call_j10_inv', args: { thirdparty_id: 4, confirmed: true, lines: [{ description: 'Bague', qty: 2, unit_price: 50.5, vat_rate: 8.1 }] } }, { text: 'Facture créée.' })
+  j10t = await turn(j10T, { text: 'Crée la facture' })
+  j10e = await j10Of('call_j10_inv')
+  check(j10t.end?.status === 'done' && j10e?.state === 'executed' && j10e.kind === 'compta' && j10e.approver === null && j10e.asked === false && j10e.target === 'client #4, 1 ligne, 101.00 HT' && j10e.reference === 'client #4', 'B10: an accounting write the rules do not ask for: journaled, no approver', j10e)
+  // Other tools are not journaled.
+  script.push({ tool: 'site__echo', args: { text: 'j10' } }, { text: 'ok' })
+  await turn(j10T, { text: 'Écho' })
+  check(j10Psql(`select count(*) from wgd_agent.journal`) === '7', 'B10: a plain tool call is not journaled', j10Psql(`select string_agg(tool, ',') from wgd_agent.journal`))
+  // A member's own action; who reads what.
+  const j10L = randomUUID()
+  await call('PUT', `/api/v1/threads/${j10L}`, 'lea')
+  script.push({ tool: 'j10__compta_create_invoice', id: 'call_j10_lea', args: { thirdparty_id: 9, confirmed: true, lines: [] } }, { text: 'ok' })
+  await turn(j10L, { text: 'Facture pour le client 9' }, 'lea')
+  x = await j10Get('lea')
+  check(x.status === 200 && x.json.admin === false && x.json.entries.length === 1 && x.json.entries[0].requester === 'lea' && x.json.entries[0].thread === j10L && JSON.stringify(x.json.people) === '["lea"]', 'B10: a member reads her own actions only', x.json)
+  x = await j10Get('max')
+  check(x.status === 200 && x.json.entries.length === 0, 'B10: a member with no action reads nothing of the others\'', x.json)
+  x = await j10Get('ana')
+  const j10Lea = x.json?.entries?.find((e) => e.requester === 'lea')
+  check(x.json?.admin === true && x.json.entries.length === 8 && j10Lea && j10Lea.thread === null && x.json.people.join() === 'ana,lea' && x.json.names.ana === 'Ana Lopes', 'B10: an admin reads the team\'s (a member\'s conversation not linked)', x.json)
+  check(x.json.entries[0].at >= x.json.entries.at(-1).at, 'B10: newest first')
+  x = await j10Get('ana', { person: 'lea' })
+  check(x.json?.entries?.length === 1 && x.json.entries[0].requester === 'lea', 'B10: filter by person', x.json?.entries?.length)
+  x = await j10Get('ana', { kind: 'mail' })
+  check(x.json?.entries?.length === 5 && x.json.entries.every((e) => e.kind === 'mail'), 'B10: filter by type', x.json?.entries?.map((e) => e.kind))
+  x = await j10Get('ana', { state: 'refused' })
+  check(x.json?.entries?.length === 2, 'B10: filter by state', x.json?.entries?.map((e) => e.state))
+  x = await j10Get('ana', { to: new Date(Date.now() - 86400000).toISOString() })
+  const j10Y = await j10Get('ana', { from: new Date(Date.now() - 3600000).toISOString(), limit: 2 })
+  check(x.json?.entries?.length === 0 && j10Y.json?.entries?.length === 2 && j10Y.json.more === true, 'B10: filter by date; a page and « more »', [x.json?.entries?.length, j10Y.json?.more])
+  x = await j10Get('ana', { before: j10Y.json.entries[1].at })
+  check(x.json?.entries?.length === 6 && !x.json.entries.some((e) => j10Y.json.entries.some((y) => y.id === e.id)), 'B10: the older ones (before)', x.json?.entries?.length)
+  x = await j10Get('ana', { kind: 'nope' })
+  const j10Bad = await j10Get('ana', { state: 'gone' })
+  check(x.status === 400 && j10Bad.status === 400 && (await j10Get('eve')).status === 403, `B10: unknown type or state 400, not a member 403 (${x.status}, ${j10Bad.status})`)
+  // A restart while an approved publication runs: « résultat inconnu » afterwards.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_j10_pub', args: { proposal: 'p-lent' } }, { text: 'Publié.' })
+  await turn(j10T, { text: 'Publie les soldes' })
+  j10Tj.servers.find((s) => s.name === 'j10').timeout = 30
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(j10Tj))
+  await call('POST', `/api/v1/threads/${j10T}/gates/call_j10_pub`, 'ana', { allow: true })
+  for (let i = 0; i < 40 && j10Psql(`select state from wgd_agent.journal where call_id = 'call_j10_pub'`) !== 'running'; i++) await sleep(100)
+  const j10Running = (await j10Of('call_j10_pub'))?.state
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  // The cut run is resumed once (tasks.rs): it reads the call's error and answers.
+  for (let i = 0; i < 80 && (await call('GET', `/api/v1/threads/${j10T}`)).json?.running !== false; i++) await sleep(100)
+  j10e = await j10Of('call_j10_pub')
+  check(j10Running === 'running' && j10e?.state === 'unknown' && /redémarré/.test(j10e.detail || '') && j10e.kind === 'site' && j10e.reference === 'p-lent', 'B10: cut by a restart while it ran: « résultat inconnu »', [j10Running, j10e])
+  x = await j10Get('ana', { state: 'unknown' })
+  check(x.json?.entries?.length === 2, 'B10: the two unknown ones', x.json?.entries?.map((e) => e.tool))
+  // The page: « Activité » › « Journal », its filters, a member's note, a phone.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const j10B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const j10Err = []
+    const j10Open = async (who, width, path) => {
+      const p = await (await j10B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => j10Err.push(`${path}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('.journal .entry, .journal .empty', { timeout: 10_000 }).catch(() => {})
+      await sleep(500)
+      return p
+    }
+    const j10P = await j10Open('ana', 1280, '/activite?vue=journal')
+    const j10Txt = await j10P.evaluate(() => document.body.innerText)
+    check(/Journal/.test(j10Txt) && /Envoi d'un mail/.test(j10Txt) && /Exécuté/.test(j10Txt) && /Refusé/.test(j10Txt) && /Échoué/.test(j10Txt) && /Résultat inconnu/.test(j10Txt) && /sans confirmation/.test(j10Txt) && /Ana Lopes \(ana\)/.test(j10Txt) && /Ouvrir la conversation/.test(j10Txt) && !/CORPS-J10/.test(j10Txt),
+      'browser: « Activité » › « Journal »: each action, its state, who asked and approved, no mail body', j10Txt.slice(0, 900))
+    await snap(j10P, join(process.env.SHOTS, 'journal.png'))
+    await j10P.select('.filters select', 'mail')
+    await sleep(1200)
+    const j10Mails = await j10P.evaluate(() => [...document.querySelectorAll('.journal .entry .action')].map((e) => e.textContent))
+    check(j10Mails.length === 5 && j10Mails.every((a) => a === "Envoi d'un mail") && /type=mail/.test(j10P.url()), 'browser: the type filter (in the address)', [j10Mails, j10P.url()])
+    const j10U = await j10Open('ana', 1280, '/activite?vue=journal&etat=unknown')
+    const j10Un = await j10U.evaluate(() => [...document.querySelectorAll('.journal .entry .chip')].map((e) => e.textContent))
+    check(j10Un.length === 2 && j10Un.every((s) => s === 'Résultat inconnu'), 'browser: a link with the state filter opens filtered', j10Un)
+    const j10Ph = await j10Open('lea', 390, '/activite?vue=journal')
+    const j10Lt = await j10Ph.evaluate(() => document.body.innerText)
+    check(/Vous voyez les actions que vous avez demandées ou approuvées/.test(j10Lt) && /Création d'une facture/.test(j10Lt) && !/Envoi d'un mail/.test(j10Lt) && !/Personne/.test(await j10Ph.evaluate(() => document.querySelector('.journal .filters')?.innerText ?? 'Personne')) && await j10Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser (member, phone): her own actions, said so, no person filter, no horizontal scroll', j10Lt.slice(0, 500))
+    await snap(j10Ph, join(process.env.SHOTS, 'journal-phone.png'))
+    const j10C = await j10Open('ana', 1280, '/confirmations')
+    check(await j10C.evaluate(() => !!document.querySelector('a[href$="/activite?vue=journal"]')), 'browser: « Confirmations » links to the journal')
+    check(j10Err.length === 0, 'browser: the journal without page errors', j10Err)
+    await j10B.close()
+  }
+  writeFileSync(join(dir, 'tools.json'), j10Tools)
+  j10Srv.close()
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.

@@ -2,7 +2,8 @@
   // « Activité » (audit 1C/4C): everything the assistant does besides the
   // conversations, in one page. Aperçu (what waits for me, what runs, what
   // is new), Tâches (all, with their filters), Notifications, Planifiées
-  // (and the server machine). The tab is in the address (?vue=): the old
+  // (and the server machine), Journal (the sensitive actions: who asked,
+  // who approved, what happened; Journal.svelte). The tab is in the address (?vue=): the old
   // /tasks and /notifications land on theirs.
   import { page } from '$app/state'
   import { goto } from '$app/navigation'
@@ -11,6 +12,7 @@
   import { tasks, notes, count } from './tasks.svelte.js'
   import Tasks from './Tasks.svelte'
   import Notifications from './Notifications.svelte'
+  import Journal from './Journal.svelte'
   import Schedules from './Schedules.svelte'
   import ServerMachine from './ServerMachine.svelte'
   import Icon from './Icon.svelte'
@@ -20,6 +22,7 @@
     ['taches', 'Tâches', 'tasks'],
     ['notifications', 'Notifications', 'bell'],
     ['planifiees', 'Planifiées', 'clock'],
+    ['journal', 'Journal', 'shield'],
   ]
   const tab = $derived(TABS.some(([k]) => k === page.url.searchParams.get('vue')) ? page.url.searchParams.get('vue') : 'apercu')
   const c = $derived(count())
@@ -58,6 +61,8 @@
     <Tasks embedded />
   {:else if tab === 'notifications'}
     <Notifications embedded />
+  {:else if tab === 'journal'}
+    <Journal />
   {:else}
     <Schedules />
     {#if app.me?.server_vm}<ServerMachine />{/if}

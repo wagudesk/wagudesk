@@ -27,6 +27,7 @@ mod builtin;
 mod dunning;
 mod fetch;
 mod files;
+mod journal;
 mod run;
 mod store;
 mod tasks;
@@ -206,6 +207,10 @@ pub async fn main() -> Result<()> {
         tasks: tasks::Tasks::from_env(),
         calls: Arc::default(),
     });
+    // The sensitive actions a restart cut: result unknown (journal.rs).
+    if let Err(e) = journal::recover(&app).await {
+        tracing::error!("journal recovery: {e:#}");
+    }
     // Runs a restart cut: interrupted, resumed once (tasks.rs).
     if let Err(e) = tasks::recover(&app).await {
         tracing::error!("recovery: {e:#}");

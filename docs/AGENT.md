@@ -114,6 +114,7 @@ le recopier.
 | POST | `/api/v1/threads/{id}/cancel` | arrête le run en cours |
 | GET | `/api/v1/threads/{id}/events` | flux SSE du fil (ci-dessous) |
 | GET | `/api/v1/search?q=…&limit=…` | recherche plein texte dans le texte de mes messages (docs/BACKLOG.md 08) : `{results: [{thread, title, kind, message, role, at, snippet: [{text, hit}]}]}`, meilleurs d'abord ; 422 sans un mot |
+| GET | `/api/v1/journal` | le journal des actions sensibles (agent/src/journal.rs, BACKLOG 10), du plus récent : `{entries: [{id, at, kind, tool, action, target, reference, requester, approver, asked, origin, state, detail, decided_at, ended_at, thread, thread_title}], more, admin, people, names}` ; filtres `kind` (site, mail, dns, compta, llm, web), `state` (refused, executed, failed, unknown, approved, running, ou `pending`), `person`, `from`, `to`, `before` (RFC 3339), `limit` (100 au plus). Une admin lit celui de l'équipe, un membre les actions qu'il a demandées ou approuvées ; `thread` seulement pour le propriétaire du fil |
 
 Un **message** :
 

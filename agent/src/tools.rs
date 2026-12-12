@@ -337,18 +337,48 @@ impl ExtensionSource<Session, ExtensionConfig> for Source {
 
     /// The call has not started yet (its future is lazy): this server's
     /// own tools (code workspace, memory) learn its thread for as long as
-    /// it runs (Calls).
+    /// it runs (Calls). A sensitive action (journal.rs) is journaled as it
+    /// starts and as it ends; dropped before its answer (stopped), its
+    /// result is unknown.
     fn decorate(&self, session: &Session, request: &ToolRequest, mut result: ToolCallResult) -> ToolCallResult {
         use oi_kit_agent::machine::MachineSession;
         let Ok(thread) = Uuid::parse_str(session.id()) else { return result };
         let guard = self.0.calls.enter(&session.owner, &request.id, thread);
+        let journaled = request.tool_call.as_ref().ok().and_then(|c| crate::journal::entry(&c.name, c.arguments.as_ref()));
         let call = result.result;
+        let (app, owner, id) = (self.0.clone(), session.owner.clone(), request.id.clone());
         result.result = Box::new(Box::pin(async move {
+            let Some(entry) = journaled else {
+                let r = call.await;
+                drop(guard);
+                return r;
+            };
+            crate::journal::start(&app, thread, &id, &owner, &entry).await;
+            let mut cut = Cut(Some((app.clone(), thread, id.clone())));
             let r = call.await;
+            let text = |c: &rmcp::model::CallToolResult| c.content.iter().filter_map(|b| b.as_text().map(|t| t.text.as_str())).collect::<Vec<_>>().join("\n");
+            let (state, detail) = match &r {
+                Ok(c) => crate::journal::outcome(&entry.tool, Ok((c.is_error == Some(true), &text(c)))),
+                Err(e) => crate::journal::outcome(&entry.tool, Err((e.code.0, &e.message))),
+            };
+            crate::journal::end(&app, thread, &id, state, &detail).await;
+            cut.0 = None;
             drop(guard);
             r
         }));
         result
+    }
+}
+
+/// A journaled call in flight: dropped before its answer, its result is
+/// unknown (journal.rs).
+struct Cut(Option<(Arc<App>, Uuid, String)>);
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        if let Some((app, thread, call)) = self.0.take() {
+            crate::journal::dropped(app, thread, call);
+        }
     }
 }
 
