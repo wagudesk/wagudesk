@@ -80,6 +80,32 @@ pub async fn read_thread(app: &App, owner: &str, thread: Uuid) {
     }
 }
 
+/// What these notifications told is settled without the member opening
+/// them: `waiting_only`, the « waits for your confirmation » ones (the
+/// task went on, or was stopped); else all (a sub-agent's answer its
+/// parent read). Marked read, the member's page told.
+pub async fn settle(app: &App, threads: &[Uuid], waiting_only: bool) {
+    if threads.is_empty() {
+        return;
+    }
+    let r = sqlx::query("update wgd_agent.notifications set read_at = now() where thread_id = any($1) and read_at is null and (not $2 or status = 'waiting') returning login")
+        .bind(threads)
+        .bind(waiting_only)
+        .fetch_all(app.db.pool())
+        .await;
+    match r {
+        Ok(rows) => {
+            let mut logins: Vec<String> = rows.iter().map(|r| r.get::<String, _>("login")).collect();
+            logins.sort();
+            logins.dedup();
+            for l in logins {
+                app.tasks.send_to(&l, "notifications_read", json!({ "threads": threads }));
+            }
+        }
+        Err(e) => tracing::warn!("notifications settled: {e:#}"),
+    }
+}
+
 /// Older than NOTIFY_DAYS: gone.
 pub async fn purge(app: &App) -> Result<()> {
     let r = sqlx::query("delete from wgd_agent.notifications where created_at < now() - make_interval(days => $1)").bind(NOTIFY_DAYS).execute(app.db.pool()).await?;

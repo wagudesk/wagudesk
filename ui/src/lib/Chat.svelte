@@ -17,6 +17,7 @@
   import Improvement from './Improvement.svelte'
   import Remembered from './Remembered.svelte'
   import SubAgent from './SubAgent.svelte'
+  import Opening from './Opening.svelte'
   import PanicDot from './PanicDot.svelte'
   import Composer from './Composer.svelte'
   import Panel from './Panel.svelte'
@@ -41,6 +42,11 @@
   let missing = $state(false)
   /** A team task's run as another member, opened by an admin: its owner (read only). */
   let readonly = $state(null)
+  /** What kind of thread (chat, scheduled, sub, background) and where it comes from (api.rs origin). */
+  let kind = $state('chat')
+  let origin = $state(null)
+  // The thread's first message: in a thread the machine started, what the model was told (Opening.svelte).
+  const firstUser = $derived(messages.find((m) => m.role === 'user')?.id ?? null)
   let scroller = $state()
   let atBottom = $state(true)
   let stop = null
@@ -52,6 +58,9 @@
       const t = await api.thread(id)
       messages = t.messages
       readonly = t.readonly ? t.owner : null
+      origin = t.origin ?? null
+      kind = t.thread?.kind ?? 'chat'
+      app.view = { id, title: t.thread?.title ?? null, kind, origin, readonly }
       queued = t.queued ?? []
       gates = t.gates ?? []
       partial = t.partial
@@ -270,6 +279,19 @@
   }
 
   const thinkingNow = $derived(running && !(partial?.parts ?? []).some((p) => p.type === 'text' && p.text.trim()))
+  // What it is doing (a tool called, no result yet), said after 3 s of work.
+  const stepNow = $derived.by(() => {
+    if (!running) return null
+    const calls = [...messages, ...(partial ? [partial] : [])].slice(-6).flatMap((m) => m.parts).filter((p) => p.type === 'tool_call' && !view.results.get(p.id))
+    const c = calls.at(-1)
+    return c ? toolLabel(c.name).label : 'Réflexion'
+  })
+  let longRun = $state(false)
+  $effect(() => {
+    if (!thinkingNow) { longRun = false; return }
+    const t = setTimeout(() => (longRun = true), 3000)
+    return () => clearTimeout(t)
+  })
   const lastTurnIsUser = $derived(view.turns.at(-1)?.role !== 'assistant')
   const imgSrc = (m, p) => p.url ?? api.image(id, m.id, p.n)
 
@@ -295,7 +317,7 @@
       }
     })
   })
-  onDestroy(() => { closed = true; stop?.() })
+  onDestroy(() => { closed = true; stop?.(); if (app.view?.id === id) app.view = null })
 </script>
 
 <div class="chat" class:with-panel={id && !missing && prefs.panel}>
@@ -316,7 +338,11 @@
         {#if loading}<div class="loading"><PanicDot size={40} label="Chargement" /></div>{/if}
         {#each view.turns as turn (turn.key)}
           {#if turn.role === 'user'}
-            {@render user(turn.m)}
+            {#if kind !== 'chat' && turn.m.id === firstUser}
+              <Opening {kind} {origin} text={turn.m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')} />
+            {:else}
+              {@render user(turn.m)}
+            {/if}
           {:else}
             <div class="assistant">
               <div class="avatar" aria-hidden="true">{initial}</div>
@@ -336,13 +362,13 @@
                     {@render part(b.p)}
                   {/if}
                 {/each}
-                {#if thinkingNow && view.turns.at(-1) === turn}<span class="working"><PanicDot /></span>{/if}
+                {#if thinkingNow && view.turns.at(-1) === turn}<span class="working"><PanicDot />{#if longRun && stepNow}<span class="step">{stepNow}…</span>{/if}</span>{/if}
               </div>
             </div>
           {/if}
         {/each}
         {#if thinkingNow && lastTurnIsUser}
-          <div class="assistant"><div class="avatar" aria-hidden="true">{initial}</div><div class="body"><span class="working"><PanicDot /></span></div></div>
+          <div class="assistant"><div class="avatar" aria-hidden="true">{initial}</div><div class="body"><span class="working"><PanicDot />{#if longRun && stepNow}<span class="step">{stepNow}…</span>{/if}</span></div></div>
         {/if}
         {#each queued as m (m.id)}{@render user(m, true)}{/each}
         {#if failure}<div class="fail"><Icon name="alert" size={15} /> {failure}</div>{/if}
@@ -469,6 +495,10 @@
   /* Shown 1.8 times bigger (it grows over its padding, from the left), and closer to the input below. */
   .working { display: inline-flex; padding: 2px 0; margin-bottom: -10px; }
   .working :global(.pd) { transform: scale(1.8); transform-origin: left center; }
+  .working { align-items: center; gap: 8px; }
+  .step { margin-left: 26px; font-size: 13px; color: var(--wg-muted); animation: fadein .4s ease both; }
+  @keyframes fadein { from { opacity: 0 } to { opacity: 1 } }
+  @media (prefers-reduced-motion: reduce) { .step { animation: none } }
   .loading { display: flex; justify-content: center; }
 
   .down { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--wg-line-2); background: var(--surface); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: var(--shadow); }

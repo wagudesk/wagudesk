@@ -1408,6 +1408,7 @@ try {
   const sOf = (j, p) => j?.tasks?.find((s) => s.path === p)
   check(x.status === 200 && x.json.tz === 'Europe/Zurich' && sOf(x.json, 'tasks/releve.md')?.scope === 'me' && /^lun\. /.test(sOf(x.json, 'tasks/releve.md')?.next_text || '') && sOf(x.json, 'tasks/stock.md')?.owner === 'lea' && sOf(x.json, 'tasks/stock.md')?.can_run === true && sOf(x.json, 'tasks/stock.md')?.can_toggle === true,
     'GET /schedules (admin): hers and the team\'s, next run, may run and toggle', x.json)
+  check(sOf(x.json, 'tasks/releve.md')?.schedule_text === 'chaque lundi à 08:00' && sOf(x.json, 'tasks/stock.md')?.schedule_text === 'le 1er du mois à 09:00', 'GET /schedules: the schedule in words', [sOf(x.json, 'tasks/releve.md')?.schedule_text, sOf(x.json, 'tasks/stock.md')?.schedule_text])
   x = await call('GET', '/api/v1/schedules', 'max')
   check(x.status === 200 && !sOf(x.json, 'tasks/releve.md') && sOf(x.json, 'tasks/stock.md')?.can_run === false && sOf(x.json, 'tasks/stock.md')?.can_toggle === false, 'GET /schedules (another member): not Ana\'s, the team\'s without its runs', x.json)
   x = await call('POST', '/api/v1/schedules/run', 'max', { scope: 'team', path: 'tasks/stock.md' })
@@ -1429,6 +1430,8 @@ try {
   x = await call('GET', '/api/v1/tasks')
   const tr = x.json?.tasks?.find((tt) => tt.id === TR)
   check(tr?.kind === 'scheduled' && tr.title === '⏰ Relevé du lundi' && tr.run?.trigger === 'manual', 'run now: in « Tâches », kind scheduled, trigger manual', tr)
+  x = await call('GET', `/api/v1/threads/${TR}`)
+  check(x.json?.thread?.kind === 'scheduled' && x.json?.origin?.scope === 'me' && x.json.origin.path === 'tasks/releve.md' && x.json.origin.trigger === 'manual', 'GET /threads: a scheduled run says where it comes from (its task, how it started)', x.json?.origin)
   let pg2 = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', `select max_turns from wgd_agent.threads where id = '${TR}'`], { encoding: 'utf8' })
   check(pg2.stdout.trim() === '5', 'run now: the task\'s max_turns on its thread', pg2.stdout)
   x = await call('GET', '/api/v1/schedules')
@@ -1547,9 +1550,9 @@ try {
 
   // The scheduler: tasks/tic.md fired at its minute, by itself.
   let tic = null
-  for (let i = 0; i < 100 && !tic; i++) {
+  for (let i = 0; i < 100 && !(tic && ticRequests.length); i++) {
     tic = (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.title === '⏰ Tic')
-    if (!tic) await sleep(1000)
+    if (!(tic && ticRequests.length)) await sleep(1000)
   }
   check(tic?.kind === 'scheduled' && tic.run?.trigger === 'schedule' && ticRequests.length >= 1, 'the scheduler started tasks/tic.md at its minute', tic)
   pg2 = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/tic.md'"], { encoding: 'utf8' })
@@ -1605,6 +1608,11 @@ try {
   x = await call('GET', '/api/v1/tasks')
   const kA = x.json?.tasks?.find((tt) => tt.id === idA)
   check(kA?.kind === 'sub' && kA.title === '↳ Fournisseur A' && kA.status === 'done' && kA.run?.trigger === 'agent' && /ANS-A/.test(kA.summary || ''), 'in « Tâches »: ↳ title, kind sub, trigger agent, its summary', kA)
+  x = await call('GET', `/api/v1/threads/${idA}`)
+  check(x.json?.thread?.parent === TP && x.json?.origin?.parent === TP && x.json.origin.parent_title === 'Compare A et B', 'GET /threads: a sub-agent says which conversation started it', x.json?.origin)
+  x = await call('GET', '/api/v1/notifications')
+  const nA = x.json?.notifications?.find((n) => n.thread === idA), nB = x.json?.notifications?.find((n) => n.thread === idB)
+  check(nA?.read === true && nB?.read === true, 'notifications: a sub-agent\'s end its parent read (task_wait) is read already', [nA, nB])
   check(ev.events.some((e) => e.event === 'task' && e.data.id === idA && e.data.status === 'running') && ev.events.some((e) => e.event === 'task' && e.data.id === idB && e.data.status === 'done'), 'member events: the sub-agents\' runs', ev.events.filter((e) => e.event === 'task').map((e) => [e.data.title, e.data.status]))
   x = await call('GET', `/api/v1/threads/${idA}`, 'max')
   check(x.status === 404, `someone else's sub-agent thread: 404 (${x.status})`)
@@ -1713,6 +1721,7 @@ try {
     let p = await open('ana', 1280, '/memoire?scope=team')
     let body = await p.evaluate(() => document.body.innerText)
     check(/Propositions/.test(body) && /lea/.test(body) && /LEA-SHOT/.test(body), 'browser: /memoire shows Léa\'s proposal and its diff to Ana', body.slice(0, 600))
+    check(/Ajouté/.test(body) && await p.evaluate(() => document.querySelectorAll('.dl.add').length === 1 && [...document.querySelectorAll('.dl.add')].some((e) => /LEA-SHOT/.test(e.textContent))), 'browser: the proposal\'s diff, readable: only the added line marked « ajouté », the rest kept', await p.evaluate(() => [...document.querySelectorAll('.dl')].map((e) => e.className + ':' + e.textContent).slice(0, 12)))
     await shot(p, 'memoire-admin')
     await shot(await open('ana', 1280, '/memoire?scope=team', 'light'), 'memoire-admin-light')
     const phone = await open('ana', 390, '/memoire?scope=team')
@@ -1739,6 +1748,8 @@ try {
     const ro = await open('ana', 1280, `/t/${TSTOCK}`)
     body = await ro.evaluate(() => document.body.innerText)
     check(/Lecture seule/.test(body) && /au nom de lea/.test(body) && !(await ro.$('textarea')), 'browser: an admin reads Léa\'s team task thread, without the input field', body.slice(-500))
+    check(await ro.evaluate(() => document.querySelector('h2.t')?.textContent) === '⏰ Stock du mois', 'browser: the read-only thread\'s title is shown (not « Sans titre »)', await ro.evaluate(() => document.body.innerText.slice(0, 300)))
+    check(/Tâche planifiée/i.test(body) && /Stock du mois/.test(body) && /Instructions données à l'assistant/.test(body) && !/Personne ne suit cette conversation/.test(body), 'browser: a scheduled run opens on a card (what it is, instructions folded), not the model\'s prompt as a message', body.slice(0, 600))
     await shot(ro, 'team-task-readonly')
     // Backlog 01 and 02: the notifications page; the schedule changed from « Tâches », its next runs shown first.
     const np = await open('ana', 1280, '/notifications')
@@ -1751,7 +1762,7 @@ try {
     await ep.keyboard.type('0 7 * * 2')
     await sleep(900)
     body = await ep.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
-    check(/Prochains passages \(Europe\/Zurich\) : mar\. .* 07:00/.test(body), 'browser: the next runs, in local time, before saving', body)
+    check(/« chaque mardi à 07:00 » · prochains passages \(Europe\/Zurich\) : mar\. .* 07:00/.test(body), 'browser: the next runs, in local time, before saving', body)
     await shot(ep, 'tasks-reschedule')
     await ep.keyboard.press('Enter')
     await sleep(1200)

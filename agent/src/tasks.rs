@@ -183,6 +183,8 @@ pub async fn begin(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str, liv
         .execute(app.db.pool())
         .await?;
     set_thread(app, thread, status, None).await;
+    // It goes on (a confirmation answered, a message): « waits for you » is settled.
+    crate::notify::settle(app, &[thread], true).await;
     let step = Step { run: id, title, kind: kind.clone(), status, trigger: trigger.into(), started_at: Some(now), ..Default::default() };
     t.active.lock().unwrap().insert(thread, step.clone());
     t.event(owner, thread, &step);
@@ -295,15 +297,17 @@ impl Run {
             tracing::warn!(run = %self.id, "run row: {e:#}");
         }
         let summary = o.summary.clone().or_else(|| o.reason.clone());
+        // Its owner told (notify.rs) before anyone can see it ended: a parent
+        // reading a sub-agent's answer then settles a notification that exists.
+        let (title, kind) = app.tasks.active.lock().unwrap().get(&self.thread).map(|s| (s.title.clone(), s.kind.clone())).unwrap_or_default();
+        let told = if o.status == "failed" { o.reason.as_deref().or(summary.as_deref()) } else { summary.as_deref() };
+        crate::notify::on_finish(app, &self.owner, self.thread, self.id, o.status, title.as_deref(), &kind, told).await;
         set_thread(app, self.thread, o.status, summary.as_deref()).await;
         let step = app.tasks.active.lock().unwrap().remove(&self.thread).unwrap_or_default();
         let mut s = step;
         s.status = o.status;
         s.tool = None;
         app.tasks.send(&self.owner, "task", json!({ "id": self.thread, "title": s.title, "kind": s.kind, "status": o.status, "summary": summary, "reason": o.reason, "run": s.run_json() }));
-        // Its owner told (notify.rs), what it came to or why it stopped.
-        let told = if o.status == "failed" { o.reason.as_deref().or(summary.as_deref()) } else { summary.as_deref() };
-        crate::notify::on_finish(app, &self.owner, self.thread, self.id, o.status, s.title.as_deref(), &s.kind, told).await;
         if o.status == "waiting" {
             app.tasks.send(&self.owner, "gate", json!({ "thread": self.thread, "title": s.title, "gates": o.gates }));
         }

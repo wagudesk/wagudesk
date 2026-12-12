@@ -291,7 +291,24 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     let live = app.live(id);
     let messages = crate::view::messages(&conv);
     let gates = crate::view::pending_gates(&conv);
-    Json(json!({ "thread": t, "readonly": other.is_some(), "owner": other, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued() })).into_response()
+    // Where it comes from (the page's banner): a scheduled task's
+    // definition and how it started, a sub-agent's parent conversation.
+    let mut origin = json!(null);
+    if t.kind == "scheduled" {
+        if let Ok(Some(r)) = sqlx::query("select task, trigger from wgd_agent.schedule_runs where thread_id = $1").bind(id).fetch_optional(app.db.pool()).await {
+            use sqlx::Row;
+            let task: String = r.get("task");
+            let (scope, path) = match task.strip_prefix("team:") {
+                Some(p) => ("team", p.to_string()),
+                None => ("me", task.splitn(3, ':').nth(2).unwrap_or("").to_string()),
+            };
+            origin = json!({ "scope": scope, "path": path, "trigger": r.get::<String, _>("trigger") });
+        }
+    } else if let Some(p) = t.parent {
+        let title: Option<String> = sqlx::query_scalar("select title from wgd_agent.threads where id = $1").bind(p).fetch_optional(app.db.pool()).await.ok().flatten().flatten();
+        origin = json!({ "parent": p, "parent_title": title });
+    }
+    Json(json!({ "thread": t, "origin": origin, "readonly": other.is_some(), "owner": other, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued() })).into_response()
 }
 
 async fn delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {

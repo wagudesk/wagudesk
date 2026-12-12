@@ -29,6 +29,8 @@ pub struct Thread {
     pub kind: String,
     pub status: Option<String>,
     pub summary: Option<String>,
+    /// A sub-agent's: the thread that started it (subtasks.rs).
+    pub parent: Option<Uuid>,
 }
 
 const SCHEMA: &str = r#"
@@ -139,7 +141,7 @@ $f$;
 create index if not exists threads_fts on wgd_agent.threads using gin (wgd_agent.thread_doc(title, summary));
 "#;
 
-const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary";
+const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary, parent";
 
 /// task_history's filters (`query`: websearch syntax, words, "phrase", -word).
 pub struct HistoryQuery {
@@ -155,7 +157,7 @@ pub struct HistoryQuery {
 pub type RunLine = (DateTime<Utc>, String, String, Option<String>);
 
 fn thread(r: &sqlx::postgres::PgRow) -> Thread {
-    Thread { id: r.get("id"), title: r.get("title"), created_at: r.get("created_at"), updated_at: r.get("updated_at"), kind: r.get("kind"), status: r.get("status"), summary: r.get("summary") }
+    Thread { id: r.get("id"), title: r.get("title"), created_at: r.get("created_at"), updated_at: r.get("updated_at"), kind: r.get("kind"), status: r.get("status"), summary: r.get("summary"), parent: r.get("parent") }
 }
 
 impl Db {

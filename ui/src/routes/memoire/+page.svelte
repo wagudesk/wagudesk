@@ -118,7 +118,40 @@
   }
 
   const STATUS = { A: 'ajouté', M: 'modifié', D: 'supprimé' }
-  const diffLines = (d) => (d || '').split('\n')
+  // A unified diff as people read it: per file, its lines added, removed
+  // or kept (around a change); git's headers left out. A line both removed
+  // and added in the same block (an end of line, a move) counts as kept.
+  function diffFiles(d) {
+    const files = []
+    let file = null, hunk = []
+    const flush = () => {
+      if (!file || !hunk.length) { hunk = []; return }
+      const norm = (t) => t.replace(/\r$/, '').trimEnd()
+      const added = new Set(hunk.filter((l) => l.k === 'add').map((l) => norm(l.t)))
+      const removed = new Set(hunk.filter((l) => l.k === 'del').map((l) => norm(l.t)))
+      const seen = new Set()
+      for (const l of hunk) {
+        const same = (l.k === 'add' && removed.has(norm(l.t))) || (l.k === 'del' && added.has(norm(l.t)))
+        if (same) { if (l.k === 'add' || seen.has(norm(l.t))) continue; seen.add(norm(l.t)); file.lines.push({ k: 'ctx', t: l.t }); continue }
+        file.lines.push(l)
+      }
+      if (file.lines.length && file.lines.at(-1).k !== 'gap') file.lines.push({ k: 'gap' })
+      hunk = []
+    }
+    for (const raw of (d || '').split('\n')) {
+      if (raw.startsWith('diff --git') || raw.startsWith('index ') || raw.startsWith('new file') || raw.startsWith('deleted file')) continue
+      if (raw.startsWith('--- ')) { flush(); continue }
+      if (raw.startsWith('+++ ')) { file = { path: raw.slice(4).replace(/^b\//, ''), lines: [] }; files.push(file); continue }
+      if (raw.startsWith('@@')) { flush(); continue }
+      if (!file) continue
+      if (raw.startsWith('+')) hunk.push({ k: 'add', t: raw.slice(1) })
+      else if (raw.startsWith('-')) hunk.push({ k: 'del', t: raw.slice(1) })
+      else if (raw.startsWith(' ')) hunk.push({ k: 'ctx', t: raw.slice(1) })
+    }
+    flush()
+    for (const f of files) if (f.lines.at(-1)?.k === 'gap') f.lines.pop()
+    return files.filter((f) => f.lines.some((l) => l.k === 'add' || l.k === 'del'))
+  }
 </script>
 
 <div class="page">
@@ -155,7 +188,19 @@
             </ul>
             {#if p.log.length}<ul class="plog">{#each p.log as l}<li>{l.subject}</li>{/each}</ul>{/if}
             {#if p.diff}
-              <pre class="diff">{#each diffLines(p.diff) as l}<span class:add={l.startsWith('+') && !l.startsWith('+++')} class:del={l.startsWith('-') && !l.startsWith('---')}>{l}</span>{'\n'}{/each}</pre>
+              <div class="diff">
+                <p class="legend"><span class="k add">Ajouté</span> <span class="k del">Retiré</span> <span class="k ctx">Inchangé, autour</span></p>
+                {#each diffFiles(p.diff) as f (f.path)}
+                  <div class="dfile"><div class="dpath">{f.path}</div>
+                    {#each f.lines as l, i (i)}
+                      {#if l.k === 'gap'}<div class="dl gap" aria-hidden="true">…</div>
+                      {:else}<div class="dl {l.k}"><span class="sign" aria-label={l.k === 'add' ? 'ajouté' : l.k === 'del' ? 'retiré' : 'inchangé'}>{l.k === 'add' ? '+' : l.k === 'del' ? '−' : ''}</span><span class="dt">{l.t || ' '}</span></div>{/if}
+                    {/each}
+                  </div>
+                {:else}
+                  <pre class="raw">{p.diff}</pre>
+                {/each}
+              </div>
             {/if}
             {#if props.can_decide}
               <div class="pact">
@@ -289,9 +334,20 @@
   .st { font-size: 12px; border-radius: 6px; padding: 1px 6px; background: var(--sand); color: var(--muted); }
   .st-A { background: var(--ok-soft); color: var(--ok); }
   .st-D { background: var(--danger-soft); color: var(--danger); }
-  .diff { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--wg-code-bg); color: var(--wg-code-text); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
-  .diff .add { color: var(--ok); }
-  .diff .del { color: var(--danger); }
+  .diff { margin: 10px 0 0; display: grid; gap: 10px; max-height: 480px; overflow: auto; }
+  .legend { margin: 0; display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .k { padding: 1px 8px; border-radius: 6px; }
+  .k.add, .dl.add { background: var(--ok-soft); color: var(--ok); }
+  .k.del, .dl.del { background: var(--danger-soft); color: var(--danger); }
+  .k.ctx { background: var(--sand); color: var(--muted); }
+  .dfile { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .dpath { padding: 6px 10px; font: 12px var(--mono); color: var(--muted); border-bottom: 1px solid var(--line); background: var(--surface); }
+  .dl { display: grid; grid-template-columns: 22px 1fr; font-size: 14px; line-height: 1.5; }
+  .dl.ctx { color: var(--muted); }
+  .dl.gap { display: block; padding: 0 10px; color: var(--faint); }
+  .sign { text-align: center; font-weight: 700; }
+  .dt { padding-right: 10px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  .raw { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; }
   .pact { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   @media (max-width: 860px) {
     .panes { grid-template-columns: 1fr; }

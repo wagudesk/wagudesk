@@ -153,6 +153,66 @@ impl Cron {
         }
     }
 
+    /// The schedule in words, for people (« chaque lundi à 08:00 »,
+    /// « le 1er du mois à 10:00 »); the cron itself when it is not one of
+    /// the usual shapes.
+    pub fn describe(&self) -> String {
+        const DAY_NAMES: [&str; 7] = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
+        const MONTH_NAMES: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+        let bits = |v: u64, lo: u32, hi: u32| (lo..=hi).filter(|i| v >> i & 1 == 1).collect::<Vec<u32>>();
+        let and = |v: Vec<String>| match v.len() {
+            0 => String::new(),
+            1 => v[0].clone(),
+            n => format!("{} et {}", v[..n - 1].join(", "), v[n - 1]),
+        };
+        let raw = || self.src.clone();
+        let mins = bits(self.min, 0, 59);
+        let hours = bits(self.hour as u64, 0, 23);
+        let [m] = mins[..] else { return raw() };
+        let every_hour = hours.len() == 24;
+        let time = if every_hour {
+            format!("toutes les heures à :{m:02}")
+        } else if hours.len() <= 4 {
+            format!("à {}", and(hours.iter().map(|h| format!("{h:02}:{m:02}")).collect()))
+        } else {
+            return raw();
+        };
+        let days = match (self.dom_any, self.dow_any) {
+            (true, true) => (!every_hour).then(|| "tous les jours".to_string()),
+            (true, false) => {
+                // Monday first, as people say it.
+                let mut d = bits(self.dow as u64, 0, 6);
+                d.sort_by_key(|x| (x + 6) % 7);
+                Some(match &d[..] {
+                    [1, 2, 3, 4, 5] => "du lundi au vendredi".into(),
+                    [6, 0] => "le week-end".into(),
+                    [x] => format!("chaque {}", DAY_NAMES[*x as usize]),
+                    _ => format!("chaque {}", and(d.iter().map(|x| DAY_NAMES[*x as usize].to_string()).collect())),
+                })
+            }
+            (false, true) => {
+                let d = bits(self.dom as u64, 1, 31);
+                let n = |x: u32| if x == 1 { "1er".to_string() } else { x.to_string() };
+                match d.len() {
+                    1 => Some(format!("le {} du mois", n(d[0]))),
+                    2 | 3 => Some(format!("les {} du mois", and(d.iter().map(|x| n(*x)).collect()))),
+                    _ => return raw(),
+                }
+            }
+            (false, false) => return raw(),
+        };
+        let months = bits(self.mon as u64, 1, 12);
+        let month = match months.len() {
+            12 => String::new(),
+            1..=3 => format!(" en {}", and(months.iter().map(|x| MONTH_NAMES[*x as usize - 1].to_string()).collect())),
+            _ => return raw(),
+        };
+        match days {
+            Some(d) => format!("{d}{month} {time}"),
+            None => format!("{time}{month}"),
+        }
+    }
+
     /// Does this minute (local time, seconds ignored) match?
     pub fn matches(&self, t: NaiveDateTime) -> bool {
         self.min & (1 << t.minute()) != 0 && self.hour & (1 << t.hour()) != 0 && self.day(t.date())
@@ -578,7 +638,7 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
                         l["thread"] = Value::Null;
                     }
                     out.push(json!({
-                        "scope": scope, "path": d.path, "title": d.title, "schedule": d.cron.src, "owner": d.owner, "enabled": d.enabled,
+                        "scope": scope, "path": d.path, "title": d.title, "schedule": d.cron.src, "schedule_text": d.cron.describe(), "owner": d.owner, "enabled": d.enabled,
                         "max_turns": d.max_turns, "next": if d.enabled { d.cron.next_after(now, tz) } else { None },
                         "next_text": if d.enabled { d.cron.next_after(now, tz).map(|n| when_fr(n, tz)) } else { None },
                         "owner_member": app.members.get().iter().any(|x| x.login == d.owner),
@@ -696,7 +756,7 @@ async fn preview(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Query
         next.push(when_fr(n, tz));
         at = n;
     }
-    Json(json!({ "tz": tz.name(), "next": next })).into_response()
+    Json(json!({ "tz": tz.name(), "next": next, "text": c.describe() })).into_response()
 }
 
 #[cfg(test)]
@@ -766,6 +826,23 @@ mod tests {
         let members = vec![Member { login: "ana".into(), email: String::new(), name: String::new(), role: "member".into(), bearer: String::new() }];
         assert!(check_write("tasks/releve.md", team, None, &members).is_ok());
         assert!(check_write("tasks/releve.md", &team.replace("ana", "zoe"), None, &members).unwrap_err().contains("not a member"));
+    }
+
+    #[test]
+    fn schedule_in_words() {
+        let d = |s: &str| Cron::parse(s).unwrap().describe();
+        assert_eq!(d("0 8 * * 1"), "chaque lundi à 08:00");
+        assert_eq!(d("30 17 * * mon-fri"), "du lundi au vendredi à 17:30");
+        assert_eq!(d("0 10 1 * *"), "le 1er du mois à 10:00");
+        assert_eq!(d("0 9 1,15 * *"), "les 1er et 15 du mois à 09:00");
+        assert_eq!(d("@daily"), "tous les jours à 00:00");
+        assert_eq!(d("15 * * * *"), "toutes les heures à :15");
+        assert_eq!(d("0 8,12,18 * * *"), "tous les jours à 08:00, 12:00 et 18:00");
+        assert_eq!(d("0 9 * * sat,sun"), "le week-end à 09:00");
+        assert_eq!(d("0 9 * * 2,4"), "chaque mardi et jeudi à 09:00");
+        assert_eq!(d("0 9 * dec *"), "tous les jours en décembre à 09:00");
+        assert_eq!(d("0 9 1 * fri"), "0 9 1 * fri", "both day fields: the cron itself");
+        assert_eq!(d("0 */2 * * *"), "0 */2 * * *", "too many hours: the cron itself");
     }
 
     #[test]
