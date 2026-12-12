@@ -1,4 +1,4 @@
-# Reprise : où on en est (nuit du 12 au 13 décembre 2026)
+# Reprise : où on en est (13 décembre 2026)
 
 Ce fichier sert à reprendre sans relire la conversation. Travail fait en
 parallèle par plusieurs tâches, chacune sur sa branche, puis réunies sur une
@@ -50,10 +50,26 @@ Contenu de `integ/ui-3` (au-dessus de `main`) :
    Nouvel outil `compta_overdue_invoices` dans mcp-compta (à redéployer).
 10. **Filtre de secrets** : un mot de passe après une étiquette
    (« Wi-Fi : password = … ») est maintenant repéré.
+11. **Mémoire en fiches, lot 6 (code seulement)** : `[agent] memory = "cards"`
+   dans customer.toml → `AGENT_MEMORY_CARDS` (`wgd team <id> set --memory
+   cards|files`, `--memory` à la création, API wgd-cp) ; le modèle d'équipe
+   porte les deux formes, la création garde la bonne ; `memory_append` retiré
+   de la liste avec le réglage ; marche à suivre : docs/PROJECT.md §11b.
+   **Aucune équipe basculée.**
+12. **Fiche 08, recherche plein texte** : champ « Rechercher dans les
+   messages » dans la barre latérale (mots, « phrase », -mot), extraits,
+   ouverture au message ; outil `conversation_search` ; seulement ses propres
+   fils (à revoir avec la fiche 09 pour les tâches d'équipe d'une admin).
+13. **Fiche 10, journal des actions sensibles** : « Activité » › « Journal »
+   (agent/src/journal.rs) ; refusé / exécuté / échoué / résultat inconnu ;
+   jamais de corps de mail ni de secret ; 365 jours ; une admin voit l'équipe,
+   un membre ce qu'il a demandé ou approuvé.
 
-Tests sur `integ/ui-3` : `cargo test` agent 85/85 (tout le workspace Rust vert) ; `tests/agent.mjs` avec Chromium
-621/621 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` sur la pile
-locale wagulu reconstruite depuis cette branche : 58/58.
+Tests sur `integ/ui-3` (13 décembre) : `cargo test --workspace` vert (agent 93,
+wgd 27) ; `tests/agent.mjs` avec Chromium **670/670** ; `tests/cp.mjs`
+164/164 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` 58/58 (pile
+locale wagulu, avant les lots 3–5 ; l'éditeur n'a pas changé depuis).
+`tests/compta-mcp.mjs` demande un vrai Dolibarr : pas relancé.
 
 ## Décisions de l'utilisateur sur la mémoire en fiches (2026-12-12)
 
@@ -65,16 +81,18 @@ outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md 
 
 ## En cours ou à faire ensuite
 
-- **Fiche 10, journal des actions sensibles** : sur `feat/10-journal`
-  (au-dessus de `integ/ui-3`), à relire puis merger. agent/src/journal.rs,
-  « Activité » › « Journal », lien depuis « Confirmations » ; détail dans
-  docs/PROJECT.md (Agent container, « Journal of sensitive actions »).
-
-- Mémoire en fiches : reste le **lot 6, à décider par l'utilisateur** (il touche la prod) :
-  brancher `[agent] memory = "cards"` de customer.toml sur `AGENT_MEMORY_CARDS`
-  dans cp/, passer le modèle d'équipe (template/workspace/assistant/) en
-  fiches, mettre à jour PROJECT.md, puis lot 6 (mise en service par équipe : wagulu d'abord ; `memory_append`
-  retiré de la liste quand le réglage devient la règle).
+- **Mise en service de la mémoire en fiches, à décider par l'utilisateur**
+  (prod) : merger, `wgd release`, `wgd publish-template`, puis `wgd team
+  wagulu set --memory cards --remote`, « Passer en fiches » par une admin,
+  essai réel ; lagouttedor ensuite avec son accord (docs/PROJECT.md §11b).
+  Limite connue : une mémoire perso vide ne passe en fiches qu'à sa première
+  écriture.
+- **Questions ouvertes du journal (fiche 10)** : noter aussi les brouillons de
+  mail ? 365 jours et un export ? un membre voit-il les actions d'équipe qui
+  le concernent ? (Si un outil change ses mots de réussite, ses succès
+  passent en « résultat inconnu » : `success_prefixes` dans journal.rs.)
+- Fiche 09 (sessions partagées) : à faire après la 08 ; la recherche devra
+  suivre les accès partagés.
 - Fiche 04 en vrai : redéployer mcp-compta et l'agent, une boîte avec un
   dossier Brouillons, une tâche d'équipe, un essai sur de vraies données
   (attention : une échéance stockée à minuit local peut relancer un jour tôt).
@@ -82,7 +100,8 @@ outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md 
   ajouter WaguDesk à l'écran d'accueil d'abord) ; voir si la suggestion de
   skill arrive au bon moment avec un vrai modèle.
 - Issues GitHub : fiches 03 (#6), 04 (#7), 05 (#5), 7C (#27) à fermer une
-  fois mergées dans `main` ; 10C (#28) quand les 6 lots y sont.
+  fois mergées dans `main`, comme 08 (#10) et 10 (#12) ; 10C (#28) quand la
+  mise en service est faite.
 
 ## Comment tester
 
