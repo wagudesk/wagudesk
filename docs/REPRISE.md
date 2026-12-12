@@ -66,7 +66,7 @@ Contenu de `integ/ui-3` (au-dessus de `main`) :
    un membre ce qu'il a demandé ou approuvé.
 
 Tests sur `integ/ui-3` (13 décembre) : `cargo test --workspace` vert (agent 93,
-wgd 27) ; `tests/agent.mjs` avec Chromium **670/670** ; `tests/cp.mjs`
+wgd 27 ; agent 95 avec la fiche 09) ; `tests/agent.mjs` avec Chromium **711/711** (fiche 09 comprise) ; `tests/cp.mjs`
 164/164 ; `tests/vm-ops.mjs` 27/27 ; `tests/workspace-browser.sh` 58/58 (pile
 locale wagulu, avant les lots 3–5 ; l'éditeur n'a pas changé depuis).
 `tests/compta-mcp.mjs` demande un vrai Dolibarr : pas relancé.
@@ -91,12 +91,15 @@ outils de fiches ; M12 éditeur de fiches sur la page. Détail : docs/MEMORY.md 
   mail ? 365 jours et un export ? un membre voit-il les actions d'équipe qui
   le concernent ? (Si un outil change ses mots de réussite, ses succès
   passent en « résultat inconnu » : `success_prefixes` dans journal.rs.)
-- Fiche 09 (sessions partagées) : **faite sur `feat/09-share`** (au-dessus de
-  `integ/ui-3`, pas mergée ; agent/src/share.rs ; `tests/agent.mjs` 711/711).
+- Fiche 09 (sessions partagées) : **réunie sur `integ/ui-3`** (agent/src/share.rs ;
+  `tests/agent.mjs` 711/711 sur ce commit).
   Choix : une participante agit avec ses accès et sa mémoire, jamais ceux du
   créateur ; une confirmation attend la personne dont la réponse l'a
   demandée, elle seule ; révoquer retire fil, résultats, recherche,
-  notifications (docs/BACKLOG.md 09). À relire puis merger dans `integ/ui-3`.
+  notifications (docs/BACKLOG.md 09). Questions ouvertes : partager aussi les
+  fils de tâches ? pièces jointes pour une participante ? fils d'un membre
+  parti (le suivi les reprend ?) ? la créatrice peut-elle répondre à la
+  confirmation d'une participante en urgence ?
 - Fiche 04 en vrai : redéployer mcp-compta et l'agent, une boîte avec un
   dossier Brouillons, une tâche d'équipe, un essai sur de vraies données
   (attention : une échéance stockée à minuit local peut relancer un jour tôt).
