@@ -112,6 +112,8 @@ pub fn payload(title: Option<&str>, status: &str, thread: uuid::Uuid) -> Value {
         // A shared thread (docs/BACKLOG.md 09).
         "shared" => "Partagée avec vous",
         "follow" => "Vous en avez le suivi",
+        // An admin shared a team task's runs as its owner, or took an invitation back.
+        "share_admin" => "Partage géré par une admin",
         s => s,
     };
     json!({ "title": title.unwrap_or("Tâche").trim_start_matches("↳ ").to_string(), "body": what, "url": format!("t/{thread}"), "tag": thread.to_string() })

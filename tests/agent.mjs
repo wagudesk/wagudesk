@@ -3540,10 +3540,10 @@ try {
     c09bShare('eve', 'ana', { role: 'read', acknowledged: true }),
     c09bShare('ana', 'ana', { role: 'read', acknowledged: true }),
     c09bShare('lea', 'ana', { role: 'owner', acknowledged: true }),
-    call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'team', path: 'tasks/stock.md', login: 'max', role: 'read', acknowledged: true }),
+    call('PUT', '/api/v1/schedules/shares', 'max', { scope: 'team', path: 'tasks/stock.md', login: 'ana', role: 'read', acknowledged: true }),
   ])
   check(c09bx.slice(0, 4).every((r) => r.status === 422) && /instructions/.test(c09bx[0].json?.error || '') && c09bx[4].status === 403,
-    'C09b: sharing a task: the warning acknowledged, another member, read or write (422); a team task only by the member it runs as, not an admin (403)', c09bx.map((r) => [r.status, r.json?.error]))
+    'C09b: sharing a task: the warning acknowledged, another member, read or write (422); a team task only by the member it runs as or an admin, not another member (403)', c09bx.map((r) => [r.status, r.json?.error]))
   c09bx = await c09bShare('lea', 'ana', { role: 'write', acknowledged: true })
   check(c09bx.status === 200 && c09bx.json?.manage === true && c09bx.json.shares?.[0]?.login === 'lea' && c09bx.json.shares[0].role === 'write', 'C09b: Ana shares her task with Léa to take part', c09bx.json)
   c09bx = await Promise.all([c09bQ('lea', 'ana'), call('GET', '/api/v1/schedules', 'lea'), call('GET', `/api/v1/threads/${c09bRun1}`, 'lea'), call('GET', '/api/v1/notifications', 'lea')])
@@ -3662,6 +3662,124 @@ try {
     check(/Liste Léa\.txt/.test(files) && /Léa/.test(files.replace('Liste Léa.txt', '')), 'browser: the panel lists Léa\'s file with her name (for Max)', files)
     await snap(xp, join(process.env.SHOTS, 'share-files-reader.png'))
   }
+
+  // ---------- Backlog 09, follow-up: an admin shares a team task on its owner's behalf ----------
+  // tasks/c09c.md, the team's, runs as Léa. Ana (admin) shares it with Max:
+  // he opens Léa's runs, never a thread of Ana's; Léa sees that invitation
+  // (made by Ana), is told, may take it back; Max (a member, not its owner)
+  // cannot share it; a member's own task is not Ana's to share. Then the
+  // task goes to Ève: Léa's invitation does not open Ève's runs, nor a new
+  // one (Ève's) Léa's.
+  const c09cMembers = readFileSync(join(dir, 'members.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify([...JSON.parse(c09cMembers), { login: 'eve', email: 'eve@atelier.example', name: 'Ève', role: 'member' }]))
+  await sleep(1100)
+  const c09cTask = (owner) => {
+    repos.workspace.main.files['tasks/c09c.md'] = `---\nschedule: 0 6 1 1 *\nowner: ${owner}\ntitle: Relevé C09C\n---\nFais le relevé d'équipe (C09C-BODY).\n`
+    repos.workspace.main.commit = newId()
+  }
+  const c09cRun = async (owner) => {
+    const id = (await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'team', path: 'tasks/c09c.md' })).json?.thread
+    let j = null
+    for (let i = 0; id && i < 150; i++) {
+      j = (await call('GET', `/api/v1/threads/${id}`, owner)).json
+      if (j && !j.running && j.thread?.status && !['queued', 'running'].includes(j.thread.status)) break
+      await sleep(100)
+    }
+    return j?.thread?.status === 'done' ? id : null
+  }
+  const c09cShare = (login, by, body = {}) => call('PUT', '/api/v1/schedules/shares', by, { scope: 'team', path: 'tasks/c09c.md', login, role: 'read', acknowledged: true, ...body })
+  const c09cUnshare = (login, by) => call('DELETE', '/api/v1/schedules/shares', by, { scope: 'team', path: 'tasks/c09c.md', login })
+  const c09cQ = (login) => call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path: 'tasks/c09c.md' })}`, login)
+  const c09cGet = (id, login) => call('GET', `/api/v1/threads/${id}`, login).then((r) => r.status)
+  c09cTask('lea')
+  script.push({ text: 'Relevé fait (zorgreleve).' })
+  const c09cRun1 = await c09cRun('lea')
+  check(c09cRun1 && c09Psql(`select owner from wgd_agent.threads where id = '${c09cRun1}'`) === 'lea', 'C09c: a run of the team task, as Léa', c09cRun1)
+  // A run of it as Ana (as if she had been its owner): an admin's own thread, never opened by her share.
+  const c09cAna = randomUUID()
+  c09Psql(`insert into wgd_agent.threads (id, owner, title, kind, status) values ('${c09cAna}', 'ana', 'Passage C09C d''Ana', 'scheduled', 'done')`)
+  c09Psql(`insert into wgd_agent.schedule_runs (task, due, owner, trigger, thread_id, created_at) values ('team:tasks/c09c.md', 'c09c-ana', 'ana', 'manual:c09c', '${c09cAna}', now() - interval '1 hour')`)
+  // Who may share: not Max (a member, not its owner); Ana not a member's own task.
+  repoOf('user-lea').main.files['tasks/c09c-perso.md'] = '---\nschedule: 0 6 1 1 *\ntitle: Perso C09C\n---\nÀ moi (C09C-PERSO).\n'
+  repoOf('user-lea').main.commit = newId()
+  let c09cx = await Promise.all([
+    c09cShare('eve', 'max'),
+    call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/c09c-perso.md', of: 'lea', login: 'max', role: 'read', acknowledged: true }),
+    call('DELETE', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/c09c-perso.md', of: 'lea', login: 'max' }),
+    c09cShare('max', 'ana', { acknowledged: false }),
+    c09cShare('lea', 'ana'),
+    c09cShare('ana', 'ana'),
+  ])
+  check(c09cx[0].status === 403 && [403, 404].includes(c09cx[1].status) && [403, 404].includes(c09cx[2].status) && c09cx.slice(3).every((r) => r.status === 422) && c09Psql(`select count(*) from wgd_agent.task_shares where task like '%c09c%'`) === '0',
+    'C09c: a member cannot share a team task (403); an admin not a member\'s own task (404); the warning, not its owner nor herself (422)', c09cx.map((r) => [r.status, r.json?.error]))
+  // Ana shares it with Max, on Léa's behalf.
+  c09cx = await c09cShare('max', 'ana')
+  check(c09cx.status === 200 && c09cx.json?.manage === true && c09cx.json.on_behalf === true && c09cx.json.shares?.[0]?.login === 'max' && c09cx.json.shares[0].shared_by === 'ana' && !c09cx.json.members?.some((x) => ['ana', 'lea', 'max'].includes(x.login)) && c09Psql(`select owner || '/' || shared_by from wgd_agent.task_shares where task = 'team:tasks/c09c.md' and login = 'max'`) === 'lea/ana',
+    'C09c: an admin shares a team task on its owner\'s behalf (the share: Léa\'s runs, made by Ana)', c09cx.json)
+  c09cx = await Promise.all([c09cGet(c09cRun1, 'max'), c09cGet(c09cAna, 'max'), c09cQ('max'), call('GET', '/api/v1/notifications', 'max'), call('GET', '/api/v1/notifications', 'lea'), call('GET', '/api/v1/schedules', 'max')])
+  const c09cPage = c09cx[2].json, c09cInList = c09cx[5].json?.tasks?.find((s) => s.path === 'tasks/c09c.md')
+  check(c09cx[0] === 200 && c09cx[1] === 404 && c09cPage?.runs?.some((r) => r.thread === c09cRun1) && !c09cPage.runs.some((r) => r.thread === c09cAna) && c09cPage.sharing?.mine?.[0]?.shared_by === 'ana' && c09cPage.sharing.mine[0].owner === 'lea' && c09cPage.sharing.manage === false,
+    'C09c: Max opens Léa\'s runs of it (not Ana\'s own thread), its page says Ana shared Léa\'s runs', [c09cx[0], c09cx[1], c09cPage?.sharing, c09cPage?.runs])
+  check(c09cInList?.shared?.by === 'ana' && c09cInList.shared.owner === 'lea' && c09cInList.last?.thread === c09cRun1, 'C09c: …in his « Planifiées », « partagée par Ana », its last run (Léa\'s) linked', c09cInList)
+  check(c09cx[3].json?.notifications?.some((n) => n.status === 'shared' && n.thread === c09cRun1 && /Ana Lopes vous a partagé la tâche « Relevé C09C » \(ses passages au nom de Léa\) : lire/.test(n.summary || ''))
+    && c09cx[4].json?.notifications?.some((n) => n.status === 'share_admin' && n.thread === c09cRun1 && /Ana Lopes a partagé vos passages de la tâche « Relevé C09C » avec Max/.test(n.summary || '')),
+    'C09c: Max told, and Léa (her runs shared by an admin)', [c09cx[3].json?.notifications?.[0], c09cx[4].json?.notifications?.[0]])
+  // Léa (its owner) sees what Ana shared and takes one back; Ana takes one back too.
+  await c09cShare('eve', 'ana', { role: 'write' })
+  c09cx = await c09cQ('lea')
+  check(c09cx.json?.sharing?.manage === true && c09cx.json.sharing.on_behalf === false && c09cx.json.sharing.shares?.length === 2 && c09cx.json.sharing.shares.every((s) => s.shared_by === 'ana' && s.shared_by_name === 'Ana Lopes'),
+    'C09c: Léa, its owner, sees the invitations Ana made', c09cx.json?.sharing)
+  c09cx = await Promise.all([c09cGet(c09cRun1, 'eve'), c09cUnshare('eve', 'lea')])
+  check(c09cx[0] === 200 && c09cx[1].status === 200 && c09cx[1].json?.shares?.length === 1 && await c09cGet(c09cRun1, 'eve') === 404, 'C09c: Léa takes back an invitation an admin made', c09cx[1].json)
+  c09cx = await c09cShare('eve', 'ana')
+  c09cx = await c09cUnshare('eve', 'ana')
+  check(c09cx.status === 200 && c09cx.json?.shares?.length === 1 && (await call('GET', '/api/v1/notifications', 'lea')).json?.notifications?.some((n) => n.status === 'share_admin' && /Ana Lopes a retiré à Ève l'accès à vos passages/.test(n.summary || '')),
+    'C09c: an admin takes one back too (Léa told)', c09cx.json)
+  check((await c09cUnshare('max', 'eve')).status === 403, 'C09c: a member cannot take one back (403)')
+
+  if (c09B) {
+    // Ana's page of the team task: « Partage », on Léa's behalf; Léa's: « par Ana Lopes ».
+    const ap = await c09Open('ana', 1280, '/activite/tache?scope=team&path=tasks%2Fc09c.md', '.tpage h1')
+    await ap.waitForSelector('[aria-label="Partage de la tâche"]', { timeout: 5000 }).catch(() => {})
+    const apText = await ap.evaluate(() => document.querySelector('[aria-label="Partage de la tâche"]')?.innerText ?? '')
+    check(/en admin, vous partagez les passages au nom de\s+Léa/.test(apText) && /Max\s*· par vous/.test(apText) && /Inviter/.test(apText), 'browser: an admin\'s « Partage » on a team task (on Léa\'s behalf)', apText)
+    await ap.select('[aria-label="Partage de la tâche"] select[aria-label="Membre à inviter"]', 'eve').catch(() => {})
+    await ap.evaluate(() => [...document.querySelectorAll('[aria-label="Partage de la tâche"] button')].find((b) => b.textContent.trim() === 'Inviter')?.click())
+    await sleep(300)
+    const apWarn = await ap.evaluate(() => document.querySelector('[aria-label="Avant de partager"]')?.innerText ?? '')
+    check(/Ève/.test(apWarn) && /au nom de Léa ; ses confirmations l'attendent, elle seule/.test(apWarn) && /Lire : elle ne pourra rien y écrire/.test(apWarn), 'browser: …its warning says the task runs as Léa', apWarn)
+    await snap(ap, join(process.env.SHOTS, 'share-team-task-admin.png'))
+    const lp = await c09Open('lea', 1280, '/activite/tache?scope=team&path=tasks%2Fc09c.md', '.tpage h1')
+    const lpText = await lp.evaluate(() => document.querySelector('[aria-label="Partage de la tâche"]')?.innerText ?? '')
+    check(/Max\s*· par Ana Lopes/.test(lpText) && /Retirer/.test(lpText), 'browser: Léa\'s « Partage » shows Ana\'s invitation, hers to take back', lpText)
+    await snap(lp, join(process.env.SHOTS, 'share-team-task-owner.png'))
+    const mp = await c09Open('max', 390, '/activite/tache?scope=team&path=tasks%2Fc09c.md', '.tpage h1')
+    const mpText = await mp.evaluate(() => document.querySelector('[aria-label="Partage de la tâche"]')?.innerText ?? '')
+    check(/Partagée par\s+Ana Lopes\s*, pour les passages au nom de\s+Léa/.test(mpText), 'browser (phone): Max sees who shared it, whose runs', mpText)
+    await snap(mp, join(process.env.SHOTS, 'share-team-task-invitee-phone.png'))
+  }
+
+  // The task goes to Ève: Léa's invitation does not open Ève's runs.
+  c09cTask('eve')
+  script.push({ text: 'Relevé fait pour Ève (zorgreleve).' })
+  const c09cRun2 = await c09cRun('eve')
+  c09cx = await Promise.all([c09cGet(c09cRun1, 'max'), c09cGet(c09cRun2, 'max'), c09cQ('eve'), c09cQ('lea'), c09cQ('max')])
+  check(c09cRun2 && c09cx[0] === 200 && c09cx[1] === 404 && c09cx[2].json?.sharing?.manage === true && c09cx[2].json.sharing.shares?.length === 0 && c09cx[3].json?.sharing?.manage === false && !c09cx[4].json?.runs?.some((r) => r.thread === c09cRun2),
+    'C09c: owner changed: the invitation to Léa\'s runs does not open Ève\'s (nor is it Ève\'s to manage)', [c09cx[0], c09cx[1], c09cx[2].json?.sharing, c09cx[3].json?.sharing?.manage])
+  // Max leaves; Ana shares again: now Ève's runs, not Léa's (nor Ana's).
+  c09cx = await c09cUnshare('max', 'max')
+  check(c09cx.status === 200 && c09cx.json?.left === true && await c09cGet(c09cRun1, 'max') === 404, 'C09c: Max leaves the task', c09cx.json)
+  c09cx = await c09cShare('max', 'ana')
+  check(c09cx.status === 200 && c09Psql(`select owner from wgd_agent.task_shares where task = 'team:tasks/c09c.md' and login = 'max'`) === 'eve' && await c09cGet(c09cRun2, 'max') === 200 && await c09cGet(c09cRun1, 'max') === 404 && await c09cGet(c09cAna, 'max') === 404,
+    'C09c: shared again after the change: the new owner\'s runs only, not the previous owner\'s', c09cx.json)
+  c09cx = await c09cQ('eve')
+  check(c09cx.json?.sharing?.shares?.[0]?.login === 'max' && c09cx.json.sharing.shares[0].shared_by === 'ana', 'C09c: Ève, the new owner, sees it', c09cx.json?.sharing)
+  delete repos.workspace.main.files['tasks/c09c.md']
+  repos.workspace.main.commit = newId()
+  delete repoOf('user-lea').main.files['tasks/c09c-perso.md']
+  repoOf('user-lea').main.commit = newId()
+  writeFileSync(join(dir, 'members.json'), c09cMembers)
+  await sleep(1100)
   check(script.length === 0, 'C09b: the fake model\'s script used up', script)
   if (c09B) {
     check(c09Err.length === 0, 'browser: sharing without page errors', c09Err)

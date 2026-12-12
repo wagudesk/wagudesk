@@ -955,9 +955,9 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
         sources.extend(files.into_iter().map(|(p, t)| (login.clone(), scope, None, p, t)));
     }
     let mut seen_keys = std::collections::HashSet::new();
-    for (key, _, _) in &shared_with_me {
-        if let Some(("me", Some(o), p)) = key_parts(key) {
-            if seen_keys.insert(key.clone()) {
+    for i in &shared_with_me {
+        if let Some(("me", Some(o), p)) = key_parts(&i.task) {
+            if seen_keys.insert(i.task.clone()) {
                 // Gone from her memory: nothing to show.
                 if let Ok((t, _)) = mem.task_file(Some(&o), &p).await {
                     sources.push((Some(o.clone()), "me", Some(o), p, t));
@@ -971,8 +971,8 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
             Ok(d) => {
                 let see = may_run(&m, &d);
                 let key = d.key();
-                let sharers: Vec<(&String, &crate::store::Role)> = shared_with_me.iter().filter(|(k, _, _)| *k == key).map(|(_, by, r)| (by, r)).collect();
-                let by_sharer = |o: Option<&str>| o.is_some_and(|o| sharers.iter().any(|(by, _)| by.as_str() == o));
+                let sharers: Vec<&crate::store::TaskInvite> = shared_with_me.iter().filter(|i| i.task == key).collect();
+                let by_sharer = |o: Option<&str>| o.is_some_and(|o| sharers.iter().any(|i| i.owner == o));
                 let mut last = if see || !sharers.is_empty() { last_run(&app, &key).await.unwrap_or(None) } else { None };
                 // An invitee: only a run it was shared for.
                 if !see && last.as_ref().is_some_and(|l| !by_sharer(l["owner"].as_str())) {
@@ -983,7 +983,8 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
                     l["thread"] = Value::Null;
                 }
                 let next = if d.enabled { d.next_after(now) } else { None };
-                let shared = sharers.first().map(|(by, r)| json!({ "by": by, "by_name": crate::api::name_of(&app, by), "role": r.as_str() }));
+                // `by`: who invited (the member it runs as, or an admin for the team's); `owner`: whose runs.
+                let shared = sharers.first().map(|i| json!({ "by": i.shared_by, "by_name": crate::api::name_of(&app, &i.shared_by), "owner": i.owner, "role": i.role.as_str() }));
                 out.push(json!({
                     "scope": scope, "of": of, "path": d.path, "title": d.title, "schedule_text": d.describe(), "owner": d.owner, "enabled": d.enabled,
                     "max_turns": d.max_turns, "next": next, "next_text": next.map(|n| when_fr(n, d.tz)),
@@ -1181,7 +1182,7 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
     }
     if let Some(o) = of {
         match app.db.task_shared_to(&format!("me:{o}:{}", q.path), &m.login).await {
-            Ok(s) if s.iter().any(|(by, _)| by == o) => {}
+            Ok(s) if s.iter().any(|i| i.owner == o) => {}
             Ok(_) => return err(StatusCode::NOT_FOUND, "tâche inconnue"),
             Err(e) => {
                 tracing::error!("task page: {e:#}");
@@ -1211,7 +1212,7 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
     // Shared with me (docs/BACKLOG.md 09): by whom (the runs as that member
     // are open to me), how.
     let shared = app.db.task_shared_to(&d.key(), &m.login).await.unwrap_or_default();
-    let by_sharer = |owner: Option<&str>| owner.is_some_and(|o| shared.iter().any(|(by, _)| by == o));
+    let by_sharer = |owner: Option<&str>| owner.is_some_and(|o| shared.iter().any(|i| i.owner == o));
     let mut runs = Vec::new();
     if see || !shared.is_empty() {
         let rows = sqlx::query(
@@ -1257,21 +1258,41 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
     .into_response()
 }
 
-/// A task's sharing as `m` sees it on its page: for the member it runs
-/// as, her invitations and the members she may invite (`manage`); for an
-/// invitee, who shared it with her and how (`mine`).
-async fn task_sharing(app: &App, m: &Member, d: &Def, shared: &[(String, crate::store::Role)]) -> anyhow::Result<Value> {
+/// May `m` share `d` (its runs as its owner)? The member it runs as; for
+/// the team's, an admin too, on the owner's behalf (docs/BACKLOG.md 09,
+/// follow-up). Never another member's own task.
+fn may_share(m: &Member, d: &Def) -> bool {
+    (d.owner == m.login && may_run(m, d)) || (d.repo_login.is_none() && is_admin(m))
+}
+
+/// A task's sharing as `m` sees it on its page: for whoever may share it
+/// (may_share), the invitations to its owner's runs (each with who made
+/// it: she or an admin) and the members one may invite (`manage`;
+/// `on_behalf`: an admin sharing another's runs); for an invitee, who
+/// shared it with her, whose runs, and how (`mine`).
+async fn task_sharing(app: &App, m: &Member, d: &Def, shared: &[crate::store::TaskInvite]) -> anyhow::Result<Value> {
     let name = |l: &str| crate::api::name_of(app, l);
-    let manage = d.owner == m.login && may_run(m, d);
+    let manage = may_share(m, d);
     let (shares, members) = if manage {
-        let s = app.db.task_shares(&d.key(), &m.login).await?;
-        let members: Vec<Value> = app.members.get().iter().filter(|x| x.login != m.login && !s.iter().any(|y| y.login == x.login)).map(|x| json!({ "login": x.login, "name": name(&x.login) })).collect();
-        (s.iter().map(|s| json!({ "login": s.login, "name": name(&s.login), "role": s.role, "at": s.at })).collect::<Vec<_>>(), members)
+        let s = app.db.task_shares(&d.key(), &d.owner).await?;
+        let members: Vec<Value> = app
+            .members
+            .get()
+            .iter()
+            .filter(|x| x.login != m.login && x.login != d.owner && !s.iter().any(|y| y.login == x.login))
+            .map(|x| json!({ "login": x.login, "name": name(&x.login) }))
+            .collect();
+        let shares = s.iter().map(|s| json!({ "login": s.login, "name": name(&s.login), "role": s.role, "at": s.at, "shared_by": s.shared_by, "shared_by_name": name(&s.shared_by) })).collect::<Vec<_>>();
+        (shares, members)
     } else {
         (vec![], vec![])
     };
-    let mine: Vec<Value> = shared.iter().filter(|(by, _)| *by != m.login).map(|(by, r)| json!({ "shared_by": by, "shared_by_name": name(by), "role": r.as_str() })).collect();
-    Ok(json!({ "manage": manage, "shares": shares, "members": members, "mine": mine, "owner_name": name(&d.owner) }))
+    let mine: Vec<Value> = shared
+        .iter()
+        .filter(|i| i.owner != m.login)
+        .map(|i| json!({ "shared_by": i.shared_by, "shared_by_name": name(&i.shared_by), "owner": i.owner, "owner_name": name(&i.owner), "role": i.role.as_str() }))
+        .collect();
+    Ok(json!({ "manage": manage, "on_behalf": manage && d.owner != m.login, "shares": shares, "members": members, "mine": mine, "owner": d.owner, "owner_name": name(&d.owner) }))
 }
 
 /// A task's key in parts: (scope, the member whose own task it is, path).
@@ -1310,66 +1331,85 @@ impl TaskShareReq {
     }
 }
 
-/// The task the member it runs as may share (403 for anyone else).
-async fn own_def(app: &App, m: &Member, r: &TaskShareReq) -> Result<Def, Response> {
+/// The task `m` may share (may_share: 403 for anyone else; another
+/// member's own task is not even found, def_of reads `m`'s).
+async fn sharable_def(app: &App, m: &Member, r: &TaskShareReq) -> Result<Def, Response> {
     let d = def_of(app, m, &r.which()).await?;
-    if d.owner != m.login || !may_run(m, &d) {
-        return Err(err(StatusCode::FORBIDDEN, "seule la personne au nom de qui la tâche tourne la partage"));
+    if !may_share(m, &d) {
+        return Err(err(StatusCode::FORBIDDEN, "seuls la personne au nom de qui la tâche tourne et, pour une tâche d'équipe, les admins la partagent"));
     }
     Ok(d)
 }
 
-/// PUT /api/v1/schedules/shares: the member a task runs as shares its
-/// runs (every one that ran as her, past and to come) and its page with
-/// another member, to read them or take part; or changes her right.
+/// The last run of `key` that ran as `owner` (a notification points to a thread).
+async fn last_run_as(app: &App, key: &str, owner: &str) -> Option<Uuid> {
+    sqlx::query_scalar("select s.thread_id from wgd_agent.schedule_runs s join wgd_agent.threads t on t.id = s.thread_id where s.task = $1 and t.owner = $2 order by s.created_at desc limit 1")
+        .bind(key)
+        .bind(owner)
+        .fetch_optional(app.db.pool())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// PUT /api/v1/schedules/shares: the member a task runs as, or an admin
+/// for a team task (on her behalf), shares its runs (every one that ran
+/// as that member, past and to come: an admin's own threads never) and
+/// its page with another member, to read them or take part; or changes
+/// her right. An admin's invitation: its owner sees it, is told, and may
+/// take it back.
 async fn share_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<TaskShareReq>) -> Response {
     use crate::store::Role;
     let m = match crate::api::who(&app, &h) {
         Ok(m) => m,
         Err(r) => return r,
     };
-    let d = match own_def(&app, &m, &r).await {
+    let d = match sharable_def(&app, &m, &r).await {
         Ok(d) => d,
         Err(r) => return r,
     };
     let Some(role) = Role::parse(&r.role) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "droit : read ou write") };
-    if r.login == m.login || !app.members.get().iter().any(|x| x.login == r.login) {
+    if r.login == m.login || r.login == d.owner || !app.members.get().iter().any(|x| x.login == r.login) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "pas un autre membre de l'équipe");
     }
+    if !app.members.get().iter().any(|x| x.login == d.owner) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "la personne au nom de qui la tâche tourne n'est plus membre de l'équipe");
+    }
     let key = d.key();
-    let known = match app.db.task_shares(&key, &m.login).await {
+    let known = match app.db.task_shares(&key, &d.owner).await {
         Ok(s) => s.iter().any(|s| s.login == r.login),
         Err(e) => return internal(e),
     };
     if !known && !r.acknowledged {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "à confirmer : les passages de la tâche, les résultats d'outils qu'ils contiennent et ses instructions seront visibles de cette personne");
     }
-    let new = match app.db.task_share(&key, &m.login, &r.login, role).await {
+    let new = match app.db.task_share(&key, &d.owner, &m.login, &r.login, role).await {
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    tracing::info!(task = key, owner = m.login, login = r.login, role = role.as_str(), new, "task shared");
+    tracing::info!(task = key, owner = d.owner, by = m.login, login = r.login, role = role.as_str(), new, "task shared");
     if new {
-        // Told on its last run as her, if any (a notification points to a thread).
-        let last: Option<Uuid> = sqlx::query_scalar(
-            "select s.thread_id from wgd_agent.schedule_runs s join wgd_agent.threads t on t.id = s.thread_id where s.task = $1 and t.owner = $2 order by s.created_at desc limit 1",
-        )
-        .bind(&key)
-        .bind(&m.login)
-        .fetch_optional(app.db.pool())
-        .await
-        .ok()
-        .flatten();
-        if let Some(t) = last {
-            let what = format!("{} vous a partagé la tâche « {} » : {}", crate::api::name_of(&app, &m.login), d.title, if role == Role::Write { "participer" } else { "lire" });
+        let name = |l: &str| crate::api::name_of(&app, l);
+        let right = if role == Role::Write { "participer" } else { "lire" };
+        if let Some(t) = last_run_as(&app, &key, &d.owner).await {
+            let what = if m.login == d.owner {
+                format!("{} vous a partagé la tâche « {} » : {right}", name(&m.login), d.title)
+            } else {
+                format!("{} vous a partagé la tâche « {} » (ses passages au nom de {}) : {right}", name(&m.login), d.title, name(&d.owner))
+            };
             crate::notify::tell(&app, &r.login, t, Uuid::new_v4(), "shared", Some(&format!("⏰ {}", d.title)), "scheduled", Some(&what)).await;
+            // An admin shared her runs: the owner is told too.
+            if m.login != d.owner {
+                let what = format!("{} a partagé vos passages de la tâche « {} » avec {} : {right}", name(&m.login), d.title, name(&r.login));
+                crate::notify::tell(&app, &d.owner, t, Uuid::new_v4(), "share_admin", Some(&format!("⏰ {}", d.title)), "scheduled", Some(&what)).await;
+            }
         }
     } else if role == Role::Read {
         // Down to reading: in each run, her run going stops, a gate waiting for her is refused.
         let threads: Vec<Uuid> = sqlx::query_scalar("select distinct thread_id from wgd_agent.shared_access where task = $1 and login = $2 and shared_by = $3")
             .bind(&key)
             .bind(&r.login)
-            .bind(&m.login)
+            .bind(&d.owner)
             .fetch_all(app.db.pool())
             .await
             .unwrap_or_default();
@@ -1382,8 +1422,9 @@ async fn share_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Tas
     }
 }
 
-/// DELETE /api/v1/schedules/shares: the member a task runs as takes an
-/// invitation back, or an invitee leaves (`login` herself; `of`: whose
+/// DELETE /api/v1/schedules/shares: the member a task runs as, or an
+/// admin for a team task, takes an invitation to its owner's runs back
+/// (whoever made it), or an invitee leaves (`login` herself; `of`: whose
 /// own task it is). Her access to its runs goes (share::settle), unless
 /// another share still gives one.
 async fn unshare_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<TaskShareReq>) -> Response {
@@ -1394,7 +1435,7 @@ async fn unshare_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<T
     if !task_path(&r.path) || r.path.contains("..") {
         return err(StatusCode::NOT_FOUND, "tâche inconnue");
     }
-    let (key, by, d) = if r.login == m.login {
+    let (key, owner, d) = if r.login == m.login {
         let key = match (r.scope.as_str(), r.of.as_deref().map(str::trim).filter(|o| !o.is_empty())) {
             ("team", None) => format!("team:{}", r.path),
             ("me", Some(o)) if o != m.login => format!("me:{o}:{}", r.path),
@@ -1402,19 +1443,26 @@ async fn unshare_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<T
         };
         (key, None, None)
     } else {
-        let d = match own_def(&app, &m, &r).await {
+        let d = match sharable_def(&app, &m, &r).await {
             Ok(d) => d,
             Err(r) => return r,
         };
-        (d.key(), Some(m.login.clone()), Some(d))
+        (d.key(), Some(d.owner.clone()), Some(d))
     };
-    let threads = match app.db.task_unshare(&key, by.as_deref(), &r.login).await {
+    let threads = match app.db.task_unshare(&key, owner.as_deref(), &r.login).await {
         Ok(Some(t)) => t,
         Ok(None) => return err(StatusCode::NOT_FOUND, "pas invitée"),
         Err(e) => return internal(e),
     };
     tracing::info!(task = key, by = m.login, login = r.login, runs = threads.len(), "task share taken back");
     crate::share::settle(&app, &threads, &r.login, &m.login).await;
+    // An admin took back an invitation to another's runs: she is told.
+    if let Some(d) = d.as_ref().filter(|d| d.owner != m.login) {
+        if let Some(t) = last_run_as(&app, &key, &d.owner).await {
+            let what = format!("{} a retiré à {} l'accès à vos passages de la tâche « {} »", crate::api::name_of(&app, &m.login), crate::api::name_of(&app, &r.login), d.title);
+            crate::notify::tell(&app, &d.owner, t, Uuid::new_v4(), "share_admin", Some(&format!("⏰ {}", d.title)), "scheduled", Some(&what)).await;
+        }
+    }
     app.tasks.send_to(&r.login, "threads", json!({ "task": key, "revoked": true }));
     match d {
         None => Json(json!({ "left": true })).into_response(),
@@ -1539,6 +1587,21 @@ mod tests {
         let members = vec![Member { login: "ana".into(), email: String::new(), name: String::new(), role: "member".into(), bearer: String::new() }];
         assert!(check_write("tasks/releve.md", team, None, None, &members).is_ok());
         assert!(check_write("tasks/releve.md", &team.replace("ana", "zoe"), None, None, &members).unwrap_err().contains("not a member"));
+    }
+
+    #[test]
+    fn who_may_share_a_task() {
+        let m = |login: &str, role: &str| Member { login: login.into(), email: String::new(), name: String::new(), role: role.into(), bearer: String::new() };
+        let team = parse("tasks/r.md", "---\nschedule: 0 8 * * 1\nowner: lea\n---\nx", None).unwrap();
+        let own = parse("tasks/r.md", "---\nschedule: 0 8 * * 1\n---\nx", Some("lea")).unwrap();
+        // The team's: its owner, an admin (on her behalf); not another member.
+        assert!(may_share(&m("lea", "member"), &team));
+        assert!(may_share(&m("ana", "admin"), &team));
+        assert!(may_share(&m("ana", "owner"), &team));
+        assert!(!may_share(&m("max", "member"), &team));
+        // A member's own: hers only, never an admin's.
+        assert!(may_share(&m("lea", "member"), &own));
+        assert!(!may_share(&m("ana", "admin"), &own));
     }
 
     #[test]

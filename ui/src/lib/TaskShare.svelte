@@ -2,7 +2,10 @@
   // « Partage » of a scheduled task's page (docs/BACKLOG.md 09, second lot;
   // agent/src/schedule.rs share_task): the member it runs as shares its
   // page and its runs (every one that ran as her, past and to come) to
-  // read them or take part; an invitee sees who shared it and may leave.
+  // read them or take part; for a team task an admin may too, on her
+  // behalf (`on_behalf`: the runs as the owner, never the admin's own),
+  // and the owner sees and may take back what an admin shared; an
+  // invitee sees who shared it, whose runs, and may leave.
   // Before an invitation, a warning: the runs, their tool results and the
   // instructions become visible to that person.
   import { goto } from '$app/navigation'
@@ -48,16 +51,17 @@
 {#if s && (s.manage || s.mine.length)}
   <div class="box share" aria-label="Partage de la tâche">
     <h2>Partage</h2>
-    {#each s.mine as x (x.shared_by)}
-      <p class="sub"><Icon name="users" size={14} /> Partagée par <strong>{x.shared_by_name}</strong> · vous pouvez {x.role === 'write' ? 'participer' : 'lire'} à ses passages.</p>
-      {#if x.role === 'write'}<p class="sub hint">Ce que vous demandez dans un passage s'exécute avec vos accès à vous ; la tâche, elle, tourne toujours au nom de {x.shared_by_name}, et ses confirmations l'attendent.</p>{/if}
+    {#each s.mine as x (x.owner)}
+      <p class="sub"><Icon name="users" size={14} /> Partagée par <strong>{x.shared_by_name}</strong>{#if x.owner !== x.shared_by}, pour les passages au nom de <strong>{x.owner_name}</strong>{/if} · vous pouvez {x.role === 'write' ? 'participer' : 'lire'} à ses passages.</p>
+      {#if x.role === 'write'}<p class="sub hint">Ce que vous demandez dans un passage s'exécute avec vos accès à vous ; la tâche, elle, tourne toujours au nom de {x.owner_name}, et ses confirmations l'attendent.</p>{/if}
     {/each}
     {#if s.manage}
+      {#if s.on_behalf}<p class="sub hint flow">Tâche d'équipe : en admin, vous partagez les passages au nom de <strong>{s.owner_name}</strong>, pas les vôtres ; {s.owner_name} voit ces partages et peut les retirer.</p>{/if}
       {#if s.shares.length}
         <ul class="people">
           {#each s.shares as p (p.login)}
             <li>
-              <span class="who">{p.name}</span>
+              <span class="who">{p.name}{#if p.shared_by !== s.owner}<span class="by">&nbsp;· par {p.shared_by === app.me?.login ? 'vous' : p.shared_by_name}</span>{/if}</span>
               <select aria-label="Droit de {p.name}" value={p.role} disabled={busy} onchange={(e) => change(p.login, e.currentTarget.value)}>
                 <option value="read">Lire</option><option value="write">Participer</option>
               </select>
@@ -81,7 +85,8 @@
         {:else}
           <div class="warn" role="alertdialog" aria-label="Avant de partager">
             <p><Icon name="alert" size={15} /> <strong>{pickedName}</strong> verra les instructions de la tâche et tous ses passages, passés et à venir, y compris les résultats d'outils qu'ils contiennent (mails, pages, comptabilité…).</p>
-            {#if role === 'write'}<p>Participer : {pickedName} pourra écrire dans un passage ; l'assistant agira alors avec ses accès à elle, jamais les vôtres. La tâche continue de tourner en votre nom ; ses confirmations vous attendent, vous seule.</p>{:else}<p>Lire : elle ne pourra rien y écrire.</p>{/if}
+            {#if role === 'write'}<p>Participer : {pickedName} pourra écrire dans un passage ; l'assistant agira alors avec ses accès à elle, jamais {s.on_behalf ? `ceux de ${s.owner_name}` : 'les vôtres'}.{#if !s.on_behalf} La tâche continue de tourner en votre nom ; ses confirmations vous attendent, vous seule.{/if}</p>{:else}<p>Lire : elle ne pourra rien y écrire.</p>{/if}
+            {#if s.on_behalf}<p>La tâche continue de tourner au nom de {s.owner_name} ; ses confirmations l'attendent, elle seule.</p>{/if}
             <div class="actions">
               <button class="btn small" disabled={busy} onclick={invite}>Partager</button>
               <button class="lnk" disabled={busy} onclick={() => (confirming = false)}>Annuler</button>
@@ -102,9 +107,11 @@
   p { margin: 0; }
   .sub { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
   .hint { font-size: 12.5px; }
+  .flow { display: block; }
   .people { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .people li { display: flex; align-items: center; gap: 6px; font-size: 13px; min-width: 0; }
   .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+  .by { color: var(--muted); font-size: 12px; }
   select { font: inherit; font-size: 12.5px; padding: 3px 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); min-width: 0; }
   .invite { display: flex; gap: 6px; flex-wrap: wrap; }
   .invite select:first-child { flex: 1 1 120px; }
