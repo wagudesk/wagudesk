@@ -5,17 +5,18 @@
 </script>
 
 <script>
-  import { onDestroy, onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { goto } from '$app/navigation'
   import { base } from './base.js'
   import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import { prefs, setPref, narrow } from './prefs.svelte.js'
-  import { toolLabel, isNote, remembered } from './tools.js'
+  import { toolLabel, isNote, remembered, suggestionId } from './tools.js'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
   import Remembered from './Remembered.svelte'
+  import SkillSuggestion from './SkillSuggestion.svelte'
   import SubGroup from './SubGroup.svelte'
   import Opening from './Opening.svelte'
   import PanicDot from './PanicDot.svelte'
@@ -23,7 +24,8 @@
   import Panel from './Panel.svelte'
   import Icon from './Icon.svelte'
 
-  let { id = null } = $props()
+  /** focus: a message's id to show (opened from the search, ?m=…). */
+  let { id = null, focus = null } = $props()
   // The assistant's avatar: its initial on the accent gradient.
   const initial = $derived((app.me?.assistant || 'Wagu').trim().charAt(0).toUpperCase())
 
@@ -42,11 +44,43 @@
   let missing = $state(false)
   /** A team task's run as another member, opened by an admin: its owner (read only). */
   let readonly = $state(null)
+  // A shared conversation (docs/BACKLOG.md 09): how I may open it (owner,
+  // write, read, team), its owner, who is in it, whom its gates wait for,
+  // whose run is going; the names of the people.
+  let access = $state('owner')
+  let threadOwner = $state(null)
+  let shares = $state([])
+  let names = $state({})
+  let gatesFor = $state(null)
+  let actor = $state(null)
+  const me = $derived(app.me?.login ?? null)
+  const shared = $derived(access === 'write' || access === 'read' || shares.length > 0)
+  const nameOf = (l) => (l === me ? 'Vous' : names[l] ?? l)
+  // The gates wait for someone else: not mine to answer.
+  const othersGates = $derived(gatesFor && gatesFor !== me ? gatesFor : null)
+  const canAnswer = $derived(!readonly && access !== 'read' && !othersGates)
   /** What kind of thread (chat, scheduled, sub, background) and where it comes from (api.rs origin). */
   let kind = $state('chat')
   let origin = $state(null)
+  /** How its last run ended (threads.status: done, failed, waiting, interrupted…). */
+  let status = $state(null)
   // The thread's first message: in a thread the machine started, what the model was told (Opening.svelte).
   const firstUser = $derived(messages.find((m) => m.role === 'user')?.id ?? null)
+  // A task's thread that ended (audit 2C): its report first (the final
+  // answer, how many actions), the run itself folded. Only while nobody
+  // wrote in it but its opening, and only a run that ended well: one that
+  // waits for a confirmation, failed or was interrupted shows its steps.
+  const report = $derived.by(() => {
+    if (kind === 'chat' || running || status !== 'done' || gates.length) return null
+    if (messages.filter((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text')).length !== 1) return null
+    const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'text' && p.text.trim()))
+    if (!last) return null
+    const calls = messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_call')
+    // A skill suggested by the run stays in view under the report (its card, not folded in the steps).
+    const suggested = calls.map((c) => ({ call: c, result: view.results.get(c.id), id: suggestionId(c, view.results.get(c.id)) })).filter((x) => x.id)
+    return { text: last.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n'), steps: calls.length, failed: calls.filter((c) => view.results.get(c.id)?.ok === false).length, suggested }
+  })
+  let showSteps = $state(false)
   let scroller = $state()
   let atBottom = $state(true)
   let stop = null
@@ -57,10 +91,17 @@
     try {
       const t = await api.thread(id)
       messages = t.messages
-      readonly = t.readonly ? t.owner : null
+      access = t.access ?? 'owner'
+      readonly = access === 'team' ? t.owner : null
+      threadOwner = t.thread_owner ?? null
+      shares = t.shares ?? []
+      names = t.names ?? {}
+      gatesFor = t.gates_for ?? null
+      actor = t.actor ?? null
       origin = t.origin ?? null
       kind = t.thread?.kind ?? 'chat'
-      app.view = { id, title: t.thread?.title ?? null, kind, origin, readonly }
+      status = t.thread?.status ?? null
+      app.view = { id, title: t.thread?.title ?? null, kind, origin, readonly, access }
       queued = t.queued ?? []
       gates = t.gates ?? []
       partial = t.partial
@@ -68,7 +109,8 @@
       loading = false
       refreshFiles()
       await tick()
-      toBottom(true)
+      // Opened at a message (the search): that one in view instead.
+      if (!focus) toBottom(true)
     } catch (e) {
       loading = false
       if (e.status === 404) missing = true
@@ -98,10 +140,12 @@
   function on(name, d) {
     if (name === 'run') {
       running = d.status === 'running'
+      status = d.status
       if (d.status === 'running') { failure = ''; return }
       partial = null
       if (d.status === 'failed') failure = d.error || 'La réponse a échoué.'
-      if (d.status === 'waiting') gates = d.gates ?? []
+      // Whose gates they are, and who ran: from the thread as the server says.
+      if (d.status === 'waiting') { gates = d.gates ?? []; if (shared) load() }
       refreshThreads()
       refreshCredit()
       refreshFiles()
@@ -164,7 +208,7 @@
     if (text) parts.push({ type: 'text', text })
     attached.forEach((f) => parts.push({ type: 'file', name: f.name, mime: f.mime, size: f.size }))
     const now = running
-    place({ id: mid, role: 'user', created: Date.now() / 1000, parts, sending: true, queued: now })
+    place({ id: mid, role: 'user', created: Date.now() / 1000, parts, sending: true, queued: now, author: me })
     if (!now) {
       // Writing instead of answering: the open gates are refused.
       for (const g of gates) for (const m of messages) for (const p of m.parts) if (p.type === 'gate' && p.id === g.id) p.answer = 'deny'
@@ -184,7 +228,7 @@
       if (attached.length) refreshFiles()
     } catch (e) {
       if (!now) running = false
-      failure = e.status === 409 ? 'Une réponse est déjà en cours.' : e.message
+      failure = e.status === 409 && !shared ? 'Une réponse est déjà en cours.' : e.message
       messages = messages.filter((m) => m.id !== mid)
       queued = queued.filter((m) => m.id !== mid)
     }
@@ -216,6 +260,26 @@
   function follow() {
     if (atBottom) tick().then(() => toBottom())
   }
+
+  // A message found by the search (?m=…): its turn centred and marked a
+  // moment, the run's steps unfolded if a task's report hid it. Again when
+  // another message of this thread is opened, not on each streamed word.
+  let found = $state(null)
+  $effect(() => {
+    const want = focus
+    if (!want || loading) return
+    untrack(async () => {
+      const t = view.turns.find((x) => (x.role === 'user' ? x.m.id === want : x.parts.some((p) => p.mid === want)))
+      if (!t) return
+      if (t.role === 'assistant' && report) showSteps = true
+      await tick()
+      const el = scroller?.querySelector(`[data-turn="${CSS.escape(t.key)}"]`)
+      if (!el) return
+      el.scrollIntoView({ block: 'center' })
+      found = t.key
+      setTimeout(() => { if (found === t.key) found = null }, 2600)
+    })
+  })
 
   // ---------- what is shown ----------
   // Tool results and gates are shown with their call; a user message made
@@ -266,7 +330,7 @@
       const key = p.mid + ':' + i
       if (p.type === 'tool_call' && view.subHidden.has(p.id)) return
       const folds = prefs.tools === 'compact' && (
-        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
+        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !suggestionId(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
         (p.type === 'thinking' && p.text.trim()))
       if (!folds) {
         // An empty text between two actions does not split them.
@@ -352,11 +416,13 @@
           {#if turn.role === 'user'}
             {#if kind !== 'chat' && turn.m.id === firstUser}
               <Opening {kind} {origin} text={turn.m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')} />
+              {#if report}{@render reportCard()}{/if}
             {:else}
               {@render user(turn.m)}
             {/if}
+          {:else if report && !showSteps}
           {:else}
-            <div class="assistant">
+            <div class="assistant" data-turn={turn.key} class:found={found === turn.key}>
               <div class="avatar" aria-hidden="true">{initial}</div>
               <div class="body">
                 {#each blocks(turn.parts) as b (b.key)}
@@ -392,18 +458,35 @@
     <div class="foot">
       {#if readonly}
         <div class="readonly"><Icon name="lock" size={15} /> Lecture seule : tâche d'équipe qui tourne au nom de {readonly}. Ses confirmations attendent {readonly}.</div>
+      {:else if access === 'read'}
+        <div class="readonly"><Icon name="lock" size={15} /> Lecture seule : conversation partagée par {nameOf(threadOwner)}.</div>
       {:else}
-        <Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
+        {#if othersGates && gates.length && !running}<div class="note"><Icon name="shield" size={14} /> Une confirmation attend la réponse de {nameOf(othersGates)}.</div>{/if}
+        {#if access === 'write'}<div class="note"><Icon name="users" size={14} /> Partagée par {nameOf(threadOwner)} : l'assistant agit ici avec vos accès, et tout reste visible des personnes de la conversation.</div>{/if}
+        <Composer images={app.me?.images} files={access === 'owner' && app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
       {/if}
     </div>
     {#if prefs.panel}
-      <Panel {id} messages={partial ? [...messages, partial] : messages} {running} {gates} {queued} {failure} {files} />
+      <Panel {id} messages={partial ? [...messages, partial] : messages} {running} {gates} {queued} {failure} {files} gatesFor={othersGates ? nameOf(othersGates) : null} onshare={load} />
     {/if}
   {/if}
 </div>
 
+{#snippet reportCard()}
+  <div class="report">
+    <div class="rhead"><Icon name="check" size={15} /> <strong>Compte rendu</strong>
+      <span class="rmeta">{report.steps ? `${report.steps} action${report.steps > 1 ? 's' : ''}` : 'sans action'}{report.failed ? ` · ${report.failed} en échec` : ''}</span>
+      <button class="rtoggle" aria-expanded={showSteps} onclick={() => (showSteps = !showSteps)}>{showSteps ? 'Masquer le déroulé' : 'Voir le déroulé'}</button>
+    </div>
+    {#if !showSteps}<div class="rbody"><Markdown text={report.text} /></div>
+      {#each report.suggested as x (x.id)}<SkillSuggestion call={x.call} result={x.result} id={x.id} />{/each}
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet user(m, waiting = false)}
-  <div class="user" class:sending={m.sending} class:queued={waiting}>
+  <div class="user" class:sending={m.sending} class:queued={waiting} data-turn={m.id} class:found={found === m.id}>
+    {#if shared}<div class="author" class:mine={(m.author ?? threadOwner) === me}>{nameOf(m.author ?? threadOwner)}</div>{/if}
     {#if m.parts.some((p) => p.type === 'image')}
       <div class="imgs">
         {#each m.parts.filter((p) => p.type === 'image') as p}
@@ -436,13 +519,15 @@
     <Improvement call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call' && remembered(p, view.results.get(p.id))}
     <Remembered call={p} result={view.results.get(p.id)} live={running} />
+  {:else if p.type === 'tool_call' && suggestionId(p, view.results.get(p.id))}
+    <SkillSuggestion call={p} result={view.results.get(p.id)} id={suggestionId(p, view.results.get(p.id))} live={running} />
   {:else if p.type === 'tool_call' && view.subGroups.has(p.id)}
     <SubGroup calls={view.subGroups.get(p.id)} />
   {:else if p.type === 'tool_call' && view.subHidden.has(p.id)}
   {:else if p.type === 'tool_call'}
-    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={readonly ? null : answer} onServer={kind === 'scheduled' || kind === 'background'} />
+    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={canAnswer ? answer : null} onServer={kind === 'scheduled' || kind === 'background'} />
   {:else if p.type === 'gate'}
-    <Tool call={p} gate={p} live={running} onanswer={readonly ? null : answer} />
+    <Tool call={p} gate={p} live={running} onanswer={canAnswer ? answer : null} />
   {:else if p.type === 'error'}
     <div class="fail"><Icon name="alert" size={15} /> {p.text}</div>
   {/if}
@@ -461,6 +546,10 @@
   .with-panel > .foot { grid-column: 1; grid-row: 2; }
   .with-panel > .down { left: calc(50% - 150px); }
 
+  /* A message opened from the search: marked a moment. */
+  .found { border-radius: var(--wg-radius-md); animation: found 2.6s ease both; }
+  @keyframes found { 0%, 60% { box-shadow: 0 0 0 6px var(--accent-soft); background: var(--accent-soft); } 100% { box-shadow: 0 0 0 6px transparent; background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { .found { animation: none; outline: 2px solid var(--accent); outline-offset: 4px; } }
   .user.queued .bubble { background: transparent; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line)); }
   .later { font-size: 12px; color: var(--accent-text); }
   .files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
@@ -503,10 +592,19 @@
   .think div { margin: 6px 0 0 6px; padding-left: 12px; border-left: 2px solid var(--line); white-space: pre-wrap; }
 
   .fail { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: var(--wg-radius-md); border: 1px solid color-mix(in srgb, var(--wg-error) 45%, var(--wg-line)); color: var(--wg-error); font-size: 14px; margin-top: 8px; }
+  .author { font-size: 12px; color: var(--wg-muted); padding: 0 4px; }
+  .author.mine { color: var(--accent-text); }
+  .note { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--wg-muted); padding: 0 2px 6px; }
   .readonly { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--wg-radius-md); border: 1px dashed var(--wg-line); color: var(--wg-muted); font-size: 14px; }
 
   /* Shown 1.8 times bigger (it grows over its padding, from the left), and closer to the input below. */
   .working { display: inline-flex; padding: 2px 0; margin-bottom: -10px; }
+  .report { align-self: stretch; border: 1px solid var(--wg-line); border-radius: var(--wg-radius-md); background: var(--wg-surface); padding: 12px 14px; display: grid; gap: 8px; }
+  .rhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ok); }
+  .rhead strong { color: var(--wg-text); }
+  .rmeta { font-size: 13px; color: var(--wg-muted); }
+  .rtoggle { margin-left: auto; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 13px; cursor: pointer; padding: 0; }
+  .rbody :global(.md) { margin: 0; }
   .working :global(.pd) { transform: scale(1.8); transform-origin: left center; }
   .working { align-items: center; gap: 8px; }
   .step { margin-left: 26px; font-size: 13px; color: var(--wg-muted); animation: fadein .4s ease both; }

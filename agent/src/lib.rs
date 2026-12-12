@@ -17,14 +17,17 @@
 //! volume it reads chat attachments from; unset: no files in the chat),
 //! AGENT_UI_DIR (the chat page, ui/build: served for any other path),
 //! AGENT_SKILLS_DIR (wagudesk's common skills, stack/skills in the image:
-//! memory.rs),
+//! memory.rs), AGENT_MEMORY_CARDS (1: the memory read as cards, a team's
+//! opt-in: cards.rs, docs/MEMORY.md §12),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs).
 
 mod api;
 mod builtin;
+mod dunning;
 mod fetch;
 mod files;
+mod journal;
 mod run;
 mod store;
 mod tasks;
@@ -32,8 +35,12 @@ mod tools;
 mod memory;
 mod memory_api;
 mod notify;
+mod push;
 mod schedule;
+mod search;
+mod share;
 mod subtasks;
+mod suggest;
 mod view;
 mod vm;
 
@@ -201,12 +208,18 @@ pub async fn main() -> Result<()> {
         tasks: tasks::Tasks::from_env(),
         calls: Arc::default(),
     });
+    // The sensitive actions a restart cut: result unknown (journal.rs).
+    if let Err(e) = journal::recover(&app).await {
+        tracing::error!("journal recovery: {e:#}");
+    }
     // Runs a restart cut: interrupted, resumed once (tasks.rs).
     if let Err(e) = tasks::recover(&app).await {
         tracing::error!("recovery: {e:#}");
     }
     // Scheduled tasks and the departed members' threads (schedule.rs).
     schedule::spawn(app.clone());
+    // Shared threads: the members gone lose their invitations (share.rs).
+    share::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

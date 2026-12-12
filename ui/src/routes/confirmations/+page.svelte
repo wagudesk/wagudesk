@@ -5,6 +5,7 @@
   // the admin; the fixed ones (`always`) cannot be removed.
   import { onMount } from 'svelte'
   import { api } from '#lib/api.js'
+  import { base } from '#lib/base.js'
   import { app } from '#lib/state.svelte.js'
   import Icon from '#lib/Icon.svelte'
   import { ruleText, ruleNames, toolLabel } from '#lib/tools.js'
@@ -54,6 +55,7 @@
   <div class="col">
     <h1><Icon name="shield" size={22} /> Confirmations</h1>
     <p class="lead">Ces actions de l'assistant attendent votre accord dans la conversation (boutons « Autoriser » et « Refuser ») avant d'être faites.</p>
+    <p class="lead journal-link">Ce qui a été demandé, approuvé ou refusé, et ce qui s'est passé : <a href="{base}/activite?vue=journal">le journal des actions sensibles</a>.</p>
     {#if error}<div class="fail"><Icon name="alert" size={15} /> {error}</div>{/if}
     {#if !data && !error}
       <p class="muted">Chargement…</p>
@@ -119,6 +121,8 @@
   h1 { display: flex; align-items: center; gap: 10px; font: 600 24px var(--title); margin: 0 0 6px; }
   h2 { font: 600 16px var(--title); margin: 0 0 4px; }
   .lead { color: var(--muted); margin: 0 0 22px; }
+  .lead:has(+ .journal-link) { margin-bottom: 6px; }
+  .journal-link { font-size: 14px; }
   section { margin-bottom: 26px; }
   .muted { color: var(--faint); font-size: 13.5px; margin: 0 0 10px; }
   .small { font-size: 12.5px; margin-top: 10px; }

@@ -3,10 +3,12 @@
   let { name, size = 18 } = $props()
   const P = {
     plus: 'M12 5v14M5 12h14',
+    pencil: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
     send: 'M5 12h14M13 6l6 6-6 6',
     stop: 'M7 7h10v10H7z',
     image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9.5a1.5 1.5 0 1 0 0-.01',
     close: 'M6 6l12 12M18 6L6 18',
+    search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14M20 20l-4-4',
     trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
     menu: 'M4 6h16M4 12h16M4 18h16',
     out: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',

@@ -17,7 +17,7 @@
 
 mod doli;
 
-use doli::{Dolibarr, amount, doc_detail, doc_line, invoice_status, like, proposal_status, s, thirdparty_detail, thirdparty_line};
+use doli::{Dolibarr, amount, days_between, doc_detail, doc_line, invoice_status, like, overdue, proposal_status, remaining, s, thirdparty_detail, thirdparty_line, ts_date};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, tool::Extension, wrapper::Parameters},
@@ -105,6 +105,13 @@ struct ListArgs {
 struct IdArgs {
     /// Dolibarr id (the number after #).
     id: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OverdueArgs {
+    /// Only this invoice (Dolibarr id): to check it again just before acting on it.
+    #[serde(default)]
+    id: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -406,6 +413,33 @@ impl Compta {
             }
         }
         Ok(out)
+    }
+
+    #[tool(description = "Accounting (Dolibarr): validated customer invoices past their due date with an amount left to pay, as JSON: {today, invoices: [{id, ref, customer_id, customer, email, due, days_late, total_ttc, remaining}]}. Paid, cancelled and draft invoices are never in it. With id: that invoice only, if it still is (an empty list once paid or cancelled). Read only; wagudesk's payment reminders use it.")]
+    async fn compta_overdue_invoices(&self, Parameters(a): Parameters<OverdueArgs>) -> Result<String, String> {
+        let today = ts_date(&json!(today()));
+        let found: Vec<Value> = match a.id {
+            Some(id) => vec![self.invoice(id).await?],
+            None => self
+                .doli
+                .get("/invoices", &[("status", "unpaid".into()), ("limit", "100".into()), ("sortfield", "t.rowid".into()), ("sortorder", "ASC".into())])
+                .await?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
+        };
+        let mut out = Vec::new();
+        for i in found.into_iter().filter(|i| overdue(i, &today).is_some()) {
+            // A list's entry may lack the amount left: the invoice alone has it.
+            let i = if a.id.is_some() { i } else { self.invoice(id_of(&i["id"])?).await? };
+            let Some(due) = overdue(&i, &today) else { continue };
+            let soc = s(&i, "socid");
+            let t = self.doli.get(&format!("/thirdparties/{soc}"), &[]).await.ok().flatten().unwrap_or(Value::Null);
+            out.push(json!({
+                "id": id_of(&i["id"])?, "ref": s(&i, "ref"), "customer_id": soc, "customer": s(&t, "name"), "email": s(&t, "email"),
+                "due": due, "days_late": days_between(&due, &today), "total_ttc": amount(&i, "total_ttc"), "remaining": format!("{:.2}", remaining(&i)),
+            }));
+        }
+        Ok(json!({ "today": today, "invoices": out }).to_string())
     }
 
     #[tool(description = "Accounting (Dolibarr): the bank accounts and payment types, with the ids compta_add_payment needs.")]

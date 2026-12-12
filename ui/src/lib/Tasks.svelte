@@ -9,12 +9,10 @@
   import { tasks, answered } from './tasks.svelte.js'
   import { toolLabel } from './tools.js'
   import Tool from './Tool.svelte'
-  import Schedules from './Schedules.svelte'
-  import ServerMachine from './ServerMachine.svelte'
-  import { app } from './state.svelte.js'
   import Icon from './Icon.svelte'
 
-  let { compact = false } = $props()
+  // embedded: a tab of « Activité » (its own heading there); show: all, active (waiting and running) or ended.
+  let { compact = false, embedded = false, show = 'all' } = $props()
   let error = $state('')
   let now = $state(Date.now())
 
@@ -98,24 +96,23 @@
   </li>
 {/snippet}
 
-<section class="tasks" class:compact>
-  {#if !compact}<h1>Tâches</h1>{/if}
+<section class="tasks" class:compact class:embedded>
+  {#if !compact && !embedded}<h1>Tâches</h1>{/if}
   {#if error}<div class="fail"><Icon name="alert" size={15} /> {error}</div>{/if}
   {#if !tasks.loaded}
     <p class="none">Chargement…</p>
   {:else if !tasks.list.length}
     <p class="none">Rien pour l'instant. Ce que l'assistant fait pour vous apparaîtra ici, même si vous fermez la page.</p>
   {:else}
-    {#if waiting.length}
+    {#if show !== 'ended' && waiting.length}
       <h2>En attente de vous <span class="n">{waiting.length}</span></h2>
       <ul>{#each waiting as t (t.id)}{@render row(t)}{/each}</ul>
     {/if}
-    {#if going.length}
+    {#if show !== 'ended' && going.length}
       <h2>En cours <span class="n">{going.length}</span></h2>
       <ul>{#each going as t (t.id)}{@render row(t)}{/each}</ul>
     {/if}
-    {#if !compact}<Schedules />{#if app.me?.server_vm}<ServerMachine />{/if}{/if}
-    {#if allEnded.length}
+    {#if show !== 'active' && allEnded.length}
       <h2>Finies</h2>
       {#if !compact}
         <div class="filters" role="group" aria-label="Montrer">
@@ -125,12 +122,13 @@
       <ul>{#each ended as t (t.id)}{@render row(t)}{:else}<li class="none">Rien de ce genre parmi les dernières.</li>{/each}</ul>
     {/if}
   {/if}
-  {#if !compact && tasks.loaded && !tasks.list.length}<Schedules />{#if app.me?.server_vm}<ServerMachine />{/if}{/if}
+  {#if show === 'active' && tasks.loaded && tasks.list.length && !waiting.length && !going.length}<p class="none">Rien qui tourne ni qui attende pour l'instant.</p>{/if}
 </section>
 
 <style>
   .tasks { width: 100%; max-width: 780px; margin: 0 auto; padding: 24px 20px; overflow-y: auto; }
   .tasks.compact { padding: 8px; }
+  .tasks.embedded { padding: 0; max-width: none; overflow: visible; }
   h1 { font: 600 24px var(--title); margin: 0 0 8px; }
   .filters { display: flex; gap: 6px; flex-wrap: wrap; margin: -2px 0 10px; }
   .filter { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 3px 11px; font: inherit; font-size: 13px; cursor: pointer; }

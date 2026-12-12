@@ -103,16 +103,22 @@ le recopier.
 |---|---|---|
 | GET | `/health` | 200 `ok` |
 | GET | `/api/v1/me` | `{login, name, email, role, assistant, images}` (`images` : le modèle voit les images, LLM_VISION) |
-| GET | `/api/v1/threads` | mes fils, du plus récent : `[{id, title, updated_at, running}]` |
+| GET | `/api/v1/threads` | mes fils, du plus récent : `[{id, title, updated_at, running, shared, follow}]`, puis ceux partagés avec moi (`shared_by`, `shared_by_name`, `role`) (docs/BACKLOG.md 09) |
 | PUT | `/api/v1/threads/{id}` | crée le fil `{id}` (UUID choisi par le client) ; idempotent |
-| GET | `/api/v1/threads/{id}` | `{thread, messages, gates, running, partial}` (`gates` : les confirmations en attente) |
-| DELETE | `/api/v1/threads/{id}` | supprime le fil |
+| GET | `/api/v1/threads/{id}` | `{thread, messages, gates, running, partial, access, thread_owner, shares, follow, names, gates_for, actor}` (`gates` : les confirmations en attente ; `gates_for` : qui doit y répondre ; `access` : owner, write, read, team ; chaque message a son `author`) ; 404 pour qui n'y a pas accès |
+| DELETE | `/api/v1/threads/{id}` | supprime le fil (son créateur seulement : 403 pour une invitée) |
+| GET | `/api/v1/threads/{id}/shares` | le partage (docs/BACKLOG.md 09, agent/src/share.rs) : `{owner, owner_name, role, follow, shares: [{login, name, role, shared_by, at}], members, manage}` |
+| PUT | `/api/v1/threads/{id}/shares/{login}` | `{role: read\|write, acknowledged}` : invite (ou change le droit) ; le créateur seulement ; une nouvelle invitation demande `acknowledged: true` (l'avertissement de la page), sinon 422 |
+| DELETE | `/api/v1/threads/{id}/shares/{login}` | retire l'invitation (le créateur, ou l'invitée elle-même) : le fil, ses résultats, sa recherche, ses notifications partent pour elle |
+| PUT | `/api/v1/threads/{id}/follow` | `{login\|null}` : qui assure le suivi (le créateur ou une invitée) ; le créateur seulement |
 | POST | `/api/v1/threads/{id}/messages` | `{id, text, images?: [{mime, data}]}` (UUID du client ; images en base64, png/jpeg/webp/gif, 4 au plus, 5 Mo chacune) → 202 `{run: true}` ; idempotent sur `id` ; 409 si un run tourne déjà. Écrire pendant qu'une confirmation attend la refuse (le modèle le sait) |
 | POST | `/api/v1/threads/{id}/gates/{call}` | `{allow: true\|false}` : la réponse à une confirmation → 202, le run reprend ; 404 si rien n'attend pour cet appel |
 | GET | `/api/v1/threads/{id}/messages/{mid}/images/{n}` | la `n`-ième image du message |
-| GET | `/api/v1/threads/{id}/files/{file}` | un fichier que l'assistant a remis (`vm_get`), en téléchargement ; le propriétaire du fil seulement (docs/PROJECT.md §11c) |
+| GET | `/api/v1/threads/{id}/files/{file}` | un fichier que l'assistant a remis (`vm_get`), en téléchargement ; le propriétaire du fil et ses invitées (docs/PROJECT.md §11c) |
 | POST | `/api/v1/threads/{id}/cancel` | arrête le run en cours |
 | GET | `/api/v1/threads/{id}/events` | flux SSE du fil (ci-dessous) |
+| GET | `/api/v1/search?q=…&limit=…` | recherche plein texte dans le texte de mes messages et des fils partagés avec moi (docs/BACKLOG.md 08, 09) : `{results: [{thread, title, kind, message, role, at, snippet: [{text, hit}], shared_by}], names}`, meilleurs d'abord ; 422 sans un mot |
+| GET | `/api/v1/journal` | le journal des actions sensibles (agent/src/journal.rs, BACKLOG 10), du plus récent : `{entries: [{id, at, kind, tool, action, target, reference, requester, approver, asked, origin, state, detail, decided_at, ended_at, thread, thread_title}], more, admin, people, names}` ; filtres `kind` (site, mail, dns, compta, llm, web), `state` (refused, executed, failed, unknown, approved, running, ou `pending`), `person`, `from`, `to`, `before` (RFC 3339), `limit` (100 au plus). Une admin lit celui de l'équipe, un membre les actions qu'il a demandées ou approuvées ; `thread` seulement pour le propriétaire du fil |
 
 Un **message** :
 

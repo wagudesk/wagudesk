@@ -275,7 +275,7 @@ mkdirSync(LC, { recursive: true })
 sh(`git clone -q "${ORIGIN}" "${join(LC, 'ws')}"`, { env })
 writeFileSync(join(LC, 'customer.env'), 'CUSTOMER=acme\nPORT=18101\nSUBNET=172.30.1.0/24\nGATEWAY_IP=172.30.5.1\n')
 writeFileSync(join(LC, 'deployed'), '')
-writeFileSync(join(DIR, 'customers/acme/customer.env'), 'CUSTOMER=acme\nLLM_BASE_URL=https://openrouter.ai/api/v1\nLLM_MODEL=@preset/wagudesk-team-acme\nVISION_MODEL=@preset/wagudesk-deepseek\nWGD_IMAGE_AGENT=wagudesk/agent:abc\nWGD_IMAGE_MCP=wagudesk/mcp:def\n')
+writeFileSync(join(DIR, 'customers/acme/customer.env'), 'CUSTOMER=acme\nLLM_BASE_URL=https://openrouter.ai/api/v1\nLLM_MODEL=@preset/wagudesk-team-acme\nVISION_MODEL=@preset/wagudesk-deepseek\nWGD_IMAGE_AGENT=wagudesk/agent:abc\nWGD_IMAGE_MCP=wagudesk/mcp:def\nWGD_IMAGE_VM_RUNNER=wagudesk/vm-runner:ghi\n')
 
 let serve, auth
 try {
@@ -380,7 +380,7 @@ try {
   check(task.state === 'done' && !after.some((m) => m.login === 'max') && !existsSync(join(VAULT, 'wagudesk/acme/mcp/max.age')), 'remove (by the new admin): gone from the agent, bearer removed', JSON.stringify(task))
   const today = new Date().toISOString().slice(0, 10)
   const departed = join(USERS, `.departed/max-${today}.git`)
-  check(!existsSync(join(USERS, 'max.git')) && existsSync(join(departed, 'HEAD')) && existsSync(join(USERS, 'ana.git')) && task.log.some((l) => l.includes(`archived to repos/users/.departed/max-${today}.git`) && /30 days: pending/.test(l)),
+  check(!existsSync(join(USERS, 'max.git')) && existsSync(join(departed, 'HEAD')) && existsSync(join(USERS, 'ana.git')) && task.log.some((l) => l.includes(`archived to repos/users/.departed/max-${today}.git`) && /erased by mcp-git after 30 days/.test(l)),
     "remove: max's personal memory archived (dated), ana's kept, the purge said pending", JSON.stringify(task.log))
 
   // BYOK.
@@ -499,6 +499,21 @@ try {
   r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, monthly_usd: null })
   task = await waitTask(r.v?.task, BOSS_E)
   check(task.state === 'done' && !/monthly_usd/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)), 'settings: back to the default allowance')
+  // The memory as cards (docs/MEMORY.md §12, lot 6): [agent] memory, AGENT_MEMORY_CARDS for the agent.
+  const l6Tree = sh(`git --git-dir="${BORIGIN}" ls-tree -r --name-only main`)
+  check(/^assistant\/context\.md$/m.test(l6Tree) && !/^assistant\/fiches\//m.test(l6Tree) && !/^memory = /m.test(btoml), 'memory: a new team in files by default (the template\'s fiches/ removed, no [agent] memory)', l6Tree)
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, memory: 'fiches' })
+  check(r.status === 422 && /memory/.test(r.v.error), 'memory: neither files nor cards, 422', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, memory: 'cards' })
+  task = await waitTask(r.v?.task, BOSS_E)
+  let l6Env = readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')
+  check(task.state === 'done' && /\[agent\]\nmemory = "cards"/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)) && /^AGENT_MEMORY_CARDS=cards$/m.test(l6Env), 'memory: cards by a commit, deployed with AGENT_MEMORY_CARDS=cards', JSON.stringify(task).slice(-500) + l6Env)
+  r = await api('GET', '/v1/teams/acme?by=boss@wagudesk.example')
+  check(r.v.memory === 'cards', 'memory: shown', r.v.memory)
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, memory: 'files' })
+  task = await waitTask(r.v?.task, BOSS_E)
+  l6Env = readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')
+  check(task.state === 'done' && !/memory = /.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)) && /^AGENT_MEMORY_CARDS=$/m.test(l6Env), 'memory: back to files (the line removed, the flag empty)', l6Env)
 
   // The team's sites (cp/src/sites.rs): the limit set by a superadmin, a
   // site added by an admin (the basic template committed, built, served by

@@ -31,6 +31,13 @@ export const api = {
   create: (id) => call('PUT', `/threads/${id}`),
   thread: (id) => call('GET', `/threads/${id}`),
   remove: (id) => call('DELETE', `/threads/${id}`),
+  // Shared conversations (agent/src/share.rs, docs/BACKLOG.md 09): role "read" or "write".
+  shares: (id) => call('GET', `/threads/${id}/shares`),
+  share: (id, login, role, acknowledged) => call('PUT', `/threads/${id}/shares/${encodeURIComponent(login)}`, { role, acknowledged }),
+  unshare: (id, login) => call('DELETE', `/threads/${id}/shares/${encodeURIComponent(login)}`),
+  follow: (id, login) => call('PUT', `/threads/${id}/follow`, { login }),
+  // Full-text search of my messages (agent/src/search.rs): [{thread, title, kind, message, role, at, snippet: [{text, hit}]}].
+  search: (q, limit) => call('GET', `/search?${new URLSearchParams({ q, ...(limit ? { limit } : {}) })}`).then((r) => r.results),
   send: (id, msg) => call('POST', `/threads/${id}/messages`, msg),
   cancel: (id) => call('POST', `/threads/${id}/cancel`),
   answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),
@@ -40,22 +47,50 @@ export const api = {
   // Notifications (agent/src/notify.rs): {ids} or {all: true}.
   notifications: () => call('GET', '/notifications'),
   notificationsRead: (which) => call('POST', '/notifications/read', which),
+  // The journal of sensitive actions (agent/src/journal.rs): {kind, state, person, from, to, before}.
+  journal: (f = {}) => call('GET', `/journal?${new URLSearchParams(f)}`),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),
   scheduleEnabled: (scope, path, enabled) => call('POST', '/schedules/enabled', { scope, path, enabled }),
-  scheduleSet: (scope, path, schedule) => call('POST', '/schedules/schedule', { scope, path, schedule }),
-  schedulePreview: (schedule) => call('GET', `/schedules/preview?${new URLSearchParams({ schedule })}`),
+  // when: {schedule} (a cron) or {at} ("2026-12-18 09:00", once), and {tz} (a named zone).
+  scheduleSet: (scope, path, when) => call('POST', '/schedules/schedule', { scope, path, ...when }),
+  schedulePreview: (when) => call('GET', `/schedules/preview?${new URLSearchParams(when)}`),
   // The member's server machine (vm-runner): state, disk, background commands; reset.
+  scheduleTask: (scope, path) => call('GET', `/schedules/task?${new URLSearchParams({ scope, path })}`),
+  scheduleBody: (scope, path, body, expect) => call('POST', '/schedules/body', { scope, path, body, expect }),
+  // Web Push (agent/src/push.rs): the key, this device's subscription, a test.
+  push: (endpoint) => call('GET', `/push${endpoint ? `?${new URLSearchParams({ endpoint })}` : ''}`),
+  pushSubscribe: (s) => call('POST', '/push/subscribe', s),
+  pushUnsubscribe: (endpoint) => call('POST', '/push/unsubscribe', { endpoint }),
+  pushTest: () => call('POST', '/push/test', {}),
   serverVm: () => call('GET', '/vm/server'),
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".
   memoryFiles: (s) => call('GET', `/memory/${s}/files`),
-  memoryFile: (s, p) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}`),
+  // rev: a commit of its history instead of main (a card's old version).
+  memoryFile: (s, p, rev) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}${rev ? `&rev=${encodeURIComponent(rev)}` : ''}`),
   memoryLog: (s, p) => call('GET', `/memory/${s}/log${p ? `?path=${encodeURIComponent(p)}` : ''}`).then((r) => r.entries),
   memoryRevert: (s, commit) => call('POST', `/memory/${s}/revert`, { commit }),
+  // Memory as cards (docs/MEMORY.md §12; 404 without AGENT_MEMORY_CARDS).
+  memoryCards: (s) => call('GET', `/memory/${s}/cards`),
+  memoryUnmigrate: (s) => call('POST', `/memory/${s}/migrate/undo`, {}),
+  // The preview (dry_run), then the one commit at the previewed commit (expect).
+  memoryMigrate: (s, body) => call('POST', `/memory/${s}/migrate`, body),
+  // « Revenir à cette version » of a card (its id may hold a /): {status, message}.
+  memoryRestore: (s, id, commit, expect) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}/restore`, { commit, expect }),
+  // The cards' editor (§12.6, lot 5): {status: saved|proposed|unchanged, message, id}.
+  memoryCardAdd: (s, card) => call('POST', `/memory/${s}/cards`, card),
+  memoryCardEdit: (s, id, card) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}`, card),
+  memoryCardDelete: (s, id, expect) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}/delete`, { expect }),
   proposals: () => call('GET', '/memory/proposals'),
-  decide: (login, accept, expect) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${accept ? 'accept' : 'reject'}`, { expect }),
+  // A card's proposal: accept, reject or replace (a conflict; main: the commit main was shown at).
+  decideCard: (login, card, action, expect, main) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/cards/${card.split('/').map(encodeURIComponent).join('/')}/${action}`, { expect, main }),
+  // card: a card's proposal (wagu/fiche-<login>/<id>, docs/MEMORY.md §12.4); its id may hold a /.
+  decide: (login, accept, expect, card) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${card ? `cards/${card.split('/').map(encodeURIComponent).join('/')}/` : ''}${accept ? 'accept' : 'reject'}`, { expect }),
+  // A skill the assistant suggested (agent/src/suggest.rs): action me, team or ignore.
+  skillSuggestion: (id) => call('GET', `/skill-suggestions/${id}`),
+  decideSuggestion: (id, action, content) => call('POST', `/skill-suggestions/${id}`, { action, content }),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
   files: (id) => call('GET', `/threads/${id}/files`).then((r) => r.files),
   file: (thread, file) => `${base}/api/v1/threads/${thread}/files/${encodeURIComponent(file)}`,
@@ -100,11 +135,11 @@ export function listen(id, on, onLost) {
   return () => es.close()
 }
 
-/** The member's events across their threads (tasks, task, gate, resync, notification, notifications_read).
+/** The member's events across their threads (tasks, task, gate, resync, notification, notifications_read, threads: my list of conversations changed, a share).
  *  On a lost connection: `onLost` (the caller reopens; `tasks` comes again). */
 export function listenTasks(on, onLost) {
   const es = new EventSource(`${base}/api/v1/events`)
-  for (const name of ['tasks', 'task', 'gate', 'resync', 'notification', 'notifications_read']) {
+  for (const name of ['tasks', 'task', 'gate', 'resync', 'notification', 'notifications_read', 'threads']) {
     es.addEventListener(name, (e) => {
       try { on(name, JSON.parse(e.data)) } catch (err) { console.warn(name, err) }
     })
@@ -148,4 +183,19 @@ export async function sso() {
     const r = await fetch('/__wgd/auth/mode', { cache: 'no-store' })
     return r.ok && (await r.text()).trim() === 'sso'
   } catch { return false }
+}
+
+/** Before signing out: this device no longer gets the member's
+ *  notifications (Web Push, push.rs); the browser's subscription goes too.
+ *  Never holds the sign-out up (2 s at most). */
+export async function forgetPushDevice() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+  const drop = (async () => {
+    const reg = await navigator.serviceWorker.getRegistration(`${base}/`)
+    const s = await reg?.pushManager?.getSubscription()
+    if (!s) return
+    await api.pushUnsubscribe(s.endpoint).catch(() => {})
+    await s.unsubscribe().catch(() => {})
+  })().catch(() => {})
+  await Promise.race([drop, new Promise((ok) => setTimeout(ok, 2000))])
 }

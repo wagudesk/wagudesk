@@ -28,7 +28,9 @@
 //! Tools (`/mcp/memory`, the server `memory`, called on loopback with the
 //! member's bearer like `code`): memory_list, memory_read, memory_edit,
 //! memory_append, memory_write, memory_delete, the proposals', skill_read,
-//! memory_search. Sub-agents (docs/MEMORY.md M9) get `/mcp/memory-ro`:
+//! memory_search; with AGENT_MEMORY_CARDS the card tools too (cards.rs:
+//! card_list, card_read, card_add, card_edit, card_delete). Sub-agents
+//! (docs/MEMORY.md M9) get `/mcp/memory-ro`:
 //! reads only (READ_ONLY; the WRITES routes removed); the parent keeps
 //! what is worth keeping (tools.rs `Source::set_for`).
 //!
@@ -74,6 +76,11 @@ use futures::StreamExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Memory as cards (docs/MEMORY.md §12), behind AGENT_MEMORY_CARDS: a
+/// child module, it uses this one's client and helpers.
+#[path = "cards.rs"]
+pub(crate) mod cards;
+
 /// Skills and notes read per repository (their titles, for the indexes).
 const SKILLS_MAX: usize = 60;
 const NOTES_MAX: usize = 60;
@@ -111,9 +118,10 @@ const TEAM_PATHS: [&str; 4] = ["assistant/", "skills/", "tasks/", "scripts/"];
 const PROPOSAL: &str = "wagu/memoire-";
 
 /// The memory tools that only read: a sub-agent's set (M9).
-pub const READ_ONLY: &[&str] = &["memory_list", "memory_read", "memory_search", "memory_proposals", "skill_read"];
+/// The card tools (cards.rs) are there only with AGENT_MEMORY_CARDS.
+pub const READ_ONLY: &[&str] = &["memory_list", "memory_read", "memory_search", "memory_proposals", "skill_read", "card_list", "card_read"];
 /// The memory tools that change something: never a sub-agent's.
-pub const WRITES: &[&str] = &["memory_write", "memory_edit", "memory_append", "memory_delete", "memory_accept", "memory_reject"];
+pub const WRITES: &[&str] = &["memory_write", "memory_edit", "memory_append", "memory_delete", "memory_accept", "memory_reject", "card_add", "card_edit", "card_delete"];
 
 /// The page's errors: a status and a message for people (French).
 pub(crate) type PageError = (StatusCode, String);
@@ -145,6 +153,9 @@ pub(crate) struct Entry {
 pub(crate) struct Proposal {
     pub login: String,
     pub branch: String,
+    /// A card's proposal (`wagu/fiche-<login>/<id>`, cards.rs): its id;
+    /// None: a batch of files (`wagu/memoire-<login>`).
+    pub card: Option<String>,
     /// Its newest commit: what is shown, and what accept/reject decide on.
     pub head: String,
     /// (status A/M/D, path)
@@ -217,6 +228,9 @@ struct Snapshot {
     /// tasks/*.md: (path, text), the scheduled tasks (schedule.rs).
     tasks: Vec<(String, String)>,
     tasks_more: usize,
+    /// The memory's cards (cards.rs): None without AGENT_MEMORY_CARDS or
+    /// when it is not in cards.
+    cards: Option<Arc<cards::CardSet>>,
     /// assistant.toml (the team's only).
     name: Option<String>,
     tone: Option<String>,
@@ -314,30 +328,22 @@ fn who_json(m: &Member) -> Value {
 fn skill_meta(path: &str, text: &str) -> Skill {
     let folder = path.trim_end_matches("/SKILL.md").rsplit('/').next().unwrap_or(path).to_string();
     let (mut name, mut description) = (folder, String::new());
-    let mut lines = text.lines();
-    let mut body_first = None;
-    if text.trim_start().starts_with("---") {
-        lines.next();
-        for l in lines.by_ref() {
-            if l.trim() == "---" {
-                break;
-            }
-            let unquote = |v: &str| v.trim().trim_matches(['"', '\'']).to_string();
-            if let Some(v) = l.strip_prefix("name:") {
-                name = unquote(v);
-            } else if let Some(v) = l.strip_prefix("description:") {
-                description = unquote(v);
-            }
-        }
-    }
-    for l in lines {
-        if !l.trim().is_empty() {
-            body_first = Some(l.trim().trim_start_matches('#').trim().to_string());
-            break;
+    // The header reader of the cards (an unclosed one: all header).
+    let t = text.trim_start();
+    let (head, body) = match cards::frontmatter(t) {
+        Ok(Some(x)) => x,
+        Ok(None) => ("", t),
+        Err(_) => (t.split_once('\n').map_or("", |(_, rest)| rest), ""),
+    };
+    for (k, v) in cards::fields(head).into_iter().flatten() {
+        match k.as_str() {
+            "name" => name = v,
+            "description" => description = v,
+            _ => {}
         }
     }
     if description.is_empty() {
-        description = body_first.unwrap_or_default();
+        description = body.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| l.trim_start_matches('#').trim().to_string()).unwrap_or_default();
     }
     Skill { name, description: description.chars().take(300).collect(), path: path.to_string() }
 }
@@ -462,7 +468,7 @@ fn fold_map(s: &str) -> (String, Vec<usize>) {
     (out, map)
 }
 
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     fold_map(s).0
 }
 
@@ -763,6 +769,9 @@ impl Memory {
                     s.tasks.push((f.path.clone(), t));
                 }
             }
+            if cards::enabled() {
+                s.cards = self.read_cards(repo, &all.files, &commit, team).await?;
+            }
         }
         self.cache.lock().unwrap().insert(repo.to_string(), s.clone());
         Ok(s)
@@ -770,6 +779,19 @@ impl Memory {
 
     /// The scheduled tasks' files (tasks/*.md) on main: the team's (None)
     /// or a member's own.
+    /// One task's definition on main, with the commit it was read at (its page).
+    pub(crate) async fn task_file(&self, login: Option<&str>, path: &str) -> Result<(String, String), String> {
+        if !crate::schedule::task_path(path) || path.contains("..") {
+            return Err("tâche inconnue".into());
+        }
+        let repo = match login {
+            Some(l) => personal(l),
+            None => self.org.clone(),
+        };
+        let (t, at) = self.read(&repo, "main", path).await?;
+        Ok((t.ok_or("tâche inconnue")?, at))
+    }
+
     pub(crate) async fn task_files(&self, login: Option<&str>) -> Result<Vec<(String, String)>, String> {
         let s = match login {
             Some(l) => self.snapshot(&personal(l), "context.md", false).await?,
@@ -784,9 +806,64 @@ impl Memory {
         self.set_task_header(scope, m, path, what, |t| crate::schedule::set_enabled(t, on)).await
     }
 
-    /// A task's schedule changed (the page): its `schedule` line, checked.
-    pub(crate) async fn set_task_schedule(&self, scope: Scope, m: &Member, path: &str, cron: &str) -> Result<String, String> {
-        self.set_task_header(scope, m, path, "replanifiée", |t| crate::schedule::set_schedule(t, cron)).await
+    /// A task's instructions changed from its page (audit 3C): the header
+    /// kept, the body replaced, checked (it still runs, no secret), where
+    /// the member may write (`target`: main for theirs and an admin's, a
+    /// proposal for a member on the team's). `expect`: the commit the page
+    /// showed (a change meanwhile is refused). Ok((message, proposal)).
+    pub(crate) async fn set_task_body(&self, scope: Scope, m: &Member, members: &[Member], path: &str, body: &str, expect: &str) -> Result<(String, bool), String> {
+        if !crate::schedule::task_path(path) {
+            return Err("tâche inconnue".into());
+        }
+        no_secret(body)?;
+        // Where it will be written: main (mine, an admin's), or the member's
+        // proposal, made from main only once the change checked out.
+        let (repo, branch) = match scope {
+            Scope::Team if !is_admin(m) => (self.org.clone(), format!("{PROPOSAL}{}", m.login)),
+            _ => self.target(scope, m).await?,
+        };
+        let proposal = branch != "main";
+        // `expect` is main's commit (the page reads main): checked there.
+        let (main_now, main_at) = self.read(&repo, "main", path).await?;
+        let main_now = main_now.ok_or("tâche inconnue")?;
+        let e = expect.trim();
+        if !e.is_empty() && !main_at.starts_with(e) {
+            match self.file_at(&repo, e, path).await {
+                Ok(Some(then)) if then == main_now => {}
+                _ => return Err("la tâche a changé entre-temps : rechargez la page".into()),
+            }
+        }
+        // A proposal builds on its own version of the file when it has one
+        // (an earlier proposal), else on main's.
+        let has_branch = !proposal || self.branches(&repo).await?.iter().any(|(n, _)| *n == branch);
+        let (now, at) = if proposal && has_branch {
+            match self.read(&repo, &branch, path).await? {
+                (Some(t), a) => (t, a),
+                (None, a) => (main_now, a),
+            }
+        } else {
+            (main_now, main_at)
+        };
+        let new = crate::schedule::with_body(&now, body)?;
+        let login = (scope == Scope::Me).then_some(m.login.as_str());
+        crate::schedule::parse(path, &new, login)?;
+        crate::schedule::check_write(path, &new, Some(&now), login, members)?;
+        if !has_branch {
+            self.post("branch", json!({ "repo": repo, "name": branch, "from": "main" })).await?;
+        }
+        let msg = format!("Tâche planifiée, instructions : {path}");
+        match self.change_on(&repo, &branch, m, &msg, vec![json!({ "path": path, "content": new })], Some(&at)).await {
+            Ok(_) if proposal => Ok((format!("Proposé aux admins : {path} (proposition {branch})"), true)),
+            Ok(_) => Ok((format!("{path} : instructions changées"), false)),
+            Err(e) if moved(&e) => Err("la tâche a changé entre-temps : rechargez la page".into()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A task's schedule changed (the page): its `schedule` (cron) or `at`
+    /// (once) line, its `tz` when given, checked.
+    pub(crate) async fn set_task_schedule(&self, scope: Scope, m: &Member, path: &str, cron: Option<&str>, at: Option<&str>, tz: Option<&str>) -> Result<String, String> {
+        self.set_task_header(scope, m, path, "replanifiée", |t| crate::schedule::set_when(t, cron, at, tz)).await
     }
 
     /// A task's header changed by `edit`, committed on main if the file did
@@ -803,7 +880,9 @@ impl Memory {
         let (now, at) = self.read(&repo, "main", path).await?;
         let now = now.ok_or("tâche inconnue")?;
         let new = edit(&now)?;
-        crate::schedule::parse(path, &new, (scope == Scope::Me).then_some(m.login.as_str()))?;
+        let login = (scope == Scope::Me).then_some(m.login.as_str());
+        crate::schedule::parse(path, &new, login)?;
+        crate::schedule::check_fresh(path, &new, Some(&now), login, chrono::Utc::now())?;
         let msg = format!("Tâche planifiée {what} : {path}");
         match self.change_on(&repo, "main", m, &msg, vec![json!({ "path": path, "content": new })], Some(&at)).await {
             Ok(_) => Ok(format!("{path} {what}")),
@@ -855,7 +934,9 @@ impl Memory {
 
     /// The persona template with the memory in it, for this member.
     pub async fn render(&self, template: &str, default_name: &str, m: &Member) -> String {
-        let org = self.snapshot(&self.org, "assistant/context.md", true).await.unwrap_or_else(|e| {
+        // Q4 (cards.rs): her own memory in cards first, once the team's is.
+        self.auto_migrate(m).await;
+        let org =self.snapshot(&self.org, "assistant/context.md", true).await.unwrap_or_else(|e| {
             tracing::warn!("team memory: {e}");
             Snapshot::default()
         });
@@ -865,13 +946,32 @@ impl Memory {
         });
         let who = if m.name.is_empty() { m.login.clone() } else { m.name.clone() };
         let mut mem = String::new();
+        // A memory in cards (cards.rs): its facts and preferences in full
+        // within the budget (what a context.md left there uses counts),
+        // its notes in the notes' index.
+        let in_cards = |s: &Snapshot, whose: &str, team: bool, budget: usize| {
+            s.cards.as_ref().map(|set| {
+                let legacy = s.context.trim().len().min(budget);
+                cards::render(set, whose, team, budget - legacy)
+            })
+        };
+        let org_cards = in_cards(&org, "équipe", true, TEAM_CONTEXT_BUDGET);
+        let mine_cards = in_cards(&mine, &format!("à {who}"), false, MY_CONTEXT_BUDGET);
+        if let Some((block, _)) = &org_cards {
+            mem.push_str(&format!("# Ce que tu sais de l'équipe (ses fiches : assistant/fiches/)\n\n{}\n\n", if block.is_empty() { "(rien encore)" } else { block }));
+        }
         if !org.context.trim().is_empty() {
             mem.push_str(&format!("# Ce que tu sais de l'équipe (mémoire de l'équipe : assistant/context.md)\n\n{}\n\n", cut(&org.context, TEAM_CONTEXT_BUDGET)));
         }
-        mem.push_str(&format!(
-            "# Ce que tu sais de {who} (sa mémoire personnelle : context.md, lui seul la voit)\n\n{}\n\n",
-            if mine.context.trim().is_empty() { "(rien encore)".to_string() } else { cut(&mine.context, MY_CONTEXT_BUDGET) }
-        ));
+        if let Some((block, _)) = &mine_cards {
+            mem.push_str(&format!("# Ce que tu sais de {who} (ses fiches : fiches/, lui seul les voit)\n\n{}\n\n", if block.is_empty() { "(rien encore)" } else { block }));
+        }
+        if mine_cards.is_none() || !mine.context.trim().is_empty() {
+            mem.push_str(&format!(
+                "# Ce que tu sais de {who} (sa mémoire personnelle : context.md, lui seul la voit)\n\n{}\n\n",
+                if mine.context.trim().is_empty() { "(rien encore)".to_string() } else { cut(&mine.context, MY_CONTEXT_BUDGET) }
+            ));
+        }
         // Skills: the member's, then the team's, then wagudesk's common
         // ones; a name already listed hides the next levels' (M7).
         let mut seen: Vec<&str> = Vec::new();
@@ -889,16 +989,23 @@ impl Memory {
                 index(&skills, mine.skills_more + org.skills_more, "memory_list, dossier skills/")
             ));
         }
-        let notes: Vec<String> = mine
-            .notes
-            .iter()
-            .map(|n| format!("- {} (à {who}) : {}", n.path, n.title))
+        let card_notes = |c: &Option<(String, Vec<String>)>| c.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+        let notes: Vec<String> = card_notes(&mine_cards)
+            .into_iter()
+            .chain(mine.notes.iter().map(|n| format!("- {} (à {who}) : {}", n.path, n.title)))
+            .chain(card_notes(&org_cards))
             .chain(org.notes.iter().map(|n| format!("- {} (équipe) : {}", n.path, n.title)))
             .collect();
-        if !notes.is_empty() || mine.notes_more + org.notes_more > 0 {
+        let cards_more = mine.cards.as_ref().map_or(0, |c| c.more) + org.cards.as_ref().map_or(0, |c| c.more);
+        if !notes.is_empty() || mine.notes_more + org.notes_more + cards_more > 0 {
+            let (read, in_cards) = if mine_cards.is_some() || org_cards.is_some() {
+                ("card_read pour une fiche [id], memory_read pour un fichier", " Une fiche [id] se lit avec card_read (son id) ; son fichier est fiches/<id>.md (scope \"me\") ou assistant/fiches/<id>.md (scope \"team\").")
+            } else {
+                ("memory_read", "")
+            };
             mem.push_str(&format!(
-                "# Tes notes\n\nLe détail rangé par sujet, ici le titre seulement : quand le sujet revient, lis la note avec memory_read (scope \"me\" pour celles de {who}, \"team\" pour celles de l'équipe) avant de redemander.\n\n{}\n\n",
-                index(&notes, mine.notes_more + org.notes_more, "memory_list, dossiers notes/ et assistant/notes/")
+                "# Tes notes\n\nLe détail rangé par sujet, ici le titre seulement : quand le sujet revient, lis la note avec {read} (scope \"me\" pour celles de {who}, \"team\" pour celles de l'équipe) avant de redemander.{in_cards}\n\n{}\n\n",
+                index(&notes, mine.notes_more + org.notes_more + cards_more, "memory_list, dossiers notes/ et assistant/notes/")
             ));
         }
         let (tz, now) = (crate::schedule::tz(), chrono::Utc::now());
@@ -910,24 +1017,40 @@ impl Memory {
             .collect();
         if !tasks.is_empty() || mine.tasks_more + org.tasks_more > 0 {
             mem.push_str(&format!(
-                "# Tes tâches planifiées\n\nElles tournent seules à l'heure dite (heure de l'équipe : {}), au nom de leur propriétaire ; leurs passages sont dans task_history.\n\n{}\n\n",
+                "# Tes tâches planifiées\n\nElles tournent seules à l'heure dite (heure de l'équipe : {}, sauf fuseau indiqué), au nom de leur propriétaire ; leurs passages sont dans task_history.\n\n{}\n\n",
                 tz.name(),
                 index(&tasks, mine.tasks_more + org.tasks_more, "memory_list, dossier tasks/")
             ));
         }
-        mem.push_str(&format!(
-            "# Ta mémoire\n\n\
-             Tu as deux mémoires, des fichiers que tu lis et écris avec memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete :\n\
+        let team_rule = if is_admin(m) {
+            "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
+                .replace("{who}", &who)
+        } else {
+            format!("{who} n'est pas admin : ce que tu y écris devient sa proposition, qu'un admin de l'équipe validera ; dis-le-lui.")
+        };
+        // A memory in cards (cards.rs) is read and written with the card
+        // tools; the files' how-to stays for one that is not (yet). With
+        // the flag, memory_append is not listed (Q6): memory_edit adds.
+        let (tools, add) = if cards::enabled() {
+            ("memory_list, memory_read, memory_edit, memory_write et memory_delete", cards::FILES_ADD)
+        } else {
+            (
+                "memory_list, memory_read, memory_append, memory_edit, memory_write et memory_delete",
+                "Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect).",
+            )
+        };
+        let files_howto = format!(
+            "Tu as deux mémoires, des fichiers que tu lis et écris avec {tools} :\n\
              - celle de {who} (scope \"me\") : context.md, ce que tu sais de lui et ses préférences ; notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md. Retiens-y, sans demander, ce qui servira plus tard (une préférence, une habitude, un fait sur son travail).\n\
              - celle de l'équipe (scope \"team\") : assistant/context.md, ce que tu sais de l'entreprise ; assistant/notes/<sujet>.md, le détail ; skills/<nom>/SKILL.md, les façons de faire de l'équipe. Toute l'équipe la voit : n'y mets que ce qui vaut pour tous ; {who} confirme chaque changement. {team_rule}\n\
-             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). Pour ajouter, memory_append ; pour changer un passage, memory_edit ; memory_write réécrit tout le fichier : lis-le d'abord (memory_read donne le commit à passer en expect). Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire.\n\
-             Une tâche qui doit revenir seule (« chaque lundi matin, fais le relevé ») devient une tâche planifiée : tasks/<nom>.md, dans la mémoire de {who} pour lui, dans celle de l'équipe pour l'équipe (owner obligatoire : au nom de qui elle tourne). En-tête entre deux lignes `---` : `schedule: 0 8 * * 1` (cron à cinq champs : minute heure jour mois jour-de-semaine, une seule minute : au plus une fois par heure), `owner: <login>` (équipe seulement), `enabled: true`, `max_turns: 20` au besoin ; puis les instructions, écrites comme une demande. Chaque passage coûte du crédit à l'équipe : propose un rythme raisonnable et fais confirmer l'horaire. Pour la couper, `enabled: false`. scripts/ garde des scripts, mais rien ne les exécute seul pour l'instant.",
-            team_rule = if is_admin(m) {
-                "{who} est admin : ses changements s'appliquent tout de suite. Les membres, eux, font des propositions : memory_proposals les montre, memory_accept ou memory_reject les tranche, sur demande de {who}."
-                    .replace("{who}", &who)
-            } else {
-                format!("{who} n'est pas admin : ce que tu y écris devient sa proposition, qu'un admin de l'équipe validera ; dis-le-lui.")
-            },
+             Dans l'ordre : un skill qui correspond, puis tes notes ; si rien ne correspond, cherche avec memory_search (des mots ou une « phrase », dans les deux mémoires) et task_history (ses conversations et tâches passées, par titre et résultat) et conversation_search (le texte de leurs messages ; cite le fil d'où vient un extrait), avant de redemander à {who} ce qu'on t'a déjà dit. Une façon de faire qui reviendra devient un skill : quand une tâche en plusieurs étapes vient de réussir, qu'elle reviendra et qu'aucun skill ne la couvre, propose-la une fois, à la fin, avec skill_suggest (rien n'est enregistré sans {who}) ; si {who} demande lui-même un skill, écris-le (en-tête `---` avec name et description, puis les étapes). Un context.md reste court (ce qui sert à chaque fois) ; le détail va dans une note, un sujet par fichier, première ligne `# Titre` (c'est ce que l'index montre). {add} Quand une écriture t'avertit qu'un context.md dépasse son budget, ou qu'il est coupé ci-dessus, range dans la même réponse : le détail dans une note, un résumé à la place ; sinon, pas de grand rangement de toi-même. Ne mets jamais de mot de passe ni de secret en mémoire."
+        );
+        let howto = if org_cards.is_some() || mine_cards.is_some() { cards::howto(&who, org_cards.is_some(), mine_cards.is_some(), &team_rule) } else { files_howto };
+        mem.push_str(&format!(
+            "# Ta mémoire\n\n{howto}\n\
+             Une tâche qui doit revenir seule (« chaque lundi matin, fais le relevé ») devient une tâche planifiée : tasks/<nom>.md, dans la mémoire de {who} pour lui, dans celle de l'équipe pour l'équipe (owner obligatoire : au nom de qui elle tourne). En-tête entre deux lignes `---` : `schedule: 0 8 * * 1` (cron à cinq champs : minute heure jour mois jour-de-semaine, une seule minute : au plus une fois par heure), ou, pour une seule fois (« vendredi à 9 h »), `at: 2026-12-18 09:00` (date et heure locales, à venir ; elle ne tourne qu'une fois et reste dans l'historique ; ratée de plus de {grace} minutes, serveur arrêté, elle n'est pas rattrapée) ; `tz: Europe/Zurich` si l'heure est celle d'un autre fuseau que celui de l'équipe ({tz}) ; `owner: <login>` (équipe seulement), `enabled: true`, `max_turns: 20` au besoin ; puis les instructions, écrites comme une demande. Écris l'heure locale telle que la personne la dit : jamais convertie en UTC. Une heure qui n'existe pas ou existe deux fois au changement d'heure est refusée pour `at` : propose une autre heure. Une tâche récurrente à une telle heure saute le passage qui n'existe pas et ne tourne qu'une fois quand l'heure se répète : dis-le si c'est le cas. Chaque passage coûte du crédit à l'équipe : propose un rythme raisonnable et fais confirmer l'horaire (le jour, la date et l'heure en toutes lettres). Pour la couper, `enabled: false`. Pour relancer les factures échues (Dolibarr), une tâche peut surveiller l'événement sans toi ni crédit : `event: facture-echue`, `mailbox: <boîte>` (une boîte de mail_accounts), `subject:` au besoin ; le corps est alors le texte du brouillon, avec {{client}}, {{facture}}, {{montant}}, {{reste}}, {{echeance}}, {{jours}} ; wagudesk prépare un brouillon de premier rappel par facture, n'envoie rien et prévient `owner`. scripts/ garde des scripts, mais rien ne les exécute seul pour l'instant.",
+            grace = crate::schedule::ONCE_GRACE_MINUTES,
+            tz = tz.name(),
         ));
         let name = org.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| default_name.to_string());
         let tone = org.tone.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "professionnel et chaleureux".into());
@@ -1009,14 +1132,20 @@ impl Memory {
     /// A file of a memory on main, and the commit it was read at. The
     /// team's scope also reads wagudesk's common skills, as
     /// `common/<name>/SKILL.md` (not git: no commit).
-    pub(crate) async fn page_file(&self, scope: Scope, m: &Member, path: &str) -> Result<(String, String), PageError> {
+    /// `rev`: a commit instead of main (a card's old version, lot 4).
+    pub(crate) async fn page_file(&self, scope: Scope, m: &Member, path: &str, rev: Option<&str>) -> Result<(String, String), PageError> {
         if scope == Scope::Team {
             if let Some(rest) = path.strip_prefix("common/") {
                 return self.common.iter().find(|(k, _)| k.path == rest).map(|(_, t)| (t.clone(), String::new())).ok_or((StatusCode::NOT_FOUND, "fichier inconnu".into()));
             }
         }
         let p = Self::readable(scope, path)?;
-        match self.read(&self.page_repo(scope, m), "main", &p).await {
+        let rev = match rev.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) if commit_id(r) => r,
+            Some(_) => return Err((StatusCode::BAD_REQUEST, "rev : 7 à 40 chiffres hexadécimaux".into())),
+            None => "main",
+        };
+        match self.read(&self.page_repo(scope, m), rev, &p).await {
             Ok((Some(t), _)) if t.len() > FILE_MAX => Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{p} : trop grand pour être montré ici"))),
             Ok((Some(t), at)) => Ok((t, at)),
             Ok((None, _)) => Err((StatusCode::NOT_FOUND, "fichier inconnu".into())),
@@ -1119,7 +1248,15 @@ impl Memory {
         let org = self.org.clone();
         let mine = format!("{PROPOSAL}{}", m.login);
         let mut out = Vec::new();
-        for (b, head) in self.branches(&org).await?.into_iter().filter(|(b, _)| b.starts_with(PROPOSAL) && (all || *b == mine)) {
+        // A batch of files (`wagu/memoire-<login>`), or one card's
+        // (`wagu/fiche-<login>/<id>`, cards.rs, Q1).
+        let of = |b: &str| -> Option<(String, Option<String>)> {
+            match b.strip_prefix(PROPOSAL) {
+                Some(l) => Some((l.to_string(), None)),
+                None => cards::proposal_of(b).map(|(l, r)| (l, Some(r.id()))),
+            }
+        };
+        for (b, head) in self.branches(&org).await?.into_iter().filter(|(b, _)| of(b).is_some_and(|(l, _)| all || *b == mine || l == m.login)) {
             // At its head as listed (it may move meanwhile: what is shown is
             // what accept/reject decide on), from where it left main.
             let r = self.get("merge-base", &[("repo", &org), ("from", "main"), ("to", &head)]).await?;
@@ -1134,7 +1271,8 @@ impl Memory {
             if changes.is_empty() {
                 continue;
             }
-            out.push(Proposal { login: b.trim_start_matches(PROPOSAL).to_string(), branch: b.clone(), head, changes, log: serde_json::from_str(&log).unwrap_or_default() });
+            let (login, card) = of(&b).unwrap_or_default();
+            out.push(Proposal { login, branch: b.clone(), card, head, changes, log: serde_json::from_str(&log).unwrap_or_default() });
         }
         Ok(out)
     }
@@ -1173,7 +1311,17 @@ impl Memory {
         let (b, head, heads) = self.proposal_at(proposal, expect).await?;
         let org = self.org.clone();
         let main = heads.iter().find(|(n, _)| n == "main").map(|(_, c)| c.clone()).ok_or("no main")?;
-        let msg = message(None, format!("Mémoire : proposition de {} acceptée", b.trim_start_matches(PROPOSAL)), trace);
+        let msg = match cards::proposal_of(&b) {
+            // A card's (§12.4): its title, who proposed it, and the thread
+            // it came from (else the one deciding).
+            Some((login, r)) => {
+                let (title, thread) = self.card_proposal_meta(&r, &head).await;
+                let thread = thread.or_else(|| trace.thread.map(|t| t.to_string()));
+                let t = thread.map(|t| format!("\nWagu-Thread: {t}")).unwrap_or_default();
+                format!("Fiche acceptée : {} (proposition de {login})\n\nWagu-Proposal: {login}{t}", title.chars().take(160).collect::<String>())
+            }
+            None => message(None, format!("Mémoire : proposition de {} acceptée", b.trim_start_matches(PROPOSAL)), trace),
+        };
         let v = self.post("merge", json!({ "repo": org, "branch": b, "commit": head, "into": "main", "who": who_json(m), "message": msg })).await?;
         let merged = v.get("commit").and_then(Value::as_str).ok_or("merge: no commit")?.to_string();
         self.post("update", json!({ "repo": org, "branch": "main", "commit": merged, "expect": main })).await?;
@@ -1212,6 +1360,82 @@ impl Memory {
 /// Without memory: the template's markers filled with defaults.
 pub fn render_plain(template: &str, name: &str) -> String {
     improvements_section(template, true).replace("{{NOM}}", name).replace("{{TON_MARQUE}}", "professionnel et chaleureux").replace("\n\n{{MEMOIRE}}", "").replace("{{MEMOIRE}}", "")
+}
+
+// ------------------------------------------- skill suggestions (suggest.rs)
+
+/// A skill as the suggestions see it (docs/BACKLOG.md 03): where it lives
+/// ("me", "team" or "common"), its name, description and path.
+pub(crate) struct SkillRef {
+    pub scope: &'static str,
+    pub name: String,
+    pub description: String,
+    /// skills/<folder>/SKILL.md (a common one's too: where a copy would go).
+    pub path: String,
+}
+
+impl Trace {
+    /// A change made from a page, about this conversation.
+    pub(crate) fn of_thread(thread: uuid::Uuid) -> Self {
+        Trace { thread: Some(thread), task: None }
+    }
+}
+
+impl Memory {
+    /// The member's skills, the team's and the common ones (all of each level).
+    pub(crate) async fn skills_of(&self, m: &Member) -> Result<Vec<SkillRef>, String> {
+        let mine = self.snapshot(&personal(&m.login), "context.md", false).await.unwrap_or_default();
+        let org = self.snapshot(&self.org, "assistant/context.md", true).await?;
+        let r = |scope, s: &Skill, path: String| SkillRef { scope, name: s.name.clone(), description: s.description.clone(), path };
+        Ok(mine
+            .skills
+            .iter()
+            .map(|s| r("me", s, s.path.clone()))
+            .chain(org.skills.iter().map(|s| r("team", s, s.path.clone())))
+            .chain(self.common.iter().map(|(s, _)| r("common", s, format!("skills/{}", s.path))))
+            .collect())
+    }
+
+    /// A skill's text where it lives now (None: no such file).
+    pub(crate) async fn skill_text(&self, scope: &str, m: &Member, path: &str) -> Result<Option<String>, String> {
+        match scope {
+            "me" => self.file(&personal(&m.login), path).await,
+            "team" => self.file(&self.org, path).await,
+            _ => Ok(self.common.iter().find(|(s, _)| format!("skills/{}", s.path) == path).map(|(_, t)| t.clone())),
+        }
+    }
+
+    /// A skill the user chose to keep, from its suggestion's card: the
+    /// whole file, where `target` says (theirs: main; the team's: main
+    /// from an admin, else their proposal). The file must not be there
+    /// yet, or be as it was when suggested (`base`). Ok: (proposed, the
+    /// commit or the proposal's branch). Errors in French (the page's).
+    pub(crate) async fn save_skill(&self, scope: Scope, m: &Member, path: &str, content: &str, base: Option<&str>, trace: &Trace) -> Result<(bool, String), String> {
+        if !path.starts_with("skills/") || !path.ends_with("/SKILL.md") || clean(path).is_err() {
+            return Err(format!("{path} : pas un skill"));
+        }
+        if secret(content).is_some() {
+            return Err("ce texte ressemble à un secret (mot de passe, clé, coordonnées bancaires) : retirez-le avant d'enregistrer".into());
+        }
+        if content.trim().is_empty() || content.len() > FILE_MAX {
+            return Err(format!("le skill doit avoir un texte, de {} Kio au plus", FILE_MAX / 1024));
+        }
+        let (repo, branch) = self.target(scope, m).await?;
+        let (now, at) = self.read(&repo, &branch, path).await?;
+        if now.as_deref().is_some_and(|n| Some(n) != base) {
+            return Err(format!("{path} a changé depuis la suggestion : demandez à l'assistant de la refaire"));
+        }
+        let name = path.trim_start_matches("skills/").trim_end_matches("/SKILL.md");
+        let msg = message(None, format!("Skill : {name} (suggestion acceptée)"), trace);
+        let c = self.commit(&repo, &branch, m, &msg, vec![json!({ "path": path, "content": content })], Some(&at)).await.map_err(|e| {
+            if moved(&e) { format!("{path} a changé pendant l'enregistrement : réessayez") } else { e }
+        })?;
+        Ok(match (c, branch.as_str()) {
+            (_, b) if b != "main" => (true, b.to_string()),
+            (Some(c), _) => (false, c),
+            (None, _) => (false, at),
+        })
+    }
 }
 
 // ------------------------------------------------------- write safety net
@@ -1396,6 +1620,10 @@ struct NoArgs {}
 /// A proposal's branch, from what the assistant gives ("wagu/memoire-ana" or "ana").
 fn proposal_branch(p: &str) -> Result<String, String> {
     let p = p.trim();
+    // A card's (cards.rs): `wagu/fiche-<login>/<id>`, login and id checked.
+    if p.starts_with(cards::PROPOSAL) {
+        return cards::proposal_of(p).map(|(l, r)| format!("{}{l}/{}", cards::PROPOSAL, r.id())).ok_or_else(|| format!("not a proposal: {p:?} (memory_proposals)"));
+    }
     let login = p.strip_prefix(PROPOSAL).unwrap_or(p);
     if login.is_empty() || !login.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
         return Err(format!("not a proposal: {p:?} (memory_proposals)"));
@@ -1478,12 +1706,26 @@ fn clean(p: &str) -> Result<String, String> {
 
 impl Tools {
     fn new(app: Arc<App>, mem: Arc<Memory>) -> Self {
-        Self { app, mem, tool_router: Self::tool_router() }
+        Self { app, mem, tool_router: Self::routes() }
+    }
+
+    /// The memory tools, and the card tools with AGENT_MEMORY_CARDS (cards.rs):
+    /// then memory_append is gone (Q6, replaced right away: a fact or a
+    /// preference is a card; a memory still in files adds with memory_edit
+    /// or memory_write).
+    fn routes() -> ToolRouter<Self> {
+        if cards::enabled() {
+            let mut r = Self::tool_router() + Self::card_router();
+            r.remove_route("memory_append");
+            r
+        } else {
+            Self::tool_router()
+        }
     }
 
     /// The tools without WRITES (a sub-agent's, M9): listed and callable.
     fn read_only(app: Arc<App>, mem: Arc<Memory>) -> Self {
-        let mut tool_router = Self::tool_router();
+        let mut tool_router = Self::routes();
         for w in WRITES {
             tool_router.remove_route(w);
         }
@@ -1522,7 +1764,7 @@ impl Tools {
             if content.len() > FILE_MAX {
                 return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
             }
-            self.task_ok(scope, m, p, &content)?;
+            self.task_ok(scope, m, p, &content, now.as_deref())?;
             match self.mem.change_on(&repo, &branch, m, msg, vec![json!({ "path": p, "content": content })], Some(&at)).await {
                 Ok(r) => return Ok(format!("{p}: {r}{}", budget(scope, p, content.len()).unwrap_or_default())),
                 Err(e) if moved(&e) => last = e,
@@ -1533,13 +1775,14 @@ impl Tools {
     }
 
     /// A scheduled task's file as it will be: a definition that runs
-    /// (schedule.rs), its owner a member.
-    fn task_ok(&self, scope: Scope, m: &Member, p: &str, content: &str) -> Result<(), String> {
+    /// (schedule.rs), its owner a member; `before`: the file as it was (a
+    /// one-off whose time went may stay as it is).
+    fn task_ok(&self, scope: Scope, m: &Member, p: &str, content: &str, before: Option<&str>) -> Result<(), String> {
         if !p.starts_with("tasks/") {
             return Ok(());
         }
         let login = (scope == Scope::Me).then_some(m.login.as_str());
-        crate::schedule::check_write(p, content, login, &self.app.members.get())
+        crate::schedule::check_write(p, content, before, login, &self.app.members.get())
     }
 
     fn repo(&self, scope: Scope, m: &Member) -> String {
@@ -1583,6 +1826,7 @@ impl Tools {
     async fn memory_read(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ReadArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = clean(&a.path)?;
+        self.plain_only(a.scope, &m, &p, false).await?;
         let rev = match (&a.proposal, a.scope) {
             (Some(b), Scope::Team) if !b.trim().is_empty() => proposal_branch(b)?,
             _ => "main".to_string(),
@@ -1612,7 +1856,7 @@ impl Tools {
             docs.extend(self.mem.common.iter().map(|(k, t)| ("common", k.path.as_str(), t.as_str())));
         }
         let hits = search(&docs, &terms);
-        let mut out: Vec<String> = hits.iter().take(SEARCH_HITS).map(|h| format!("[{}] {}:{}: {}", h.scope, h.path, h.line, h.excerpt)).collect();
+        let mut out: Vec<String> = hits.iter().take(SEARCH_HITS).map(|h| format!("[{}] {}:{}: {}", h.scope, cards::search_name(h.scope, &h.path), h.line, h.excerpt)).collect();
         if out.is_empty() {
             out.push(format!("nothing found for {} (in your memory and the team's; words of one letter are ignored). Past conversations: task_history.", a.query.trim()));
         } else if hits.len() > SEARCH_HITS {
@@ -1628,6 +1872,7 @@ impl Tools {
     async fn memory_edit(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<EditArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
+        self.plain_only(a.scope, &m, &p, true).await?;
         no_secret(&a.new)?;
         no_secret(a.message.as_deref().unwrap_or_default())?;
         let msg = message(a.message.as_deref(), format!("Mémoire : {p}"), &self.trace(&m, &meta));
@@ -1638,6 +1883,7 @@ impl Tools {
     async fn memory_append(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<AppendArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
+        // Not listed with AGENT_MEMORY_CARDS (routes, Q6).
         if a.text.trim().is_empty() {
             return Err("text is empty".into());
         }
@@ -1647,25 +1893,26 @@ impl Tools {
         self.rewrite(&m, a.scope, &p, &msg, |now| Ok(appended(now.unwrap_or_default(), &a.text))).await
     }
 
-    #[tool(description = "Write a file of a memory, whole (Markdown): a new file, or a rewrite (then pass the commit memory_read gave as expect; to add or change a passage, memory_append and memory_edit are safer). \"me\": what you keep about this user (context.md: facts and preferences; skills/<name>/SKILL.md; notes/…), saved at once, without asking. \"team\": what holds for the whole team (assistant/context.md, assistant/notes/…, skills/<name>/SKILL.md only), after the user confirms; from an admin it applies at once, from a member it becomes their proposal (wagu/memoire-<login>) that an admin accepts.")]
+    #[tool(description = "Write a file of a memory, whole (Markdown): a new file, or a rewrite (then pass the commit memory_read gave as expect; to add or change a passage, memory_edit, or memory_append where listed, is safer). \"me\": what you keep about this user (context.md: facts and preferences; skills/<name>/SKILL.md; notes/…), saved at once, without asking. \"team\": what holds for the whole team (assistant/context.md, assistant/notes/…, skills/<name>/SKILL.md only), after the user confirms; from an admin it applies at once, from a member it becomes their proposal (wagu/memoire-<login>) that an admin accepts.")]
     async fn memory_write(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<WriteArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
+        self.plain_only(a.scope, &m, &p, true).await?;
         if a.content.len() > FILE_MAX {
             return Err(format!("over {} KiB: keep the memory short", FILE_MAX / 1024));
         }
         no_secret(&a.content)?;
         no_secret(a.message.as_deref().unwrap_or_default())?;
-        self.task_ok(a.scope, &m, &p, &a.content)?;
         let (repo, branch) = self.mem.target(a.scope, &m).await?;
         let (now, at) = self.mem.read(&repo, &branch, &p).await?;
+        self.task_ok(a.scope, &m, &p, &a.content, now.as_deref())?;
         let reread = || {
             let how = if branch == "main" { String::new() } else { format!(" with proposal \"{branch}\"") };
             format!("`{p}` changed since you read it: read it again (memory_read{how}) and redo your change on what is there now, or change only your passage with memory_edit")
         };
         if let Some(now) = &now {
             match a.expect.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-                None => return Err(format!("`{p}` exists: read it first (memory_read) and pass the commit it gives as expect, or use memory_append / memory_edit")),
+                None => return Err(format!("`{p}` exists: read it first (memory_read) and pass the commit it gives as expect, or use {}", if cards::enabled() { "memory_edit" } else { "memory_append / memory_edit" })),
                 // A commit id only: a branch name ("main", "HEAD") is the tip,
                 // always "unchanged" (the lost update §5 prevents).
                 Some(e) if !commit_id(e) => return Err(format!("expect {e:?} is not a commit: read `{p}` again (memory_read) and pass the commit it gives")),
@@ -1689,6 +1936,7 @@ impl Tools {
     async fn memory_delete(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<DeleteArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let p = Self::writable(a.scope, &a.path)?;
+        self.plain_only(a.scope, &m, &p, true).await?;
         // The message stays in the history (and on GitHub for the team's).
         no_secret(a.message.as_deref().unwrap_or_default())?;
         let msg = message(a.message.as_deref(), format!("Mémoire : {p} supprimé"), &self.trace(&m, &meta));
@@ -1704,14 +1952,20 @@ impl Tools {
         admin_only(&m)?;
         let mut out = String::new();
         for p in self.mem.proposals(&m, true).await? {
-            out.push_str(&format!("## {} (de {}, head {})\n", p.branch, p.login, p.head));
+            match &p.card {
+                Some(id) => out.push_str(&format!("## {} (fiche {id}, de {}, head {})\n", p.branch, p.login, p.head)),
+                None => out.push_str(&format!("## {} (de {}, head {})\n", p.branch, p.login, p.head)),
+            }
             for (st, path) in &p.changes {
                 out.push_str(&format!("- {st} {path}\n"));
             }
             for l in &p.log {
                 out.push_str(&format!("  · {}\n", l.get("subject").and_then(Value::as_str).unwrap_or("")));
             }
-            out.push_str(&format!("To see a file as proposed: memory_read with path and proposal \"{}\".\n\n", p.branch));
+            match &p.card {
+                Some(id) => out.push_str(&format!("To see the card as proposed: card_read with scope \"team\", id \"{id}\" and proposal \"{}\".\n\n", p.branch)),
+                None => out.push_str(&format!("To see a file as proposed: memory_read with path and proposal \"{}\".\n\n", p.branch)),
+            }
         }
         Ok(if out.is_empty() { "No proposal for the team's memory.".into() } else { out })
     }
@@ -1915,13 +2169,13 @@ mod tests {
     #[test]
     fn read_only_tool_set() {
         // Every memory tool is a read or a write (a new one must be sorted).
-        let all: Vec<String> = Tools::tool_router().list_all().into_iter().map(|t| t.name.to_string()).collect();
+        let all: Vec<String> = (Tools::tool_router() + Tools::card_router()).list_all().into_iter().map(|t| t.name.to_string()).collect();
         for n in &all {
             assert_eq!(READ_ONLY.contains(&n.as_str()) as u8 + WRITES.contains(&n.as_str()) as u8, 1, "{n}: in READ_ONLY or WRITES, once");
         }
         assert_eq!(all.len(), READ_ONLY.len() + WRITES.len());
         // The sub-agent's router: the reads only, the writes not callable.
-        let mut ro = Tools::tool_router();
+        let mut ro = Tools::tool_router() + Tools::card_router();
         for w in WRITES {
             ro.remove_route(w);
         }

@@ -9,7 +9,8 @@
 //!   [github] issues_repo: where improvement notes are published).
 //!
 //! Its env: AGENT_GATEWAY_KEY (gopass <id>/agent-gateway-key, made once:
-//! the gateway adds it, the agent checks it), AGENT_DIR.
+//! the gateway adds it, the agent checks it), AGENT_DIR, AGENT_MEMORY_CARDS
+//! (customer.toml [agent] memory = "cards": "cards", else empty; docs/MEMORY.md §12).
 
 use crate::util::{secret_get, secret_put, random_hex, write_private_replace};
 use crate::Ctx;
@@ -33,7 +34,16 @@ impl Ctx {
                 k
             }
         };
-        Ok(vec![("AGENT_GATEWAY_KEY", key), ("AGENT_DIR", self.agent_dir(id).display().to_string())])
+        Ok(vec![("AGENT_GATEWAY_KEY", key), ("AGENT_DIR", self.agent_dir(id).display().to_string()), ("AGENT_MEMORY_CARDS", memory_env(self.memory(id)?).into())])
+    }
+
+    /// customer.toml [agent] memory (files when there is no workspace yet;
+    /// a value that is neither files nor cards: an error, nothing deployed).
+    pub fn memory(&self, id: &str) -> Result<crate::MemoryMode> {
+        if !self.ws(id).join("customer.toml").exists() {
+            return Ok(crate::MemoryMode::Files);
+        }
+        Ok(self.customer_file(id)?.agent.memory)
     }
 
     /// members.json and tools.json (contents).
@@ -86,5 +96,28 @@ impl Ctx {
         crate::remote::put_private(self, &format!("customers/{id}/agent/members.json"), &members)?;
         crate::remote::put_private(self, &format!("customers/{id}/agent/tools.json"), &tools)?;
         Ok(())
+    }
+}
+
+/// AGENT_MEMORY_CARDS for wgd-agent (agent/src/cards.rs `enabled`): "cards",
+/// or empty (files, the agent as before).
+pub fn memory_env(m: crate::MemoryMode) -> &'static str {
+    match m {
+        crate::MemoryMode::Cards => "cards",
+        crate::MemoryMode::Files => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn memory_flag() {
+        assert_eq!(super::memory_env(crate::MemoryMode::Cards), "cards");
+        assert_eq!(super::memory_env(crate::MemoryMode::Files), "");
+        // No [agent]: files.
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n").unwrap();
+        assert_eq!(cf.agent.memory, crate::MemoryMode::Files);
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nmemory = \"cards\"\n").unwrap();
+        assert_eq!(super::memory_env(cf.agent.memory), "cards");
     }
 }

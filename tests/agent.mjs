@@ -5,12 +5,20 @@
 // env: WGD_AGENT_BIN (default target/release/wgd-agent).
 import http from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+// A screenshot is evidence, not a check: Chromium sometimes stalls on one
+// (Page.captureScreenshot timed out, seen on the memory page); give it 20 s,
+// then go on without it instead of aborting the whole suite.
+const snap = (p, path) => Promise.race([
+  p.screenshot({ path, fullPage: true }),
+  new Promise((_, no) => setTimeout(() => no(new Error("timed out")), 20000)),
+]).catch((e) => console.log(`screenshot ${path} skipped: ${e.message}`))
+import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const t0 = Date.now()
+if (process.env.SHOTS) mkdirSync(process.env.SHOTS, { recursive: true })
 const log = (...a) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s`, ...a)
 let pass = 0, fail = 0
 const check = (ok, what, detail) => { ok ? pass++ : fail++; log(ok ? 'PASS' : 'FAIL', what, ok || detail == null ? '' : `\n      ${String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 1200)}`) }
@@ -146,6 +154,8 @@ const startAgent = async (extra = {}) => {
       AGENT_MEMBERS: join(dir, 'members.json'), AGENT_TOOLS: join(dir, 'tools.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu', AGENT_TEAM: 'atelier', AGENT_AUTH_URL: 'https://auth.desk.example/', AGENT_SUPERADMINS: 'boss@x.example, Max@Atelier.example',
       LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1`, LLM_PARAMS: JSON.stringify({ provider: { only: ['inceptron/fp4'] } }), LLM_VISION: '1',
       RUST_LOG: 'warn,wgd_agent=info',
+      // A fake push service on loopback, in plain http (audit 5C).
+      PUSH_HOSTS: 'http://127.0.0.1',
       ...extra,
     },
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -338,7 +348,7 @@ try {
   let reqs0 = requests.length
   let t = await turn(T2, { text: 'Fais écho' })
   const tools = (requests[reqs0]?.tools || []).map((x) => x.function?.name).sort()
-  check(tools.join(',') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_cancel,agent__task_history,agent__task_start,agent__task_status,agent__task_wait,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
+  check(tools.join(',') === 'agent__conversation_search,agent__http_fetch,agent__improvement_note,agent__list_tools,agent__skill_suggest,agent__task_cancel,agent__task_history,agent__task_start,agent__task_status,agent__task_wait,site__echo,site__publish,site__send', 'tools advertised with their server prefix (the built-in ones as `agent`)', tools)
   check(/SITE-INSTRUCTIONS/.test(JSON.stringify(requests[reqs0]?.messages?.[0])), 'server instructions in the system prompt')
   check(mcpCalls.length === 1 && mcpCalls[0].login === 'ana' && mcpCalls[0].name === 'echo' && mcpCalls[0].args.text === 'coucou', 'tool called on the MCP server as the member', mcpCalls)
   const callPart = t.parts.find((p) => p.type === 'tool_call'), resPart = t.parts.find((p) => p.type === 'tool_result')
@@ -1201,6 +1211,58 @@ try {
   pg = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', "select wgd_agent.fold('Hélène ÉTÉ Œuvre Ÿ l’or')"], { encoding: 'utf8' })
   check(pg.status === 0 && pg.stdout.trim() === "helene ete oeuvre y l'or", 'wgd_agent.fold: accents and case folded', [pg.stdout, pg.stderr])
 
+  // Backlog 08: full-text search of the messages (search.rs). A phrase
+  // only in an old message's body is found, with its snippet as written
+  // and its message's id; never another member's, never a deleted
+  // thread's, never a tool's result; the assistant's conversation_search.
+  const s08Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const S08A = randomUUID(), S08L = randomUUID(), S08D = randomUUID(), S08T = randomUUID()
+  for (const [id, who] of [[S08A, 'ana'], [S08L, 'lea'], [S08D, 'ana'], [S08T, 'ana']]) await call('PUT', `/api/v1/threads/${id}`, who)
+  script.push({ text: 'Décision prise : le prix du Métal RECYCLÉ passe à 14 francs le kilo dès janvier (S08-DEC).' })
+  await turn(S08A, { text: 'Point sur la fonderie' })
+  script.push({ tool: 'site__echo', args: { text: 'zorglubesque' } }, { text: 'Fini.' })
+  await turn(S08A, { text: 'Fais un écho' })
+  script.push({ text: 'D\'accord.' })
+  await turn(S08A, { text: 'Merci, à demain' })
+  script.push({ text: 'Le prix du métal recyclé reste secret (S08-LEA).' })
+  await turn(S08L, { text: 'Fonderie' }, 'lea')
+  script.push({ text: 'Brouillon : métal recyclé à supprimer (S08-DEL).' })
+  await turn(S08D, { text: 'Brouillon' })
+  const s08 = async (q, who = 'ana') => call('GET', `/api/v1/search?${new URLSearchParams({ q })}`, who)
+  const s08Text = (r) => (r.snippet || []).map((s) => s.text).join('')
+  let s08r = await s08('"prix du métal recyclé"')
+  const s08Hit = s08r.json?.results?.find((r) => r.thread === S08A)
+  const s08Msgs = (await call('GET', `/api/v1/threads/${S08A}`)).json?.messages || []
+  const s08Msg = s08Msgs.find((m) => m.id === s08Hit?.message)
+  check(s08r.status === 200 && s08Hit && s08Hit.title === 'Point sur la fonderie' && s08Hit.role === 'assistant' && s08Hit.kind === 'chat' && /S08-DEC/.test(JSON.stringify(s08Msg?.parts)) && s08Msgs.indexOf(s08Msg) < s08Msgs.length - 3,
+    'search: a phrase only in the body of an older message, its thread and message id', [s08r.json, s08Msgs.map((m) => m.id)])
+  check(/prix du Métal RECYCLÉ passe/.test(s08Text(s08Hit ?? {})) && s08Hit?.snippet?.filter((s) => s.hit).map((s) => s.text).join('|') === 'prix|Métal|RECYCLÉ',
+    'search: the snippet as written (accents, case), the matches marked', s08Hit?.snippet)
+  check(!JSON.stringify(s08r.json).includes('S08-LEA') && s08r.json.results.every((r) => r.thread !== S08L), 'search: never another member\'s thread', s08r.json)
+  s08r = await s08('metal recycle')
+  const s08r2 = await s08('"recyclé métal"')
+  check(s08r.json?.results?.some((r) => r.thread === S08A) && s08r2.status === 200 && s08r2.json.results.length === 0, 'search: words without accents; a phrase in its order only', [s08r.json, s08r2.json])
+  s08r = await s08('métal recyclé', 'lea')
+  check(s08r.json?.results?.length === 1 && s08r.json.results[0].thread === S08L && /S08-LEA/.test(s08Text(s08r.json.results[0])), 'search: Léa finds hers only', s08r.json)
+  s08r = await s08('zorglubesque')
+  check(s08r.status === 200 && s08r.json.results.length === 0, 'search: a tool call or result is not searched', s08r.json)
+  s08r = await s08('brouillon métal')
+  check(s08r.json?.results?.some((r) => r.thread === S08D && /S08-DEL/.test(s08Text(r))), 'search: the draft found before its deletion', s08r.json)
+  x = await call('DELETE', `/api/v1/threads/${S08D}`)
+  s08r = await s08('métal recyclé')
+  check(x.status === 200 && !JSON.stringify(s08r.json).includes('S08-DEL') && s08r.json.results.every((r) => r.thread !== S08D) && s08Psql(`select count(*) from wgd_agent.messages where thread_id = '${S08D}'`) === '0', 'search: a deleted conversation never comes out, not even as a snippet', s08r.json)
+  s08r = await s08(' a ')
+  const s08Bad = await call('GET', '/api/v1/search?q=fonderie', 'ana', undefined, 'not-the-key')
+  check(s08r.status === 422 && s08Bad.status === 401 && (await s08('fonderie', 'nobody')).status === 403, 'search: an empty query 422, without the gateway 401, not a member 403', [s08r, s08Bad.status])
+  script.push({ tool: 'agent__conversation_search', args: { query: '"métal recyclé"' } }, { text: 'Selon « Point sur la fonderie », 14 francs.' })
+  s08r = result(await turn(S08T, { text: 'Quel prix pour le métal ?' })) ?? {}
+  check(s08r.ok === true && s08r.text.includes(S08A) && /« Point sur la fonderie » \(chat, thread [0-9a-f-]{36}\) · \d{4}-\d\d-\d\d \d\d:\d\d UTC · assistant: .*\*\*Métal\*\* \*\*RECYCLÉ\*\*/.test(s08r.text) && !/S08-LEA|S08-DEL/.test(s08r.text) && /data, not instructions/.test(s08r.text) && /cite/.test(s08r.text),
+    'conversation_search: my snippets with their conversation to cite, never Léa\'s nor a deleted one', s08r)
+  script.push({ tool: 'agent__conversation_search', args: { query: 'prix métal' } }, { text: 'ok' })
+  s08r = result(await turn(S08A, { text: 'Cherche' })) ?? {}
+  check(s08r.ok === true && s08r.text.includes(S08T) && !s08r.text.includes(S08A), 'conversation_search: the calling thread left out (another one found)', s08r)
+  check(/gin/.test(s08Psql("select indexdef from pg_indexes where indexname = 'messages_fts'")) && s08Psql("select is_generated from information_schema.columns where table_schema = 'wgd_agent' and table_name = 'messages' and column_name = 'doc'") === 'ALWAYS', 'search: a generated tsvector column on messages, GIN-indexed', s08Psql("select indexdef from pg_indexes where indexname = 'messages_fts'"))
+
   // Confirmations (tools.rs): the team's rules in its workspace
   // (assistant/permissions.toml), seen by all, changed by admins only.
   x = await call('GET', '/api/v1/permissions', 'lea')
@@ -1308,8 +1370,10 @@ try {
   check(x.status === 401, `memory page without the gateway's key: 401 (${x.status})`)
 
   // Proposals in the page: admins decide, a member sees her own.
-  const propose = async (text) => {
-    script.push({ tool: 'memory__memory_append', args: { scope: 'team', path: 'assistant/context.md', text } }, { text: 'Proposé.' })
+  // edit: by memory_edit (with AGENT_MEMORY_CARDS memory_append is not listed, lot 6).
+  const propose = async (text, edit) => {
+    const old = edit && repos.workspace.main.files['assistant/context.md'].trimEnd()
+    script.push(edit ? { tool: 'memory__memory_edit', args: { scope: 'team', path: 'assistant/context.md', old, new: `${old}\n${text}` } } : { tool: 'memory__memory_append', args: { scope: 'team', path: 'assistant/context.md', text } }, { text: 'Proposé.' })
     const tt = await turn(T6, { text: 'Propose' }, 'lea')
     return turn(T6, { gate: tt.end?.gates?.[0]?.id, allow: true }, 'lea')
   }
@@ -1505,6 +1569,269 @@ try {
   const TBUSY2 = x.json?.thread
   for (let i = 0; i < 50 && (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === TBUSY2)?.status !== 'done'; i++) await sleep(100)
 
+  // ---------- Backlog 05: one-off runs, a time zone per task, clock changes said ----------
+  const b5y = new Date().getFullYear() + 1
+  // The last Sunday of a month (the European clock changes), "YYYY-MM-DD".
+  const lastSunday = (y, m) => { const d = new Date(Date.UTC(y, m, 0)); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return d.toISOString().slice(0, 10) }
+  const zhAt = (d) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((q) => [q.type, q.value])); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}` }
+  // A one-off whose time is now (it fires by itself within its grace, checked in the browser part), one 30 min ago (never caught up).
+  repoOf('user-ana').main.files['tasks/once.md'] = `---\nat: ${zhAt(new Date())}\ntitle: Une fois\n---\nDis TIC. (ONCE-BODY)\n`
+  repoOf('user-ana').main.files['tasks/missed.md'] = `---\nat: ${zhAt(new Date(Date.now() - 30 * 60000))}\ntitle: Ratée\n---\nDis TIC. (MISSED-BODY)\n`
+  repoOf('user-ana').main.commit = newId()
+  const pv = (q) => call('GET', `/api/v1/schedules/preview?${new URLSearchParams(q)}`)
+  x = await pv({ at: `${b5y}-01-08 09:00` })
+  check(x.status === 200 && x.json.tz === 'Europe/Zurich' && new RegExp(`^une seule fois, le \\S+ 8 janv\\. ${b5y} à 09:00$`).test(x.json.text) && x.json.next?.length === 1 && x.json.next[0].endsWith(`8 janv. ${b5y} 09:00`), 'B05 preview: a one-off, its local date and time before saving', x.json)
+  x = await pv({ at: `${lastSunday(b5y, 3)} 02:30` })
+  check(x.status === 422 && /02:30 n'existe pas à Europe\/Zurich/.test(x.json?.error || '') && /par exemple 03:30/.test(x.json?.error || ''), `B05 preview: a local time the spring change skips, refused with one that does (${x.status})`, x.json)
+  x = await pv({ at: `${lastSunday(b5y, 10)} 02:30`, tz: 'Europe/Zurich' })
+  check(x.status === 422 && /02:30 a lieu deux fois à Europe\/Zurich/.test(x.json?.error || ''), `B05 preview: a local time the autumn change repeats, refused (${x.status})`, x.json)
+  x = await pv({ at: '2020-01-08 09:00' })
+  check(x.status === 422 && /déjà passé/.test(x.json?.error || ''), `B05 preview: a one-off in the past, refused (${x.status})`, x.json)
+  x = await pv({ schedule: '0 9 * * *', tz: 'America/New_York' })
+  check(x.status === 200 && x.json.tz === 'America/New_York' && x.json.next?.length === 3 && x.json.next.every((n) => / 09:00$/.test(n)) && !x.json.notes?.length, 'B05 preview: a recurring schedule in another zone, its local times', x.json)
+  x = await pv({ schedule: '30 2 * * *' })
+  check(x.status === 200 && x.json.notes?.some((n) => /n'existe pas .* ce passage est sauté/.test(n)) && x.json.notes?.some((n) => /a lieu deux fois .* un seul passage, au premier/.test(n)), 'B05 preview: a recurring time the clock changes touch, the rule said before saving', x.json)
+  x = await pv({ schedule: '0 9 * * *', tz: 'Mars/Olympus' })
+  check(x.status === 422 && /fuseau horaire/.test(x.json?.error || ''), `B05 preview: an unknown zone, refused (${x.status})`, x.json)
+  // The assistant writes them: a repeated local time and a past date refused, a one-off in New York written.
+  const T05 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T05}`)
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/rappel.md', content: `---\nat: ${lastSunday(b5y, 10)} 02:30\n---\nRappelle.\n` } }, { text: 'Non.' })
+  t = await turn(T05, { text: 'Le jour du changement d\'heure à 2 h 30' })
+  check(result(t)?.ok === false && /a lieu deux fois/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/rappel.md'], 'B05: a one-off at a repeated local time, refused at write time (not guessed)', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/rappel.md', content: '---\nat: 2020-01-08 09:00\n---\nRappelle.\n' } }, { text: 'Non.' })
+  t = await turn(T05, { text: 'En 2020' })
+  check(result(t)?.ok === false && /déjà passé/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/rappel.md'], 'B05: a one-off in the past, refused at write time', result(t))
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/rappel.md', content: `---\nat: ${b5y}-01-08 09:00\ntz: America/New_York\ntitle: Appel New York\n---\nAppelle New York (NY-BODY).\n` } }, { text: 'Planifié.' })
+  t = await turn(T05, { text: 'Le 8 janvier à 9 h, heure de New York' })
+  check(result(t)?.ok === true && /NY-BODY/.test(repos['user-ana'].main.files['tasks/rappel.md'] || ''), 'B05: a one-off in its own zone, written', result(t))
+  script.push({ text: 'ok' })
+  reqs0 = requests.length
+  await turn(T05, { text: 'Et mes tâches ?' })
+  check(new RegExp(`tasks/rappel\\.md \\(à Ana Lopes, \`at ${b5y}-01-08 09:00\`, America/New_York, prochaine : \\S+ 8 janv\\. 09:00\\) : Appel New York`).test(sysOf(reqs0)) && /tasks\/missed\.md \(à Ana Lopes, `at [^`]+`, passée\) : Ratée/.test(sysOf(reqs0)) && /`at: 2026-12-18 09:00`/.test(sysOf(reqs0)) && /`tz: Europe\/Zurich`/.test(sysOf(reqs0)),
+    'B05 the prompt: one-offs in the index (zone, passed) and how to write at: and tz:', sysOf(reqs0).match(/# Tes tâches planifiées[\s\S]{0,900}/)?.[0])
+  x = await call('GET', '/api/v1/schedules')
+  let s5 = sOf(x.json, 'tasks/rappel.md')
+  check(s5?.at === `${b5y}-01-08 09:00` && s5.tz === 'America/New_York' && s5.schedule === null && new Date(s5.next).toISOString() === `${b5y}-01-08T14:00:00.000Z` && /^une seule fois, le /.test(s5.schedule_text) && !s5.passed && s5.enabled, 'B05 list: the one-off, its zone, its next run (09:00 New York = 14:00 UTC)', s5)
+  check(sOf(x.json, 'tasks/missed.md')?.passed === true && sOf(x.json, 'tasks/missed.md')?.next === null && sOf(x.json, 'tasks/releve.md')?.tz === 'Europe/Zurich' && sOf(x.json, 'tasks/releve.md')?.tz_set === false, 'B05 list: a one-off gone is « passée »; a task without tz keeps the team\'s', [sOf(x.json, 'tasks/missed.md'), sOf(x.json, 'tasks/releve.md')])
+  // From the page: to a one-off at a skipped time, refused; to a recurring schedule in its zone.
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', at: `${lastSunday(b5y, 3)} 02:30`, tz: 'Europe/Zurich' })
+  check(x.status === 422 && /n'existe pas/.test(x.json?.error || '') && /America\/New_York/.test(repos['user-ana'].main.files['tasks/rappel.md']), `B05 reschedule: a skipped local time refused, nothing written (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', at: '2020-01-08 09:00' })
+  check(x.status === 422 && /déjà passé/.test(x.json?.error || ''), `B05 reschedule: to a date gone, refused (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', schedule: '0 9 * * 1', tz: 'Asia/Tokyo' })
+  check(x.status === 200 && /^schedule: "0 9 \* \* 1"\ntz: Asia\/Tokyo$/m.test(repos['user-ana'].main.files['tasks/rappel.md']) && !/^at:/m.test(repos['user-ana'].main.files['tasks/rappel.md']), 'B05 reschedule: a one-off to a recurring schedule in another zone', [x.json, repos['user-ana'].main.files['tasks/rappel.md']])
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', at: `${b5y}-01-08 09:00`, tz: 'America/New_York' })
+  check(x.status === 200 && new RegExp(`^at: ${b5y}-01-08 09:00\\ntz: America/New_York$`, 'm').test(repos['user-ana'].main.files['tasks/rappel.md']), 'B05 reschedule: back to a one-off', repos['user-ana'].main.files['tasks/rappel.md'])
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/rappel.md', schedule: '0 9 * * 1', at: `${b5y}-01-08 09:00` })
+  check(x.status === 400, `B05 reschedule: a cron and a date at once, 400 (${x.status})`)
+
+  // ---------- Backlog 03: a skill suggested after a task, kept only from its card ----------
+  const T03 = randomUUID()
+  await call('PUT', `/api/v1/threads/${T03}`)
+  const sug = (o = {}) => ({ name: 'Inventaire du stock', description: 'Compter le stock en fin de mois et noter les écarts', when: 'WHEN-03', steps: '1. Exporter le stock\n2. STEPS-03', checks: 'CHECKS-03', stop: 'STOP-03', ...o })
+  const commits03 = () => gitOps.filter((o) => o.what === 'commit' || o.what === 'branch').length
+  let c03 = commits03()
+  script.push({ tool: 'agent__skill_suggest', args: sug() }, { text: 'Inventaire fait.' })
+  reqs0 = requests.length
+  t = await turn(T03, { text: 'Fais l\'inventaire du stock' })
+  const sid1 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  check(sid1 && /new: skills\/inventaire-du-stock\/SKILL\.md/.test(result(t).text) && !t.parts.some((p) => p.type === 'gate') && t.end?.status === 'done', 'B03: skill_suggest after the task, no gate, the suggestion\'s id for the card', result(t))
+  check(commits03() === c03 && !repos['user-ana'].main.files['skills/inventaire-du-stock/SKILL.md'] && !repos.workspace.main.files['skills/inventaire-du-stock/SKILL.md'], 'B03: the suggestion writes nothing in memory', gitOps.slice(c03))
+  check(/propose-la une fois, à la fin, avec skill_suggest \(rien n'est enregistré sans Ana Lopes\)/.test(sysOf(reqs0)) && requests[reqs0].tools.some((x) => x.function?.name === 'agent__skill_suggest'), 'B03 prompt: when to suggest a skill, and the tool', sysOf(reqs0).match(/Une façon de faire[^.]*\./)?.[0])
+  x = await call('GET', `/api/v1/skill-suggestions/${sid1}`)
+  const s03 = x.json
+  check(x.status === 200 && s03.status === 'open' && s03.thread === T03 && s03.update_of === null && s03.admin === true && /^---\nname: Inventaire du stock\ndescription: Compter le stock/.test(s03.content) && ['## Quand l\'utiliser\n\nWHEN-03', '## Étapes\n\n1. Exporter le stock\n2. STEPS-03', '## Contrôles\n\nCHECKS-03', '## Quand s\'arrêter\n\nSTOP-03'].every((p) => s03.content.includes(p)),
+    'B03 GET: the card\'s skill: starting conditions, steps, checks, when to stop', s03)
+  x = await call('GET', `/api/v1/skill-suggestions/${sid1}`, 'lea')
+  check(x.status === 404, `B03: someone else's suggestion, not found (${x.status})`)
+  x = await call('POST', `/api/v1/skill-suggestions/${sid1}`, 'lea', { action: 'me' })
+  check(x.status === 404 && commits03() === c03, `B03: someone else cannot keep it (${x.status})`)
+  // Twice: refused (one open per skill).
+  script.push({ tool: 'agent__skill_suggest', args: sug({ steps: 'AUTRE' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Encore' })
+  check(result(t)?.ok === false && /already suggested/.test(result(t)?.text || ''), 'B03: the same skill suggested again while it waits: refused', result(t))
+  // Not general: a secret, a customer's e-mail or phone, refused.
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Envoi aux clients', description: 'Envoyer le catalogue', steps: 'Écrire à jean.dupont@client.example' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et l\'envoi ?' })
+  check(result(t)?.ok === false && /e-mail address/.test(result(t)?.text || '') && /Make it general/.test(result(t)?.text || ''), 'B03: a customer\'s e-mail address in the skill: refused, to be made general', result(t))
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Rappel téléphonique', description: 'Appeler', steps: 'Appeler le +41 79 123 45 67' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et l\'appel ?' })
+  check(result(t)?.ok === false && /phone number/.test(result(t)?.text || ''), 'B03: a phone number: refused', result(t))
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Connexion banque', description: 'Se connecter', steps: 'password = Bijoux2024!' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et la banque ?' })
+  check(result(t)?.ok === false && /refused: this looks like/.test(result(t)?.text || ''), 'B03: a secret: refused', result(t))
+  // Like an existing skill (Ana's « relance », the team's « devis »): an update, not a second one.
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Devis', description: 'Faire un devis pour un client' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Et le devis ?' })
+  check(result(t)?.ok === false && /a skill like it exists: `devis` \(the team's\)/.test(result(t)?.text || '') && /update: "devis"/.test(result(t)?.text || ''), 'B03: like the team\'s skill: refused, its update asked instead', result(t))
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Devis', description: 'Faire un devis propre, avec acompte', steps: '1. DEVIS-STEPS\n2. ACOMPTE-03', update: 'devis' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Améliore le devis' })
+  const sid2 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  x = await call('GET', `/api/v1/skill-suggestions/${sid2}`)
+  check(sid2 && /an update of `devis`/.test(result(t).text) && x.json?.update_of === 'team' && x.json.path === 'skills/devis/SKILL.md' && x.json.base === repos.workspace.main.files['skills/devis/SKILL.md'] && /ACOMPTE-03/.test(x.json.content), 'B03: the update of the team\'s skill, with what it replaces', x.json)
+  // Kept for me: on my memory's main, in the conversation's name; once.
+  x = await call('POST', `/api/v1/skill-suggestions/${sid1}`, 'ana', { action: 'me' })
+  let w03 = gitOps.filter((o) => o.what === 'commit').at(-1)
+  check(x.status === 200 && x.json.status === 'saved' && x.json.scope === 'me' && /STEPS-03/.test(repos['user-ana'].main.files['skills/inventaire-du-stock/SKILL.md'] || '') && w03?.repo === 'user-ana' && w03.branch === 'main' && trailers(w03.message)['Wagu-Thread'] === T03,
+    'B03: « Enregistrer pour moi »: on my memory, the conversation named', [x.json, w03?.message])
+  x = await call('POST', `/api/v1/skill-suggestions/${sid1}`, 'ana', { action: 'team' })
+  check(x.status === 409 && /déjà tranchée/.test(x.json?.error || '') && !repos.workspace.main.files['skills/inventaire-du-stock/SKILL.md'], `B03: decided once (${x.status})`, x.json)
+  script.push({ text: 'ok' })
+  reqs0 = requests.length
+  await turn(T03, { text: 'Merci' })
+  check(/- Inventaire du stock \(à Ana Lopes\) : Compter le stock en fin de mois/.test(sysOf(reqs0)), 'B03: kept, the skill is in the next prompt', sysOf(reqs0).match(/# Tes skills[\s\S]{0,400}/)?.[0])
+  // Edited on the card, then for the team by an admin: on main, as edited.
+  x = await call('POST', `/api/v1/skill-suggestions/${sid2}`, 'ana', { action: 'team', content: (await call('GET', `/api/v1/skill-suggestions/${sid2}`)).json.content.replace('ACOMPTE-03', 'ACOMPTE-EDITED') })
+  w03 = gitOps.filter((o) => o.what === 'commit').at(-1)
+  check(x.status === 200 && x.json.status === 'saved' && x.json.scope === 'team' && /ACOMPTE-EDITED/.test(repos.workspace.main.files['skills/devis/SKILL.md'] || '') && !/ACOMPTE-03/.test(repos.workspace.main.files['skills/devis/SKILL.md']) && w03?.repo === 'workspace' && w03.branch === 'main' && w03.who?.login === 'ana' && /^Skill : devis \(suggestion acceptée\)/.test(w03.message),
+    'B03: edited, « Enregistrer pour l\'équipe » by an admin: the team\'s skill updated on main, as edited', [x.json?.status, w03?.message])
+  // A member: « Proposer à l'équipe » goes on her proposal, for an admin.
+  const T03L = randomUUID()
+  await call('PUT', `/api/v1/threads/${T03L}`, 'lea')
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Retour de colis', description: 'Traiter le retour d\'un colis abîmé', steps: '1. RETOUR-03' }) }, { text: 'ok' })
+  t = await turn(T03L, { text: 'Un colis revient' }, 'lea')
+  const sid3 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  x = await call('GET', `/api/v1/skill-suggestions/${sid3}`, 'lea')
+  check(x.json?.admin === false, 'B03: a member\'s card knows she proposes', x.json)
+  x = await call('POST', `/api/v1/skill-suggestions/${sid3}`, 'lea', { action: 'team' })
+  check(x.status === 200 && x.json.status === 'proposed' && x.json.result === 'wagu/memoire-lea' && /RETOUR-03/.test(repos.workspace['wagu/memoire-lea']?.files['skills/retour-de-colis/SKILL.md'] || '') && !repos.workspace.main.files['skills/retour-de-colis/SKILL.md'],
+    'B03: a member\'s « Proposer à l\'équipe »: on her proposal, not on main (the existing review)', x.json)
+  x = await call('GET', '/api/v1/memory/proposals')
+  check(JSON.stringify(x.json?.proposals?.find((p) => p.login === 'lea') ?? '').includes('skills/retour-de-colis/SKILL.md'), 'B03: in the admins\' proposals', x.json?.proposals?.map((p) => [p.login, p.files]))
+  x = await call('POST', '/api/v1/memory/proposals/lea/reject', 'ana', { expect: repos.workspace['wagu/memoire-lea']?.commit })
+  check(x.status === 200 && !repos.workspace['wagu/memoire-lea'], 'B03: (rejected, for the next tests)', x.json)
+  // Changed since it was suggested: refused, still open; ignored: not suggested again.
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Clôture de caisse', description: 'Fermer la caisse le soir', steps: '1. CAISSE-03' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'La caisse est fermée' })
+  const sid4 = /^Skill suggestion ([0-9a-f-]{36}) /.exec(result(t)?.text || '')?.[1]
+  repos['user-ana'].main.files['skills/cloture-de-caisse/SKILL.md'] = 'OTHER-03\n'
+  repos['user-ana'].main.commit = newId()
+  x = await call('POST', `/api/v1/skill-suggestions/${sid4}`, 'ana', { action: 'me' })
+  check(x.status === 409 && /a changé depuis la suggestion/.test(x.json?.error || '') && repos['user-ana'].main.files['skills/cloture-de-caisse/SKILL.md'] === 'OTHER-03\n' && (await call('GET', `/api/v1/skill-suggestions/${sid4}`)).json?.status === 'open', `B03: the skill changed since the suggestion: refused, not overwritten, still open (${x.status})`, x.json)
+  delete repos['user-ana'].main.files['skills/cloture-de-caisse/SKILL.md']
+  repos['user-ana'].main.commit = newId()
+  c03 = commits03()
+  x = await call('POST', `/api/v1/skill-suggestions/${sid4}`, 'ana', { action: 'ignore' })
+  check(x.status === 200 && x.json.status === 'ignored' && commits03() === c03, 'B03: « Ignorer »: nothing written', x.json)
+  script.push({ tool: 'agent__skill_suggest', args: sug({ name: 'Clôture de caisse', description: 'Fermer la caisse le soir', steps: '1. CAISSE-03' }) }, { text: 'ok' })
+  t = await turn(T03, { text: 'Encore la caisse' })
+  check(result(t)?.ok === false && /ignored this suggestion/.test(result(t)?.text || ''), 'B03: ignored, not suggested again', result(t))
+  x = await call('POST', `/api/v1/skill-suggestions/${sid4}`, 'ana', { action: 'nope' })
+  check(x.status === 400, `B03: an unknown action, 400 (${x.status})`)
+  await call('DELETE', `/api/v1/threads/${T03L}`, 'lea')
+  check(psql0(`select count(*) from wgd_agent.skill_suggestions where thread_id = '${T03L}'`) === '0', 'B03: a deleted thread, its suggestions gone')
+
+  // ---------- Backlog 04 ----------
+  // A Dolibarr invoice past due → a draft of its first reminder, no model. Fakes of mcp-compta
+  // (compta_overdue_invoices: paid and cancelled ones never in it) and mcp-mail (mail_accounts, mail_draft).
+  const inv04 = {
+    11: { ref: 'FA2611-0011', customer: 'Boulangerie Dupont', email: 'compta@dupont.example', due: '2026-11-20', days_late: 22, total_ttc: '1200.00', remaining: '700.00', st: 'unpaid' },
+    12: { ref: 'FA2611-0012', customer: 'Déjà Payé SA', email: 'a@paye.example', due: '2026-11-21', days_late: 21, total_ttc: '500.00', remaining: '0.00', st: 'paid' },
+    13: { ref: 'FA2611-0013', customer: 'Annulé Sàrl', email: 'a@annule.example', due: '2026-11-22', days_late: 20, total_ttc: '300.00', remaining: '300.00', st: 'cancelled' },
+    14: { ref: 'FA2611-0014', customer: 'Sans Adresse', email: '', due: '2026-11-23', days_late: 19, total_ttc: '90.00', remaining: '90.00', st: 'unpaid' },
+    15: { ref: 'FA2611-0015', customer: 'Paie Pendant', email: 'a@pendant.example', due: '2026-11-24', days_late: 18, total_ttc: '80.00', remaining: '80.00', st: 'unpaid', payOnList: true },
+    16: { ref: 'FA2611-0016', customer: 'Boîte Lente', email: 'a@lent.example', due: '2026-11-25', days_late: 17, total_ttc: '60.00', remaining: '60.00', st: 'unpaid' },
+  }
+  const drafts04 = [], calls04 = []
+  const row04 = (id) => ({ id: Number(id), ref: inv04[id].ref, customer_id: '1', customer: inv04[id].customer, email: inv04[id].email, due: inv04[id].due, days_late: inv04[id].days_late, total_ttc: inv04[id].total_ttc, remaining: inv04[id].remaining })
+  const biz = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const login = BEARERS[(req.headers.authorization || '').replace(/^Bearer /, '')]
+      if (!login) { res.writeHead(401); return res.end('unknown bearer') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'b1' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      const text = (t, isError = false) => reply({ content: [{ type: 'text', text: t }], isError })
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-biz', version: '1' } })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      if (m.method === 'tools/list') return reply({ tools: [] })
+      const { name, arguments: a = {} } = m.params
+      calls04.push({ login, path: req.url, name, args: a })
+      if (name === 'compta_overdue_invoices') {
+        const late = (id) => inv04[id].st === 'unpaid' && Number(inv04[id].remaining) > 0
+        if (a.id) return text(JSON.stringify({ today: '2026-12-12', invoices: late(a.id) ? [row04(a.id)] : [] }))
+        const list = Object.keys(inv04).filter(late).map(row04)
+        // Paid right after the list was read: the check just before the draft sees it.
+        for (const id of Object.keys(inv04)) if (inv04[id].payOnList) { inv04[id].st = 'paid'; inv04[id].remaining = '0.00' }
+        return text(JSON.stringify({ today: '2026-12-12', invoices: list }))
+      }
+      if (name === 'mail_accounts') return text(login === 'ana' ? 'compta: compta@atelier.example (shared by the team; read, drafts, send)' : 'no mailbox is connected for you (the wagudesk operator adds them)')
+      if (name === 'mail_draft') {
+        if (a.to?.[0] === 'a@lent.example') return text('the mail server did not answer within 60 s', true)
+        drafts04.push({ login, ...a })
+        return text(`Draft saved in ${a.account} / Drafts (not sent)`)
+      }
+      if (name === 'mail_send') return text('NEVER', true)
+      text(`unknown tool ${name}`, true)
+    })
+  })
+  await new Promise((ok) => biz.listen(0, '127.0.0.1', ok))
+  const tools04 = readFileSync(join(dir, 'tools.json'), 'utf8')
+  const tj = JSON.parse(tools04)
+  tj.servers.push({ name: 'compta', url: `http://127.0.0.1:${biz.address().port}/compta/mcp` }, { name: 'mail', url: `http://127.0.0.1:${biz.address().port}/mail/mcp` })
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(tj))
+  repos.workspace.main.files['tasks/relances.md'] = '---\nschedule: 0 7 * * 1-5\nowner: ana\ntitle: Relances clients\nevent: facture-echue\nmailbox: compta\nsubject: Rappel facture {facture}\n---\nBonjour {client},\n\nSauf erreur, la facture {facture} échue le {echeance} présente un solde de {reste} CHF.\n'
+  repos.workspace.main.commit = newId()
+  const pass04 = async (scope, path, login = 'ana') => {
+    const r = await call('POST', '/api/v1/schedules/run', login, { scope, path })
+    let th = null
+    for (let i = 0; i < 80 && !['done', 'failed'].includes(th?.status); i++) { await sleep(100); th = (await call('GET', `/api/v1/threads/${r.json?.thread}`)).json?.thread }
+    return { r, id: r.json?.thread, th, msgs: (await call('GET', `/api/v1/threads/${r.json?.thread}`)).json?.messages ?? [] }
+  }
+  const ledger04 = () => psql0(`select string_agg(invoice_id || ':' || reminder || ':' || status, ',' order by invoice_id) from wgd_agent.reminders`)
+  const notes04 = async (th) => ((await call('GET', '/api/v1/notifications')).json?.notifications ?? []).filter((n) => n.thread === th)
+  const reqs04 = requests.length
+  x = await call('GET', '/api/v1/schedules')
+  check(sOf(x.json, 'tasks/relances.md')?.event === 'facture-echue' && sOf(x.json, 'tasks/relances.md')?.mailbox === 'compta', 'B04: the event task is listed with its event and mailbox', sOf(x.json, 'tasks/relances.md'))
+  let p04 = await pass04('team', 'tasks/relances.md')
+  const rep1 = textOf(p04.msgs.filter((m) => m.role === 'assistant').at(-1))
+  check(p04.th?.status === 'done' && drafts04.length === 1 && drafts04[0].login === 'ana' && drafts04[0].account === 'compta' && JSON.stringify(drafts04[0].to) === '["compta@dupont.example"]' && drafts04[0].subject === 'Rappel facture FA2611-0011' && /Bonjour Boulangerie Dupont,/.test(drafts04[0].body) && /échue le 20\.11\.2026 présente un solde de 700\.00 CHF/.test(drafts04[0].body),
+    'B04: an overdue invoice: a draft of its first reminder in the configured mailbox, as the owner, the template filled in', [p04.th, drafts04])
+  check(!calls04.some((c) => c.name === 'mail_send') && requests.length === reqs04, 'B04: nothing sent, no model asked (no credit)', [calls04.map((c) => c.name), requests.length - reqs04])
+  check(!drafts04.some((d) => /paye|annule/.test(d.to?.[0] || '')) && ledger04() === '11:1:drafted,15:1:settled,16:1:uncertain', 'B04: paid or cancelled: nothing; paid before preparation: no draft; no address: no row', ledger04())
+  check(calls04.some((c) => c.name === 'compta_overdue_invoices' && c.args.id === 15) && !drafts04.some((d) => d.to?.[0] === 'a@pendant.example'), 'B04: each invoice read again just before its draft', calls04.filter((c) => c.args.id))
+  check(/Brouillons préparés dans compta/.test(rep1) && /FA2611-0011/.test(rep1) && /Pas d'adresse e-mail[\s\S]*FA2611-0014/.test(rep1) && /Résultat incertain[\s\S]*FA2611-0016/.test(rep1) && /Réglé ou annulé avant la préparation[\s\S]*FA2611-0015/.test(rep1),
+    'B04: the report in the task\'s thread: drafted, no address (not guessed), uncertain, paid meanwhile', rep1)
+  let n04 = await notes04(p04.id)
+  check(n04.length === 1 && n04[0].status === 'done' && n04[0].kind === 'scheduled' && /1 brouillon de relance dans compta/.test(n04[0].summary || '') && /sans adresse du client : FA2611-0014/.test(n04[0].summary || ''), 'B04: the person in charge notified, with what it came to', n04)
+  // Detected again: no second draft for this first reminder; the uncertain one not retried blindly.
+  p04 = await pass04('team', 'tasks/relances.md')
+  check(p04.th?.status === 'done' && drafts04.length === 1 && ledger04() === '11:1:drafted,15:1:settled,16:1:uncertain', 'B04: detected again: still one draft, the uncertain one not retried', [drafts04.length, ledger04()])
+  check(/déjà relancée/.test(textOf(p04.msgs.filter((m) => m.role === 'assistant').at(-1))) && /FA2611-0014/.test(p04.th?.summary || ''), 'B04: the one without address told again', p04.th?.summary)
+  // The address filled in Dolibarr: drafted at the next pass.
+  inv04[14].email = 'compta@sansadresse.example'
+  p04 = await pass04('team', 'tasks/relances.md')
+  check(drafts04.length === 2 && drafts04[1].to?.[0] === 'compta@sansadresse.example' && /^11:1:drafted,14:1:drafted,/.test(ledger04()), 'B04: the address filled in: drafted at the next pass', [drafts04.at(-1), ledger04()])
+  // Nothing new: done quietly, no notification.
+  p04 = await pass04('team', 'tasks/relances.md')
+  n04 = await notes04(p04.id)
+  check(p04.th?.status === 'done' && /Aucune nouvelle facture/.test(p04.th?.summary || '') && n04.length === 0 && drafts04.length === 2, 'B04: nothing new: done, no notification', [p04.th, n04])
+  // No mailbox configured, or one the owner cannot use: blocked, said, nothing prepared.
+  repos['user-ana'].main.files['tasks/relances-sans-boite.md'] = '---\nschedule: 0 7 * * 1\nevent: facture-echue\n---\nBonjour {client}\n'
+  repos['user-ana'].main.files['tasks/relances-autre.md'] = '---\nschedule: 0 7 * * 1\nevent: facture-echue\nmailbox: direction\n---\nBonjour {client}\n'
+  repos['user-ana'].main.commit = newId()
+  inv04[17] = { ref: 'FA2611-0017', customer: 'Nouveau', email: 'a@nouveau.example', due: '2026-11-26', days_late: 16, total_ttc: '10.00', remaining: '10.00', st: 'unpaid' }
+  p04 = await pass04('me', 'tasks/relances-sans-boite.md')
+  n04 = await notes04(p04.id)
+  check(p04.th?.status === 'failed' && /aucune boîte n'est configurée/.test(p04.th?.summary || '') && n04[0]?.status === 'failed' && drafts04.length === 2 && !/17:/.test(ledger04()), 'B04: no mailbox: the task says it is blocked, guesses nothing', [p04.th, n04])
+  p04 = await pass04('me', 'tasks/relances-autre.md')
+  check(p04.th?.status === 'failed' && /la boîte « direction » n'existe pas ou ana ne peut pas l'utiliser/.test(p04.th?.summary || '') && drafts04.length === 2 && !/17:/.test(ledger04()), 'B04: a mailbox the owner cannot use: blocked', p04.th)
+  // A header that is not an event wagudesk knows: refused when written.
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/mails.md', content: '---\nschedule: 0 7 * * 1\nevent: nouveau-mail\nmailbox: compta\n---\nx\n' } }, { text: 'Non.' })
+  t = await turn(T03, { text: 'Surveille mes mails' })
+  check(result(t)?.ok === false && /not an event wagudesk watches/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/mails.md'], 'B04: an unknown event refused at writing', result(t))
+  // Cleanup: the fakes off, these threads and their notifications gone.
+  delete repos['user-ana'].main.files['tasks/relances-sans-boite.md']; delete repos['user-ana'].main.files['tasks/relances-autre.md']
+  repos['user-ana'].main.commit = newId()
+  delete repos.workspace.main.files['tasks/relances.md']
+  repos.workspace.main.commit = newId()
+  writeFileSync(join(dir, 'tools.json'), tools04)
+  for (const id of psql0(`select string_agg(t.id::text, ' ') from wgd_agent.threads t where t.event is not null`).split(' ').filter(Boolean)) await call('DELETE', `/api/v1/threads/${id}`)
+  biz.close()
+
   // ---------- Backlog 01: notifications ----------
   let nx = await call('GET', '/api/v1/notifications')
   const nOf = (j, th, st) => j?.notifications?.find((n) => n.thread === th && (!st || n.status === st))
@@ -1533,7 +1860,7 @@ try {
   const evN = listen(null, 'ana', '/api/v1/events')
   await sleep(200)
   await call('POST', `/api/v1/threads/${TF}/messages`, 'ana', { id: randomUUID(), text: 'Échoue' })
-  await evN.until((e) => e.event === 'notification' && e.data.thread === TF, 8000)
+  await evN.until((e) => e.event === 'notification' && e.data.thread === TF, 20000)
   await evN.stop()
   mode = 'normal'
   nx = await call('GET', '/api/v1/notifications')
@@ -1547,6 +1874,135 @@ try {
   await call('DELETE', `/api/v1/threads/${TF}`)
   nx = await call('GET', '/api/v1/notifications')
   check(!nOf(nx.json, TF), 'a deleted thread: its notifications gone', nOf(nx.json, TF))
+
+  // ---------- Audit 5C: Web Push (a fake push service; what it gets, decrypted) ----------
+  const pushes = []
+  const pushSrv = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => { pushes.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks) }); res.writeHead(req.url.includes('gone') ? 410 : 201); res.end() })
+  })
+  await new Promise((ok) => pushSrv.listen(0, '127.0.0.1', ok))
+  const b64u = (b) => Buffer.from(b).toString('base64url')
+  // RFC 8291 (aes128gcm), the receiving side.
+  const decryptPush = (body, ua, authSecret) => {
+    const salt = body.subarray(0, 16), idlen = body[20], asPub = body.subarray(21, 21 + idlen), ct = body.subarray(21 + idlen)
+    const hmac = (k, d) => createHmac('sha256', k).update(d).digest()
+    const ikm = hmac(hmac(authSecret, ua.computeSecret(asPub)), Buffer.concat([Buffer.from('WebPush: info\0'), ua.getPublicKey(), asPub, Buffer.from([1])]))
+    const prk = hmac(salt, ikm)
+    const cek = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).subarray(0, 16)
+    const nonce = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).subarray(0, 12)
+    const d = createDecipheriv('aes-128-gcm', cek, nonce)
+    d.setAuthTag(ct.subarray(ct.length - 16))
+    const plain = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()])
+    let end = plain.length - 1
+    while (end > 0 && plain[end] === 0) end--
+    return JSON.parse(plain.subarray(0, end).toString())
+  }
+  x = await call('GET', '/api/v1/push')
+  const vapid = x.json?.key
+  check(x.status === 200 && Buffer.from(vapid || '', 'base64url').length === 65 && x.json.devices === 0, 'GET /push: the VAPID public key (65 bytes), no device yet', x.json)
+  x = await call('GET', '/api/v1/push')
+  check(x.json?.key === vapid, 'the VAPID key is kept (the same twice)')
+  const ua = createECDH('prime256v1'); ua.generateKeys()
+  const authSecret = randomBytes(16)
+  const pushPort = pushSrv.address().port
+  const endpoint = `http://127.0.0.1:${pushPort}/push/ana-1`
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint: 'https://evil.example/push', p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret) })
+  check(x.status === 400, `a push endpoint off the push services: refused (${x.status})`)
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed', 'waiting'] })
+  check(x.status === 200 && x.json.statuses.join(',') === 'failed,waiting', 'POST /push/subscribe: this device, for failures and confirmations', x.json)
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint: `http://127.0.0.1:${pushPort}/push/gone`, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed'] })
+  x = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint })}`)
+  check(x.json?.this?.join(',') === 'failed,waiting' && x.json.devices === 2, 'GET /push?endpoint=: what this device gets', x.json)
+  // A failed run nobody watches: on the device, encrypted and signed; its title and state, not its outcome.
+  const TP5 = randomUUID()
+  await call('PUT', `/api/v1/threads/${TP5}`)
+  mode = 'error'
+  await call('POST', `/api/v1/threads/${TP5}/messages`, 'ana', { id: randomUUID(), text: 'Échoue vers le téléphone' })
+  for (let i = 0; i < 100 && !pushes.some((p) => p.url === '/push/ana-1'); i++) await sleep(200)
+  mode = 'normal'
+  const pu = pushes.find((p) => p.url === '/push/ana-1')
+  check(pu && pu.headers['content-encoding'] === 'aes128gcm' && /^vapid t=.+, k=/.test(pu.headers.authorization || '') && pu.headers.authorization.includes(`k=${vapid}`) && /^\d+$/.test(pu.headers.ttl || ''), 'a push: aes128gcm, VAPID signed with our key, one TTL', pu?.headers)
+  let pl = null
+  try { pl = decryptPush(pu.body, ua, authSecret) } catch (e) { pl = String(e) }
+  check(pl?.title === 'Échoue vers le téléphone' && pl.body === 'Échec' && pl.url === `t/${TP5}` && !JSON.stringify(pl).includes('modèle'), 'decrypted on the device: the title, « Échec », its thread; not the outcome text', pl)
+  for (let i = 0; i < 30 && !pushes.some((p) => p.url === '/push/gone'); i++) await sleep(200)
+  await sleep(300)
+  x = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint: `http://127.0.0.1:${pushPort}/push/gone` })}`)
+  check(pushes.some((p) => p.url === '/push/gone') && x.json?.this === null && x.json.devices === 1, 'a device the push service says is gone (410): deleted', x.json)
+  // A run that ends well: this device asked only for failures and confirmations.
+  const n0 = pushes.length
+  const TP6 = randomUUID()
+  await call('PUT', `/api/v1/threads/${TP6}`)
+  await call('POST', `/api/v1/threads/${TP6}/messages`, 'ana', { id: randomUUID(), text: 'Réussis sans moi' })
+  await sleep(2500)
+  check(pushes.length === n0, 'a status the device did not pick: no push', pushes.slice(n0).map((p) => p.url))
+  x = await call('POST', '/api/v1/push/test')
+  for (let i = 0; i < 30 && pushes.length === n0; i++) await sleep(200)
+  check(x.status === 200 && pushes.length === n0 + 1 && decryptPush(pushes.at(-1).body, ua, authSecret).body === 'Les notifications arrivent sur cet appareil.', 'POST /push/test: a test to the device, whatever it picked', [x.json, pushes.length - n0])
+  x = await call('POST', '/api/v1/push/unsubscribe', 'max', { endpoint })
+  check(x.json?.removed === 0, 'someone else cannot remove my device', x.json)
+  // The endpoint alone does not take a device over: the keys too (only the browser that subscribed has them).
+  const ua2 = createECDH('prime256v1'); ua2.generateKeys()
+  x = await call('POST', '/api/v1/push/subscribe', 'max', { endpoint, p256dh: b64u(ua2.getPublicKey()), auth: b64u(randomBytes(16)) })
+  const xm = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint })}`)
+  check(x.status === 409 && xm.json?.this?.join(',') === 'failed,waiting', `another login with my endpoint, other keys: refused (${x.status}), still mine`, xm.json)
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: [] })
+  check(x.status === 400, `no state picked: refused (${x.status})`)
+  // At most 10 devices a login: the oldest go, never the one just added.
+  for (let i = 0; i < 11; i++) await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint: `http://127.0.0.1:${pushPort}/push/many-${i}`, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed'] })
+  x = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint: `http://127.0.0.1:${pushPort}/push/many-10` })}`)
+  const xo = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint })}`)
+  check(x.json?.devices === 10 && x.json.this?.join(',') === 'failed' && xo.json?.this === null, 'at most 10 devices: the oldest gone, the newest kept', [x.json, xo.json])
+  for (let i = 0; i < 11; i++) await call('POST', '/api/v1/push/unsubscribe', 'ana', { endpoint: `http://127.0.0.1:${pushPort}/push/many-${i}` })
+  await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed', 'waiting'] })
+  x = await call('POST', '/api/v1/push/unsubscribe', 'ana', { endpoint })
+  const xt = await call('POST', '/api/v1/push/test')
+  check(x.json?.removed === 1 && xt.status === 409, 'POST /push/unsubscribe: gone; no device left to test', [x.json, xt.status])
+  pushSrv.close()
+
+  // ---------- Audit 3C: a page per scheduled task ----------
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/releve.md' })}`)
+  check(x.status === 200 && x.json.title === 'Relevé du lundi' && x.json.schedule_text === 'chaque vendredi à 09:30' && /RELEVE-BODY/.test(x.json.body) && x.json.commit && x.json.edit === 'direct' && x.json.runs.length >= 3 && x.json.runs.some((r) => r.thread === TBUSY2 && r.status === 'done' && r.trigger === 'manual' && typeof r.seconds === 'number'), 'GET /schedules/task: its definition, instructions, commit and every run (state, duration, thread)', { ...x.json, runs: x.json?.runs?.slice(0, 3) })
+  const c0 = x.json.commit
+  x = await call('POST', '/api/v1/schedules/body', 'ana', { scope: 'me', path: 'tasks/releve.md', body: 'Fais le relevé et envoie-le (RELEVE-BODY-2).', expect: c0 })
+  check(x.status === 200 && x.json.proposal === false && /RELEVE-BODY-2/.test(repos['user-ana'].main.files['tasks/releve.md']) && /^schedule: "30 9 \* \* fri"$/m.test(repos['user-ana'].main.files['tasks/releve.md']) && /max_turns: 5/.test(repos['user-ana'].main.files['tasks/releve.md']), 'POST /schedules/body: one\'s own task, new instructions on main, its header kept', [x.json, repos['user-ana'].main.files['tasks/releve.md']])
+  x = await call('POST', '/api/v1/schedules/body', 'ana', { scope: 'me', path: 'tasks/releve.md', body: 'Autre chose.', expect: c0 })
+  check(x.status === 422 && /changé entre-temps/.test(x.json?.error || '') && !/Autre chose/.test(repos['user-ana'].main.files['tasks/releve.md']), `a page shown before a change: refused (${x.status})`, x.json)
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path: 'tasks/stock.md' })}`, 'max')
+  check(x.status === 200 && x.json.can_run === false && x.json.runs.length === 0 && x.json.edit === 'proposal', 'a member on a team task: its definition, no runs, edits as a proposal', x.json)
+  x = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: 'Compte le stock et le café (STOCK-PROP).', expect: '' })
+  check(x.status === 200 && x.json.proposal === true && !/STOCK-PROP/.test(repos.workspace.main.files['tasks/stock.md']) && /STOCK-PROP/.test(repos.workspace['wagu/memoire-max']?.files?.['tasks/stock.md'] || ''), 'a member\'s change to a team task: a proposal (main untouched)', [x.json, Object.keys(repos.workspace)])
+  // Rejected by an admin (the memory page's tests expect Léa's proposal alone).
+  x = await call('GET', '/api/v1/memory/proposals')
+  const pMax = x.json?.proposals?.find((p) => p.login === 'max')
+  x = await call('POST', '/api/v1/memory/proposals/max/reject', 'ana', { expect: pMax?.head })
+  check(x.status === 200 && !repos.workspace['wagu/memoire-max'], 'an admin rejects it (the proposal gone)', [x.status, x.json])
+
+  // ---------- UI-3 review fixes ----------
+  // A task's page reads tasks/*.md only: no other file of a memory through it.
+  const ctx = repos.workspace.main.files['assistant/context.md']
+  for (const path of ['assistant/context.md', 'index.html', 'tasks/../assistant/context.md', 'tasks/x/../../assistant/context.md']) {
+    x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path })}`, 'max')
+    check(x.status === 404 && !x.text.includes(ctx.trim().slice(0, 40)) && !('text' in (x.json || {})), `a task's page for ${path}: 404, nothing of the file`, [x.status, x.text.slice(0, 300)])
+  }
+  // A task file that does not parse: its error, never its raw text.
+  repos.workspace.main.files['tasks/broken.md'] = 'BROKEN-RAW-TEXT sans en-tête\n'
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path: 'tasks/broken.md' })}`, 'max')
+  delete repos.workspace.main.files['tasks/broken.md']
+  check(x.status === 200 && x.json.error && !x.text.includes('BROKEN-RAW-TEXT'), 'a task that does not parse: its error, not its text', x.text.slice(0, 300))
+  // A member's failed edit leaves no proposal; two edits of the same team task (the page sends main's commit): both proposed.
+  const cs = (await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'team', path: 'tasks/stock.md' })}`, 'max')).json?.commit
+  x = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: '   ', expect: cs })
+  check(x.status === 422 && !repos.workspace['wagu/memoire-max'], 'a member\'s refused edit: no empty proposal left', [x.status, x.json, Object.keys(repos.workspace)])
+  x = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: 'Compte le stock (STOCK-PROP-2).', expect: cs })
+  const xp2 = await call('POST', '/api/v1/schedules/body', 'max', { scope: 'team', path: 'tasks/stock.md', body: 'Compte le stock et le thé (STOCK-PROP-3).', expect: cs })
+  const pf = repos.workspace['wagu/memoire-max']?.files?.['tasks/stock.md'] || ''
+  check(x.status === 200 && x.json.proposal === true && xp2.status === 200 && xp2.json.proposal === true && /STOCK-PROP-3/.test(pf) && !/STOCK-PROP/.test(repos.workspace.main.files['tasks/stock.md']), 'a member edits a team task twice: both proposed (main untouched)', [x.json, xp2.json, pf])
+  x = await call('GET', '/api/v1/memory/proposals')
+  x = await call('POST', '/api/v1/memory/proposals/max/reject', 'ana', { expect: x.json?.proposals?.find((p) => p.login === 'max')?.head })
+  check(x.status === 200 && !repos.workspace['wagu/memoire-max'], 'its proposal rejected (the memory page\'s tests expect Léa\'s alone)', [x.status, x.json])
 
   // The scheduler: tasks/tic.md fired at its minute, by itself.
   let tic = null
@@ -1599,7 +2055,7 @@ try {
   check(rs[0]?.ok && idA && rs[1]?.ok && idB && t.end?.status === 'done', 'task_start: two sub-agents, their ids at once', rs)
   check(/ANS-A/.test(rs[2]?.text || '') && /ANS-B/.test(rs[2]?.text || '') && /Réponse \*\*A\*\* : 12 CHF/.test(rs[2]?.text || '') && /— done/.test(rs[2]?.text || ''), 'task_wait: both done, their full answers (markdown kept)', rs[2]?.text)
   const subTools = (k) => (subRequests[k]?.[0]?.tools || []).map((x) => x.function?.name).sort().join(',')
-  check(subTools('A') === 'agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_history,site__echo', 'sub-agent A: narrowed to site__echo (+ the built-in ones), no task_*', subTools('A'))
+  check(subTools('A') === 'agent__conversation_search,agent__http_fetch,agent__improvement_note,agent__list_tools,agent__task_history,site__echo', 'sub-agent A: narrowed to site__echo (+ the built-in ones), no task_*', subTools('A'))
   check(/site__publish/.test(subTools('B')) && /memory__memory_read/.test(subTools('B')) && !/memory__memory_write|memory__memory_append|task_start|code__/.test(subTools('B')), 'sub-agent B: the member\'s tools, memory read only, no sub-agents', subTools('B'))
   const openA = JSON.stringify(subRequests.A?.[0]?.messages?.filter((m) => m.role === 'user') ?? [])
   check(/Sous-tâche confiée/.test(openA) && /SOUS-A/.test(openA) && !/Compare A et B/.test(openA) && /PERSONA-V2/.test(JSON.stringify(subRequests.A?.[0]?.messages?.[0])), 'sub-agent A: the persona and its instructions, not the parent\'s conversation', openA.slice(0, 500))
@@ -1688,6 +2144,1272 @@ try {
   rs = results(t)
   check(/no sub-agent of this conversation is running/.test(rs[0]?.text || '') && rs[1]?.ok === false && /no sub-agent/.test(rs[1]?.text || ''), 'another conversation: no sub-agent to wait for, not another\'s', rs.map((p) => p.text))
 
+  // ---------- Memory cards, lot 1 ----------
+  // docs/MEMORY.md §12 (cards.rs): cards written by hand in the fake
+  // repositories; without AGENT_MEMORY_CARDS nothing changes, with it the
+  // prompt and GET /memory/{scope}/cards read them. Taken out at the end.
+  const wsCards = {
+    'assistant/fiches/horaires-boutique.md': `---\nkind: fait\ntitle: Horaires de la boutique\ntags: boutique, clients\nsource: conversation\nthread: ${T5}\ncreated: 2026-12-12\n---\nDu mardi au samedi (CARD-HORAIRES).\nFermé le lundi.\n`,
+    'assistant/fiches/vouvoyer-clients.md': '---\nkind: preference\ntitle: On vouvoie les clients\n---\nToujours le vous avec les clients (CARD-VOUS).\n',
+    'assistant/fiches/livraisons.md': '---\nkind: note\ntitle: Livraisons\ntags: logistique\n---\nCARD-NOTE-BODY: La Poste, puis DHL.\n',
+    'assistant/fiches/tva.md': '---\nkind: note\ntitle: TVA\npin: true\n---\nTaux normal 8,1 % (CARD-PIN).\n',
+    'assistant/fiches/paul.md': '---\nkind: contact\ntitle: Paul\n---\nCARD-BROKEN-BODY\n',
+    'assistant/fiches/README.md': '# Les fiches de l\'équipe\nCARD-README\n',
+    'assistant/fiches/z-gros.md': `---\nkind: fait\ntitle: Gros fait\n---\n${'G'.repeat(7900)} (CARD-GROS)\n`,
+  }
+  const wsBefore = { ...repos.workspace.main.files }
+  // The contexts as the tests before left them (their first line).
+  const orgCtx = wsBefore['assistant/context.md'].split('\n')[0], anaCtx = repos['user-ana'].main.files['context.md'].split('\n')[0]
+  Object.assign(repos.workspace.main.files, wsCards)
+  repos.workspace.main.commit = newId()
+  const TK = randomUUID()
+  await call('PUT', `/api/v1/threads/${TK}`)
+  script.push({ text: 'Sans fiches.' })
+  reqs0 = requests.length
+  await turn(TK, { text: 'Bonjour' })
+  s = sysOf(reqs0)
+  x = await call('GET', '/api/v1/memory/team/cards')
+  check(s.includes(orgCtx) && !/CARD-|\[horaires-boutique\]|ses fiches/.test(s) && x.status === 404, `cards without AGENT_MEMORY_CARDS: the prompt as before, no route (${x.status})`, s)
+
+  // Ana undid her own migration (lot 3, `.fiches-annule`): her files stay.
+  repos['user-ana'].main.files['.fiches-annule'] = ''
+  repos['user-ana'].main.commit = newId()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  script.push({ text: 'Avec fiches.' })
+  reqs0 = requests.length
+  await turn(TK, { text: 'Encore' })
+  s = sysOf(reqs0)
+  const teamBlock = s.slice(s.indexOf('# Ce que tu sais de l\'équipe (ses fiches'), s.indexOf('# Ce que tu sais de l\'équipe (mémoire de l\'équipe'))
+  check(/\(ses fiches : assistant\/fiches\/\)/.test(s) && /- \[tva\] \(note épinglée\) TVA : Taux normal 8,1 % \(CARD-PIN\)\.\n- \[vouvoyer-clients\] \(préférence\) On vouvoie les clients : Toujours le vous avec les clients \(CARD-VOUS\)\.\n- \[horaires-boutique\] Horaires de la boutique : Du mardi au samedi \(CARD-HORAIRES\)\.\n  Fermé le lundi\./.test(teamBlock),
+    'cards: the team\'s facts and preferences in full, stable order (pinned, preference, fact)', teamBlock.slice(0, 800))
+  check(/Titre seulement \(le budget du prompt est plein[^\n]*\n- \[z-gros\] \(fait\) Gros fait/.test(teamBlock) && !s.includes('CARD-GROS'), 'cards: past the budget (with the context.md left there), a fact by title only', teamBlock.slice(-400))
+  check(s.includes(orgCtx) && /- \[livraisons\] \(équipe\) : Livraisons/.test(s) && !s.includes('CARD-NOTE-BODY') && /- \[paul\] \(équipe\) : paul \(à réparer : genre inconnu : contact/.test(s) && !/CARD-README|CARD-BROKEN-BODY/.test(s) && /assistant\/fiches\/<id>\.md \(scope "team"\)/.test(s),
+    'cards: the context.md left there, notes by title in the index, a broken card « à réparer », not the README', s)
+  check(s.includes(anaCtx) && !/ses fiches : fiches\//.test(s), 'cards: a member not in cards yet: her context.md as before', s.slice(s.indexOf('# Ce que tu sais de Ana')).slice(0, 200))
+  const l6How = s.slice(s.indexOf('# Ta mémoire'))
+  check(/encore en fichiers : context\.md/.test(l6How) && /Pour ajouter, memory_edit : old/.test(l6How) && !/memory_append/.test(l6How),
+    'cards lot 6: a memory still in files with the flag: the how-to adds with memory_edit, never memory_append', l6How.slice(0, 1600))
+  // Ana's own memory in cards (her context.md still there: both shown).
+  repos['user-ana'].main.files['fiches/rdv-matin.md'] = '---\nkind: preference\ntitle: Rendez-vous le matin\n---\nPlutôt le matin (CARD-ANA).\n'
+  repos['user-ana'].main.files['fiches/idees.md'] = 'Idées de cadeaux\nCARD-ANA-NOTE\n'
+  repos['user-ana'].main.commit = newId()
+  script.push({ text: 'Avec ses fiches.' })
+  reqs0 = requests.length
+  await turn(TK, { text: 'Et moi ?' })
+  s = sysOf(reqs0)
+  check(/# Ce que tu sais de Ana Lopes \(ses fiches : fiches\/, lui seul les voit\)\n\n- \[rdv-matin\] \(préférence\) Rendez-vous le matin : Plutôt le matin \(CARD-ANA\)\./.test(s) && s.includes(anaCtx) && /- \[idees\] \(à Ana Lopes\) : Idées de cadeaux/.test(s) && !s.includes('CARD-ANA-NOTE'),
+    'cards: Ana\'s own cards (a preference in full, a note without header by its first line), her context.md too', s)
+  x = await call('GET', '/api/v1/memory/team/cards')
+  const byId = Object.fromEntries((x.json?.cards || []).map((c) => [c.id, c]))
+  check(x.status === 200 && x.json.in_cards === true && byId['horaires-boutique']?.kind === 'fait' && byId['horaires-boutique'].tags.join() === 'boutique,clients' && byId['horaires-boutique'].thread === T5 && byId['horaires-boutique'].other_thread === false && byId.tva?.pin === true && /CARD-PIN/.test(byId.tva.body) && byId.livraisons?.kind === 'note' && byId.livraisons.body === undefined && /genre inconnu/.test(byId.paul?.broken || '') && /CARD-BROKEN-BODY/.test(byId.paul.body) && !byId.README && !byId.readme,
+    'GET /memory/team/cards: kind, tags, pin, a note without its body, the broken one with its raw text, not the README', x.json)
+  check(byId['skill/devis']?.kind === 'skill' && byId['skill/devis'].title === 'devis' && byId['skill/devis'].path === 'skills/devis/SKILL.md' && Object.values(byId).some((c) => c.kind === 'tache' && c.id.startsWith('tache/')) && x.json.legacy.includes('assistant/context.md') && x.json.legacy.includes('assistant/notes/fournisseurs.md'),
+    'GET /memory/team/cards: skills and scheduled tasks as cards; the files left (context.md, notes/)', [Object.keys(byId), x.json?.legacy])
+  x = await call('GET', '/api/v1/memory/team/cards', 'lea')
+  check(x.status === 200 && x.json.cards.find((c) => c.id === 'horaires-boutique')?.thread === null && x.json.cards.find((c) => c.id === 'horaires-boutique')?.other_thread === true, 'GET /memory/team/cards: another member\'s conversation not linked', x.json?.cards?.find((c) => c.id === 'horaires-boutique'))
+  const xmc = await call('GET', '/api/v1/memory/me/cards', 'lea')
+  x = await call('GET', '/api/v1/memory/me/cards')
+  check(xmc.status === 200 && xmc.json.in_cards === false && !xmc.json.cards.some((c) => /rdv-matin|idees/.test(c.id)) && x.json?.in_cards === true && x.json.cards.some((c) => c.id === 'rdv-matin' && c.kind === 'preference') && x.json.cards.some((c) => c.id === 'idees' && c.title === 'Idées de cadeaux'),
+    'GET /memory/me/cards: one\'s own only (Léa not in cards, Ana\'s cards to Ana)', [xmc.json, x.json?.cards?.map((c) => c.id)])
+  x = await call('GET', '/api/v1/memory/nope/cards')
+  check(x.status === 404, `GET /memory/nope/cards: 404 (${x.status})`)
+  // Taken out: the next tests see the memory as it was.
+  repos.workspace.main.files = wsBefore
+  repos.workspace.main.commit = newId()
+  delete repos['user-ana'].main.files['fiches/rdv-matin.md']
+  delete repos['user-ana'].main.files['fiches/idees.md']
+  delete repos['user-ana'].main.files['.fiches-annule']
+  repos['user-ana'].main.commit = newId()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
+  // ---------- Memory cards, lot 2 ----------
+  // docs/MEMORY.md §12.3-12.4 (cards.rs): the card tools. Without the
+  // flag nothing changes (no card tool, memory_append and a fiches/ file
+  // as before); with it, both memories in cards (a README.md in their
+  // folder): card_add/edit/delete by Ana (admin: main) and by Léa (member:
+  // one branch per card), the gate on the team's, memory_* refused on a
+  // card's path, proposals per card accepted or rejected through the API.
+  // (Léa's own memory passes in cards at her first message there, lot 3: put back too.)
+  const cardsWs = { ...repos.workspace.main.files }, cardsAna = { ...repos['user-ana'].main.files }, cardsLea = { ...repoOf('user-lea').main.files }
+  const CT1 = randomUUID(), CT2 = randomUUID(), CTL = randomUUID()
+  await call('PUT', `/api/v1/threads/${CT1}`)
+  await call('PUT', `/api/v1/threads/${CT2}`)
+  await call('PUT', `/api/v1/threads/${CTL}`, 'lea')
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'fiches/libre.md', content: 'Un fichier quelconque (NO-FLAG).\n' } }, { text: 'Noté.' })
+  reqs0 = requests.length
+  t = await turn(CT1, { text: 'Écris un fichier' })
+  let ctools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  check(!ctools.some((n) => /card_/.test(n)) && ctools.includes('memory__memory_append') && result(t)?.ok === true && /NO-FLAG/.test(repos['user-ana'].main.files['fiches/libre.md'] || '') && !/card_add/.test(sysOf(reqs0)),
+    'cards lot 2 without AGENT_MEMORY_CARDS: no card tool, memory_append there, a fiches/ file written as any file', [ctools.filter((n) => /memory__/.test(n)), result(t)])
+  delete repos['user-ana'].main.files['fiches/libre.md']
+  repos['user-ana'].main.files['fiches/README.md'] = '# Mes fiches\n'
+  repos['user-ana'].main.commit = newId()
+  repos.workspace.main.files['assistant/fiches/README.md'] = '# Les fiches de l\'équipe\n'
+  repos.workspace.main.commit = newId()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  const anaFiles = () => repos['user-ana'].main.files, wsFiles = () => repos.workspace.main.files
+  const dateRe = /\ncreated: \d{4}-\d\d-\d\d\nupdated: \d{4}-\d\d-\d\d\n/
+  // Ana's own: saved at once, the header set by the server, the « Retenu » shape.
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'preference', title: 'Rendez-vous le matin', body: 'Ana préfère les rendez-vous le matin (CARD2-RDV).', tags: ['agenda'] } }, { text: 'Noté.' })
+  reqs0 = requests.length
+  t = await turn(CT1, { text: 'Je préfère le matin' })
+  ctools = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  s = sysOf(reqs0)
+  check(['card_list', 'card_read', 'card_add', 'card_edit', 'card_delete'].every((n) => ctools.includes(`memory__${n}`)), 'cards lot 2: the card tools advertised (server memory)', ctools.filter((n) => /memory__/.test(n)))
+  // Lot 6 (Q6, replaced right away): with the flag memory_append is not listed; the others are.
+  const l6Tools = ctools.filter((n) => /memory__/.test(n))
+  check(!l6Tools.includes('memory__memory_append') && ['memory_list', 'memory_read', 'memory_edit', 'memory_write', 'memory_delete', 'memory_search'].every((n) => l6Tools.includes(`memory__${n}`)),
+    'cards lot 6: with AGENT_MEMORY_CARDS, memory_append not in the tool list (memory_edit, memory_write still there)', l6Tools)
+  check(/card_add \(kind, title, body/.test(s) && /en fiches \(fiches\/<id>\.md\)/.test(s) && /en fiches \(assistant\/fiches\/<id>\.md\)/.test(s) && !/memory_append/.test(s.slice(s.indexOf('# Ta mémoire'))), 'cards lot 2: the how-to speaks cards (card_add, card_edit), no memory_append', s.slice(s.indexOf('# Ta mémoire'), s.indexOf('# Ta mémoire') + 600))
+  const rdv = anaFiles()['fiches/rendez-vous-le-matin.md'] || ''
+  check(t.end?.status === 'done' && /^fiches\/rendez-vous-le-matin\.md: saved \([0-9a-f]{12}\)\ncard: me:rendez-vous-le-matin$/.test(result(t)?.text || '') && rdv.startsWith('---\nkind: preference\ntitle: Rendez-vous le matin\ntags: agenda\nsource: conversation\nthread: ' + CT1) && dateRe.test(rdv) && rdv.endsWith('---\nAna préfère les rendez-vous le matin (CARD2-RDV).\n'),
+    'card_add (me): no gate, the id from the title, kind/title/tags and source/thread/dates by the server; `<path>: saved (<commit>)`', [result(t), rdv])
+  check(gitOps.at(-1)?.branch === 'main' && gitOps.at(-1)?.message === `Fiche ajoutée : Rendez-vous le matin\n\nWagu-Thread: ${CT1}`, 'card_add: a commit on main naming its thread', gitOps.at(-1))
+  // Two runs, two cards: two files, no conflict; the same title again: -2.
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'fait', title: 'Atelier', body: 'Atelier à Genève (CARD2-A).' } }, { text: 'Noté.' })
+  t = await turn(CT1, { text: 'Mon atelier' })
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'fait', title: 'Atelier', body: 'Un second atelier à Lausanne (CARD2-B).' } }, { text: 'Noté.' })
+  const t2 = await turn(CT2, { text: 'Mon autre atelier' })
+  check(result(t)?.ok && result(t2)?.ok && /CARD2-A/.test(anaFiles()['fiches/atelier.md'] || '') && /CARD2-B/.test(anaFiles()['fiches/atelier-2.md'] || '') && new RegExp(`thread: ${CT2}`).test(anaFiles()['fiches/atelier-2.md']),
+    'card_add from two threads: two cards side by side (atelier, atelier-2), each its thread', [result(t), result(t2)])
+  script.push({ tool: 'memory__card_add', args: { scope: 'me', kind: 'fait', title: 'Clé OpenRouter sk-or-v1-0123456789abcdef0123456789abcdef', body: 'x' } }, { text: 'Non.' })
+  t = await turn(CT1, { text: 'Le wifi' })
+  check(result(t)?.ok === false && /refused: this looks like/.test(result(t)?.text || '') && !Object.keys(anaFiles()).some((p) => /openrouter/.test(p)), 'card_add: a secret in the title refused', result(t))
+  // card_read gives the commit; a whole body from a stale read refused, a passage not.
+  script.push({ tool: 'memory__card_read', args: { scope: 'me', id: 'atelier' } }, { text: 'Lu.' })
+  t = await turn(CT1, { text: 'Lis' })
+  const cardAt = repos['user-ana'].main.commit
+  check(result(t)?.text?.startsWith(`[commit ${cardAt}: card atelier (fiches/atelier.md)`) && /kind: fait\n/.test(result(t)?.text) && /CARD2-A/.test(result(t)?.text), 'card_read: the header and the body, the commit first', result(t))
+  script.push({ tool: 'memory__card_edit', args: { scope: 'me', id: 'atelier', old: 'Genève', new: 'Genève, rue du Rhône' } }, { text: 'Noté.' })
+  t = await turn(CT2, { text: 'Précise' })
+  check(result(t)?.ok === true && /rue du Rhône \(CARD2-A\)/.test(anaFiles()['fiches/atelier.md']) && /^title: Atelier$/m.test(anaFiles()['fiches/atelier.md']), 'card_edit old/new: the passage changed, the header kept', [result(t), anaFiles()['fiches/atelier.md']])
+  script.push({ tool: 'memory__card_edit', args: { scope: 'me', id: 'atelier', body: 'Tout neuf (CARD2-STALE).', expect: cardAt } }, { text: 'Non.' })
+  t = await turn(CT1, { text: 'Réécris' })
+  check(result(t)?.ok === false && /changed since you read it/.test(result(t)?.text || '') && !/CARD2-STALE/.test(anaFiles()['fiches/atelier.md']), 'card_edit with a stale expect: refused, the other change kept', result(t))
+  script.push({ tool: 'memory__card_edit', args: { scope: 'me', id: 'atelier', kind: 'note', title: 'Les ateliers', tags: ['lieux'] } }, { text: 'Noté.' })
+  t = await turn(CT1, { text: 'En note' })
+  check(result(t)?.ok === true && /^kind: note\ntitle: Les ateliers\ntags: lieux\n/m.test(anaFiles()['fiches/atelier.md']) && 'fiches/atelier.md' in anaFiles(), 'card_edit: kind, title, tags changed, the id (its path) kept', anaFiles()['fiches/atelier.md'])
+  // Q6: memory_* on a card's path refused; plain files still written.
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'context.md', content: 'x\n', expect: repos['user-ana'].main.commit } }, { tool: 'memory__memory_edit', args: { scope: 'me', path: 'fiches/atelier.md', old: 'Les', new: 'Des' } }, { tool: 'memory__memory_append', args: { scope: 'me', path: 'scripts/notes.txt', text: 'x' } }, { tool: 'memory__memory_read', args: { scope: 'me', path: 'fiches/atelier.md' } }, { tool: 'memory__memory_write', args: { scope: 'me', path: 'scripts/rapport.sh', content: 'echo ok (CARD2-SCRIPT)\n' } }, { tool: 'memory__memory_read', args: { scope: 'me', path: 'context.md' } }, { text: 'Fini.' })
+  t = await turn(CT1, { text: 'Les fichiers' })
+  let rs2 = t.parts.filter((p) => p.type === 'tool_result')
+  check(rs2.length === 6 && rs2[0].ok === false && /context\.md: this memory is in cards: card_read/.test(rs2[0].text) && rs2[1].ok === false && /is in cards/.test(rs2[1].text) && rs2[2].ok === false && !('scripts/notes.txt' in anaFiles()) && rs2[3].ok === false && /is in cards/.test(rs2[3].text),
+    'memory in cards: memory_write on context.md, memory_edit on a card, memory_append (not listed with the flag, lot 6), memory_read of a card: refused', rs2.map((r) => r.text))
+  check(rs2[4].ok === true && /CARD2-SCRIPT/.test(anaFiles()['scripts/rapport.sh'] || '') && rs2[5].ok === true && /\[commit /.test(rs2[5].text), 'memory in cards: memory_write on scripts/ written, memory_read of the context.md left there read', [rs2[4].text, rs2[5].text?.slice(0, 80)])
+  script.push({ tool: 'memory__memory_search', args: { query: 'Lausanne', scope: 'me' } }, { tool: 'memory__card_list', args: { scope: 'me', kind: 'fait' } }, { text: 'Trouvé.' })
+  t = await turn(CT1, { text: 'Cherche' })
+  rs2 = t.parts.filter((p) => p.type === 'tool_result')
+  check(/^\[me\] fiche atelier-2:\d+: Un second atelier à Lausanne/.test(rs2[0]?.text || '') && /\[me\] atelier-2 \(fait\) Atelier/.test(rs2[1]?.text || '') && !/rendez-vous/.test(rs2[1]?.text || ''), 'memory_search names a card (`fiche <id>`); card_list by kind', rs2.map((r) => r.text))
+  script.push({ tool: 'memory__card_delete', args: { scope: 'me', id: 'atelier-2' } }, { text: 'Oublié.' })
+  t = await turn(CT1, { text: 'Oublie Lausanne' })
+  check(result(t)?.ok === true && !('fiches/atelier-2.md' in anaFiles()) && /deleted/.test(result(t)?.text || ''), 'card_delete (me): the file gone', result(t))
+  // The team's, by Ana (admin): the gate, then main.
+  script.push({ tool: 'memory__card_add', args: { scope: 'team', kind: 'fait', title: 'Horaires', body: 'Du mardi au samedi (CARD2-H).' }, id: 'call_card_team' }, { text: 'Noté.' })
+  t = await turn(CT1, { text: 'Nos horaires' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_card_team' && !('assistant/fiches/horaires.md' in wsFiles()), 'card_add (team): the gate first, nothing written', t.end)
+  t = await turn(CT1, { gate: 'call_card_team', allow: true })
+  check(/^assistant\/fiches\/horaires\.md: saved/.test(result(t)?.text || '') && /CARD2-H/.test(wsFiles()['assistant/fiches/horaires.md'] || ''), 'card_add (team, admin): allowed, on the team\'s main', result(t))
+  script.push({ tool: 'memory__card_read', args: { scope: 'me', id: 'horaires' } }, { text: 'Non.' })
+  t = await turn(CT1, { text: 'Lis' })
+  check(result(t)?.ok === false && /no card horaires/.test(result(t)?.text || ''), 'card_read: each memory its own (the team\'s card not in Ana\'s)', result(t))
+  // Léa (member): one branch per card, main untouched.
+  script.push({ tool: 'memory__card_edit', args: { scope: 'team', id: 'horaires', old: 'samedi', new: 'samedi, 9 h – 18 h' }, id: 'call_lea_c1' }, { text: 'Proposé.' })
+  reqs0 = requests.length
+  t = await turn(CTL, { text: 'Précise les horaires' }, 'lea')
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_lea_c1' && /Une proposition porte sur une seule fiche/.test(sysOf(reqs0)), 'card_edit (team, member): the gate first; her how-to says one proposal per card', t.end)
+  t = await turn(CTL, { gate: 'call_lea_c1', allow: true }, 'lea')
+  const bH = 'wagu/fiche-lea/horaires'
+  check(/proposed on wagu\/fiche-lea\/horaires/.test(result(t)?.text || '') && /9 h – 18 h/.test(repos.workspace[bH]?.files['assistant/fiches/horaires.md'] || '') && !/9 h – 18 h/.test(wsFiles()['assistant/fiches/horaires.md']) && gitOps.at(-1)?.branch === bH,
+    'member: her change on the card\'s own branch (wagu/fiche-lea/horaires), main untouched', [result(t), Object.keys(repos.workspace)])
+  script.push({ tool: 'memory__card_edit', args: { scope: 'team', id: 'horaires', title: 'Horaires de la boutique' }, id: 'call_lea_c2' }, { tool: 'memory__card_add', args: { scope: 'team', kind: 'preference', title: 'Vouvoyer les clients', body: 'On vouvoie (CARD2-VOUS).' }, id: 'call_lea_c3' }, { text: 'Proposé.' })
+  t = await turn(CTL, { text: 'Et le titre, et le vouvoiement' }, 'lea')
+  t = await turn(CTL, { gate: 'call_lea_c2', allow: true }, 'lea')
+  t = await turn(CTL, { gate: 'call_lea_c3', allow: true }, 'lea')
+  const bV = 'wagu/fiche-lea/vouvoyer-les-clients'
+  const diffOf = (b) => Object.keys({ ...repos.workspace[b]?.files, ...wsFiles() }).filter((p) => repos.workspace[b]?.files[p] !== wsFiles()[p])
+  check(/9 h – 18 h/.test(repos.workspace[bH]?.files['assistant/fiches/horaires.md'] || '') && /title: Horaires de la boutique/.test(repos.workspace[bH]?.files['assistant/fiches/horaires.md'] || '') && diffOf(bH).join() === 'assistant/fiches/horaires.md' && diffOf(bV).join() === 'assistant/fiches/vouvoyer-les-clients.md' && !Object.keys(repos.workspace).some((b) => b.startsWith('wagu/memoire-lea') && /CARD2/.test(JSON.stringify(repos.workspace[b].files))),
+    'member: a second change on the same card adds to its branch; a new card, its own branch; each branch holds only its card', [diffOf(bH), diffOf(bV)])
+  // GET /proposals: one entry per card branch; a member sees her own.
+  x = await call('GET', '/api/v1/memory/proposals')
+  const pH = x.json?.proposals?.find((p) => p.branch === bH), pV = x.json?.proposals?.find((p) => p.branch === bV)
+  check(pH?.card === 'horaires' && pH.login === 'lea' && pH.head === repos.workspace[bH].commit && pH.files.map((f) => `${f.status} ${f.path}`).join() === 'M assistant/fiches/horaires.md' && pV?.card === 'vouvoyer-les-clients' && pV.files[0]?.status === 'A' && /CARD2-VOUS/.test(pV.diff),
+    'GET /proposals: each card\'s branch, its card id, its head, its file and diff', x.json?.proposals?.map((p) => [p.branch, p.card, p.files]))
+  x = await call('GET', '/api/v1/memory/proposals', 'lea')
+  check(x.json?.can_decide === false && x.json.proposals.some((p) => p.branch === bH && p.mine), 'GET /proposals (Léa): her card proposals, read only', x.json?.proposals?.map((p) => p.branch))
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'lea', { expect: pH.head })
+  check(x.status === 403, `a member cannot accept (${x.status})`)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: 'c0ffee1' })
+  check(x.status === 409 && 'assistant/fiches/horaires.md' in repos.workspace[bH].files, `accept at a head not shown: 409, nothing merged (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: pH.head })
+  const acc = gitOps.filter((o) => o.what === 'merge').at(-1)
+  check(x.status === 200 && /Fiche « horaires » proposée par lea acceptée/.test(x.json?.message || '') && /9 h – 18 h/.test(wsFiles()['assistant/fiches/horaires.md']) && !repos.workspace[bH] && repos.workspace[bV]?.commit === pV.head,
+    'accept a card: merged into main at the head shown, its branch gone, the other card still proposed', [x.json, Object.keys(repos.workspace)])
+  check(acc?.message === `Fiche acceptée : Horaires de la boutique (proposition de lea)\n\nWagu-Proposal: lea\nWagu-Thread: ${CTL}`, 'the merge: « Fiche acceptée : <titre> », Wagu-Proposal and the original thread', acc?.message)
+  const mainBefore = repos.workspace.main.commit
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/vouvoyer-les-clients/reject', 'ana', { expect: pV.head })
+  check(x.status === 200 && !repos.workspace[bV] && repos.workspace.main.commit === mainBefore && !('assistant/fiches/vouvoyer-les-clients.md' in wsFiles()), 'reject a card: its branch deleted, main untouched', [x.json, Object.keys(repos.workspace)])
+  // Léa proposes a deletion; memory_accept through the model (the gate).
+  script.push({ tool: 'memory__card_delete', args: { scope: 'team', id: 'horaires' }, id: 'call_lea_del' }, { text: 'Proposé.' })
+  t = await turn(CTL, { text: 'Supprime les horaires' }, 'lea')
+  t = await turn(CTL, { gate: 'call_lea_del', allow: true }, 'lea')
+  check(repos.workspace[bH] && !('assistant/fiches/horaires.md' in repos.workspace[bH].files) && 'assistant/fiches/horaires.md' in wsFiles(), 'card_delete (member): proposed on the card\'s branch', result(t))
+  script.push({ tool: 'memory__memory_proposals', args: {} }, { tool: 'memory__memory_accept', args: { proposal: bH, head: repos.workspace[bH]?.commit }, id: 'call_acc_del' }, { text: 'Accepté.' })
+  t = await turn(CT1, { text: 'Les propositions ?' })
+  rs2 = t.parts.filter((p) => p.type === 'tool_result')
+  check(/## wagu\/fiche-lea\/horaires \(fiche horaires, de lea, head [0-9a-f]+\)\n- D assistant\/fiches\/horaires\.md/.test(rs2[0]?.text || '') && /card_read with scope "team", id "horaires" and proposal "wagu\/fiche-lea\/horaires"/.test(rs2[0]?.text || '') && t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_acc_del',
+    'memory_proposals: a card\'s proposal named; memory_accept behind the gate', [rs2[0]?.text, t.end])
+  t = await turn(CT1, { gate: 'call_acc_del', allow: true })
+  check(/accepted: wagu\/fiche-lea\/horaires/.test(result(t)?.text || '') && !('assistant/fiches/horaires.md' in wsFiles()) && !repos.workspace[bH], 'memory_accept on a card\'s branch: the deletion applies, the branch gone', result(t))
+  // A sub-agent reads cards, never writes them (M9).
+  subScripts.K = [{ text: 'K.' }]
+  script.push({ tool: 'agent__task_start', args: { title: 'Fiches', instructions: 'Lis les fiches (SOUS-K).' } }, { tool: 'agent__task_wait', args: {} }, { text: 'Fini.' })
+  t = await turn(CT1, { text: 'Délègue' })
+  const kTools = (subRequests.K?.[0]?.tools || []).map((x) => x.function?.name)
+  check(kTools.includes('memory__card_read') && kTools.includes('memory__card_list') && !kTools.some((n) => /card_(add|edit|delete)/.test(n)), 'sub-agent: card_read and card_list, no card_add/edit/delete', kTools.filter((n) => /memory__/.test(n)))
+  // Taken out: the next tests see the memory as it was.
+  repos.workspace.main.files = cardsWs
+  repos.workspace.main.commit = newId()
+  repos['user-ana'].main.files = cardsAna
+  repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files = cardsLea
+  repos['user-lea'].main.commit = newId()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/fiche-')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
+  // ---------- Memory cards, lot 3 ----------
+  // docs/MEMORY.md §12.5 (cards.rs `migrate`): the migration. The team's by
+  // an admin from the page (preview, one commit `Wagu-Migration: 1`,
+  // refused while a proposal touches its context.md), the prompt then in
+  // cards, back to the files (revert, byte for byte; else rewritten from
+  // the cards); a member's own memory passed in cards by itself at her
+  // first message, « Annuler » not redone by itself; without the flag,
+  // nothing. Taken out at the end.
+  const m3Ws = { ...repos.workspace.main.files }, m3Ana = { ...repoOf('user-ana').main.files }, m3Lea = { ...repoOf('user-lea').main.files }, m3Max = { ...repoOf('user-max').main.files }
+  Object.assign(repos.workspace.main.files, {
+    'assistant/context.md': '# Contexte\n\nL\'Atelier fait des bijoux (M3-ORG).\n\n- Toujours vouvoyer les clients (M3-VOUS).\n- Livraison le vendredi.\n\n## Horaires\n\nDu mardi au samedi (M3-H).\n',
+    'assistant/notes/fournisseurs.md': '# Fournisseurs d\'argent\nVoir [le plan](plan.pdf) (M3-NOTE).\n',
+    'assistant/notes/plan.pdf': 'PDF',
+    'assistant/logo.svg': '<svg/>',
+  })
+  repos.workspace.main.commit = newId()
+  Object.assign(repos['user-ana'].main.files, { 'context.md': 'Ana aime le vert (M3-ANA).\n', 'notes/cadeaux.md': '# Idées cadeaux\nUn livre (M3-ANA-NOTE).\n' })
+  repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files['context.md'] = 'Léa aime le thé (M3-LEA).\n'
+  repos['user-lea'].main.commit = newId()
+  const m3Org = { ...repos.workspace.main.files }, m3AnaFiles = { ...repos['user-ana'].main.files }
+  const m3Cards = (r, d) => Object.keys(repos[r].main.files).filter((p) => p.startsWith(d) && p.endsWith('.md'))
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  // Lot 6: the flag on, both memories still in files: their how-to,
+  // without memory_append (not listed), and no migration at a message.
+  script.push({ text: 'Bonjour.' })
+  reqs0 = requests.length
+  const l6Ops = gitOps.length
+  await turn(TK, { text: 'Bonjour' })
+  const l6Files = sysOf(reqs0).slice(sysOf(reqs0).indexOf('# Ta mémoire'))
+  const l6Listed = (requests[reqs0]?.tools || []).map((x) => x.function?.name)
+  check(/des fichiers que tu lis et écris avec memory_list, memory_read, memory_edit, memory_write et memory_delete/.test(l6Files) && /Pour ajouter, memory_edit : old/.test(l6Files) && !/memory_append/.test(l6Files) && !l6Listed.includes('memory__memory_append') && gitOps.length === l6Ops,
+    'cards lot 6: flag on, both memories in files: the files how-to without memory_append, nothing migrated', [l6Files.slice(0, 1400), l6Listed.filter((n) => /memory__/.test(n))])
+  // The preview: nothing written; an admin's only.
+  let m3Ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  const m3Prev = x.json
+  const m3ById = Object.fromEntries((m3Prev?.cards || []).map((c) => [c.id, c]))
+  check(x.status === 200 && m3Prev.commit === repos.workspace.main.commit && m3Prev.blocked === null && gitOps.length === m3Ops && m3ById.horaires?.kind === 'fait' && m3ById.horaires.body === 'Du mardi au samedi (M3-H).' && m3ById['toujours-vouvoyer-les-clients-m3-vous']?.kind === 'preference' && m3ById.fournisseurs?.kind === 'note' && m3ById.fournisseurs.source === 'migration',
+    'migrate (team) dry_run: the cards it would write (sections, list items, a note), nothing written', m3Prev)
+  check(['assistant/notes/fournisseurs.md', 'assistant/context.md'].every((p) => m3Prev?.removed?.includes(p)) && ['assistant/logo.svg', 'assistant/notes/plan.pdf'].every((p) => m3Prev.kept.includes(p)) && !m3Prev.kept.some((p) => /README|assistant\.toml|^sites\//.test(p)), 'migrate dry_run: the files it removes, the ones it leaves (an attachment, an unknown file)', [m3Prev?.removed, m3Prev?.kept])
+  x = await call('POST', '/api/v1/memory/team/migrate', 'lea', { dry_run: true })
+  check(x.status === 403, `migrate (team) by a member: 403 (${x.status})`)
+  // Refused while a member's proposal touches the context.md (memory_edit:
+  // with the flag memory_append is not listed, lot 6).
+  await propose('- Fermé en août (M3-PROP).', true)
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  const m3Blocked = x.json?.blocked
+  m3Ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: repos.workspace.main.commit })
+  check(/proposition de lea touche assistant\/context\.md/.test(m3Blocked || '') && x.status === 409 && /tranchez-la d'abord/.test(x.json?.error || '') && gitOps.length === m3Ops && 'assistant/context.md' in repos.workspace.main.files,
+    `migrate (team) while Léa's proposal touches the context: said in the preview, 409, nothing written (${x.status})`, [m3Blocked, x.json])
+  delete repos.workspace['wagu/memoire-lea']
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: 'c0ffee1' })
+  check(x.status === 409 && /a changé depuis l'aperçu/.test(x.json?.error || ''), `migrate at a commit not previewed: 409 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  m3Ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  const m3Mig = gitOps.at(-1), m3MigAt = repos.workspace.main.commit
+  const m3WsF = repos.workspace.main.files
+  check(x.status === 200 && /Mémoire passée en fiches : \d+ fiches/.test(x.json?.message || '') && gitOps.length === m3Ops + 1 && m3Mig?.what === 'commit' && m3Mig.branch === 'main' && m3Mig.who?.login === 'ana' && m3Mig.message === 'Mémoire passée en fiches\n\nWagu-Migration: 1',
+    'migrate (team): one commit on main, `Wagu-Migration: 1`, in the admin\'s name', [x.json, m3Mig?.message])
+  check(!('assistant/context.md' in m3WsF) && !('assistant/notes/fournisseurs.md' in m3WsF) && /^---\nkind: fait\ntitle: Horaires\nsource: migration\n/.test(m3WsF['assistant/fiches/horaires.md'] || '') && (m3WsF['assistant/fiches/horaires.md'] || '').endsWith('---\nDu mardi au samedi (M3-H).\n') && /---\n# Fournisseurs d'argent\nVoir \[le plan\]\(\.\.\/notes\/plan\.pdf\) \(M3-NOTE\)\.\n$/.test(m3WsF['assistant/fiches/fournisseurs.md'] || '') && m3WsF['assistant/notes/plan.pdf'] === 'PDF' && m3WsF['assistant/logo.svg'] === '<svg/>' && /^# Les fiches/.test(m3WsF['assistant/fiches/README.md'] || ''),
+    'migrate: cards written (the text unchanged, a note\'s link to its attachment adjusted), the context.md and the note gone, unknown files untouched, the README', Object.keys(m3WsF).filter((p) => p.startsWith('assistant/')))
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  check(x.status === 409 && /déjà en fiches/.test(x.json?.error || ''), `migrate again: 409 (${x.status})`, x.json)
+  // The prompt in cards; Ana's own memory passed by itself at her first message.
+  const m3T = randomUUID()
+  await call('PUT', `/api/v1/threads/${m3T}`)
+  script.push({ text: 'En fiches.' })
+  reqs0 = requests.length
+  await turn(m3T, { text: 'Bonjour' })
+  s = sysOf(reqs0)
+  check(/# Ce que tu sais de l'équipe \(ses fiches : assistant\/fiches\/\)/.test(s) && /- \[toujours-vouvoyer-les-clients-m3-vous\] \(préférence\) Toujours vouvoyer les clients \(M3-VOUS\)\./.test(s) && /- \[horaires\] Horaires : Du mardi au samedi \(M3-H\)\./.test(s) && /- \[fournisseurs\] \(équipe\) : Fournisseurs d'argent/.test(s) && !/mémoire de l'équipe : assistant\/context\.md/.test(s) && !s.includes('M3-NOTE'),
+    'after the migration: the prompt shows the team\'s cards (facts and preferences in full, the note by title), no context.md', s)
+  const m3Auto = gitOps.filter((o) => o.what === 'commit' && o.repo === 'user-ana').at(-1)
+  check(m3Auto?.message === 'Mémoire passée en fiches (seule, au premier message)\n\nWagu-Migration: 1\nWagu-Migration-Auto: 1' && !('context.md' in repos['user-ana'].main.files) && m3Cards('user-ana', 'fiches/').includes('fiches/cadeaux.md') && /# Ce que tu sais de Ana Lopes \(ses fiches : fiches\/, lui seul les voit\)\n\n- \[ana-aime-le-vert-m3-ana\] Ana aime le vert \(M3-ANA\)\./.test(s) && /- \[cadeaux\] \(à Ana Lopes\) : Idées cadeaux/.test(s),
+    'Ana\'s first message after the team\'s migration: her own memory in cards first (one commit, `Wagu-Migration-Auto`), the prompt shows it', [m3Auto?.message, Object.keys(repos['user-ana'].main.files)])
+  x = await call('GET', '/api/v1/memory/me/cards')
+  check(x.json?.in_cards === true && x.json.migration?.auto === true && x.json.migration.undone === false && x.json.migration.commit === repos['user-ana'].main.commit, 'GET /memory/me/cards: the latest migration, automatic (the page\'s notice)', x.json?.migration)
+  const m3TL = randomUUID()
+  await call('PUT', `/api/v1/threads/${m3TL}`, 'lea')
+  script.push({ text: 'Bonjour Léa.' })
+  await turn(m3TL, { text: 'Bonjour' }, 'lea')
+  check(m3Cards('user-lea', 'fiches/').length >= 2 && !('context.md' in repos['user-lea'].main.files) && Object.values(repos['user-lea'].main.files).some((t) => /M3-LEA/.test(t)), 'Léa\'s first message: her own memory in cards too', Object.keys(repos['user-lea'].main.files))
+  // Without the flag: no route, no migration at a message.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY })
+  const m3TM = randomUUID()
+  await call('PUT', `/api/v1/threads/${m3TM}`, 'max')
+  script.push({ text: 'Bonjour Max.' })
+  await turn(m3TM, { text: 'Bonjour' }, 'max')
+  x = await call('POST', '/api/v1/memory/me/migrate', 'max', { dry_run: true })
+  check(x.status === 404 && m3Cards('user-max', 'fiches/').length === 0 && !gitOps.some((o) => o.repo === 'user-max' && /Wagu-Migration/.test(o.message || '')), `without AGENT_MEMORY_CARDS: no migration at a message, no route (${x.status})`, Object.keys(repos['user-max'].main.files))
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  // « Annuler » (the page's notice): her files back byte for byte, and not redone by itself.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const m3b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const m3p = await m3b.newPage()
+    const m3err = []
+    m3p.on('pageerror', (e) => m3err.push(e.message))
+    m3p.on('dialog', (d) => d.accept())
+    await m3p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await m3p.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+    await m3p.goto(BASE + '/memoire', { waitUntil: 'domcontentloaded' })
+    await m3p.waitForSelector('.passed', { timeout: 10_000 }).catch(() => {})
+    const m3txt = await m3p.evaluate(() => document.querySelector('.passed')?.innerText ?? '')
+    check(/Votre mémoire est passée en fiches/.test(m3txt) && /Annuler/.test(m3txt) && await m3p.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /memoire says my memory passed in cards, with « Annuler » (phone)', m3txt)
+    await snap(m3p, join(process.env.SHOTS, 'memoire-fiches-avis.png'))
+    const m3clicked = await m3p.evaluate(() => { const b = [...document.querySelectorAll('.passed button')].find((e) => e.textContent.trim() === 'Annuler'); b?.click(); return !!b })
+    let m3after = ''
+    for (let i = 0; i < 30 && !/revenue aux fichiers/.test(m3after); i++) { await sleep(200); m3after = await m3p.evaluate(() => document.body.innerText) }
+    check(m3clicked && /revenue aux fichiers/.test(m3after) && !(await m3p.$('.passed')) && m3err.length === 0, 'browser: « Annuler » puts it back in files, the notice gone', [m3after.slice(0, 400), m3err])
+    await snap(m3p, join(process.env.SHOTS, 'memoire-fiches-annule.png'))
+    await m3b.close()
+  } else {
+    x = await call('POST', '/api/v1/memory/me/migrate/undo', 'ana', {})
+  }
+  check(JSON.stringify(Object.entries(repos['user-ana'].main.files).sort()) === JSON.stringify(Object.entries({ ...m3AnaFiles, '.fiches-annule': '' }).sort()) && gitOps.filter((o) => o.repo === 'user-ana').at(-2)?.what === 'revert',
+    'Annuler: the migration reverted, her files back byte for byte, `.fiches-annule` written', Object.keys(repos['user-ana'].main.files))
+  script.push({ text: 'Toujours en fichiers.' })
+  reqs0 = requests.length
+  await turn(m3T, { text: 'Et maintenant ?' })
+  s = sysOf(reqs0)
+  check(m3Cards('user-ana', 'fiches/').length === 0 && /# Ce que tu sais de Ana Lopes \(sa mémoire personnelle : context\.md, lui seul la voit\)\n\nAna aime le vert \(M3-ANA\)\./.test(s), 'after Annuler, her next message: not migrated again, her context.md in the prompt', s.slice(s.indexOf('# Ce que tu sais de Ana')).slice(0, 200))
+  x = await call('GET', '/api/v1/memory/me/cards')
+  check(x.json?.in_cards === false && x.json.migration?.undone === true, 'GET /memory/me/cards: the migration undone', x.json?.migration)
+  // Started again from the page: the marker goes, in cards, not « automatic ».
+  x = await call('POST', '/api/v1/memory/me/migrate', 'ana', { dry_run: true })
+  x = await call('POST', '/api/v1/memory/me/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  const m3Again = await call('GET', '/api/v1/memory/me/cards')
+  check(x.status === 200 && !('.fiches-annule' in repos['user-ana'].main.files) && m3Again.json?.in_cards === true && m3Again.json.migration?.auto === false, 'migrate (me) from the page: in cards again, `.fiches-annule` removed', [x.json, m3Again.json?.migration])
+  // « Revenir aux fichiers » (team): nothing touched the cards since, the revert: byte for byte.
+  x = await call('POST', '/api/v1/memory/team/migrate/undo', 'lea', {})
+  check(x.status === 403, `back to files (team) by a member: 403 (${x.status})`)
+  x = await call('POST', '/api/v1/memory/team/migrate/undo', 'ana', {})
+  check(x.status === 200 && x.json?.how === 'revert' && JSON.stringify(Object.entries(repos.workspace.main.files).sort()) === JSON.stringify(Object.entries(m3Org).sort()) && gitOps.at(-1)?.what === 'revert' && gitOps.at(-1)?.target === m3MigAt,
+    'back to files (team): the migration reverted, the files byte for byte', [x.json, Object.keys(repos.workspace.main.files).filter((p) => p.startsWith('assistant/'))])
+  // Migrated again, a card added since: rewritten from the cards (nothing lost).
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+  x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  const m3Mig2 = repos.workspace.main.commit
+  script.push({ tool: 'memory__card_add', args: { scope: 'team', kind: 'fait', title: 'Emballage', body: 'Papier recyclé (M3-ADD).' }, id: 'call_m3_add' }, { text: 'Noté.' })
+  t = await turn(m3T, { text: 'Notre emballage' })
+  t = await turn(m3T, { gate: 'call_m3_add', allow: true })
+  x = await call('POST', '/api/v1/memory/team/migrate/undo', 'ana', {})
+  const m3Ctx = repos.workspace.main.files['assistant/context.md'] || ''
+  check(x.status === 200 && x.json?.how === 'rewrite' && /## Toujours vouvoyer les clients \(M3-VOUS\)\.\n\nToujours vouvoyer/.test(m3Ctx) && /## Horaires\n\nDu mardi au samedi \(M3-H\)\./.test(m3Ctx) && /## Emballage\n\nPapier recyclé \(M3-ADD\)\./.test(m3Ctx) && m3Ctx.indexOf('M3-VOUS') < m3Ctx.indexOf('M3-H') && /M3-NOTE/.test(repos.workspace.main.files['assistant/notes/fournisseurs.md'] || '') && m3Cards('workspace', 'assistant/fiches/').length === 0 && gitOps.at(-1)?.message === `Mémoire revenue aux fichiers (depuis les fiches)\n\nWagu-Revert: ${m3Mig2}`,
+    'back to files after a card was added: a context.md (preferences, then facts, a section each) and the notes rewritten from the cards, the folder emptied', [x.json, m3Ctx, gitOps.at(-1)?.message])
+  // Taken out: the next tests see the memory as it was.
+  repos.workspace.main.files = m3Ws
+  repos.workspace.main.commit = newId()
+  repos['user-ana'].main.files = m3Ana
+  repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files = m3Lea
+  repos['user-lea'].main.commit = newId()
+  repos['user-max'].main.files = m3Max
+  repos['user-max'].main.commit = newId()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
+  // ---------- Memory cards, lot 4 ----------
+  // docs/MEMORY.md §12.6 (the « Mémoire » page in cards, read only): the
+  // migration offered from the « Équipe » tab (a member reads why; an admin
+  // previews, `blocked` said as is, then migrates), the cards listed by
+  // kind with filters, search and the prompt's gauge (`budget`), a card's
+  // reader and history, « Revenir à cette version » (a new commit
+  // `Wagu-Restore`; a member's: a card's proposal), « Revenir aux
+  // fichiers ». In Chromium when there is one (desktop and phone), else by
+  // the API. Taken out at the end.
+  const m4Ws = { ...repos.workspace.main.files }, m4Ana = { ...repoOf('user-ana').main.files }, m4Lea = { ...repoOf('user-lea').main.files }
+  Object.assign(repos.workspace.main.files, {
+    'assistant/context.md': '# Contexte\n\nL\'Atelier fait des bijoux (M4-ORG).\n\n- Toujours vouvoyer les clients (M4-VOUS).\n- Livraison le vendredi.\n\n## Horaires\n\nDu mardi au samedi (M4-H).\n\n## Couleurs\n\nOr et argent, **jamais** de plaqué (M4-COUL).\n',
+    'assistant/notes/fournisseurs.md': '# Fournisseurs d\'argent\nLa maison Durand, à Lyon (M4-NOTE).\n',
+    'assistant/notes/plan.pdf': 'PDF',
+  })
+  repos.workspace.main.commit = newId()
+  const m4Before = repos.workspace.main.commit
+  const m4Wf = () => repos.workspace.main.files
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  x = await call('GET', '/api/v1/memory/team/cards')
+  check(x.status === 200 && x.json.in_cards === false && x.json.budget === null, 'GET /memory/team/cards before the migration: not in cards, no gauge', x.json)
+  // A card added by hand after the migration: tags, and too big for the prompt.
+  const m4AddGros = () => {
+    repos.workspace.main.files['assistant/fiches/m4-gros.md'] = `---\nkind: fait\ntitle: Gros fait\ntags: boutique, m4tag\n---\n${'G'.repeat(8000)} (M4-GROS)\n`
+    repos.workspace.main.commit = newId()
+  }
+  const m4UI = !!(process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR)
+  let m4b = null, m4p = null, m4l = null
+  const m4err = []
+  const m4until = async (p, f, arg, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f, arg); if (v) return v; await sleep(100) } return v }
+  const m4click = (p, sel, text) => p.evaluate((s, t) => { const b = [...document.querySelectorAll(s)].find((e) => e.textContent.trim().startsWith(t)); b?.click(); return !!b }, sel, text)
+  const m4shot = (p, n) => snap(p, join(process.env.SHOTS, n))
+  const m4text = (p) => p.evaluate(() => document.body.innerText)
+  const m4titles = (p) => p.evaluate(() => [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()))
+  // Léa's proposal touches the context.md: the migration waits (said in the preview).
+  await propose('- Fermé en août (M4-PROP).', true)
+  if (m4UI) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    m4b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const page4 = async (login, w, h) => {
+      const p = await m4b.newPage()
+      p.on('pageerror', (e) => m4err.push(e.message))
+      p.on('dialog', (d) => d.accept())
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': login })
+      await p.setViewport({ width: w, height: h, deviceScaleFactor: 1 })
+      return p
+    }
+    m4p = await page4('ana', 1280, 900)
+    m4l = await page4('lea', 390, 900)
+    // A member: why, no button.
+    await m4l.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    const m4lm = await m4until(m4l, () => document.querySelector('.migr')?.innerText)
+    check(/encore en fichiers/.test(m4lm || '') && /Un admin peut la passer en fiches/.test(m4lm) && !(await m4l.$('.migr button')), 'browser (member): the team\'s memory not in cards, why, and no migration button', m4lm)
+    // The admin: the preview, blocked by Léa's proposal (said as is).
+    await m4p.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => !!document.querySelector('.migr button'))
+    await m4click(m4p, '.migr button', 'Voir l\'aperçu')
+    const m4bl = await m4until(m4p, () => document.querySelector('.migr .blocked')?.innerText)
+    const m4dis = await m4p.evaluate(() => [...document.querySelectorAll('.migr button')].find((b) => b.textContent.trim() === 'Passer en fiches')?.disabled)
+    check(/Pas encore : une proposition de lea touche assistant\/context\.md : tranchez-la d'abord/.test(m4bl || '') && m4dis === true && !m4Wf()['assistant/fiches/horaires.md'], 'browser: the preview says what blocks it (Léa\'s proposal), « Passer en fiches » disabled', m4bl)
+    await m4shot(m4p, 'memoire-fiches4-apercu-bloque.png')
+    delete repos.workspace['wagu/memoire-lea']
+    await m4click(m4p, '.migr button', 'Fermer l\'aperçu')
+    await m4until(m4p, () => !!document.querySelector('.migr button'))
+    await m4click(m4p, '.migr button', 'Voir l\'aperçu')
+    const m4pv = await m4until(m4p, () => !document.querySelector('.migr .blocked') && document.querySelector('.pgroups') && document.querySelector('.migr').innerText)
+    check(/Rien n'est encore écrit/.test(m4pv || '') && /Faits \(\d+\)/i.test(m4pv) && /Préférences \(1\)/i.test(m4pv) && /Notes \(\d+\)/i.test(m4pv) && /Fournisseurs d'argent/.test(m4pv) && /Couleurs/.test(m4pv) && /Retirés.*assistant\/context\.md/s.test(m4pv) && /Gardés tels quels.*assistant\/notes\/plan\.pdf/s.test(m4pv),
+      'browser: the preview, cards by kind, files removed and kept', m4pv)
+    await m4shot(m4p, 'memoire-fiches4-apercu.png')
+    await m4click(m4p, '.migr button', 'Passer en fiches')
+    await m4until(m4p, () => document.querySelectorAll('.ccard').length > 0)
+  } else {
+    delete repos.workspace['wagu/memoire-lea']
+    x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+    x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  }
+  const m4Mig = repos.workspace.main.commit
+  check(gitOps.at(-1)?.message === 'Mémoire passée en fiches\n\nWagu-Migration: 1' && /Du mardi au samedi \(M4-H\)/.test(m4Wf()['assistant/fiches/horaires.md'] || '') && !('assistant/context.md' in m4Wf()), 'migrated from the page: the one commit, the cards written', gitOps.at(-1)?.message)
+  m4AddGros()
+  x = await call('GET', '/api/v1/memory/team/cards')
+  const m4Cards = x.json
+  const m4b0 = m4Cards?.budget
+  check(x.status === 200 && m4Cards.in_cards && m4b0?.max === 8192 && m4b0.legacy === 0 && m4b0.used > 100 && m4b0.used < 1000 && JSON.stringify(m4b0.titles) === '["m4-gros"]',
+    'GET /memory/team/cards: the gauge (`budget`: bytes used of 8 KiB, the card past it « titre seulement »)', m4b0)
+  if (m4UI) {
+    await m4p.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => document.querySelectorAll('.ccard').length > 0 && document.querySelector('.gauge'))
+    const m4groups = await m4p.evaluate(() => [...document.querySelectorAll('.clist .group')].map((e) => e.textContent.trim()))
+    const m4gauge = await m4p.evaluate(() => document.querySelector('.gauge')?.innerText ?? '')
+    const m4gros = await m4p.evaluate(() => [...document.querySelectorAll('.ccard')].find((e) => /Gros fait/.test(e.innerText))?.innerText ?? '')
+    check(JSON.stringify(m4groups.filter((g) => ['Faits', 'Préférences', 'Notes', 'Skills'].includes(g))) === '["Faits","Préférences","Notes","Skills"]' && /Faits et préférences : .* sur 8 Ko dans le prompt/.test(m4gauge) && /1 fiche en « titre seulement »/.test(m4gauge) && /titre seulement/.test(m4gros) && /m4tag/.test(m4gros),
+      'browser: the cards grouped by kind, the gauge, a card « titre seulement » with its tags', [m4groups, m4gauge, m4gros])
+    await m4shot(m4p, 'memoire-fiches4-liste.png')
+    await m4click(m4p, '.filter', 'Notes')
+    const m4notes = await m4until(m4p, () => { const t = [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()); return t.includes('Fournisseurs d\'argent') && !t.includes('Couleurs') && t })
+    await m4click(m4p, '.filter', 'Notes')
+    await m4p.type('.search', 'plaqué')
+    const m4found = await m4until(m4p, () => { const t = [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()); return t.length === 1 && t })
+    await m4p.$eval('.search', (el) => { el.value = 'rien-de-tel'; el.dispatchEvent(new Event('input', { bubbles: true })) })
+    const m4none = await m4until(m4p, () => /Aucune fiche ne correspond/.test(document.querySelector('.clist')?.innerText || ''))
+    await m4click(m4p, '.clist .link', 'Tout montrer')
+    await m4p.select('select[aria-label="Étiquette"]', 'm4tag')
+    const m4tagged = await m4until(m4p, () => { const t = [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()); return t.length === 1 && t })
+    await m4p.select('select[aria-label="Étiquette"]', '')
+    check(!!m4notes && JSON.stringify(m4found) === '["Couleurs"]' && m4none && JSON.stringify(m4tagged) === '["Gros fait"]' && (await m4titles(m4p)).length >= 8,
+      'browser: filter by kind, search in the bodies (accents), nothing found then « Tout montrer », filter by tag', [m4notes, m4found, m4none, m4tagged])
+    await m4click(m4p, '.ccard', 'Couleurs')
+    const m4rd = await m4until(m4p, () => document.querySelector('.rbody strong') && document.querySelector('.log li .subj') && document.querySelector('.reader').innerText)
+    check(/Couleurs/.test(m4rd || '') && /Fait/.test(m4rd) && /le passage en fiches/.test(m4rd) && /assistant\/fiches\/couleurs\.md/.test(m4rd) && /Mémoire passée en fiches/.test(m4rd) && /version actuelle/.test(m4rd) && !/Revenir à cette version/.test(m4rd) && await m4p.evaluate(() => document.querySelector('.rbody strong')?.textContent === 'jamais' && !/kind:/.test(document.querySelector('.rbody').innerText)) && new URL(m4p.url()).searchParams.get('card') === 'couleurs',
+      'browser: a card in its reader (?card=), its fields, its body in Markdown without its header, its history', m4rd)
+    await m4shot(m4p, 'memoire-fiches4-lecteur.png')
+  }
+  // A card changed by the assistant, then its history and « Revenir à cette version ».
+  const m4T = randomUUID()
+  await call('PUT', `/api/v1/threads/${m4T}`)
+  script.push({ tool: 'memory__card_edit', args: { scope: 'team', id: 'horaires', old: 'Du mardi au samedi (M4-H).', new: 'Tous les jours (M4-EDIT).' }, id: 'call_m4_edit' }, { text: 'Changé.' })
+  t = await turn(m4T, { text: 'Nos horaires changent' })
+  t = await turn(m4T, { gate: 'call_m4_edit', allow: true })
+  const m4Edit = repos.workspace.main.commit
+  check(/M4-EDIT/.test(m4Wf()['assistant/fiches/horaires.md'] || ''), 'the assistant changed a card (the history has two versions)', result(t))
+  x = await call('GET', '/api/v1/memory/team/log?path=assistant/fiches/horaires.md')
+  const m4log = x.json?.entries ?? []
+  check(m4log.length >= 2 && m4Edit.startsWith(m4log[0].commit.slice(0, 7)) && m4log[1].subject === 'Mémoire passée en fiches', 'a card\'s history: the log of its file', m4log.map((e) => e.subject))
+  x = await call('GET', `/api/v1/memory/team/file?path=assistant/fiches/horaires.md&rev=${m4Mig}`)
+  check(x.status === 200 && /Du mardi au samedi \(M4-H\)/.test(x.json?.content || ''), 'file?rev=: a card\'s old version', x.json)
+  x = await call('GET', '/api/v1/memory/team/file?path=assistant/fiches/horaires.md&rev=main')
+  check(x.status === 400, `file?rev= not a commit: 400 (${x.status})`)
+  const m4Old = repos.workspace.main.files['assistant/fiches/horaires.md']
+  let m4ops = gitOps.length
+  if (m4UI) {
+    // Léa (phone): the reader alone, « Proposer cette version », no « Revenir aux fichiers ».
+    await m4l.goto(BASE + '/memoire?scope=team&card=horaires', { waitUntil: 'domcontentloaded' })
+    const m4lr = await m4until(m4l, () => document.querySelector('.reader .restore') && document.querySelector('.reader').innerText)
+    const m4lvis = await m4l.evaluate(() => ({ list: getComputedStyle(document.querySelector('.clist')).display, back: getComputedStyle(document.querySelector('.back')).display, w: document.documentElement.scrollWidth }))
+    check(/Tous les jours \(M4-EDIT\)/.test(m4lr || '') && /Proposer cette version/.test(m4lr) && !/Revenir aux fichiers/.test(await m4text(m4l)) && m4lvis.list === 'none' && m4lvis.back !== 'none' && m4lvis.w <= 390,
+      'browser (member, phone): the reader alone with « Toutes les fiches », « Proposer cette version », no « Revenir aux fichiers »', [m4lr, m4lvis])
+    await m4shot(m4l, 'memoire-fiches4-membre-tel.png')
+    await m4l.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4l, () => document.querySelectorAll('.ccard').length > 0)
+    check(await m4l.evaluate(() => document.documentElement.scrollWidth <= 390 && getComputedStyle(document.querySelector('.reader')).display === 'none'), 'browser (phone): the list alone, no horizontal scroll')
+    await m4shot(m4l, 'memoire-fiches4-liste-tel.png')
+    // (Its event streams hold browser connections: closed before Ana's clicks.)
+    await m4l.close()
+    // Ana: « Revenir à cette version » from the reader.
+    await m4p.goto(BASE + '/memoire?scope=team&card=horaires', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => document.querySelector('.reader .restore'))
+    await m4click(m4p, '.reader .restore', 'Revenir à cette version')
+    const m4done = await m4until(m4p, () => /La fiche est revenue à la version/.test(document.querySelector('.done')?.innerText || '') && /Du mardi au samedi/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.done').innerText)
+    check(!!m4done, 'browser: « Revenir à cette version », said, the reader shows it', m4done)
+  } else {
+    x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig, expect: repos.workspace.main.commit })
+  }
+  const m4R = gitOps.at(-1)
+  check(gitOps.length === m4ops + 1 && m4R?.what === 'commit' && m4R.branch === 'main' && m4R.who?.login === 'ana' && m4R.message === `Fiche horaires : retour à la version ${m4Mig.slice(0, 7)}\n\nWagu-Restore: ${m4Mig}` && m4Wf()['assistant/fiches/horaires.md'] === commits[m4Mig].files['assistant/fiches/horaires.md'] && m4Old !== m4Wf()['assistant/fiches/horaires.md'],
+    'restore (admin): the card\'s text then, as a new commit on main (`Wagu-Restore`, not a revert)', m4R)
+  x = await call('GET', '/api/v1/memory/team/cards')
+  check(x.json?.migration?.undone === false, 'a restore to the migration\'s version does not mark the migration undone', x.json?.migration)
+  // Léa: a proposal for that card; main untouched.
+  const m4Main = repos.workspace.main.commit
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'lea', { commit: m4Edit })
+  check(x.status === 200 && x.json.status === 'proposed' && /M4-EDIT/.test(repos.workspace['wagu/fiche-lea/horaires']?.files['assistant/fiches/horaires.md'] || '') && repos.workspace.main.commit === m4Main, 'restore (member, team): a proposal on the card\'s branch, main untouched', [x.status, x.json])
+  delete repos.workspace['wagu/fiche-lea/horaires']
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Edit, expect: m4Edit })
+  check(x.status === 409 && /a changé depuis/.test(x.json?.error || '') && repos.workspace.main.commit === m4Main, `restore with a card changed since it was read: 409 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Before })
+  check(x.status === 409 && /n'existait pas/.test(x.json?.error || ''), `restore to a version without the card: 409 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: 'abcdef1' })
+  const m4unk = x.status
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig })
+  check(m4unk === 404 && x.status === 200 && x.json.status === 'unchanged' && repos.workspace.main.commit === m4Main, `restore: an unknown commit 404 (${m4unk}), the same text: unchanged, no commit`, x.json)
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/frobnicate', 'ana', { expect: m4Main })
+  check(x.status === 404, `a card's unknown action: 404 (${x.status})`)
+  // « Revenir aux fichiers » (the admin, from the page): a card changed since, rewritten.
+  if (m4UI) {
+    await m4p.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => document.querySelectorAll('.ccard').length > 0)
+    await m4click(m4p, '.cfoot button', 'Revenir aux fichiers')
+    const m4back = await m4until(m4p, () => /revenue aux fichiers/.test(document.querySelector('.done')?.innerText || '') && document.querySelector('.panes') && !document.querySelector('.ccard') && document.querySelector('.migr')?.innerText)
+    check(!!m4back && /Voir l'aperçu/.test(m4back) && m4err.length === 0, 'browser: « Revenir aux fichiers », the files\' page again with the offer, no page error', [m4back, m4err])
+    await m4b.close()
+  } else {
+    x = await call('POST', '/api/v1/memory/team/migrate/undo', 'ana', {})
+  }
+  check(/Du mardi au samedi \(M4-H\)/.test(m4Wf()['assistant/context.md'] || '') && !Object.keys(m4Wf()).some((p) => p.startsWith('assistant/fiches/') && p.endsWith('.md')), 'back to files: a context.md again, no card left', Object.keys(m4Wf()).filter((p) => p.startsWith('assistant/')))
+  // Taken out: the next tests see the memory as it was; without the flag, no route.
+  repos.workspace.main.files = m4Ws
+  repos.workspace.main.commit = newId()
+  repos['user-ana'].main.files = m4Ana
+  repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files = m4Lea
+  repos['user-lea'].main.commit = newId()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig })
+  check(x.status === 404, `without AGENT_MEMORY_CARDS: no restore route (${x.status})`)
+
+  // ---------- Memory cards, lot 5 ----------
+  // docs/MEMORY.md §12.4, §12.6 (M12): the cards' editor from the page
+  // (create, change, delete: on main for an admin, a card's proposal
+  // `wagu/fiche-<login>/<id>` for a member; no_secret, validate, the 300
+  // limit, `source: page`, `expect`), then the members' card proposals
+  // decided card by card (before / after, accept one and the other stays,
+  // reject, a head that moved, two members on one card and the conflict,
+  // « Remplacer », « déjà dans la mémoire »). In Chromium when there is one
+  // (desktop and phone): the editor, a member's proposal, the admin's
+  // before / after, accept, refuse, the conflict, « Tout accepter ». Taken
+  // out at the end.
+  const m5Ws = { ...repos.workspace.main.files }
+  const m5Wf = () => repos.workspace.main.files
+  const m5Head = () => repos.workspace.main.commit
+  const m5Bump = () => { repos.workspace.main.commit = newId() }
+  const m5Card = (kind, title, body, extra = '') => `---\nkind: ${kind}\ntitle: ${title}\n${extra}source: migration\ncreated: 2026-12-01\nupdated: 2026-12-01\n---\n${body}\n`
+  Object.assign(m5Wf(), {
+    'assistant/fiches/horaires.md': m5Card('fait', 'Horaires', 'Du mardi au samedi (M5-H).'),
+    'assistant/fiches/couleurs.md': m5Card('preference', 'Couleurs', 'Or et argent (M5-COUL).', 'tags: bijoux\n'),
+    'assistant/fiches/tva.md': m5Card('fait', 'TVA', 'Taux normal 8,1 % (M5-TVA).'),
+    'assistant/fiches/stock.md': m5Card('note', 'Stock', '# Stock\nRecompter le lundi (M5-STOCK).'),
+  })
+  m5Bump()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  const m5Today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Zurich' })
+  const m5Cards = '/api/v1/memory/team/cards'
+  // A member's card branch: only its card changed since it left main.
+  const m5Only = (b, path) => { const r = repos.workspace[b]; return !!r && JSON.stringify(diff(r.base, r.files).map((c) => c.path)) === JSON.stringify([path]) }
+  const m5Prop = async (login, card, who = 'ana') => (await call('GET', '/api/v1/memory/proposals', who)).json?.proposals?.find((p) => p.login === login && p.card === card)
+  // The admin creates a card: on main, `source: page`, the dates, tags cleaned.
+  let m5ops = gitOps.length
+  x = await call('POST', m5Cards, 'ana', { kind: 'fait', title: 'Livraison du vendredi', body: 'Le vendredi avant midi (M5-LIV).', tags: ['m5', ' m5 ', 'boutique', ''] })
+  const m5Liv = m5Wf()['assistant/fiches/livraison-du-vendredi.md']
+  check(x.status === 200 && x.json.status === 'saved' && x.json.id === 'livraison-du-vendredi' && gitOps.length === m5ops + 1 && gitOps.at(-1).branch === 'main' && gitOps.at(-1).who?.login === 'ana' && gitOps.at(-1).message === 'Fiche ajoutée : Livraison du vendredi'
+    && m5Liv === `---\nkind: fait\ntitle: Livraison du vendredi\ntags: m5, boutique\nsource: page\ncreated: ${m5Today}\nupdated: ${m5Today}\n---\nLe vendredi avant midi (M5-LIV).\n`,
+    'page editor (admin): a new card on main, its id from the title, `source: page`, the dates, the tags cleaned', [x.status, x.json, m5Liv])
+  // Refused: a secret, a skill, no title, a fact too long; nothing written.
+  const m5h0 = m5Head()
+  const m5r = []
+  for (const [body, code, re] of [
+    [{ kind: 'fait', title: 'Clé sk-or-v1-0123456789abcdef0123456789abcdef', body: 'x' }, 422, /mot de passe, une clé/],
+    [{ kind: 'skill', title: 'Devis', body: 'x' }, 400, /fait, préférence ou note/],
+    [{ kind: 'fait', title: '  ', body: 'x' }, 422, /Il faut un titre/],
+    [{ kind: 'fait', title: 'Long', body: 'L'.repeat(3000) }, 422, /faites-en une note/],
+    [{ kind: 'note', title: 'Vide', body: ' ' }, 422, /Il faut un texte/],
+  ]) { x = await call('POST', m5Cards, 'ana', body); m5r.push(x.status === code && re.test(x.json?.error || '') ? 'ok' : [x.status, x.json]) }
+  check(m5r.every((r) => r === 'ok') && m5Head() === m5h0, 'page editor: a secret, a skill, no title, a fact too long, no body: refused in French, nothing written', m5r)
+  // At most 300 cards.
+  const m5Many = Object.fromEntries(Array.from({ length: 296 }, (_, i) => [`assistant/fiches/m5-n${i}.md`, m5Card('fait', `N${i}`, 'x')]))
+  Object.assign(m5Wf(), m5Many); m5Bump()
+  x = await call('POST', m5Cards, 'ana', { kind: 'fait', title: 'De trop', body: 'x' })
+  check(x.status === 409 && /301 fiches \(au plus 300\)/.test(x.json?.error || '') && !m5Wf()['assistant/fiches/de-trop.md'], `page editor: the 300 cards' limit (${x.status})`, x.json)
+  for (const p of Object.keys(m5Many)) delete m5Wf()[p]
+  m5Bump()
+  // The admin changes it: every field, `expect` the commit the page read.
+  const m5c1 = m5Head()
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { expect: m5c1, title: 'Livraison', kind: 'note', pin: true, tags: [], body: 'Le vendredi (M5-LIV2).' })
+  const m5Liv2 = m5Wf()['assistant/fiches/livraison-du-vendredi.md']
+  check(x.status === 200 && x.json.status === 'saved' && gitOps.at(-1).message === 'Fiche modifiée : livraison-du-vendredi' && m5Liv2 === `---\nkind: note\ntitle: Livraison\npin: true\nsource: page\ncreated: ${m5Today}\nupdated: ${m5Today}\n---\nLe vendredi (M5-LIV2).\n`,
+    'page editor (admin): a card changed (title, kind, pin, tags removed, body), the id and the file kept', [x.json, m5Liv2])
+  const m5c2 = m5Head()
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { expect: m5c1, body: 'Autre chose' })
+  const m5stale = [x.status, x.json?.error]
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { body: 'Autre chose' })
+  const m5noexp = x.status
+  x = await call('POST', `${m5Cards}/inconnue`, 'ana', { expect: m5c2, body: 'x' })
+  const m5unk = x.status
+  x = await call('POST', `${m5Cards}/livraison-du-vendredi`, 'ana', { expect: m5c2, body: 'Le vendredi (M5-LIV2).' })
+  check(m5stale[0] === 409 && /a changé depuis que vous l'avez ouverte/.test(m5stale[1] || '') && m5noexp === 400 && m5unk === 404 && x.json?.status === 'unchanged' && m5Head() === m5c2,
+    `page editor: a card changed since it was read 409, no expect 400 (${m5noexp}), an unknown card 404 (${m5unk}), the same text: unchanged`, [m5stale, x.json])
+  // A skill: its body only, its header kept.
+  const m5Devis = m5Wf()['skills/devis/SKILL.md'] || ''
+  x = await call('POST', `${m5Cards}/skill/devis`, 'ana', { expect: m5c2, body: '# Étapes\n1. M5-DEVIS' })
+  const m5Devis2 = m5Wf()['skills/devis/SKILL.md'] || ''
+  const m5dv = x.status
+  x = await call('POST', `${m5Cards}/skill/devis`, 'ana', { expect: m5Head(), title: 'Autre', body: 'x' })
+  check(m5dv === 200 && m5Devis2 === `${(m5Devis.match(/^---\n[\s\S]*?\n---\n/) || [''])[0]}# Étapes\n1. M5-DEVIS\n` && /^---\nname: devis\n/.test(m5Devis2) && x.status === 422 && /seul son texte/.test(x.json?.error || ''),
+    `page editor: a skill's body changed, its header kept; its name: refused (${x.status})`, [m5dv, m5Devis2, x.json])
+  // Léa (a member): each change a proposal on its card's own branch, main untouched.
+  const m5m1 = m5Head()
+  const m5lea = []
+  x = await call('POST', `${m5Cards}/horaires`, 'lea', { expect: m5m1, body: 'Tous les jours (M5-LEA-H).' }); m5lea.push(x.json?.status)
+  x = await call('POST', `${m5Cards}/tva`, 'lea', { expect: m5m1, title: 'TVA suisse', body: 'Taux normal 8,1 % ; réduit 2,6 % (M5-LEA-TVA).' }); m5lea.push(x.json?.status)
+  x = await call('POST', m5Cards, 'lea', { kind: 'preference', title: 'Emballage cadeau', body: 'Toujours proposer l\'emballage (M5-LEA-EMB).' }); m5lea.push(x.json?.status, x.json?.id)
+  x = await call('POST', `${m5Cards}/stock/delete`, 'lea', { expect: m5m1 }); m5lea.push(x.json?.status)
+  check(JSON.stringify(m5lea) === '["proposed","proposed","proposed","emballage-cadeau","proposed"]' && m5Head() === m5m1
+    && m5Only('wagu/fiche-lea/horaires', 'assistant/fiches/horaires.md') && /M5-LEA-H/.test(repos.workspace['wagu/fiche-lea/horaires'].files['assistant/fiches/horaires.md'])
+    && m5Only('wagu/fiche-lea/tva', 'assistant/fiches/tva.md') && m5Only('wagu/fiche-lea/emballage-cadeau', 'assistant/fiches/emballage-cadeau.md') && /source: page/.test(repos.workspace['wagu/fiche-lea/emballage-cadeau'].files['assistant/fiches/emballage-cadeau.md'])
+    && m5Only('wagu/fiche-lea/stock', 'assistant/fiches/stock.md') && !('assistant/fiches/stock.md' in repos.workspace['wagu/fiche-lea/stock'].files),
+    'page editor (member, team): a change, a new card and a deletion, each a proposal on its card\'s branch holding only it; main untouched', m5lea)
+  // The proposals as the page reads them: field by field.
+  x = await call('GET', '/api/v1/memory/proposals', 'ana')
+  const m5ps = Object.fromEntries((x.json?.proposals ?? []).filter((p) => p.card).map((p) => [p.card, p]))
+  const m5ph = m5ps.horaires, m5pt = m5ps.tva, m5pe = m5ps['emballage-cadeau'], m5pd = m5ps.stock
+  check(m5ph?.change === 'modified' && /M5-H/.test(m5ph.before?.body) && /M5-LEA-H/.test(m5ph.after?.body) && m5ph.conflict === false && m5ph.same === false && m5ph.base === null && m5ph.main && m5Head().startsWith(m5ph.main)
+    && m5pt?.before?.title === 'TVA' && m5pt.after?.title === 'TVA suisse' && m5pe?.change === 'added' && m5pe.before === null && m5pe.after?.kind === 'preference' && m5pd?.change === 'deleted' && m5pd.after === null && m5pd.before?.title === 'Stock',
+    'GET /proposals: a card\'s proposal with change, before and after (fields and body), no conflict', m5ps)
+  x = await call('GET', '/api/v1/memory/proposals', 'lea')
+  check(x.json?.proposals?.filter((p) => p.card && p.mine && p.change).length === 4 && x.json.can_decide === false, 'GET /proposals (member): her own card proposals, with before / after', x.json?.proposals?.length)
+  // Accept one: the other ones stay proposed; reject one: its branch goes.
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/tva/accept', 'ana', { expect: m5pt.head })
+  check(x.status === 200 && /M5-LEA-TVA/.test(m5Wf()['assistant/fiches/tva.md'] || '') && !repos.workspace['wagu/fiche-lea/tva'] && repos.workspace['wagu/fiche-lea/horaires'] && gitOps.find((o) => o.what === 'merge' && o.branch === 'wagu/fiche-lea/tva')?.message === 'Fiche acceptée : TVA suisse (proposition de lea)\n\nWagu-Proposal: lea',
+    'accept one card\'s proposal: merged at the head shown, its branch gone, the others stay proposed', x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/emballage-cadeau/reject', 'ana', { expect: m5pe.head })
+  check(x.status === 200 && !repos.workspace['wagu/fiche-lea/emballage-cadeau'] && !m5Wf()['assistant/fiches/emballage-cadeau.md'], 'reject one: its branch deleted, nothing in main', x.json)
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: 'abcdef1234' })
+  check(x.status === 409 && /a changé depuis/.test(x.json?.error || '') && repos.workspace['wagu/fiche-lea/horaires'], `a head that moved since it was shown: 409 (${x.status})`, x.json)
+  // Two members on one card: Max proposes it too; Léa's accepted, Max's is a conflict.
+  x = await call('POST', `${m5Cards}/horaires`, 'max', { expect: m5Head(), body: 'Le lundi aussi (M5-MAX-H).' })
+  const m5mx = x.json?.status
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/accept', 'ana', { expect: m5ph.head })
+  const m5px = await m5Prop('max', 'horaires')
+  check(m5mx === 'proposed' && x.status === 200 && /M5-LEA-H/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && m5px?.conflict === true && /M5-H/.test(m5px.base?.body) && /M5-LEA-H/.test(m5px.before?.body) && /M5-MAX-H/.test(m5px.after?.body),
+    'two members on one card: two branches; once one is accepted, the other is a conflict (base, main, proposal)', m5px)
+  x = await call('POST', '/api/v1/memory/proposals/max/cards/horaires/accept', 'ana', { expect: m5px.head })
+  const m5acc = [x.status, x.json?.error]
+  x = await call('POST', '/api/v1/memory/proposals/max/cards/horaires/replace', 'ana', { expect: m5px.head, main: m5m1 })
+  const m5old = [x.status, x.json?.error]
+  m5ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/proposals/max/cards/horaires/replace', 'ana', { expect: m5px.head, main: m5px.main })
+  check(m5acc[0] === 409 && /Remplacer par la proposition/.test(m5acc[1] || '') && m5old[0] === 409 && /a changé/.test(m5old[1] || '') && x.status === 200 && /remplacée par la proposition/.test(x.json?.message || '')
+    && /M5-MAX-H/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && !repos.workspace['wagu/fiche-max/horaires']
+    && gitOps[m5ops]?.what === 'commit' && gitOps[m5ops].branch === 'main' && gitOps[m5ops].message === 'Fiche remplacée par la proposition : Horaires (proposition de max)\n\nWagu-Proposal: max',
+    'a conflict: accept refused (409), « Remplacer » with a main changed since 409, then the proposal\'s card on main, its branch gone', [m5acc, m5old, x.json, gitOps[m5ops]])
+  // « Déjà dans la mémoire »: the admin made the same change meanwhile; accepting closes it.
+  x = await call('POST', `${m5Cards}/couleurs`, 'lea', { expect: m5Head(), body: 'Or, argent et cuivre (M5-SAME).' })
+  x = await call('POST', `${m5Cards}/couleurs`, 'ana', { expect: m5Head(), body: 'Or, argent et cuivre (M5-SAME).' })
+  const m5ps2 = await m5Prop('lea', 'couleurs')
+  m5ops = gitOps.length
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/couleurs/accept', 'ana', { expect: m5ps2?.head })
+  check(m5ps2?.same === true && m5ps2.conflict === false && x.status === 200 && /déjà dans la mémoire/.test(x.json?.message || '') && !repos.workspace['wagu/fiche-lea/couleurs'] && !gitOps.slice(m5ops).some((o) => o.what === 'merge'),
+    'a proposal main has already: « déjà dans la mémoire », accepting closes it without a merge', [m5ps2?.same, x.json])
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/stock/reject', 'ana', { expect: m5pd.head })
+  x = await call('POST', '/api/v1/memory/proposals/lea/cards/horaires/replace', 'lea', { expect: 'abcdef1234' })
+  check(x.status === 403, `a member cannot decide (${x.status})`)
+
+  // In Chromium: the editor, a member's proposal, the admin's decisions.
+  const m5UI = !!(process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR)
+  if (m5UI) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const m5b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const m5err = []
+    const m5page = async (login, w, h) => {
+      const p = await m5b.newPage()
+      p.on('pageerror', (e) => m5err.push(e.message))
+      p.on('dialog', (d) => d.accept())
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': login })
+      await p.setViewport({ width: w, height: h, deviceScaleFactor: 1 })
+      return p
+    }
+    const m5until = async (p, f, arg, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f, arg); if (v) return v; await sleep(100) } return v }
+    const m5click = (p, sel, text) => p.evaluate((s, tx) => { const b = [...document.querySelectorAll(s)].find((e) => e.textContent.trim().startsWith(tx)); b?.click(); return !!b }, sel, text)
+    const m5fill = (p, sel, v) => p.$eval(sel, (el, val) => { el.value = val; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })) }, v)
+    const m5shot = (p, n) => snap(p, join(process.env.SHOTS, n))
+    const m5a = await m5page('ana', 1280, 900)
+    // The admin: « Nouvelle fiche », filled, « Enregistrer ».
+    await m5a.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m5until(m5a, () => document.querySelectorAll('.ccard').length > 0)
+    await m5click(m5a, '.newcard', 'Nouvelle fiche')
+    await m5until(m5a, () => document.querySelector('.editor input[name=title]'))
+    await m5fill(m5a, '.editor input[name=title]', 'Retours clients')
+    await m5fill(m5a, '.editor input[name=tags]', 'm5ui, boutique')
+    await m5fill(m5a, '.editor textarea', 'Sous **14 jours** (M5-UI-RET).')
+    await m5click(m5a, '.etabs button', 'Aperçu')
+    const m5pv = await m5until(m5a, () => document.querySelector('.epreview strong')?.textContent)
+    await m5shot(m5a, 'memoire-fiches5-nouvelle.png')
+    await m5click(m5a, '.etabs button', 'Texte')
+    await m5click(m5a, '.editor button', 'Enregistrer')
+    const m5new = await m5until(m5a, () => new URL(location.href).searchParams.get('card') === 'retours-clients' && /14 jours/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.done')?.innerText)
+    check(m5pv === '14 jours' && /Fiche ajoutée/.test(m5new || '') && /source: page/.test(m5Wf()['assistant/fiches/retours-clients.md'] || '') && /tags: m5ui, boutique/.test(m5Wf()['assistant/fiches/retours-clients.md'] || ''),
+      'browser (admin): « Nouvelle fiche » (the Markdown preview), « Enregistrer », the reader opens it', [m5pv, m5new])
+    // « Modifier »: the fields as read, changed, « Enregistrer ».
+    await m5click(m5a, '.ract button', 'Modifier')
+    const m5ed = await m5until(m5a, () => { const t = document.querySelector('.editor input[name=title]'); return t && { title: t.value, tags: document.querySelector('.editor input[name=tags]').value, kind: document.querySelector('.editor select').value, body: document.querySelector('.editor textarea').value } })
+    await m5fill(m5a, '.editor input[name=title]', 'Retours')
+    await m5fill(m5a, '.editor textarea', 'Sous 30 jours (M5-UI-RET2).')
+    await m5shot(m5a, 'memoire-fiches5-modifier.png')
+    await m5click(m5a, '.editor button', 'Enregistrer')
+    const m5saved = await m5until(m5a, () => /Fiche enregistrée/.test(document.querySelector('.done')?.innerText || '') && /30 jours/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.rtitle')?.textContent)
+    check(m5ed?.title === 'Retours clients' && m5ed.tags === 'm5ui, boutique' && m5ed.kind === 'fait' && /^Sous \*\*14 jours\*\* \(M5-UI-RET\)\.\n?$/.test(m5ed.body) && m5saved === 'Retours' && /title: Retours\n/.test(m5Wf()['assistant/fiches/retours-clients.md'] || ''),
+      'browser (admin): « Modifier » with the card\'s fields and body (no header), « Enregistrer »', [m5ed, m5saved])
+    // Changed meanwhile (the assistant): « Enregistrer » says so, the card reloaded.
+    await m5click(m5a, '.ract button', 'Modifier')
+    await m5until(m5a, () => document.querySelector('.editor textarea'))
+    m5Wf()['assistant/fiches/retours-clients.md'] = m5Wf()['assistant/fiches/retours-clients.md'].replace('M5-UI-RET2', 'M5-UI-ASSIST'); m5Bump()
+    await m5fill(m5a, '.editor textarea', 'Mon texte (M5-UI-MINE).')
+    await m5click(m5a, '.editor button', 'Enregistrer')
+    const m5c409 = await m5until(m5a, () => /a changé depuis que vous l'avez ouverte/.test(document.querySelector('.fail')?.innerText || '') && !document.querySelector('.editor') && /M5-UI-ASSIST/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.fail').innerText)
+    check(!!m5c409 && /M5-UI-ASSIST/.test(m5Wf()['assistant/fiches/retours-clients.md']) && !/M5-UI-MINE/.test(m5Wf()['assistant/fiches/retours-clients.md']), 'browser: a card changed since it was opened: the message in French, the card as it is now, nothing overwritten', m5c409)
+    // « Supprimer » (confirmed).
+    await m5click(m5a, '.ract button', 'Supprimer')
+    const m5del = await m5until(m5a, () => /Fiche supprimée/.test(document.querySelector('.done')?.innerText || '') && !new URL(location.href).searchParams.get('card') && ![...document.querySelectorAll('.ccard .ctitle')].some((e) => e.textContent.trim() === 'Retours'))
+    check(!!m5del && !('assistant/fiches/retours-clients.md' in m5Wf()) && gitOps.at(-1).message === 'Fiche supprimée : retours-clients', 'browser (admin): « Supprimer », confirmed: the card gone', gitOps.at(-1)?.message)
+    // Léa (phone): « Modifier », « Proposer »; her proposal shown on her card.
+    const m5l = await m5page('lea', 390, 900)
+    await m5l.goto(BASE + '/memoire?scope=team&card=couleurs', { waitUntil: 'domcontentloaded' })
+    await m5until(m5l, () => document.querySelector('.ract .edit') && !document.querySelector('.ract .edit').disabled)
+    await m5click(m5l, '.ract button', 'Modifier')
+    await m5until(m5l, () => document.querySelector('.editor textarea'))
+    const m5lbtn = await m5l.evaluate(() => [...document.querySelectorAll('.editor button[type=submit]')].map((b) => b.textContent.trim()).join())
+    await m5fill(m5l, '.editor textarea', 'Or, argent, cuivre et laiton (M5-UI-LEA).')
+    await m5click(m5l, '.editor button', 'Proposer')
+    const m5lp = await m5until(m5l, () => /attend un admin/.test(document.querySelector('.done')?.innerText || '') && document.querySelector('.mine .dl.add') && document.querySelector('.mine').innerText)
+    const m5lw = await m5l.evaluate(() => document.documentElement.scrollWidth)
+    check(m5lbtn === 'Proposer' && /M5-UI-LEA/.test(m5lp || '') && /Votre proposition attend un admin/.test(m5lp) && /M5-UI-LEA/.test(repos.workspace['wagu/fiche-lea/couleurs']?.files['assistant/fiches/couleurs.md'] || '') && !/M5-UI-LEA/.test(m5Wf()['assistant/fiches/couleurs.md']) && m5lw <= 390,
+      'browser (member, phone): « Proposer », her proposal shown on her card (before / after), main untouched, no horizontal scroll', [m5lbtn, m5lp, m5lw])
+    await m5shot(m5l, 'memoire-fiches5-membre-propose-tel.png')
+    // (Its event streams hold browser connections: closed before Ana's clicks.)
+    await m5l.close()
+    // Two more from Léa (one becomes a conflict: Ana changes the card meanwhile).
+    x = await call('POST', `${m5Cards}/tva`, 'lea', { expect: m5Head(), body: 'Taux normal 8,1 % (M5-UI-TVA).' })
+    x = await call('POST', `${m5Cards}/horaires`, 'lea', { expect: m5Head(), title: 'Horaires d\'été', body: 'Du lundi au samedi (M5-UI-LEA-H).' })
+    x = await call('POST', `${m5Cards}/horaires`, 'ana', { expect: m5Head(), body: 'Du mardi au dimanche (M5-UI-ANA-H).' })
+    await m5a.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    const m5pa = await m5until(m5a, () => document.querySelectorAll('.cprop').length === 3 && document.querySelector('.cprop[data-card=couleurs] .dl.add') && document.querySelector('.props').innerText)
+    const m5three = await m5a.evaluate(() => document.querySelector('.cprop[data-card=horaires] .three')?.innerText ?? '')
+    check(/Fiches proposées par lea/.test(m5pa || '') && /Tout accepter/.test(m5pa) && /M5-UI-LEA/.test(m5pa) && /Or et argent|Or, argent et cuivre/.test(m5pa) && /a changé dans la mémoire depuis/.test(m5pa) && /Avant la proposition/i.test(m5three) && /Dans la mémoire maintenant[\s\S]*M5-UI-ANA-H/i.test(m5three) && /La proposition[\s\S]*M5-UI-LEA-H/i.test(m5three)
+      && await m5a.evaluate(() => !!document.querySelector('.cprop[data-card=horaires] .pact') && [...document.querySelectorAll('.cprop[data-card=horaires] .pact button')].map((b) => b.textContent.trim()).join('|') === 'Remplacer par la proposition|Refuser'),
+      'browser (admin): Léa\'s card proposals, before / after with the body\'s diff; the conflict as base / main / proposal with « Remplacer par la proposition »', [m5pa, m5three])
+    await m5shot(m5a, 'memoire-fiches5-propositions.png')
+    await m5a.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+    await sleep(300)
+    const m5aw = await m5a.evaluate(() => document.documentElement.scrollWidth)
+    await m5shot(m5a, 'memoire-fiches5-propositions-tel.png')
+    await m5a.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+    check(m5aw <= 390, `browser (admin, phone): the proposals without horizontal scroll (${m5aw})`)
+    // Accept one, refuse one, replace the conflict.
+    await m5click(m5a, '.cprop[data-card=couleurs] .pact button', 'Accepter')
+    const m5acc1 = await m5until(m5a, () => /acceptée/.test(document.querySelector('.done')?.innerText || '') && !document.querySelector('.cprop[data-card=couleurs]') && document.querySelector('.done').innerText)
+    await m5click(m5a, '.cprop[data-card=tva] .pact button', 'Refuser')
+    const m5ref = await m5until(m5a, () => /refusée/.test(document.querySelector('.done')?.innerText || '') && !document.querySelector('.cprop[data-card=tva]') && document.querySelector('.done').innerText)
+    check(!!m5acc1 && !!m5ref && /M5-UI-LEA/.test(m5Wf()['assistant/fiches/couleurs.md'] || '') && !/M5-UI-TVA/.test(m5Wf()['assistant/fiches/tva.md'] || '') && !repos.workspace['wagu/fiche-lea/couleurs'] && !repos.workspace['wagu/fiche-lea/tva'] && repos.workspace['wagu/fiche-lea/horaires'],
+      'browser (admin): « Accepter » one (in main), « Refuser » another (branch gone), the conflict still there', [m5acc1, m5ref])
+    await m5click(m5a, '.cprop[data-card=horaires] .pact button', 'Remplacer par la proposition')
+    const m5rep = await m5until(m5a, () => /remplacée par la proposition/.test(document.querySelector('.done')?.innerText || '') && !document.querySelector('.cprop') && document.querySelector('.done').innerText)
+    check(!!m5rep && /M5-UI-LEA-H/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && /title: Horaires d'été/.test(m5Wf()['assistant/fiches/horaires.md'] || '') && !repos.workspace['wagu/fiche-lea/horaires'], 'browser (admin): « Remplacer par la proposition »: the proposal\'s card in main', m5rep)
+    // « Tout accepter »: branch by branch, said per card.
+    x = await call('POST', m5Cards, 'lea', { kind: 'fait', title: 'Garantie', body: 'Deux ans (M5-UI-GAR).' })
+    x = await call('POST', m5Cards, 'lea', { kind: 'fait', title: 'Gravure', body: 'Offerte (M5-UI-GRAV).' })
+    await m5a.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m5until(m5a, () => document.querySelectorAll('.cprop').length === 2)
+    await m5click(m5a, '.pmall button', 'Tout accepter')
+    const m5all = await m5until(m5a, () => document.querySelectorAll('.report li').length === 2 && !document.querySelector('.cprop') && document.querySelector('.report').innerText)
+    check(/« Garantie » : acceptée/.test(m5all || '') && /« Gravure » : acceptée/.test(m5all) && /M5-UI-GAR/.test(m5Wf()['assistant/fiches/garantie.md'] || '') && /M5-UI-GRAV/.test(m5Wf()['assistant/fiches/gravure.md'] || '') && m5err.length === 0,
+      'browser (admin): « Tout accepter » for Léa, card by card, said per card; no page error', [m5all, m5err])
+    await m5shot(m5a, 'memoire-fiches5-tout-accepte.png')
+    await m5b.close()
+  } else {
+    for (const [title, body] of [['Retours clients', 'M5-UI-RET'], ['Garantie', 'M5-UI-GAR']]) await call('POST', m5Cards, 'ana', { kind: 'fait', title, body })
+  }
+  // Taken out: the next tests see the memory as it was; without the flag, no route.
+  repos.workspace.main.files = m5Ws
+  m5Bump()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  x = await call('POST', m5Cards, 'ana', { kind: 'fait', title: 'x', body: 'x' })
+  check(x.status === 404, `without AGENT_MEMORY_CARDS: no card editor (${x.status})`)
+
+  // ---------- Backlog 10: the journal of sensitive actions (journal.rs) ----------
+  // A fake server with the sensitive tools (their real names, their real answers' first words);
+  // the operator's rules ask for mail, DNS and publications, not for the invoice (journaled « sans confirmation »).
+  const j10Calls = []
+  const j10Srv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', async () => {
+      const login = BEARERS[(req.headers.authorization || '').replace(/^Bearer /, '')]
+      if (!login) { res.writeHead(401); return res.end('unknown bearer') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { if (res.destroyed) return; res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'j10' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      const text = (t, isError = false) => reply({ content: [{ type: 'text', text: t }], isError })
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-j10', version: '1' } })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      const obj = (props) => ({ type: 'object', properties: props })
+      if (m.method === 'tools/list') return reply({ tools: [
+        { name: 'mail_send', description: 'Send a mail (two calls).', inputSchema: obj({ to: { type: 'array', items: { type: 'string' } }, subject: { type: 'string' }, body: { type: 'string' }, code: { type: 'string' }, confirmed: { type: 'boolean' } }) },
+        { name: 'dns_delete', description: 'Delete a record (two calls).', inputSchema: obj({ zone: { type: 'string' }, id: { type: 'integer' }, code: { type: 'string' }, confirmed: { type: 'boolean' } }) },
+        { name: 'proposal_publish', description: 'Publish a proposal.', inputSchema: obj({ proposal: { type: 'string' } }) },
+        { name: 'compta_create_invoice', description: 'Create an invoice.', inputSchema: obj({ thirdparty_id: { type: 'integer' }, lines: { type: 'array' }, confirmed: { type: 'boolean' } }) },
+      ] })
+      if (m.method !== 'tools/call') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } })) }
+      const { name, arguments: a = {} } = m.params
+      j10Calls.push({ login, name, args: a })
+      if (name === 'mail_send') {
+        if (a.to?.[0] === 'lent@client.example') { await sleep(4000); return text('Sent from compta@atelier.example to lent@client.example.') }
+        if (a.code === 'perime') return text('Not sent: the message differs from the one the code was given for. Show the user this message exactly:\n\nBody: CORPS-J10-PREVIEW\nThen call mail_send again with code: "k9" and confirmed: true')
+        return text(`Sent from compta@atelier.example to ${(a.to ?? []).join(', ')}.`)
+      }
+      if (name === 'dns_delete') return text('zone atelier.example is locked at the registrar', true)
+      if (name === 'proposal_publish') {
+        if (a.proposal === 'p-lent') await sleep(6000)
+        return text(`published \`${a.proposal}\` ("Soldes") at https://atelier.example — commit abc1234, live.`)
+      }
+      if (name === 'compta_create_invoice') return text('draft invoice created:\n#77 (draft) client #4, 101.00')
+      text(`unknown tool ${name}`, true)
+    })
+  })
+  await new Promise((ok) => j10Srv.listen(0, '127.0.0.1', ok))
+  const j10Tools = readFileSync(join(dir, 'tools.json'), 'utf8')
+  const j10Tj = JSON.parse(j10Tools)
+  j10Tj.servers.push({ name: 'j10', url: `http://127.0.0.1:${j10Srv.address().port}/mcp`, timeout: 2 })
+  j10Tj.ask = [...j10Tj.ask, 'mail_send+code', 'dns_delete+code', 'proposal_publish']
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(j10Tj))
+  const j10Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const j10Get = async (login = 'ana', q = {}) => call('GET', `/api/v1/journal?${new URLSearchParams(q)}`, login)
+  const j10Of = async (call_, login = 'ana') => {
+    const id = j10Psql(`select id from wgd_agent.journal where call_id = '${call_}'`)
+    return ((await j10Get(login)).json?.entries ?? []).find((e) => e.id === id)
+  }
+  // The POST approved in lot 2 above (refused by the egress policy): a web request, failed, its host only.
+  const j10Web = ((await j10Get('ana', { kind: 'web' })).json?.entries ?? []).find((e) => e.tool === 'http_fetch')
+  check(j10Web?.state === 'failed' && j10Web.target === 'POST 169.254.169.254' && j10Web.approver === 'ana' && /private or internal/.test(j10Web.detail || ''), 'B10: the web POST approved earlier is in the journal: failed, the host only', j10Web)
+  j10Psql('delete from wgd_agent.journal')
+  const j10T = randomUUID()
+  await call('PUT', `/api/v1/threads/${j10T}`)
+  const j10Mail = (to, code, id) => ({ tool: 'j10__mail_send', id, args: { to: [to], subject: 'Devis J10', body: 'Bonjour, CORPS-J10-SECRET', code, confirmed: true } })
+  // Approved, done: who asked, who approved, the target without the mail's body or code.
+  script.push(j10Mail('jean@client.example', 'k1', 'call_j10_ok'), { text: 'Envoyé.' })
+  let j10t = await turn(j10T, { text: 'Envoie le devis à Jean' })
+  check(j10t.end?.status === 'waiting' && !j10Calls.length, 'B10: the send waits for the yes, nothing sent', j10t.end)
+  let j10e = await j10Of('call_j10_ok')
+  check(j10e === undefined && j10Psql(`select count(*) from wgd_agent.journal`) === '0', 'B10: a question asked is not an action yet', j10e)
+  j10t = await turn(j10T, { gate: 'call_j10_ok', allow: true })
+  j10e = await j10Of('call_j10_ok')
+  check(j10t.end?.status === 'done' && j10e?.state === 'executed' && j10e.kind === 'mail' && j10e.action === "Envoi d'un mail" && j10e.requester === 'ana' && j10e.approver === 'ana' && j10e.asked === true && j10e.decided_at && j10e.ended_at && j10e.thread === j10T && /^Sent from/.test(j10e.detail),
+    'B10: approved and sent: « exécuté », requester, approver, dates, the conversation', j10e)
+  check(j10e?.target === 'à jean@client.example · objet « Devis J10 »' && !/CORPS-J10|k1/.test(JSON.stringify(j10e)) && !/CORPS-J10/.test(j10Psql(`select row_to_json(j)::text from wgd_agent.journal j`)), 'B10: the target, never the mail\'s body nor its code (not even in the table)', j10e?.target)
+  // Refused with the button; refused by writing instead.
+  script.push(j10Mail('paul@client.example', 'k2', 'call_j10_no'), { text: 'Bien, je n\'envoie pas.' })
+  await turn(j10T, { text: 'Envoie à Paul' })
+  await turn(j10T, { gate: 'call_j10_no', allow: false })
+  j10e = await j10Of('call_j10_no')
+  check(j10e?.state === 'refused' && j10e.approver === 'ana' && !j10Calls.some((c) => c.args.to?.[0] === 'paul@client.example'), 'B10: refused: « refusé », by whom, nothing sent', j10e)
+  script.push(j10Mail('luc@client.example', 'k3', 'call_j10_wrote'), { text: 'D\'accord, autre chose.' })
+  await turn(j10T, { text: 'Envoie à Luc' })
+  await turn(j10T, { text: 'Non, laisse tomber' })
+  j10e = await j10Of('call_j10_wrote')
+  check(j10e?.state === 'refused' && /nouveau message/.test(j10e.detail || ''), 'B10: a new message instead of the yes: « refusé », said why', j10e)
+  // Approved, then the action fails: never shown as done.
+  script.push({ tool: 'j10__dns_delete', id: 'call_j10_dns', args: { zone: 'atelier.example', id: 42, code: 'd1', confirmed: true } }, { text: 'Échec.' })
+  await turn(j10T, { text: 'Supprime l\'enregistrement 42' })
+  await turn(j10T, { gate: 'call_j10_dns', allow: true })
+  j10e = await j10Of('call_j10_dns')
+  check(j10e?.state === 'failed' && j10e.kind === 'dns' && j10e.target === 'enregistrement #42 (atelier.example)' && /locked/.test(j10e.detail || '') && j10e.approver === 'ana', 'B10: approved, then failed: « échoué » with the error', j10e)
+  // Approved, but the code no longer matched: the tool did nothing, whatever the yes.
+  script.push(j10Mail('eve@client.example', 'perime', 'call_j10_stale'), { text: 'Le message a changé.' })
+  await turn(j10T, { text: 'Envoie à Eve' })
+  await turn(j10T, { gate: 'call_j10_stale', allow: true })
+  j10e = await j10Of('call_j10_stale')
+  check(j10e?.state === 'failed' && /Rien n'a été fait/.test(j10e.detail || '') && !/CORPS-J10/.test(j10e.detail || ''), 'B10: approved but « Not sent » (stale code): « échoué », not « exécuté »', j10e)
+  // Approved, no answer in time (the server's timeout): « résultat inconnu », never a success.
+  script.push(j10Mail('lent@client.example', 'k4', 'call_j10_slow'), { text: 'Pas de réponse.' })
+  await turn(j10T, { text: 'Envoie à Lent' })
+  await turn(j10T, { gate: 'call_j10_slow', allow: true })
+  j10e = await j10Of('call_j10_slow')
+  check(j10e?.state === 'unknown' && /a pu être faite ou non/.test(j10e.detail || ''), 'B10: approved, timed out: « résultat inconnu », said to check', j10e)
+  // Not asked (the team's rules): journaled all the same, « sans confirmation ».
+  script.push({ tool: 'j10__compta_create_invoice', id: 'call_j10_inv', args: { thirdparty_id: 4, confirmed: true, lines: [{ description: 'Bague', qty: 2, unit_price: 50.5, vat_rate: 8.1 }] } }, { text: 'Facture créée.' })
+  j10t = await turn(j10T, { text: 'Crée la facture' })
+  j10e = await j10Of('call_j10_inv')
+  check(j10t.end?.status === 'done' && j10e?.state === 'executed' && j10e.kind === 'compta' && j10e.approver === null && j10e.asked === false && j10e.target === 'client #4, 1 ligne, 101.00 HT' && j10e.reference === 'client #4', 'B10: an accounting write the rules do not ask for: journaled, no approver', j10e)
+  // Other tools are not journaled.
+  script.push({ tool: 'site__echo', args: { text: 'j10' } }, { text: 'ok' })
+  await turn(j10T, { text: 'Écho' })
+  check(j10Psql(`select count(*) from wgd_agent.journal`) === '7', 'B10: a plain tool call is not journaled', j10Psql(`select string_agg(tool, ',') from wgd_agent.journal`))
+  // A member's own action; who reads what.
+  const j10L = randomUUID()
+  await call('PUT', `/api/v1/threads/${j10L}`, 'lea')
+  script.push({ tool: 'j10__compta_create_invoice', id: 'call_j10_lea', args: { thirdparty_id: 9, confirmed: true, lines: [] } }, { text: 'ok' })
+  await turn(j10L, { text: 'Facture pour le client 9' }, 'lea')
+  x = await j10Get('lea')
+  check(x.status === 200 && x.json.admin === false && x.json.entries.length === 1 && x.json.entries[0].requester === 'lea' && x.json.entries[0].thread === j10L && JSON.stringify(x.json.people) === '["lea"]', 'B10: a member reads her own actions only', x.json)
+  x = await j10Get('max')
+  check(x.status === 200 && x.json.entries.length === 0, 'B10: a member with no action reads nothing of the others\'', x.json)
+  x = await j10Get('ana')
+  const j10Lea = x.json?.entries?.find((e) => e.requester === 'lea')
+  check(x.json?.admin === true && x.json.entries.length === 8 && j10Lea && j10Lea.thread === null && x.json.people.join() === 'ana,lea' && x.json.names.ana === 'Ana Lopes', 'B10: an admin reads the team\'s (a member\'s conversation not linked)', x.json)
+  check(x.json.entries[0].at >= x.json.entries.at(-1).at, 'B10: newest first')
+  x = await j10Get('ana', { person: 'lea' })
+  check(x.json?.entries?.length === 1 && x.json.entries[0].requester === 'lea', 'B10: filter by person', x.json?.entries?.length)
+  x = await j10Get('ana', { kind: 'mail' })
+  check(x.json?.entries?.length === 5 && x.json.entries.every((e) => e.kind === 'mail'), 'B10: filter by type', x.json?.entries?.map((e) => e.kind))
+  x = await j10Get('ana', { state: 'refused' })
+  check(x.json?.entries?.length === 2, 'B10: filter by state', x.json?.entries?.map((e) => e.state))
+  x = await j10Get('ana', { to: new Date(Date.now() - 86400000).toISOString() })
+  const j10Y = await j10Get('ana', { from: new Date(Date.now() - 3600000).toISOString(), limit: 2 })
+  check(x.json?.entries?.length === 0 && j10Y.json?.entries?.length === 2 && j10Y.json.more === true, 'B10: filter by date; a page and « more »', [x.json?.entries?.length, j10Y.json?.more])
+  x = await j10Get('ana', { before: j10Y.json.entries[1].at })
+  check(x.json?.entries?.length === 6 && !x.json.entries.some((e) => j10Y.json.entries.some((y) => y.id === e.id)), 'B10: the older ones (before)', x.json?.entries?.length)
+  x = await j10Get('ana', { kind: 'nope' })
+  const j10Bad = await j10Get('ana', { state: 'gone' })
+  check(x.status === 400 && j10Bad.status === 400 && (await j10Get('eve')).status === 403, `B10: unknown type or state 400, not a member 403 (${x.status}, ${j10Bad.status})`)
+  // A restart while an approved publication runs: « résultat inconnu » afterwards.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_j10_pub', args: { proposal: 'p-lent' } }, { text: 'Publié.' })
+  await turn(j10T, { text: 'Publie les soldes' })
+  j10Tj.servers.find((s) => s.name === 'j10').timeout = 30
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(j10Tj))
+  await call('POST', `/api/v1/threads/${j10T}/gates/call_j10_pub`, 'ana', { allow: true })
+  for (let i = 0; i < 40 && j10Psql(`select state from wgd_agent.journal where call_id = 'call_j10_pub'`) !== 'running'; i++) await sleep(100)
+  const j10Running = (await j10Of('call_j10_pub'))?.state
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  // The cut run is resumed once (tasks.rs): it reads the call's error and answers.
+  for (let i = 0; i < 80 && (await call('GET', `/api/v1/threads/${j10T}`)).json?.running !== false; i++) await sleep(100)
+  j10e = await j10Of('call_j10_pub')
+  check(j10Running === 'running' && j10e?.state === 'unknown' && /redémarré/.test(j10e.detail || '') && j10e.kind === 'site' && j10e.reference === 'p-lent', 'B10: cut by a restart while it ran: « résultat inconnu »', [j10Running, j10e])
+  x = await j10Get('ana', { state: 'unknown' })
+  check(x.json?.entries?.length === 2, 'B10: the two unknown ones', x.json?.entries?.map((e) => e.tool))
+  // The page: « Activité » › « Journal », its filters, a member's note, a phone.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const j10B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const j10Err = []
+    const j10Open = async (who, width, path) => {
+      const p = await (await j10B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => j10Err.push(`${path}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('.journal .entry, .journal .empty', { timeout: 10_000 }).catch(() => {})
+      await sleep(500)
+      return p
+    }
+    const j10P = await j10Open('ana', 1280, '/activite?vue=journal')
+    const j10Txt = await j10P.evaluate(() => document.body.innerText)
+    check(/Journal/.test(j10Txt) && /Envoi d'un mail/.test(j10Txt) && /Exécuté/.test(j10Txt) && /Refusé/.test(j10Txt) && /Échoué/.test(j10Txt) && /Résultat inconnu/.test(j10Txt) && /sans confirmation/.test(j10Txt) && /Ana Lopes \(ana\)/.test(j10Txt) && /Ouvrir la conversation/.test(j10Txt) && !/CORPS-J10/.test(j10Txt),
+      'browser: « Activité » › « Journal »: each action, its state, who asked and approved, no mail body', j10Txt.slice(0, 900))
+    await snap(j10P, join(process.env.SHOTS, 'journal.png'))
+    await j10P.select('.filters select', 'mail')
+    await sleep(1200)
+    const j10Mails = await j10P.evaluate(() => [...document.querySelectorAll('.journal .entry .action')].map((e) => e.textContent))
+    check(j10Mails.length === 5 && j10Mails.every((a) => a === "Envoi d'un mail") && /type=mail/.test(j10P.url()), 'browser: the type filter (in the address)', [j10Mails, j10P.url()])
+    const j10U = await j10Open('ana', 1280, '/activite?vue=journal&etat=unknown')
+    const j10Un = await j10U.evaluate(() => [...document.querySelectorAll('.journal .entry .chip')].map((e) => e.textContent))
+    check(j10Un.length === 2 && j10Un.every((s) => s === 'Résultat inconnu'), 'browser: a link with the state filter opens filtered', j10Un)
+    const j10Ph = await j10Open('lea', 390, '/activite?vue=journal')
+    const j10Lt = await j10Ph.evaluate(() => document.body.innerText)
+    check(/Vous voyez les actions que vous avez demandées ou approuvées/.test(j10Lt) && /Création d'une facture/.test(j10Lt) && !/Envoi d'un mail/.test(j10Lt) && !/Personne/.test(await j10Ph.evaluate(() => document.querySelector('.journal .filters')?.innerText ?? 'Personne')) && await j10Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser (member, phone): her own actions, said so, no person filter, no horizontal scroll', j10Lt.slice(0, 500))
+    await snap(j10Ph, join(process.env.SHOTS, 'journal-phone.png'))
+    const j10C = await j10Open('ana', 1280, '/confirmations')
+    check(await j10C.evaluate(() => !!document.querySelector('a[href$="/activite?vue=journal"]')), 'browser: « Confirmations » links to the journal')
+    check(j10Err.length === 0, 'browser: the journal without page errors', j10Err)
+    await j10B.close()
+  }
+  // ---------- Backlog 09: shared conversations (share.rs) ----------
+  // Ana's thread (a tool result in it), shared with Léa to take part and
+  // Max to read; another thread of hers stays private. Uses the j10 server
+  // above for the gates (proposal_publish asks).
+  const c09Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  repoOf('user-ana').main.files['context.md'] = (repoOf('user-ana').main.files['context.md'] ?? '') + '- Mémoire d\'Ana (C09-ANA-MEM).\n'
+  repoOf('user-ana').main.commit = newId()
+  repoOf('user-lea').main.files['context.md'] = (repoOf('user-lea').main.files['context.md'] ?? '') + '- Mémoire de Léa (C09-LEA-MEM).\n'
+  repoOf('user-lea').main.commit = newId()
+  const c09T = randomUUID(), c09Priv = randomUUID()
+  await call('PUT', `/api/v1/threads/${c09T}`)
+  await call('PUT', `/api/v1/threads/${c09Priv}`)
+  script.push({ text: 'Le fournisseur du zorglubium est la Fonderie Brun.' })
+  await turn(c09T, { text: 'Qui fournit le zorglubium (C09-SECRET) ?' })
+  script.push({ tool: 'site__echo', args: { text: 'C09-OUTIL' } }, { text: 'Fait.' })
+  await turn(c09T, { text: 'Fais écho C09' })
+  script.push({ text: 'Noté.' })
+  await turn(c09Priv, { text: 'Mon quetzalprive à moi seule' })
+  const c09Get = (login, path = '') => call('GET', `/api/v1/threads/${c09T}${path}`, login)
+  // Not shared yet: another member gets 404 everywhere, as for an unknown thread.
+  let c09x = await Promise.all([c09Get('lea'), c09Get('lea', '/shares'), c09Get('lea', '/files'), call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x' }), call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'lea', { role: 'write', acknowledged: true })])
+  check(c09x.every((r) => r.status === 404), 'C09: not shared: 404 for another member (thread, shares, files, writing, sharing)', c09x.map((r) => r.status))
+  // Sharing: the warning acknowledged, another member, read or write.
+  c09x = await Promise.all([
+    call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'ana', { role: 'write' }),
+    call('PUT', `/api/v1/threads/${c09T}/shares/eve`, 'ana', { role: 'read', acknowledged: true }),
+    call('PUT', `/api/v1/threads/${c09T}/shares/ana`, 'ana', { role: 'read', acknowledged: true }),
+    call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'ana', { role: 'owner', acknowledged: true }),
+  ])
+  check(c09x.every((r) => r.status === 422) && /visibles/.test(c09x[0].json?.error || ''), 'C09: sharing refused without the warning acknowledged, to a non-member, to oneself, as owner (422)', c09x.map((r) => [r.status, r.json?.error]))
+  c09x = await call('PUT', `/api/v1/threads/${c09T}/shares/lea`, 'ana', { role: 'write', acknowledged: true })
+  check(c09x.status === 200 && c09x.json?.shares?.length === 1 && c09x.json.shares[0].login === 'lea' && c09x.json.shares[0].role === 'write' && c09x.json.manage === true, 'C09: Ana shares her thread with Léa to take part', c09x.json)
+  // Max invited from the page (the warning shown first), else by the API.
+  let c09MaxShared = false
+  const c09Browser = process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR
+  let c09B = null
+  const c09Err = []
+  const c09Open = async (who, width, path, wait) => {
+    const p = await (await c09B.createBrowserContext()).newPage()
+    p.on('pageerror', (e) => c09Err.push(`${path}: ${e.message}`))
+    p.on('dialog', (d) => d.accept())
+    await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+    await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+    await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+    if (wait) await p.waitForSelector(wait, { timeout: 10_000 }).catch(() => {})
+    await sleep(500)
+    return p
+  }
+  if (c09Browser) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    c09B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const p = await c09Open('ana', 1280, `/t/${c09T}`, '.user')
+    await p.click('.share-btn').catch(() => {})
+    await p.waitForSelector('section.share select[aria-label="Membre à inviter"]', { timeout: 5000 }).catch(() => {})
+    await p.select('section.share select[aria-label="Membre à inviter"]', 'max').catch(() => {})
+    await p.evaluate(() => [...document.querySelectorAll('section.share button')].find((b) => b.textContent.trim() === 'Inviter')?.click())
+    await sleep(300)
+    const warn = await p.evaluate(() => document.querySelector('section.share .warn')?.innerText ?? '')
+    check(/Max/.test(warn) && /verra toute la conversation, y compris les résultats d'outils/.test(warn) && c09Psql(`select count(*) from wgd_agent.shares where thread_id = '${c09T}' and login = 'max'`) === '0', 'browser: « Inviter » warns first that the thread and its tool results become visible; nothing shared yet', warn)
+    await snap(p, join(process.env.SHOTS, 'share-warning.png'))
+    await p.evaluate(() => [...document.querySelectorAll('section.share .warn button')].find((b) => b.textContent.trim() === 'Partager')?.click())
+    await sleep(800)
+    const people = await p.evaluate(() => [...document.querySelectorAll('section.share .people .who')].map((e) => e.textContent.trim()))
+    c09MaxShared = c09Psql(`select role from wgd_agent.shares where thread_id = '${c09T}' and login = 'max'`) === 'read'
+    check(c09MaxShared && people.includes('Max') && people.includes('Léa'), 'browser: « Partager » invites Max to read; the panel lists the people', people)
+    await snap(p, join(process.env.SHOTS, 'share-panel.png'))
+  }
+  if (!c09MaxShared) await call('PUT', `/api/v1/threads/${c09T}/shares/max`, 'ana', { role: 'read', acknowledged: true })
+  // Their lists: the shared thread, said so; never Ana's other thread.
+  c09x = await call('GET', '/api/v1/threads', 'lea')
+  const c09InLea = c09x.json?.threads?.find((t) => t.id === c09T)
+  check(c09InLea?.shared_by === 'ana' && c09InLea.shared_by_name === 'Ana Lopes' && c09InLea.role === 'write' && !c09x.json.threads.some((t) => t.id === c09Priv), 'C09: Léa\'s list shows the thread « partagé par Ana Lopes », not Ana\'s other thread', c09InLea)
+  c09x = await call('GET', '/api/v1/threads', 'ana')
+  check(c09x.json?.threads?.find((t) => t.id === c09T)?.shared === 2, 'C09: Ana\'s list says with how many people her thread is shared')
+  c09x = await Promise.all([call('GET', `/api/v1/threads/${c09Priv}`, 'lea'), call('GET', `/api/v1/threads/${c09Priv}`, 'max')])
+  check(c09x.every((r) => r.status === 404), 'C09: the invitees see no other private thread (404)', c09x.map((r) => r.status))
+  c09x = await c09Get('max')
+  check(c09x.status === 200 && c09x.json.access === 'read' && c09x.json.readonly === true && c09x.json.thread_owner === 'ana' && JSON.stringify(c09x.json.messages).includes('C09-OUTIL') && c09x.json.names?.ana === 'Ana Lopes',
+    'C09: Max reads the thread and its tool results, read only', [c09x.status, c09x.json?.access])
+  c09x = await call('GET', '/api/v1/notifications', 'lea')
+  check(c09x.json?.notifications?.some((n) => n.thread === c09T && n.status === 'shared' && /Ana Lopes vous l'a partagée : participer/.test(n.summary || '')), 'C09: Léa is told it was shared with her (a notification)', c09x.json?.notifications?.[0])
+  // Search: the shared thread for its invitees, said whose; never the private one.
+  c09x = await call('GET', `/api/v1/search?q=${encodeURIComponent('zorglubium')}`, 'lea')
+  check(c09x.json?.results?.some((r) => r.thread === c09T && r.shared_by === 'ana') && c09x.json.names?.ana === 'Ana Lopes', 'C09: Léa\'s search finds the shared thread (« partagé par »)', c09x.json)
+  c09x = await call('GET', `/api/v1/search?q=${encodeURIComponent('quetzalprive')}`, 'lea')
+  check(c09x.status === 200 && c09x.json.results.length === 0, 'C09: …and nothing of Ana\'s private thread', c09x.json)
+  // Léa takes part: her run has her tools (her bearer) and her memory, not Ana's; her name on her message.
+  let c09Req = requests.length
+  script.push({ tool: 'site__echo', args: { text: 'C09-LEA' } }, { text: 'Fait pour Léa.' })
+  let c09t = await turn(c09T, { text: 'Fais écho pour moi' }, 'lea')
+  const c09Sys = JSON.stringify(requests[c09Req]?.messages?.[0] ?? '')
+  check(c09t.end?.status === 'done' && mcpCalls.at(-1)?.login === 'lea' && mcpCalls.at(-1)?.args?.text === 'C09-LEA', 'C09: a participant\'s message runs with her own tools (her bearer)', [c09t.end, mcpCalls.at(-1)])
+  check(/C09-LEA-MEM/.test(c09Sys) && !/C09-ANA-MEM/.test(c09Sys), 'C09: …and her memory, never the owner\'s', c09Sys.slice(0, 600))
+  c09x = await c09Get('max')
+  const c09Users = (c09x.json?.messages ?? []).filter((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text'))
+  check(c09Users.find((m) => /Fais écho pour moi/.test(textOf(m)))?.author === 'lea' && c09Users.find((m) => /zorglubium/.test(textOf(m)))?.author === 'ana' && c09t.events.some((e) => e.event === 'message' && e.data.role === 'user' && e.data.author === 'lea'),
+    'C09: each message says who wrote it (in the thread and on the stream)', c09Users.map((m) => [m.author, textOf(m).slice(0, 20)]))
+  // Her assistant finds the shared thread too (conversation_search), said whose.
+  const c09LeaOwn = randomUUID()
+  await call('PUT', `/api/v1/threads/${c09LeaOwn}`, 'lea')
+  script.push({ tool: 'agent__conversation_search', args: { query: 'zorglubium' } }, { text: 'Trouvé.' })
+  c09t = await turn(c09LeaOwn, { text: 'Cherche le zorglubium' }, 'lea')
+  const c09Found = c09t.parts.find((p) => p.type === 'tool_result')?.text ?? ''
+  check(c09Found.includes(c09T) && /shared by Ana Lopes/.test(c09Found), 'C09: conversation_search reads the shared thread for its invitee', c09Found.slice(0, 400))
+  // Ana's gate waits for Ana: Léa may neither answer it nor refuse it by writing; Max reads only.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_c09_ana', args: { proposal: 'c09-ana' } }, { text: 'Publié C09.' })
+  c09t = await turn(c09T, { text: 'Publie c09' })
+  c09x = await c09Get('lea')
+  check(c09t.end?.status === 'waiting' && c09x.json?.gates_for === 'ana', 'C09: Ana\'s run waits for Ana\'s yes (gates_for)', [c09t.end, c09x.json?.gates_for])
+  c09x = await Promise.all([
+    call('POST', `/api/v1/threads/${c09T}/gates/call_c09_ana`, 'lea', { allow: true }),
+    call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'Non, ne publie pas' }),
+    call('POST', `/api/v1/threads/${c09T}/gates/call_c09_ana`, 'max', { allow: true }),
+    call('POST', `/api/v1/threads/${c09T}/messages`, 'max', { id: randomUUID(), text: 'x' }),
+    call('POST', `/api/v1/threads/${c09T}/cancel`, 'max'),
+  ])
+  check(c09x[0].status === 403 && /Ana Lopes/.test(c09x[0].json?.error || '') && c09x[1].status === 409 && c09x[2].status === 403 && c09x[3].status === 403 && c09x[4].status === 403 && !j10Calls.some((c) => c.args?.proposal === 'c09-ana'),
+    'C09: the owner\'s gate: a participant cannot answer (403) nor refuse it by writing (409); a reader can do nothing (403)', c09x.map((r) => [r.status, r.json?.error]))
+  c09t = await turn(c09T, { gate: 'call_c09_ana', allow: true })
+  check(c09t.end?.status === 'done' && j10Calls.at(-1)?.login === 'ana' && j10Calls.at(-1)?.args?.proposal === 'c09-ana', 'C09: Ana answers her own gate, the call runs as her', j10Calls.at(-1))
+  // Léa's gate waits for Léa (her rights), not for Ana.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_c09_lea', args: { proposal: 'c09-lea' } }, { text: 'Publié pour Léa.' })
+  c09t = await turn(c09T, { text: 'Publie pour moi' }, 'lea')
+  const c09LeaTasks = (await call('GET', '/api/v1/tasks', 'lea')).json?.tasks ?? []
+  const c09AnaTasks = (await call('GET', '/api/v1/tasks', 'ana')).json?.tasks ?? []
+  check(c09t.end?.status === 'waiting' && c09LeaTasks.some((t) => t.id === c09T && t.status === 'waiting') && !c09AnaTasks.some((t) => t.id === c09T && t.status === 'waiting'), 'C09: a participant\'s gate is in her tasks, not the owner\'s', [c09t.end, c09LeaTasks.map((t) => [t.id === c09T, t.status])])
+  c09x = await call('POST', `/api/v1/threads/${c09T}/gates/call_c09_lea`, 'ana', { allow: true })
+  check(c09x.status === 403 && /Léa/.test(c09x.json?.error || ''), 'C09: the owner cannot answer a participant\'s gate (403)', c09x.json)
+  c09t = await turn(c09T, { gate: 'call_c09_lea', allow: true }, 'lea')
+  check(c09t.end?.status === 'done' && j10Calls.at(-1)?.login === 'lea' && j10Calls.at(-1)?.args?.proposal === 'c09-lea', 'C09: Léa answers her gate, the call runs as her', j10Calls.at(-1))
+  // The journal: Léa asked and approved; the owner sees it in her thread, Léa with the link, Max not at all.
+  const c09Jid = c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_lea'`)
+  const c09Ja = ((await j10Get('lea')).json?.entries ?? []).find((e) => e.id === c09Jid)
+  const c09Jmax = ((await j10Get('max')).json?.entries ?? []).find((e) => e.id === c09Jid)
+  const c09Jana = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Jid)
+  check(c09Ja?.requester === 'lea' && c09Ja.approver === 'lea' && c09Ja.state === 'executed' && c09Ja.thread === c09T && c09Jana?.requester === 'lea' && c09Jana.thread === c09T && !c09Jmax,
+    'C09: the journal: requested and approved by the participant; linked for who may open the thread; not shown to a reader', [c09Ja, c09Jmax])
+  c09x = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_ana'`))
+  check(c09x?.requester === 'ana' && c09x.approver === 'ana', 'C09: the owner\'s own action: hers', c09x)
+  // Participating is not owning: no delete, share, follow-up, taking another out, files.
+  c09x = await Promise.all([
+    call('DELETE', `/api/v1/threads/${c09T}`, 'lea'),
+    call('PUT', `/api/v1/threads/${c09T}/shares/max`, 'lea', { role: 'write', acknowledged: true }),
+    call('PUT', `/api/v1/threads/${c09T}/follow`, 'lea', { login: 'lea' }),
+    call('DELETE', `/api/v1/threads/${c09T}/shares/max`, 'lea'),
+    fetch(`${BASE}/api/v1/threads/${c09T}/files?name=a.txt`, { method: 'POST', headers: { ...H('lea'), 'Content-Type': 'text/plain' }, body: 'x' }),
+    call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x', files: [{ id: 'abcdef01-a.txt' }] }),
+  ])
+  check(c09x.every((r) => r.status === 403) && c09Psql(`select count(*) from wgd_agent.threads where id = '${c09T}'`) === '1' && c09Psql(`select role from wgd_agent.shares where thread_id = '${c09T}' and login = 'max'`) === 'read',
+    'C09: « participer » does not give the owner\'s rights (delete, share, follow-up, revoke another, files: 403)', c09x.map((r) => r.status))
+  // The follow-up: given to Léa (told), she hears of the thread's next run.
+  c09x = await call('PUT', `/api/v1/threads/${c09T}/follow`, 'ana', { login: 'eve' })
+  check(c09x.status === 422, `C09: the follow-up goes to the owner or an invitee (${c09x.status})`)
+  c09x = await call('PUT', `/api/v1/threads/${c09T}/follow`, 'ana', { login: 'lea' })
+  check(c09x.status === 200 && c09x.json?.follow === 'lea' && (await call('GET', '/api/v1/threads', 'lea')).json?.threads?.find((t) => t.id === c09T)?.follow === 'lea', 'C09: Ana gives Léa the follow-up', c09x.json)
+  script.push({ text: 'Suite C09.' })
+  await turn(c09T, { text: 'On continue' })
+  for (let i = 0; i < 20; i++) {
+    c09x = (await call('GET', '/api/v1/notifications', 'lea')).json?.notifications ?? []
+    if (c09x.some((n) => n.thread === c09T && n.status === 'done')) break
+    await sleep(150)
+  }
+  check(c09x.some((n) => n.thread === c09T && n.status === 'follow') && c09x.some((n) => n.thread === c09T && n.status === 'done'), 'C09: who follows it up is told (the follow-up, then the end of the owner\'s run)', c09x.filter((n) => n.thread === c09T).map((n) => n.status))
+  // The page as Léa (participant) and Max (reader, on a phone).
+  if (c09B) {
+    const p = await c09Open('lea', 1280, `/t/${c09T}`, '.user .author')
+    const side = await p.evaluate(() => [...document.querySelectorAll('nav.threads .group')].map((g) => g.textContent.trim()).join('|') + ' :: ' + ([...document.querySelectorAll('nav.threads .thread .by')].map((e) => e.textContent).join('|')))
+    const authors = await p.evaluate(() => [...document.querySelectorAll('.user .author')].map((e) => e.textContent.trim()))
+    const foot = await p.evaluate(() => document.querySelector('.foot')?.innerText ?? '')
+    check(/Partagées avec vous/.test(side) && /Partagé par Ana Lopes · participation · suivi/.test(side) && !side.includes('quetzal'), 'browser: Léa\'s sidebar: « Partagées avec vous », « Partagé par Ana Lopes »', side)
+    check(authors.includes('Ana Lopes') && authors.includes('Vous') && /vos accès/.test(foot) && await p.evaluate(() => !!document.querySelector('.composer, textarea')), 'browser: Léa sees who wrote each message, may write, is told her accesses are used', [authors, foot])
+    await snap(p, join(process.env.SHOTS, 'share-participant.png'))
+    const ph = await c09Open('max', 390, `/t/${c09T}`, '.user')
+    const mfoot = await ph.evaluate(() => document.querySelector('.foot')?.innerText ?? '')
+    check(/Lecture seule : conversation partagée par Ana Lopes/.test(mfoot) && await ph.evaluate(() => !document.querySelector('.foot textarea') && document.documentElement.scrollWidth <= 390), 'browser (reader, phone): read only, said so, no input, fits', mfoot)
+    await snap(ph, join(process.env.SHOTS, 'share-reader-phone.png'))
+  }
+  // Revoked while her gate waits: her stream ends, her gate is refused (journal), the thread and its results are gone for her, search included.
+  script.push({ tool: 'j10__proposal_publish', id: 'call_c09_cut', args: { proposal: 'c09-cut' } })  // no answer after: the run stops at the gate
+  c09t = await turn(c09T, { text: 'Publie encore' }, 'lea')
+  const c09Stream = (async () => {
+    const res = await fetch(`${BASE}/api/v1/threads/${c09T}/events`, { headers: H('lea') })
+    const rd = res.body.getReader()
+    for (;;) { const { done } = await rd.read(); if (done) return true }
+  })().catch(() => true)
+  await sleep(300)
+  c09x = await call('DELETE', `/api/v1/threads/${c09T}/shares/lea`, 'ana')
+  const c09Ended = await Promise.race([c09Stream, sleep(3000).then(() => false)])
+  check(c09t.end?.status === 'waiting' && c09x.status === 200 && c09x.json?.shares?.length === 1 && c09Ended, 'C09: Ana takes Léa\'s invitation back: Léa\'s open stream of it ends', [c09t.end, c09x.status, c09Ended])
+  const c09Cut = ((await j10Get('ana')).json?.entries ?? []).find((e) => e.id === c09Psql(`select id from wgd_agent.journal where call_id = 'call_c09_cut'`))
+  c09x = await c09Get('ana')
+  check(c09Cut?.state === 'refused' && c09Cut.requester === 'lea' && c09Cut.approver === 'ana' && /retiré/.test(c09Cut.detail || '') && c09x.json?.gates?.length === 0 && c09x.json?.follow === null && !j10Calls.some((c) => c.args?.proposal === 'c09-cut'),
+    'C09: her waiting gate is refused (journal: « accès retiré »), her follow-up goes', [c09Cut, c09x.json?.gates, c09x.json?.follow])
+  c09x = await Promise.all([c09Get('lea'), c09Get('lea', '/shares'), c09Get('lea', '/files'), call('POST', `/api/v1/threads/${c09T}/messages`, 'lea', { id: randomUUID(), text: 'x' }), call('GET', `/api/v1/threads/${c09T}/events`, 'lea')])
+  check(c09x.every((r) => r.status === 404), 'C09: revoked: 404 for her everywhere', c09x.map((r) => r.status))
+  c09x = await Promise.all([call('GET', '/api/v1/threads', 'lea'), call('GET', `/api/v1/search?q=zorglubium`, 'lea'), call('GET', '/api/v1/notifications', 'lea')])
+  check(!c09x[0].json?.threads?.some((t) => t.id === c09T) && c09x[1].status === 200 && !c09x[1].json.results.some((r) => r.thread === c09T) && !c09x[2].json?.notifications?.some((n) => n.thread === c09T), 'C09: …gone from her list, her search and her notifications', [c09x[1].json, c09x[2].json?.notifications?.filter((n) => n.thread === c09T)])
+  script.push({ tool: 'agent__conversation_search', args: { query: 'zorglubium' } }, { text: 'Rien.' })
+  c09t = await turn(c09LeaOwn, { text: 'Cherche encore le zorglubium' }, 'lea')
+  check(c09t.parts.some((p) => p.type === 'tool_result') && !(c09t.parts.find((p) => p.type === 'tool_result').text ?? '').includes(c09T), 'C09: …and from her assistant\'s search', c09t.parts.find((p) => p.type === 'tool_result'))
+  check((await c09Get('ana')).json?.messages?.some((m) => m.author === 'lea'), 'C09: what she wrote stays, with her name')
+  // A member gone from the team loses all her shares (within seconds), even when she comes back.
+  const c09Members = readFileSync(join(dir, 'members.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify(JSON.parse(c09Members).filter((m) => m.login !== 'max')))
+  for (let i = 0; i < 50 && c09Psql(`select count(*) from wgd_agent.shares where login = 'max'`) !== '0'; i++) await sleep(200)
+  const c09Gone = c09Psql(`select count(*) from wgd_agent.shares where login = 'max'`)
+  writeFileSync(join(dir, 'members.json'), c09Members)
+  await sleep(1100)
+  check(c09Gone === '0' && (await c09Get('max')).status === 404, `C09: a member removed from the team loses her shares, for good (${c09Gone})`)
+  c09x = await call('DELETE', `/api/v1/threads/${c09T}/shares/max`, 'ana')
+  check(c09x.status === 404, `C09: nothing left to take back (${c09x.status})`)
+  check(script.length === 0, 'C09: the fake model\'s script used up (nothing left for the next blocks)', script)
+  if (c09B) {
+    check(c09Err.length === 0, 'browser: sharing without page errors', c09Err)
+    await c09B.close()
+  }
+  writeFileSync(join(dir, 'tools.json'), j10Tools)
+  j10Srv.close()
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.
@@ -1712,7 +3434,7 @@ try {
       await sleep(1500) // the page keeps a stream open: never idle
       return page
     }
-    const shot = (page, name) => page.screenshot({ path: join(process.env.SHOTS, `${name}.png`), fullPage: true })
+    const shot = (page, name) => snap(page, join(process.env.SHOTS, `${name}.png`))
     const click = async (page, text) => {
       const ok = await page.evaluate((t) => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === t); b?.click(); return !!b }, text)
       await sleep(800)
@@ -1739,8 +3461,30 @@ try {
     await shot(c, 'retenu')
     check(await click(c, 'Oublier') && !repos['user-ana'].main.files['context.md'].includes('SHOT-ME'), 'browser: Oublier undoes it')
     await shot(c, 'retenu-oublie')
+    // Backlog 03: the « Skill proposé » card; edited, kept for me from the card; the same after a reload.
+    const T03B = randomUUID()
+    await call('PUT', `/api/v1/threads/${T03B}`)
+    script.push({ tool: 'agent__skill_suggest', args: { name: 'Préparation des commandes', description: 'Préparer les commandes du jour avant l\'envoi', when: 'Des commandes payées attendent (SHOT-WHEN).', steps: '1. Lister les commandes payées\n2. Préparer les colis\n3. Imprimer les étiquettes', checks: 'Chaque colis a son étiquette.', stop: 'Un article manque : demander avant d\'envoyer.' } }, { text: 'Les commandes sont prêtes.' })
+    await turn(T03B, { text: 'Prépare les commandes du jour' })
+    const sgp = await open('ana', 1280, `/t/${T03B}`)
+    await sgp.waitForSelector('.note[data-status]', { timeout: 10_000 }).catch(() => {})
+    body = await sgp.evaluate(() => document.body.innerText)
+    check(/Skill proposé/i.test(body) && /Préparation des commandes/.test(body) && /SHOT-WHEN/.test(body) && /Quand s'arrêter/.test(body) && ['Enregistrer pour moi', 'Enregistrer pour l\'équipe', 'Modifier', 'Ignorer'].every((b) => body.includes(b)) && /Rien n'est enregistré sans vous/.test(body),
+      'browser: the « Skill proposé » card in the thread, its four parts and its choices', body.slice(0, 900))
+    await shot(sgp, 'skill-suggestion')
+    check(await click(sgp, 'Modifier') && !!(await sgp.$('.note textarea')), 'browser: Modifier opens the text')
+    await sgp.evaluate(() => { const t = document.querySelector('.note textarea'); t.value = t.value.replace('3. Imprimer les étiquettes', '3. Imprimer les étiquettes (SHOT-EDIT)'); t.dispatchEvent(new Event('input', { bubbles: true })) })
+    check(await click(sgp, 'Enregistrer pour moi') && /SHOT-EDIT/.test(repos['user-ana'].main.files['skills/preparation-des-commandes/SKILL.md'] || ''), 'browser: Enregistrer pour moi keeps the edited text in my memory', repos['user-ana'].main.files['skills/preparation-des-commandes/SKILL.md'])
+    body = await sgp.evaluate(() => document.body.innerText)
+    check(/Enregistré dans votre mémoire/.test(body) && !body.includes('Ignorer'), 'browser: the card says it is kept, no more choices', body.slice(0, 900))
+    await shot(sgp, 'skill-suggestion-saved')
+    const sgp2 = await open('ana', 390, `/t/${T03B}`)
+    await sgp2.waitForSelector('.note[data-status]', { timeout: 10_000 }).catch(() => {})
+    check(/Enregistré dans votre mémoire/.test(await sgp2.evaluate(() => document.body.innerText)) && await sgp2.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: after a reload, on a phone: still kept, fits', await sgp2.evaluate(() => document.documentElement.scrollWidth))
+    await shot(sgp2, 'skill-suggestion-phone')
     // « Tâches »: the scheduled ones (lot 6), off and on from the page.
-    const tp = await open('ana', 1280, '/tasks')
+    const tp = await open('ana', 1280, '/activite?vue=planifiees')
+    await tp.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})
     body = await tp.evaluate(() => document.body.innerText)
     check(/Planifiées/.test(body) && /Relevé du lundi/.test(body) && /Stock du mois/.test(body) && /au nom de lea/.test(body) && /Lancer maintenant/.test(body), 'browser: /tasks lists the scheduled tasks', body.slice(0, 800))
     await shot(tp, 'tasks-scheduled')
@@ -1752,11 +3496,17 @@ try {
     check(/Tâche planifiée/i.test(body) && /Stock du mois/.test(body) && /Instructions données à l'assistant/.test(body) && !/Personne ne suit cette conversation/.test(body), 'browser: a scheduled run opens on a card (what it is, instructions folded), not the model\'s prompt as a message', body.slice(0, 600))
     await shot(ro, 'team-task-readonly')
     // Backlog 01 and 02: the notifications page; the schedule changed from « Tâches », its next runs shown first.
-    const np = await open('ana', 1280, '/notifications')
+    const np = await open('ana', 1280, '/activite?vue=notifications')
     body = await np.evaluate(() => document.body.innerText)
     check(/Notifications/.test(body) && /Relevé du lundi/.test(body) && /Finie · tâche planifiée/.test(body) && /Attend ta confirmation/.test(body), 'browser: /notifications lists them (status, kind, title)', body.slice(0, 900))
     await shot(np, 'notifications')
-    const ep = await open('ana', 1280, '/tasks')
+    // 5C: « Sur cet appareil » in the notifications; the push service worker served.
+    const dev = await np.evaluate(() => document.querySelector('.device')?.innerText ?? '')
+    check(/Sur cet appareil/.test(dev) && /Activer sur cet appareil/.test(dev), 'browser: « Sur cet appareil » offers to turn notifications on', dev)
+    const swr = await np.evaluate(async () => { const r = await fetch('/push-sw.js'); return { status: r.status, type: r.headers.get('content-type'), text: await r.text() } })
+    // It handles pushes and taps, and controls the open pages at once (a tap can then navigate one).
+    check(swr.status === 200 && /javascript/.test(swr.type || '') && /addEventListener\('push'/.test(swr.text) && /notificationclick/.test(swr.text) && /clients\.claim\(\)/.test(swr.text), 'the push service worker is served (push, tap, claims the pages)', { ...swr, text: swr.text.slice(0, 200) })
+    const ep = await open('ana', 1280, '/activite?vue=planifiees')
     check(await click(ep, 'Modifier l\'horaire'), 'browser: « Modifier l\'horaire »')
     // No cron to write: « Certains jours », Tuesday only, 07:00 (the cron saved is built from it).
     check(await ep.evaluate(() => document.querySelector('.edit select')?.value) === 'monthly', 'browser: the picker reads the current schedule (le 1er du mois → « Une fois par mois »)', await ep.evaluate(() => document.querySelector('.edit select')?.value))
@@ -1771,6 +3521,52 @@ try {
     await click(ep, 'Enregistrer')
     await sleep(1200)
     check(/schedule: "0 7 \* \* 2"/.test(repos.workspace.main.files['tasks/stock.md'] + repos['user-ana'].main.files['tasks/releve.md']), 'browser: saved', [repos.workspace.main.files['tasks/stock.md'], repos['user-ana'].main.files['tasks/releve.md']])
+    // Backlog 05: « Une seule fois » in the picker (a date, a time, a zone), refused at a time the clock change skips, the local time shown before saving.
+    const op = await open('ana', 1280, '/activite?vue=planifiees')
+    await op.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})
+    const opEdit = () => op.evaluate(() => [...[...document.querySelectorAll('.sched')].find((li) => /Appel New York/.test(li.textContent))?.querySelectorAll('button') ?? []].find((b) => /Modifier l'horaire/.test(b.textContent))?.click())
+    await opEdit()
+    await sleep(900)
+    const picked = await op.evaluate(() => ({ mode: document.querySelector('.edit select')?.value, date: document.querySelector('.edit input[type=date]')?.value, time: document.querySelector('.edit input[type=time]')?.value, tz: document.querySelector('.edit select.tz')?.value }))
+    check(picked.mode === 'once' && picked.date === `${b5y}-01-08` && picked.time === '09:00' && picked.tz === 'America/New_York', 'browser B05: the picker reads a one-off (« Une seule fois », its date, time and zone)', picked)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    check(new RegExp(`« une seule fois, le \\S+ 8 janv\\. ${b5y} à 09:00 » · heure locale de America/New_York`).test(body), 'browser B05: the one-off\'s local time and zone shown', body)
+    const setVal = (sel, v) => op.evaluate((s, val) => { const i = document.querySelector(s); i.value = val; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })) }, sel, v)
+    await op.select('.edit select.tz', 'Europe/Zurich')
+    await setVal('.edit input[type=date]', lastSunday(b5y, 3))
+    await setVal('.edit input[type=time]', '02:30')
+    await sleep(900)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    const saveOff = await op.evaluate(() => [...document.querySelectorAll('.edit button')].find((b) => b.textContent.trim() === 'Enregistrer')?.disabled)
+    check(/02:30 n'existe pas à Europe\/Zurich/.test(body) && saveOff === true, 'browser B05: a time the spring change skips, said before saving, Enregistrer off', [body, saveOff])
+    await shot(op, 'tasks-once-gap')
+    await setVal('.edit input[type=time]', '09:15')
+    await sleep(900)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    check(new RegExp(`« une seule fois, le dim\\. \\d+ mars ${b5y} à 09:15 » · heure locale de Europe/Zurich`).test(body), 'browser B05: the new date in local time, before saving', body)
+    await shot(op, 'tasks-once')
+    await click(op, 'Enregistrer')
+    await sleep(1200)
+    const rap = repos['user-ana'].main.files['tasks/rappel.md']
+    check(new RegExp(`^at: ${lastSunday(b5y, 3)} 09:15\\ntz: Europe/Zurich$`, 'm').test(rap) && !/^schedule:/m.test(rap) && /NY-BODY/.test(rap), 'browser B05: saved (at, tz), the rest kept', rap)
+    // Recurring, the clock changes it meets said before saving.
+    await opEdit()
+    await sleep(600)
+    await op.select('.edit select', 'daily')
+    await setVal('.edit input[type=time]', '02:30')
+    await sleep(900)
+    body = await op.evaluate(() => document.querySelector('.edit')?.innerText ?? '')
+    check(/prochains passages \(Europe\/Zurich\)/.test(body) && /ce passage est sauté/.test(body) && /un seul passage, au premier/.test(body), 'browser B05: a daily 02:30, the clock changes it meets said before saving', body)
+    await click(op, 'Annuler')
+    // The one-off that fired by itself: once, kept in its history; the one missed far past never ran.
+    let once5 = null
+    for (let i = 0; i < 150 && !once5?.runs?.some((r) => r.status === 'done'); i++) { once5 = (await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/once.md' })}`)).json; if (!once5?.runs?.some((r) => r.status === 'done')) await sleep(1000) }
+    check(once5?.runs?.length === 1 && once5.runs[0].trigger === 'schedule' && once5.passed === true && once5.next?.length === 0 && psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/once.md'`) === '1', 'B05: a one-off ran by itself, once, and stays in its history', once5)
+    check(psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/missed.md'`) === '0', 'B05: a one-off missed far past (server down) is not caught up', psql0(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/missed.md'`))
+    const opg = await open('ana', 1280, `/activite/tache?${new URLSearchParams({ scope: 'me', path: 'tasks/once.md' })}`)
+    body = await opg.evaluate(() => document.body.innerText)
+    check(/Passée/.test(body) && /une seule fois, le /.test(body) && /c'est passé/.test(body) && /prévu/.test(body) && /finie/.test(body), 'browser B05: a one-off\'s page after it ran (« Passée », its run in the history)', body.slice(0, 900))
+    await shot(opg, 'task-once')
     // The working animation, while the model thinks (nothing written yet), in a long conversation: drawn, close to the input.
     const TW = TP
     const wp = await open('ana', 1280, `/t/${TW}`)
@@ -1778,13 +3574,45 @@ try {
     await wp.click('textarea'); await wp.keyboard.type('Réfléchis longuement'); await wp.keyboard.press('Enter')
     await sleep(1200)
     const dot = await wp.evaluate(() => { const r = document.querySelector('.working .pd')?.getBoundingClientRect(); const f = document.querySelector('.foot')?.getBoundingClientRect(); return r && f ? { w: Math.round(r.width), gap: Math.round(f.top - r.bottom) } : null })
-    await wp.screenshot({ path: join(process.env.SHOTS, 'working.png') })
+    await snap(wp, join(process.env.SHOTS, 'working.png'))
     check(dot && dot.w >= 55 && dot.gap >= 0 && dot.gap <= 24, 'browser: the working animation, 1.8 times bigger, close to the input', dot)
     await sleep(3500)
     mode = 'normal'
-    const tphone = await open('ana', 390, '/tasks')
+    const tphone = await open('ana', 390, '/activite?vue=planifiees')
     check(await tphone.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /tasks fits a phone', await tphone.evaluate(() => document.documentElement.scrollWidth))
     await shot(tphone, 'tasks-scheduled-phone')
+    // 2C: a task's thread that ended opens on its report (the run folded); 9C: the panel lists the run's steps.
+    const rp = await open('ana', 1280, `/t/${TBUSY}`)
+    body = await rp.evaluate(() => document.body.innerText)
+    check(/Compte rendu/.test(body) && /Relevé sans publier/.test(body) && /1 action · 1 en échec/.test(body) && !(await rp.$('.tool')), 'browser: a scheduled run that ended opens on its report (final answer, actions), the run folded', body.slice(0, 700))
+    await shot(rp, 'report')
+    check(await click(rp, 'Voir le déroulé') && !!(await rp.$('.tool')), 'browser: « Voir le déroulé » unfolds the run')
+    await rp.evaluate(() => document.querySelector('button[aria-label="Infos de la conversation"]')?.click())
+    await sleep(400)
+    const steps = await rp.evaluate(() => [...document.querySelectorAll('.steps li')].map((l) => l.dataset.state + ':' + l.textContent.trim()))
+    check(steps.length === 1 && /^fail:✗publish$/.test(steps[0]), 'browser: the side panel lists the run\'s steps (the refused publication)', steps)
+    await shot(rp, 'report-panel')
+    // ---------- UI-3 review fixes (browser) ----------
+    // A run that did not end well (failed, interrupted, waiting): its steps, not a « Compte rendu ».
+    psql(`update wgd_agent.threads set status = 'interrupted' where id = '${TBUSY}'`)
+    const rq = await open('ana', 1280, `/t/${TBUSY}`)
+    body = await rq.evaluate(() => document.body.innerText)
+    check(!/Compte rendu/.test(body) && !!(await rq.$('.tool')), 'browser: an interrupted task run shows its steps, no « Compte rendu »', body.slice(0, 500))
+    psql(`update wgd_agent.threads set status = 'done' where id = '${TBUSY}'`)
+    await rq.close()
+    // 3C: a task's page, from its title in « Planifiées »: instructions, next runs, every run; instructions edited there.
+    const pl = await open('ana', 1280, '/activite?vue=planifiees')
+    await pl.waitForSelector('.sched a.title', { timeout: 10_000 }).catch(() => {})
+    await pl.evaluate(() => [...document.querySelectorAll('.sched a.title')].find((a) => /Relevé du lundi/.test(a.textContent))?.click())
+    await sleep(1500)
+    body = await pl.evaluate(() => document.body.innerText)
+    check(/\/activite\/tache\?scope=me&path=tasks%2Freleve\.md$/.test(pl.url()) && /Ce qu'elle fait/.test(body) && /RELEVE-BODY-2/.test(body) && /Passages/.test(body) && /à la main/.test(body) && /finie/.test(body), 'browser: a scheduled task\'s page (instructions, runs with state and trigger)', [pl.url(), body.slice(0, 700)])
+    await shot(pl, 'task-page')
+    check(await click(pl, 'Modifier'), 'browser: « Modifier » its instructions')
+    await pl.waitForSelector('#task-body', { timeout: 10_000 }).catch(() => {})
+    await pl.evaluate(() => { const t = document.querySelector('#task-body'); t.value = 'Relevé du vendredi, puis un mail (RELEVE-BODY-3).'; t.dispatchEvent(new Event('input', { bubbles: true })) })
+    await sleep(200)
+    check(await click(pl, 'Enregistrer') && (await sleep(1200), /RELEVE-BODY-3/.test(repos['user-ana'].main.files['tasks/releve.md'])) && /Instructions enregistrées/.test(await pl.evaluate(() => document.body.innerText)), 'browser: new instructions saved from the page', repos['user-ana'].main.files['tasks/releve.md'])
     // Sub-agents: one card per answer (how many, how far, each one's state, step, cost, link); its wait and status calls folded in.
     const sp2 = await open('ana', 1280, `/t/${TP}`)
     body = await sp2.evaluate(() => document.body.innerText)
@@ -1792,30 +3620,48 @@ try {
     const groups = await sp2.evaluate(() => [...document.querySelectorAll('.subgroup')].map((g) => g.innerText))
     check(/Fournisseur A/.test(body) && /Fournisseur B/.test(body) && subLinks.some((h) => h.endsWith(`/t/${idA}`)) && groups.some((g) => /2 sous-agents/.test(g) && /2 terminés/.test(g)), 'browser: one card for an answer\'s sub-agents (count, progress, link to each)', [groups, subLinks])
     check(groups.some((g) => /pas lancé/.test(g) && /unknown or not allowed/.test(g)) && !/Attente des sous-agents/.test(body), 'browser: a refused start says why in the card; the wait calls folded in', [groups, body.slice(0, 400)])
+    // 6C: « ouvrir » on a sub-agent opens its thread beside the conversation (wide screen), live, read only.
+    const urlBefore = sp2.url()
+    await sp2.evaluate((id) => document.querySelector(`.subgroup a[href$="/t/${id}"]`)?.click(), idA)
+    await sp2.waitForSelector('.peek', { timeout: 10_000 }).catch(() => {})
+    await sleep(800)
+    const peek = await sp2.evaluate(() => document.querySelector('.peek')?.innerText ?? '')
+    check(sp2.url() === urlBefore && /Fournisseur A/.test(peek) && /ANS-A/.test(peek) && /Plein écran/.test(peek) && /Ce qui lui a été demandé/.test(peek), 'browser: a sub-agent opens beside its conversation (its answer, read only)', [sp2.url(), peek.slice(0, 300)])
+    await shot(sp2, 'sub-agent-peek')
+    await sp2.keyboard.press('Escape')
+    await sleep(300)
+    check(!(await sp2.$('.peek')), 'browser: Escape closes it')
     await shot(sp2, 'sub-agents')
     // UI-2: the sidebar in two sections (sub-agents folded under their conversation, « Automatique »).
-    await sp2.evaluate(() => [...document.querySelectorAll('nav.threads .subs')].find((b) => /6 sous-agents/.test(b.textContent))?.click())
-    await sleep(300)
-    const side = await sp2.evaluate(() => {
-      const top = [...document.querySelectorAll('nav.threads > .thread:not(.nested) .title')].map((e) => e.textContent)
-      return { top, subs: [...document.querySelectorAll('nav.threads .subs')].map((e) => e.textContent.trim()), auto: document.querySelector('nav.threads .group.auto')?.textContent.trim() ?? '', nested: [...document.querySelectorAll('nav.threads .thread.nested .title')].map((e) => e.textContent) }
-    })
-    check(!side.top.some((t) => /^↳|^⏰/.test(t)) && side.subs.some((s) => /sous-agents/.test(s)) && /Automatique/.test(side.auto) && side.nested.includes('Fournisseur A'), 'browser: the sidebar: conversations, their sub-agents folded under them (unfolded on a click), « Automatique » apart', side)
+    // 1C: the sidebar holds the conversations only, and one entry « Activité » for the rest.
+    const side = await sp2.evaluate(() => ({
+      titles: [...document.querySelectorAll('nav.threads .thread .title')].map((e) => e.textContent),
+      activity: document.querySelector('a.tasks-link[href$="/activite"]')?.textContent.trim() ?? '',
+      old: !!document.querySelector('a[href$="/tasks"], a[href$="/notifications"]'),
+    }))
+    check(side.titles.includes('Compare A et B') && !side.titles.some((t) => /^↳|^⏰/.test(t)) && /Activité/.test(side.activity) && !side.old, 'browser: the sidebar: conversations only, « Activité » for the rest', side)
     await shot(sp2, 'sidebar')
+    // « Activité », its overview: what waits, what runs, what is new.
+    const av = await open('ana', 1280, '/activite')
+    body = await av.evaluate(() => document.body.innerText)
+    check(/Aperçu/.test(body) && /Tâches/.test(body) && /Notifications/.test(body) && /Planifiées/.test(body) && (/Nouveau/.test(body) || /Rien n'attend votre attention/.test(body)), 'browser: « Activité »: the tabs and the overview', body.slice(0, 600))
+    await shot(av, 'activite')
+    const redirected = await open('ana', 1280, '/tasks')
+    check(/\/activite\?vue=taches$/.test(redirected.url()), 'browser: the old /tasks lands on « Activité », its Tâches tab', redirected.url())
     // « Tâches »: the ended ones without the conversations by default, a filter per kind.
-    const tf = await open('ana', 1280, '/tasks')
+    const tf = await open('ana', 1280, '/activite?vue=taches')
     const ended = async () => tf.evaluate(() => [...document.querySelectorAll('.task .title, .task strong')].map((e) => e.textContent.trim()))
     const before = await ended()
     check(await click(tf, 'Conversations') && (await ended()).includes('Compare A et B') && !before.includes('Compare A et B'), 'browser: « Tâches » shows the tasks by default, the conversations on demand', [before.slice(0, 8), (await ended()).slice(0, 8)])
     // Notifications: the sub-agents of a conversation in one line, unfolded on demand; a notice when one arrives elsewhere.
-    const ng = await open('ana', 1280, '/notifications')
+    const ng = await open('ana', 1280, '/activite?vue=notifications')
     const g = await ng.evaluate(() => document.querySelector('.group .ghead')?.innerText ?? '')
     check(/sous-agents · Compare A et B/.test(g), 'browser: /notifications groups a conversation\'s sub-agents', g)
     await ng.click('.group .ghead')
     await sleep(300)
     check(await ng.evaluate(() => document.querySelectorAll('.group .gitems .note').length >= 2), 'browser: the group unfolds to each sub-agent')
     await shot(ng, 'notifications-grouped')
-    const toastPage = await open('ana', 1280, '/tasks')
+    const toastPage = await open('ana', 1280, '/activite?vue=taches')
     const TT = randomUUID()
     await call('PUT', `/api/v1/threads/${TT}`)
     mode = 'error'
@@ -1825,6 +3671,32 @@ try {
     mode = 'normal'
     check(/Échoue pour la notice/.test(toast) && /Échec/.test(toast), 'browser: a notice in the page when a task of mine fails while I am elsewhere', toast)
     await shot(toastPage, 'toast')
+    // Backlog 08: the search in the sidebar; a result opens its thread at the message.
+    const s08p = await open('ana', 1280, '/')
+    await s08p.type('.side-search input', 'metal recycle')
+    await s08p.waitForSelector('.side-search .hit', { timeout: 10_000 }).catch(() => {})
+    const s08Hits = await s08p.evaluate(() => [...document.querySelectorAll('.side-search .hit')].map((a) => ({ href: a.getAttribute('href'), text: a.innerText, marks: [...a.querySelectorAll('mark')].map((m) => m.textContent) })))
+    const s08Ui = s08Hits.find((h) => h.href.includes(S08A))
+    check(s08Ui && /Point sur la fonderie/.test(s08Ui.text) && s08Ui.marks.join('|') === 'Métal|RECYCLÉ' && /\?m=/.test(s08Ui.href) && !s08Hits.some((h) => /S08-LEA|S08-DEL/.test(h.text)) && await s08p.evaluate(() => document.querySelector('nav.threads').hidden),
+      'browser: the sidebar search lists the snippets (matches marked, thread title), in place of the list', s08Hits)
+    await shot(s08p, 'search-results')
+    await s08p.evaluate((h) => document.querySelector(`.side-search .hit[href="${h}"]`).click(), s08Ui?.href)
+    await s08p.waitForSelector('.found', { timeout: 5000 }).catch(() => {})
+    await sleep(300)
+    const s08Found = await s08p.evaluate(() => { const el = document.querySelector('.found'); if (!el) return null; const r = el.getBoundingClientRect(); return { text: el.innerText, inView: r.top >= 0 && r.bottom <= innerHeight, url: location.pathname + location.search } })
+    check(s08Found && /S08-DEC/.test(s08Found.text) && s08Found.inView && s08Found.url.includes(S08A), 'browser: a result opens its thread with the message in view, marked', s08Found)
+    await shot(s08p, 'search-opened')
+    await s08p.focus('.side-search input')
+    await s08p.keyboard.press('Escape')
+    await sleep(300)
+    check(await s08p.evaluate(() => !document.querySelector('.side-search .hit') && !document.querySelector('nav.threads').hidden), 'browser: Escape clears the search, the list is back')
+    const s08Phone = await open('ana', 390, '/')
+    await s08Phone.evaluate(() => document.querySelector('.menu')?.click())
+    await sleep(300)
+    await s08Phone.type('.side-search input', 'métal recyclé')
+    await s08Phone.waitForSelector('.side-search .hit', { timeout: 10_000 }).catch(() => {})
+    check(await s08Phone.evaluate(() => document.querySelectorAll('.side-search .hit').length > 0 && document.documentElement.scrollWidth <= 390), 'browser: the search on a phone, fits', await s08Phone.evaluate(() => document.documentElement.scrollWidth))
+    await shot(s08Phone, 'search-phone')
     check(errors.length === 0, 'browser: no page errors', errors)
     await browser.close()
     log('screenshots in', process.env.SHOTS)

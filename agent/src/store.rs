@@ -8,6 +8,12 @@
 //! French full-text index on each thread's title and summary, accents
 //! folded by `wgd_agent.fold` (no unaccent extension: it is not immutable
 //! and not always there), lexical only.
+//!
+//! Messages (search.rs, docs/BACKLOG.md 08): the same on each message's
+//! visible text, a stored column `doc` (generated) with its GIN index.
+//!
+//! Shares (share.rs, docs/BACKLOG.md 09): `access` says whether and how a
+//! member may open a thread (hers, or shared to read it or take part).
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -128,6 +134,44 @@ create table if not exists wgd_agent.notifications (
   unique (run_id, status)
 );
 create index if not exists notifications_login on wgd_agent.notifications (login, created_at desc);
+-- Skill suggestions (suggest.rs, docs/BACKLOG.md 03): what the assistant
+-- proposed, until its owner decides on the card (open, saved, proposed,
+-- ignored); `base`: the skill it updates, as it was then.
+create table if not exists wgd_agent.skill_suggestions (
+  id uuid primary key,
+  login text not null,
+  thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
+  name text not null,
+  path text not null,
+  update_of text,
+  base text,
+  content text not null,
+  status text not null default 'open',
+  scope text,
+  result text,
+  created_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+create index if not exists skill_suggestions_login on wgd_agent.skill_suggestions (login, path);
+-- Business events (dunning.rs, docs/BACKLOG.md 04): the thread of a pass
+-- (not resumed after a restart), and one row per (invoice, reminder):
+-- preparing, drafted, settled (paid or cancelled before the draft),
+-- uncertain (the draft may or may not exist: never retried).
+alter table wgd_agent.threads add column if not exists event text;
+create table if not exists wgd_agent.reminders (
+  invoice_id bigint not null,
+  reminder int not null,
+  invoice_ref text not null,
+  status text not null,
+  task text not null,
+  thread_id uuid references wgd_agent.threads(id) on delete set null,
+  mailbox text,
+  recipient text,
+  detail text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (invoice_id, reminder)
+);
 -- Lowercase without accents: translated before lower(), which knows only
 -- ASCII under a C locale (both lists the same length, or translate drops).
 create or replace function wgd_agent.fold(t text) returns text language sql immutable parallel safe as $f$
@@ -139,9 +183,92 @@ create or replace function wgd_agent.thread_doc(title text, summary text) return
   select to_tsvector('french'::regconfig, wgd_agent.fold(coalesce(title, '') || ' ' || coalesce(summary, '')))
 $f$;
 create index if not exists threads_fts on wgd_agent.threads using gin (wgd_agent.thread_doc(title, summary));
+-- Messages' full text (search.rs, docs/BACKLOG.md 08): what the person
+-- sees of a message, the user's and the assistant's text blocks of a
+-- visible one (no tool calls or results, no thinking), in order; French,
+-- accents folded, stored and GIN-indexed (gone with its thread).
+create or replace function wgd_agent.message_text(body jsonb) returns text language sql immutable parallel safe as $f$
+  select case when body->>'role' in ('user', 'assistant') and coalesce(body->'metadata'->>'userVisible', 'true') = 'true' and jsonb_typeof(body->'content') = 'array'
+    then coalesce((select string_agg(c.v->>'text', E'\n' order by c.n) from jsonb_array_elements(body->'content') with ordinality as c(v, n) where c.v->>'type' = 'text'), '')
+    else '' end
+$f$;
+create or replace function wgd_agent.message_doc(body jsonb) returns tsvector language sql immutable parallel safe as $f$
+  select to_tsvector('french'::regconfig, wgd_agent.fold(left(wgd_agent.message_text(body), 100000)))
+$f$;
+alter table wgd_agent.messages add column if not exists doc tsvector generated always as (wgd_agent.message_doc(body)) stored;
+create index if not exists messages_fts on wgd_agent.messages using gin (doc);
+-- Shared threads (share.rs, docs/BACKLOG.md 09): who else may open a
+-- conversation, to read it (`read`) or take part (`write`); who follows
+-- it up (`threads.follow`, the owner or an invitee); who wrote each
+-- message (`messages.author`: the member whose message or run it is;
+-- none: the thread's owner, from before sharing).
+create table if not exists wgd_agent.shares (
+  thread_id uuid not null references wgd_agent.threads(id) on delete cascade,
+  login text not null,
+  role text not null,
+  shared_by text not null,
+  created_at timestamptz not null default now(),
+  primary key (thread_id, login)
+);
+create index if not exists shares_login on wgd_agent.shares (login);
+alter table wgd_agent.threads add column if not exists follow text;
+alter table wgd_agent.messages add column if not exists author text;
 "#;
 
 const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary, parent";
+
+/// How a member may open a thread (docs/BACKLOG.md 09): hers, or shared
+/// with her to take part in it, or to read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Owner,
+    Write,
+    Read,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Write => "write",
+            Role::Read => "read",
+        }
+    }
+
+    /// An invitation's right as the API names it (`owner` is not one).
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "write" => Some(Role::Write),
+            "read" => Some(Role::Read),
+            _ => None,
+        }
+    }
+}
+
+/// A thread as a member may open it: hers or shared with her.
+#[derive(Clone)]
+pub struct Access {
+    pub thread: Thread,
+    pub owner: String,
+    pub role: Role,
+    /// Who follows it up (none: its owner).
+    pub follow: Option<String>,
+}
+
+/// One invitation.
+#[derive(Serialize, Clone, Debug)]
+pub struct Share {
+    pub login: String,
+    pub role: String,
+    pub shared_by: String,
+    pub at: DateTime<Utc>,
+}
+
+fn access_row(r: &sqlx::postgres::PgRow, login: &str) -> Access {
+    let owner: String = r.get("owner");
+    let role = if owner == login { Role::Owner } else { r.get::<Option<String>, _>("share_role").as_deref().and_then(Role::parse).unwrap_or(Role::Read) };
+    Access { thread: thread(r), owner, role, follow: r.get("follow") }
+}
 
 /// task_history's filters (`query`: websearch syntax, words, "phrase", -word).
 pub struct HistoryQuery {
@@ -168,6 +295,9 @@ impl Db {
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await.context("Postgres")?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.context("schema")?;
+        sqlx::raw_sql(crate::push::SCHEMA).execute(&pool).await.context("push schema")?;
+        sqlx::raw_sql(crate::notify::SCHEMA).execute(&pool).await.context("notifications schema")?;
+        sqlx::raw_sql(crate::journal::SCHEMA).execute(&pool).await.context("journal schema")?;
         Ok(Self(pool))
     }
 
@@ -239,6 +369,115 @@ impl Db {
         Ok(r.as_ref().map(thread))
     }
 
+    /// The thread if `login` may open it: hers, or shared with her (else
+    /// None, like an unknown one: a thread's existence is never told).
+    pub async fn access(&self, id: Uuid, login: &str) -> Result<Option<Access>> {
+        let cols = THREAD_COLS.split(", ").map(|c| format!("t.{c}")).collect::<Vec<_>>().join(", ");
+        let r = sqlx::query(&format!(
+            "select {cols}, t.owner, t.follow, s.role as share_role from wgd_agent.threads t
+             left join wgd_agent.shares s on s.thread_id = t.id and s.login = $2
+             where t.id = $1 and (t.owner = $2 or s.login is not null)"
+        ))
+        .bind(id)
+        .bind(login)
+        .fetch_optional(&self.0)
+        .await?;
+        Ok(r.map(|r| access_row(&r, login)))
+    }
+
+    /// The threads shared with `login`, newest first: each with its owner,
+    /// her right and who follows it up.
+    pub async fn shared_with(&self, login: &str) -> Result<Vec<Access>> {
+        let cols = THREAD_COLS.split(", ").map(|c| format!("t.{c}")).collect::<Vec<_>>().join(", ");
+        let rows = sqlx::query(&format!(
+            "select {cols}, t.owner, t.follow, s.role as share_role from wgd_agent.shares s join wgd_agent.threads t on t.id = s.thread_id
+             where s.login = $1 and t.owner <> $1 order by t.updated_at desc limit 200"
+        ))
+        .bind(login)
+        .fetch_all(&self.0)
+        .await?;
+        Ok(rows.iter().map(|r| access_row(r, login)).collect())
+    }
+
+    /// Of `owner`'s threads, those shared: how many people each, who follows it up.
+    pub async fn my_shares(&self, owner: &str) -> Result<std::collections::HashMap<Uuid, (i64, Option<String>)>> {
+        let rows = sqlx::query(
+            "select t.id, count(s.login) as n, t.follow from wgd_agent.threads t join wgd_agent.shares s on s.thread_id = t.id where t.owner = $1 group by t.id, t.follow",
+        )
+        .bind(owner)
+        .fetch_all(&self.0)
+        .await?;
+        Ok(rows.iter().map(|r| (r.get("id"), (r.get("n"), r.get("follow")))).collect())
+    }
+
+    /// A thread's invitations, oldest first.
+    pub async fn shares(&self, id: Uuid) -> Result<Vec<Share>> {
+        let rows = sqlx::query("select login, role, shared_by, created_at from wgd_agent.shares where thread_id = $1 order by created_at, login").bind(id).fetch_all(&self.0).await?;
+        Ok(rows.iter().map(|r| Share { login: r.get("login"), role: r.get("role"), shared_by: r.get("shared_by"), at: r.get("created_at") }).collect())
+    }
+
+    /// Invites `login` (or changes her right); true: she was not invited yet.
+    pub async fn share(&self, id: Uuid, login: &str, role: Role, by: &str) -> Result<bool> {
+        let r = sqlx::query(
+            "insert into wgd_agent.shares (thread_id, login, role, shared_by) values ($1, $2, $3, $4)
+             on conflict (thread_id, login) do update set role = excluded.role returning (xmax = 0) as new",
+        )
+        .bind(id)
+        .bind(login)
+        .bind(role.as_str())
+        .bind(by)
+        .fetch_one(&self.0)
+        .await?;
+        Ok(r.get("new"))
+    }
+
+    /// Takes `login`'s invitation back, her follow-up of it and her
+    /// notifications of it (nothing of it is left to her); false: none.
+    pub async fn unshare(&self, id: Uuid, login: &str) -> Result<bool> {
+        let mut tx = self.0.begin().await?;
+        let r = sqlx::query("delete from wgd_agent.shares where thread_id = $1 and login = $2").bind(id).bind(login).execute(&mut *tx).await?;
+        sqlx::query("update wgd_agent.threads set follow = null where id = $1 and follow = $2").bind(id).bind(login).execute(&mut *tx).await?;
+        sqlx::query("delete from wgd_agent.notifications where thread_id = $1 and login = $2").bind(id).bind(login).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Who follows the thread up (None: its owner).
+    pub async fn set_follow(&self, id: Uuid, login: Option<&str>) -> Result<()> {
+        sqlx::query("update wgd_agent.threads set follow = $2 where id = $1").bind(id).bind(login).execute(&self.0).await?;
+        Ok(())
+    }
+
+    /// Members gone (not in `members`): their invitations, their follow-ups
+    /// and their notifications of others' threads go. The invitations
+    /// taken back: (thread, login).
+    pub async fn forget_departed_shares(&self, members: &[String]) -> Result<Vec<(Uuid, String)>> {
+        if members.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut tx = self.0.begin().await?;
+        let gone: Vec<(Uuid, String)> = sqlx::query_as("delete from wgd_agent.shares where login <> all($1) returning thread_id, login").bind(members).fetch_all(&mut *tx).await?;
+        sqlx::query("update wgd_agent.threads set follow = null where follow is not null and follow <> all($1)").bind(members).execute(&mut *tx).await?;
+        for (t, l) in &gone {
+            sqlx::query("delete from wgd_agent.notifications where thread_id = $1 and login = $2").bind(t).bind(l).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(gone)
+    }
+
+    /// Who wrote each message of a thread (oi-kit's message id -> login),
+    /// for the messages that say.
+    pub async fn authors(&self, thread: Uuid) -> Result<std::collections::HashMap<String, String>> {
+        let rows = sqlx::query("select body->>'id' as mid, author from wgd_agent.messages where thread_id = $1 and author is not null").bind(thread).fetch_all(&self.0).await?;
+        Ok(rows.iter().filter_map(|r| Some((r.get::<Option<String>, _>("mid")?, r.get("author")))).collect())
+    }
+
+    /// Who ran the thread last (the member whose rights its run had: its
+    /// open gates wait for her); None: it never ran.
+    pub async fn last_actor(&self, thread: Uuid) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("select owner from wgd_agent.runs where thread_id = $1 order by started_at desc limit 1").bind(thread).fetch_optional(&self.0).await?)
+    }
+
     /// Which of `ids` are `owner`'s threads (the memory page links only those).
     pub async fn owned_threads(&self, owner: &str, ids: &[Uuid]) -> Result<std::collections::HashSet<Uuid>> {
         if ids.is_empty() {
@@ -287,11 +526,12 @@ impl Db {
 
     /// The user's message, once (false: already there), and the thread's
     /// title from its first one.
-    pub async fn add_user_message(&self, thread: Uuid, client: Uuid, message: &Message, text: &str) -> Result<bool> {
-        let r = sqlx::query("insert into wgd_agent.messages (thread_id, client_id, body) values ($1, $2, $3) on conflict do nothing")
+    pub async fn add_user_message(&self, thread: Uuid, client: Uuid, message: &Message, text: &str, author: Option<&str>) -> Result<bool> {
+        let r = sqlx::query("insert into wgd_agent.messages (thread_id, client_id, body, author) values ($1, $2, $3, $4) on conflict do nothing")
             .bind(thread)
             .bind(client)
             .bind(serde_json::to_value(message)?)
+            .bind(author)
             .execute(&self.0)
             .await?;
         let title: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
@@ -304,14 +544,20 @@ impl Db {
     }
 
     pub async fn add_messages(&self, thread: Uuid, messages: &[Message]) -> Result<()> {
+        self.add_messages_by(thread, messages, None).await
+    }
+
+    /// `add_messages`, saying whose they are (the run's member).
+    pub async fn add_messages_by(&self, thread: Uuid, messages: &[Message], author: Option<&str>) -> Result<()> {
         let mut tx = self.0.begin().await?;
         for m in messages {
             // A user's message sent during a run (steer) keeps its client id.
             let client = m.metadata.steer.then(|| m.id.as_deref().and_then(|i| Uuid::parse_str(i).ok())).flatten().filter(|_| m.metadata.user_visible);
-            sqlx::query("insert into wgd_agent.messages (thread_id, client_id, body) values ($1, $2, $3) on conflict do nothing")
+            sqlx::query("insert into wgd_agent.messages (thread_id, client_id, body, author) values ($1, $2, $3, $4) on conflict do nothing")
                 .bind(thread)
                 .bind(client)
                 .bind(serde_json::to_value(m)?)
+                .bind(author)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -344,14 +590,35 @@ impl Db {
         Ok(())
     }
 
-    /// A file of `thread`, if `owner` owns that thread (else None, like an unknown one).
-    pub async fn file(&self, id: Uuid, thread: Uuid, owner: &str) -> Result<Option<(String, Vec<u8>)>> {
-        let r = sqlx::query("select f.name, f.data from wgd_agent.files f join wgd_agent.threads t on t.id = f.thread_id where f.id = $1 and f.thread_id = $2 and t.owner = $3")
+    /// A file of `thread`, if `login` may open that thread, hers or shared
+    /// with her (else None, like an unknown one).
+    pub async fn file(&self, id: Uuid, thread: Uuid, login: &str) -> Result<Option<(String, Vec<u8>)>> {
+        let r = sqlx::query(
+            "select f.name, f.data from wgd_agent.files f join wgd_agent.threads t on t.id = f.thread_id where f.id = $1 and f.thread_id = $2
+             and (t.owner = $3 or exists (select 1 from wgd_agent.shares s where s.thread_id = t.id and s.login = $3))",
+        )
             .bind(id)
             .bind(thread)
-            .bind(owner)
+            .bind(login)
             .fetch_optional(&self.0)
             .await?;
         Ok(r.map(|r| (r.get("name"), r.get("data"))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Role;
+
+    #[test]
+    fn share_roles() {
+        // What an invitation may give: reading or taking part, never the owner's.
+        assert_eq!(Role::parse("read"), Some(Role::Read));
+        assert_eq!(Role::parse("write"), Some(Role::Write));
+        assert_eq!(Role::parse("owner"), None);
+        assert_eq!(Role::parse("WRITE"), None);
+        for r in [Role::Read, Role::Write] {
+            assert_eq!(Role::parse(r.as_str()), Some(r));
+        }
     }
 }

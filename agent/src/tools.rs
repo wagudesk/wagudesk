@@ -63,6 +63,10 @@ pub const ALWAYS_ASK: &[&str] = &[
     "memory_edit+scope=team",
     "memory_append+scope=team",
     "memory_delete+scope=team",
+    // The card tools (memory.rs cards, with AGENT_MEMORY_CARDS only).
+    "card_add+scope=team",
+    "card_edit+scope=team",
+    "card_delete+scope=team",
     "memory_accept",
     "memory_reject",
     "http_fetch+method!=GET",
@@ -333,18 +337,48 @@ impl ExtensionSource<Session, ExtensionConfig> for Source {
 
     /// The call has not started yet (its future is lazy): this server's
     /// own tools (code workspace, memory) learn its thread for as long as
-    /// it runs (Calls).
+    /// it runs (Calls). A sensitive action (journal.rs) is journaled as it
+    /// starts and as it ends; dropped before its answer (stopped), its
+    /// result is unknown.
     fn decorate(&self, session: &Session, request: &ToolRequest, mut result: ToolCallResult) -> ToolCallResult {
         use oi_kit_agent::machine::MachineSession;
         let Ok(thread) = Uuid::parse_str(session.id()) else { return result };
         let guard = self.0.calls.enter(&session.owner, &request.id, thread);
+        let journaled = request.tool_call.as_ref().ok().and_then(|c| crate::journal::entry(&c.name, c.arguments.as_ref()));
         let call = result.result;
+        let (app, owner, id) = (self.0.clone(), session.owner.clone(), request.id.clone());
         result.result = Box::new(Box::pin(async move {
+            let Some(entry) = journaled else {
+                let r = call.await;
+                drop(guard);
+                return r;
+            };
+            crate::journal::start(&app, thread, &id, &owner, &entry).await;
+            let mut cut = Cut(Some((app.clone(), thread, id.clone())));
             let r = call.await;
+            let text = |c: &rmcp::model::CallToolResult| c.content.iter().filter_map(|b| b.as_text().map(|t| t.text.as_str())).collect::<Vec<_>>().join("\n");
+            let (state, detail) = match &r {
+                Ok(c) => crate::journal::outcome(&entry.tool, Ok((c.is_error == Some(true), &text(c)))),
+                Err(e) => crate::journal::outcome(&entry.tool, Err((e.code.0, &e.message))),
+            };
+            crate::journal::end(&app, thread, &id, state, &detail).await;
+            cut.0 = None;
             drop(guard);
             r
         }));
         result
+    }
+}
+
+/// A journaled call in flight: dropped before its answer, its result is
+/// unknown (journal.rs).
+struct Cut(Option<(Arc<App>, Uuid, String)>);
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        if let Some((app, thread, call)) = self.0.take() {
+            crate::journal::dropped(app, thread, call);
+        }
     }
 }
 
@@ -432,12 +466,22 @@ mod tests {
     fn memory_rules_are_writes() {
         // What the gate always asks about the memory: writes, never in a
         // sub-agent's set (M9).
-        for r in ALWAYS_ASK.iter().filter(|r| r.starts_with("memory_")) {
+        for r in ALWAYS_ASK.iter().filter(|r| r.starts_with("memory_") || r.starts_with("card_")) {
             assert!(crate::memory::WRITES.iter().any(|w| names(r, w)), "{r}");
         }
         let c = only(ExtensionConfig::streamable_http("memory", "http://127.0.0.1:1/mcp/memory-ro", "", 180u64), crate::memory::READ_ONLY);
         assert!(c.is_tool_available("memory_read") && c.is_tool_available("memory_search"));
         assert!(!c.is_tool_available("memory_write") && !c.is_tool_available("memory_accept"));
+        // The card tools (lot 2 of docs/MEMORY.md §12): reads kept, writes not.
+        assert!(c.is_tool_available("card_read") && c.is_tool_available("card_list"));
+        assert!(!c.is_tool_available("card_add") && !c.is_tool_available("card_edit") && !c.is_tool_available("card_delete"));
+        let team = args(json!({"scope": "team"}));
+        let me = args(json!({"scope": "me"}));
+        for t in ["card_add", "card_edit", "card_delete"] {
+            assert!(ALWAYS_ASK.iter().any(|r| asks(r, &format!("memory__{t}"), Some(&team))), "{t} team");
+            assert!(!ALWAYS_ASK.iter().any(|r| asks(r, &format!("memory__{t}"), Some(&me))), "{t} me");
+        }
+        assert!(!ALWAYS_ASK.iter().any(|r| asks(r, "memory__card_read", Some(&team))));
     }
 
     #[test]

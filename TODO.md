@@ -74,19 +74,19 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 
 ### P0 — à faire en premier
 
-- [x] 01. Notifications de tâches (S–M) — fait le 2026-12-12 (agent/src/notify.rs, page « Notifications ») : une par (run, état) pour son propriétaire (finie, échec, à confirmer, interrompue), lien vers le fil, lue à l'ouverture, gardée 30 jours, partie avec le fil ; pas pour une conversation à l'écran. Hors MVP : push, Slack, mail
+- [x] 01. Notifications de tâches (S–M) — fait le 2026-12-12 (agent/src/notify.rs, page « Notifications ») : une par (run, état) pour son propriétaire (finie, échec, à confirmer, interrompue), lien vers le fil, lue à l'ouverture, gardée 30 jours, partie avec le fil ; pas pour une conversation à l'écran. Push fait aussi le 2026-12-12 (agent/src/push.rs, « Sur cet appareil » dans l'onglet Notifications) : Web Push chiffré et signé (VAPID), par appareil et par état, le titre et l'état seulement, jamais le contenu ; un essai, coupé à la déconnexion ; reste un essai sur un vrai téléphone après déploiement. Hors MVP : Slack, mail
 - [x] 02. Gestion des tâches planifiées (M) — fait le 2026-12-12 : « Modifier l'horaire » (prochains passages en heure locale avant d'enregistrer), un seul passage à la fois (page et planificateur : verrou par tâche, refus avec lien vers le passage en cours)
-- [ ] 03. Suggestion de skill après une tâche réussie (S–M) — rien ; les skills s'écrivent aujourd'hui en demandant à l'assistant
-- [ ] 04. Déclencheur Dolibarr : facture échue → brouillon de relance → notification (M–L) — rien ; à bâtir sur le planificateur, un brouillon par facture et par rappel
-- [ ] 05. Tâches ponctuelles et fuseau horaire (S–M) — existe : `AGENT_TZ` pour l'équipe, changement d'heure géré ; manque : exécution unique, fuseau par tâche, heure ambiguë refusée
+- [x] 03. Suggestion de skill après une tâche réussie (S–M) — fait le 2026-12-12 (agent/src/suggest.rs, carte « Skill proposé » dans le fil) : l'outil `skill_suggest` en fin de tâche (aucune écriture), la personne modifie, ignore, enregistre pour elle, pour l'équipe (admin) ou propose à l'équipe (membre : sa proposition) ; secrets, e-mails et téléphones refusés ; un skill proche : sa mise à jour, pas un doublon ; une ouverte par skill, une ignorée pas refaite pendant 30 jours. Choix et coût dans docs/BACKLOG.md ; reste un essai avec un vrai modèle après déploiement (quand il propose, et pas trop souvent)
+- [x] 04. Déclencheur Dolibarr : facture échue → brouillon de relance → notification (M–L) — fait le 2026-12-12 (agent/src/dunning.rs, outil `compta_overdue_invoices` de mcp-compta) : une tâche planifiée avec `event: facture-echue` et `mailbox:` est faite par wgd-agent sans le modèle (pas de crédit) ; un brouillon de premier rappel par facture (registre `wgd_agent.reminders`), facture relue juste avant, rien d'envoyé, la personne de `owner` notifiée (pas de notification quand rien de neuf) ; boîte absente ou inaccessible, client sans adresse : signalé, jamais deviné. Pas encore : un essai sur un vrai Dolibarr et une vraie boîte après déploiement ; hors MVP : nouveau mail, webhooks, relances multiples
+- [x] 05. Tâches ponctuelles et fuseau horaire (S–M) — fait le 2026-12-12 : `at: 2026-12-18 09:00` (une seule fois, gardée dans l'historique, rattrapée au plus 10 minutes), `tz:` par tâche (défaut `AGENT_TZ`), « Une seule fois » et le fuseau dans « Modifier l'horaire » ; une heure ponctuelle qui n'existe pas ou existe deux fois est refusée, une récurrente suit une règle affichée avant d'enregistrer (sautée / une fois, à la première)
 
 ### P1 — après validation terrain
 
 - [ ] 06. Procédures en plusieurs étapes, avec pause et reprise (L) — existe : gates persistés, reprise après redémarrage ; manque : modèle d'étapes, confirmation liée au contenu exact
 - [ ] 07. Messagerie bidirectionnelle, un canal pilote (M)
-- [ ] 08. Recherche plein texte des conversations (M) — existe : `task_history` sur titre et résumé ; manque : le corps des messages, les extraits
-- [ ] 09. Sessions collaboratives (M–L) — existe : une admin lit le fil d'une tâche d'équipe ; manque : inviter, lire/participer, révoquer
-- [ ] 10. Journal des actions sensibles (M–L) — rien en dehors des logs
+- [x] 08. Recherche plein texte des conversations (M) — fait le 2026-12-12 sur la branche feat/08-search (agent/src/search.rs, champ « Rechercher dans les messages » de la barre latérale, outil `conversation_search`) : le texte visible des messages (le vôtre et celui de l'assistant, pas les résultats d'outils), en français sans accents, mots, « expression exacte », -mot ; extraits tels qu'écrits avec les mots trouvés marqués, un clic ouvre le fil sur le message ; ses propres fils et ceux partagés avec soi (09). Pas encore : les fils d'une tâche d'équipe qu'une admin peut lire
+- [x] 09. Sessions collaboratives (M–L) — fait le 2026-12-12 sur `feat/09-share` (au-dessus de `integ/ui-3`, pas mergé) : agent/src/share.rs, table `wgd_agent.shares` ; « Partage » dans le panneau Infos (avertissement avant d'inviter), « lire » ou « participer », suivi, auteur de chaque message, « Partagées avec vous » dans la barre latérale ; un participant agit avec **ses** accès et **sa** mémoire, jamais ceux du créateur ; une confirmation attend la personne dont la réponse l'a demandée ; révoquer (ou quitter l'équipe) retire le fil, ses résultats, la recherche et les notifications. Hors MVP : partager une tâche planifiée ou un sous-agent, joindre des fichiers en participant
+- [x] 10. Journal des actions sensibles (M–L) — fait le 2026-12-12 sur `feat/10-journal` (au-dessus de `integ/ui-3`, pas mergé) : agent/src/journal.rs, table `wgd_agent.journal`, « Activité » › « Journal » ; publications, envois de mail, DNS, écritures comptables, modèle et crédit, requêtes web non GET ; demandeur, approbateur, cible, référence, résultat ; refusé / exécuté / échoué / résultat inconnu ; ni secret ni corps de mail ; une admin voit celui de l’équipe, un membre ses actions. Hors MVP : brouillons de mail, export
 - [ ] 11. Connecteurs administrables, dont MCP (L) — existe : serveurs MCP posés par `wgd` (tools.json) ; manque : catalogue, activation par une admin
 - [ ] 12. Navigateur interactif avec reprise en main (L) — existe : `http_fetch` (pages publiques)
 - [ ] 13. Pull requests externes (M–L) — existe : branches `wagu/…`, synchro GitHub ; manque : ouvrir une PR brouillon, état des tests
@@ -106,6 +106,10 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 24. Export de trajectoires pour l'évaluation (M–L) — existe : faux modèle scripté des tests
 
 Premier lot recommandé : 01 + 02, puis 03 à l'essai, puis le pilote 04 ; 06 si le pilote montre des étapes perdues.
+
+### Audit de l'interface, lot « Plus tard »
+
+- [x] 7C. Éditeur complet (onglet « Fichiers ») — fait le 2026-12-12 (Editor.svelte) : plusieurs fichiers en onglets (gardés en passant au terminal, marque « non enregistré » par onglet, question avant d'en fermer un non enregistré) ; état git dans l'arborescence (M, A, ?, D barré, R, U ; point sur un dossier qui contient des changements), relu avec « ↻ Liste » et après un enregistrement ; « Différences » : le fichier ouvert comparé au dernier commit, changements non enregistrés compris. Le commit reste au terminal ou à l'assistant
 
 ## Side quest : remplacer IronClaw
 

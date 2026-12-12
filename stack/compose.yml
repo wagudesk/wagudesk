@@ -238,6 +238,9 @@ services:
       INTERNAL_KEY: ${INTERNAL_KEY:-}
       # The server machine (vm-runner, its own key; empty: none).
       RUNNER_KEY: ${RUNNER_KEY:-}
+      # The memory as cards (customer.toml [agent] memory = "cards", set by
+      # wgd; docs/MEMORY.md §12); empty: files, as before.
+      AGENT_MEMORY_CARDS: ${AGENT_MEMORY_CARDS:-}
     networks: [default, runner]
     volumes:
       - ${AGENT_DIR:?}:/etc/wgd-agent:ro

@@ -171,6 +171,53 @@ définitions planifiées vivent en mémoire git (§5).
   passage et son résumé). *Fait le 2026-12-12 : elle l'ouvre en lecture
   seule (fil, événements, images ; ni écrire, ni répondre, ni arrêter).*
 
+**Ponctuelles et fuseau horaire (BACKLOG.md 05, fait le 2026-12-12).**
+- `at: 2026-12-18 09:00` à la place de `schedule` : une seule fois, à
+  cette date et heure locales. Elle part dès que l'heure est venue, avec
+  une **marge de 10 minutes** (`ONCE_GRACE_MINUTES` : un redémarrage, le
+  pas de la boucle) ; au-delà (serveur arrêté), elle n'est pas rattrapée.
+  Jamais deux fois : même clé `(tâche, échéance)` unique. Elle reste
+  ensuite listée (« Passée ») avec son passage dans l'historique de sa
+  page. Écrire (ou déplacer) une ponctuelle à une date déjà passée est
+  refusé ; une ponctuelle passée qu'on ne fait que modifier (instructions,
+  couper) reste acceptée.
+- `tz: Europe/Zurich` (facultatif) : le fuseau de la tâche, récurrente
+  ou ponctuelle ; sans lui, celui de l'équipe (`AGENT_TZ`). Les tâches
+  existantes, sans `tz`, gardent leur horaire. La boucle parcourt les
+  minutes UTC et lit chacune dans le fuseau de la tâche : 09:00 à Zurich
+  reste 09:00 après le changement d'heure (l'heure UTC bouge).
+- Changement d'heure, **jamais interprété en silence** : une heure
+  ponctuelle qui n'existe pas (on avance l'heure) ou qui a lieu deux fois
+  (on recule) est **refusée** à l'écriture, avec une heure qui convient
+  (« par exemple 03:30 »). Une récurrente garde la règle d'avant, désormais
+  **affichée avant d'enregistrer** (aperçu et page de la tâche, sur les
+  douze mois à venir) : la minute qui n'existe pas est sautée, celle qui
+  se répète ne tourne qu'une fois, à la première.
+- « Modifier l'horaire » : « Une seule fois » (date et heure) en plus des
+  rythmes, et le fuseau (celui de l'équipe par défaut) ; l'aperçu
+  (`/api/v1/schedules/preview?at=…&tz=…`) montre la date et l'heure
+  locales, ou pourquoi elles ne vont pas. L'assistant connaît `at:` et
+  `tz:` (consigne « Ta mémoire »), écrit l'heure telle qu'on la dit, sans
+  la convertir en UTC.
+
+**Événement métier (BACKLOG.md 04, fait le 2026-12-12).** Une tâche dont
+l'en-tête porte `event: facture-echue` (avec `mailbox:` et, si besoin,
+`subject:`) passe par le même planificateur, la même clé
+`(tâche, échéance)`, le même fil `scheduled` et le même « un seul passage
+à la fois ». Le passage n'appelle pas le modèle : wgd-agent
+(`agent/src/dunning.rs`) appelle lui-même mcp-compta
+(`compta_overdue_invoices`) et mcp-mail (`mail_accounts`, `mail_draft`)
+avec le jeton de `owner`. Son compte rendu est la réponse du fil.
+- un brouillon de premier rappel par facture : registre
+  `wgd_agent.reminders` `(facture, rappel)` ; la facture est relue juste
+  avant le brouillon ; rien n'est jamais envoyé ;
+- `failed` avec la raison quand la boîte manque ou n'est pas accessible,
+  ou quand la comptabilité ou la messagerie ne répondent pas ; `done` sinon ;
+  aucune notification quand rien n'est neuf (`Outcome::quiet`) ;
+- après un redémarrage, ce fil n'est pas repris par le modèle : ses
+  brouillons en cours deviennent `uncertain` (à vérifier, jamais refaits
+  seuls). Le passage suivant repart du registre.
+
 ## 6. Lot 4 : une VM sans onglet (« bun run »)
 
 Un service **`vm-runner`** par stack (Bun ou Node + `unkernel/node`, même

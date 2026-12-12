@@ -4,6 +4,8 @@
 // failed or waits for a confirmation. The notifications are the server's
 // (kept, read once); the same stream brings the new ones.
 import { api, listenTasks } from './api.js'
+// A cycle (state.svelte.js starts this module), used only once both are loaded.
+import { refreshThreads } from './state.svelte.js'
 
 export const ACTIVE = ['queued', 'running', 'waiting']
 
@@ -63,6 +65,9 @@ function on(name, d) {
     loadNotes()
   } else if (name === 'notifications_read') {
     loadNotes()
+  } else if (name === 'threads') {
+    // A conversation shared with me, or no longer (docs/BACKLOG.md 09).
+    refreshThreads()
   } else if (name === 'resync') {
     api.tasks().then((l) => (tasks.list = l)).catch(() => {})
     loadNotes()

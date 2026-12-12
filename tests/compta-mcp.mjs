@@ -54,7 +54,7 @@ if (!Array.isArray(banks) || !banks.length) {
 const admin = await mcp(process.env.MCP_BEARER)
 const member = await mcp(process.env.MCP_BEARER_MEMBER)
 const tools = await admin.list()
-const want = ['compta_thirdparties', 'compta_thirdparty', 'compta_products', 'compta_proposals', 'compta_proposal', 'compta_invoices', 'compta_invoice', 'compta_payment_setup',
+const want = ['compta_thirdparties', 'compta_thirdparty', 'compta_products', 'compta_proposals', 'compta_proposal', 'compta_invoices', 'compta_invoice', 'compta_overdue_invoices', 'compta_payment_setup',
   'compta_create_thirdparty', 'compta_create_proposal', 'compta_validate_proposal', 'compta_close_proposal', 'compta_create_invoice', 'compta_validate_invoice', 'compta_add_payment']
 check(want.every((t) => tools.includes(t)), `tools listed (${tools.length})`, tools.join(' '))
 
@@ -107,6 +107,9 @@ r = await member.call('compta_invoice', { id: inv })
 check(!r.error && (r.text.match(/\n  - 2026-12-1/g) ?? []).length === 2, 'invoice detail lists both payments', r.text)
 r = await member.call('compta_invoices', { thirdparty_id: soc, status: 'paid' })
 check(!r.error && r.text.startsWith('1 invoices'), 'invoices filtered by status', r.text)
+// Backlog 04: a paid invoice is never overdue (JSON, an empty list).
+r = await member.call('compta_overdue_invoices', { id: inv })
+check(!r.error && JSON.parse(r.text).invoices.length === 0, 'paid invoice: not overdue', r.text)
 
 r = await admin.call('compta_invoice', { id: 999999 })
 check(r.error && /Dolibarr 404/.test(r.text) && !/debug|\.php/.test(r.text), 'unknown id: short error, no Dolibarr debug', r.text)

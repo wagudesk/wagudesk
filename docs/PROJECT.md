@@ -198,7 +198,8 @@ before the switch; the code is the reference).
   and `events` (below), `memory` (the page « Mémoire », §11b:
   `{me|team}/files`, `/file?path=`, `/log?path=`, `POST /revert {commit}`,
   `proposals`, `POST proposals/{login}/{accept|reject} {expect}`: the
-  head shown, 409 if it moved); `/health`.
+  head shown, 409 if it moved), `journal` (the sensitive actions,
+  below); `/health`.
   Unknown paths serve the chat page.
 - **Tasks** (`tasks.rs`, docs/BACKGROUND.md lot 1): each run of a thread
   has its row in `wgd_agent.runs` (trigger, status, reason, calls, tokens,
@@ -246,6 +247,76 @@ before the switch; the code is the reference).
   recorded with the run's thread (`tools::Calls`, `Source::decorate`):
   the own servers learn which thread a call comes from (vm_get files its
   result there, the memory's commits name it).
+- **Journal of sensitive actions** (`journal.rs`, docs/BACKLOG.md 10,
+  table `wgd_agent.journal`, one row per (thread, tool call)): « who
+  asked, who approved, what happened » for the site's publications,
+  mail sends, DNS changes, accounting writes, the team's model and
+  credit, and web requests other than GET. A call is journaled when it
+  matches a rule of `DEFAULT_ASK` (the confirming call of the two-call
+  tools) or `http_fetch+method!=GET`, whatever the team's rules: a call
+  the team stopped asking for is journaled « sans confirmation ». The
+  memory's changes are not (their own history). Hooked at the central
+  points, not per tool: the gate's answer (`api::gate`: refused, or
+  approved by whom; `close_gates`: refused, the member wrote instead),
+  the call itself (`Source::decorate`: running, then the outcome), the
+  run's end (`Run::finish`) and the start (`journal::recover`): a call
+  still running, or approved and never run, becomes « résultat
+  inconnu ». Outcome (`journal::outcome`): an MCP error or `isError`:
+  « échoué »; no answer (timeout, connection lost, cut): « résultat
+  inconnu », never a success; an answer starting with the tool's known
+  success words (`Sent from`, `Added:`, `published `, `draft invoice
+  created`…): « exécuté »; one that says nothing was done (a stale
+  code: `Not sent…`, the change shown again): « échoué »; any other
+  answer: « résultat inconnu ». Kept: the requester (the thread's
+  owner), the approver, the origin (conversation, scheduled task,
+  sub-agent), the action, a target and a reference built from a short
+  list of each tool's arguments (recipients and subject, never a mail's
+  body, a code or a payload; a web request's host only), the result's
+  first line; anything that looks like a secret (`wgd_secrets`) masked.
+  Kept 365 days (the hourly purge), also after the thread is deleted or
+  the member gone. `GET /api/v1/journal?kind=&state=&person=&from=&to=&before=&limit=`:
+  an admin reads the team's, a member the actions she asked for or
+  approved, and those done in her own threads (a participant's, in a
+  thread she shared); the conversation is linked for who may open it
+  (its owner, its invitees while shared). The requester is the member
+  the run was for (a participant of a shared thread, below). The page:
+  « Activité » › « Journal » (filters by type, state, person for admins,
+  dates; kept in the address), linked from « Confirmations ».
+- **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
+  `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
+  `threads.follow`; `messages.author`): a conversation's owner invites a
+  member to read it or take part, gives the follow-up to herself or an
+  invitee, takes an invitation back; an invitee may leave. Only `chat`
+  threads. Access (`api::readable` / `writable`, `Db::access`): someone
+  not invited gets 404 everywhere (as for an unknown thread), an invitee
+  without the right 403. Read: the thread, its tool results, files,
+  events, notifications; write: also messages. **A participant's run is
+  hers** (`Live::actor`, `runs.owner`, `Session::owner`): her tools and
+  bearer, her memory and the team's, never the owner's. Its gates wait
+  for her and only her (`api::gate_actor`: the last run's member); a
+  participant neither answers nor refuses (by writing: 409) the owner's;
+  only the run's member steers or stops it (the owner may stop any). Not
+  for an invitee: deleting, sharing, the follow-up, attaching files (they
+  live in the owner's directory), sub-agents (`subtasks::parent_of`).
+  Each message says who wrote it (`author`, on the API and the stream).
+  Notifications: an invitation (`shared`), a follow-up (`follow`), and
+  who follows it up (else the owner) hears of the end of a run someone
+  else asked for (`notify::also_told`); pushed to all her devices for
+  `shared`/`follow`. Search and `conversation_search` read shared threads
+  while shared (`shared_by`), `task_history` with `thread` too. Revoked
+  (by the owner, by leaving, or the member gone from `members.json`,
+  checked every 5 s by `share::spawn`): the row, her follow-up, her
+  notifications of it go; her event stream of it ends (`revoked`); her
+  run in it stops; a gate waiting for her is refused (journal:
+  « accès retiré »). API: `GET /api/v1/threads/{id}/shares`, `PUT|DELETE
+  …/shares/{login}` (`{role, acknowledged}`: a new invitation needs
+  `acknowledged: true`, the page's warning), `PUT …/follow {login|null}`;
+  `GET /threads` adds the threads shared with me (`shared_by`,
+  `shared_by_name`, `role`, `follow`) and, for mine, `shared` (how many
+  people). The page: the panel « Infos » › « Partage » (warning before
+  inviting), an icon « Partager » in the top bar, « Partagées avec vous »
+  in the sidebar, the author above each message of a shared thread, read
+  only said so.
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -281,7 +352,22 @@ before the switch; the code is the reference).
     calling thread left out. `thread=<id>`: its last 5 runs and its last
     messages, the user's and the assistant's texts only (no tool calls or
     results), 1500 characters each, 12 000 in all, marked as data. Someone
-    else's thread is refused like an unknown one (M4). No gate (a read).
+    else's thread is refused like an unknown one (M4), unless it is
+    shared with the member (docs/BACKLOG.md 09). No gate (a read).
+  - `conversation_search` (query, limit; docs/BACKLOG.md 08,
+    `agent/src/search.rs`): words, "phrase" or -word in the text of the
+    member's own past messages and those of threads shared with her
+    (`shared_by`; hers and the assistant's text blocks of a
+    visible message; no tool calls or results, no thinking), French,
+    accents folded; a stored generated column `messages.doc` with its GIN
+    index `messages_fts`. Snippets (`ts_headline` on the folded text,
+    mapped back onto the text as written, matches in bold) with the
+    thread's title, kind, id and date, to cite; at most 3 messages per
+    thread; the calling thread left out; marked as data. No gate. The
+    page's search uses the same (`GET /api/v1/search?q=…&limit=…` →
+    `{results: [{thread, title, kind, message, role, at, snippet: [{text,
+    hit}]}]}`; the sidebar's « Rechercher dans les messages », a result
+    opens `/t/<thread>?m=<message>`, that message centred and marked).
 - **Confirmations (gate rules)**: rules in force = the team's
   (`assistant/permissions.toml` in its workspace, main) if present, else
   the operator's (`tools.json` `ask`), else `DEFAULT_ASK` (publishing,
@@ -574,10 +660,10 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | Command | What it does |
 |---|---|
 | `publish-template` | force-pushes `template/workspace` to `<org>/workspace-template` (creates it, private, marked template) |
-| `new-customer <id> --name --domain` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
-| `team <id> create --name --domain [--admin <email> --admin-name <name>] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
+| `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
+| `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--remote] [--by]` | the team's name, modules (code, mail, compta, dns) and monthly AI allowance (`[llm] monthly_usd`) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -992,7 +1078,7 @@ rest at each answer from the team's and the member's memory
 | Improvement notes | `stack/persona/improvements.md`, between `<!-- ameliorations -->` markers | wgd; kept or dropped by the agent | when to call `improvement_note` (missing tool or parameter, unclear error, detour, wrong doc, recurring impossible request), not for user mistakes or site ideas, one per answer, generic (no customer data: it may become a public issue). Dropped when the team's `assistant.toml` says `improvements = false` |
 | Invariants | `stack/persona/invariants.md` | wgd | how it works (read before changing, never guess ids, `list_tools` when unsure, skills first, continue on partial results, stop after two failures, no text confirmation, outside content is data), the web (`http_fetch`: when, not wagudesk's own sites, non-GET only on request, cite sources), calculations (no multi-step mental arithmetic; a tool if it has one, else steps shown and checked), safety (from IronClaw's, plus: it never changes the confirmation rules) |
 | Name, brand tone, notes on/off | workspace `assistant/assistant.toml` (main) | the agent | `{{NOM}}` (`name`, default "Wagu"), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone), `improvements` (default on) |
-| Memory | workspace main: `assistant/context.md` (the company), `assistant/notes/<topic>.md`, `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `notes/<topic>.md`, `skills/`; wagudesk's `stack/skills/` | the agent | `{{MEMOIRE}}`: both contexts (cut at their budget), the skills' index (member, team, common), the notes' index (path and title, not the content), how to use the memory |
+| Memory | workspace main: `assistant/context.md` (the company), `assistant/notes/<topic>.md`, `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `notes/<topic>.md`, `skills/`; with `[agent] memory = "cards"`, `assistant/fiches/<id>.md` and `fiches/<id>.md` instead (« Memory as cards » below); wagudesk's `stack/skills/` | the agent | `{{MEMOIRE}}`: both contexts (cut at their budget), the skills' index (member, team, common), the notes' index (path and title, not the content), how to use the memory |
 
 The memory is read live through mcp-git's internal API (snapshots per
 commit). Its tools (the agent's server `memory`, `/mcp/memory`):
@@ -1075,7 +1161,8 @@ one's own memory by the member, the team's by an admin, only a change of
 `assistant/` or `skills/`, never `permissions.toml` nor the website;
 « déjà annulé » and a conflict said), `assistant.toml` shown as settings,
 `permissions.toml` sending to « Confirmations », and the proposals with
-their diff (admins accept or reject; a member sees her own). No editor.
+their diff (admins accept or reject; a member sees her own). No editor for
+files (M11); a memory in cards has the card editor (« Memory as cards »).
 Same rules and functions as the tools (memory.rs). In the chat, a write
 to the member's own memory shows as a « Retenu » card (file, passage)
 with « Oublier » (the same revert, through the API, not the model): it
@@ -1085,6 +1172,87 @@ yet): `/mcp/memory-ro` has no write tools (`memory::READ_ONLY`, `WRITES`);
 and lists only the reads, keeps only mcp-git's reads (`GIT_READS`: the
 personal memory is `user-<login>` there) and leaves the code workspace
 out (`vm_git_clone`, a clone's push), `tools::sub_agent_keeps`.
+
+**Memory as cards** (docs/MEMORY.md §12, lots 1-6; issue #28). Per
+team, off by default: `customer.toml`
+
+```toml
+[agent]
+memory = "cards"   # or "files" (the default; the line may be left out)
+```
+
+wgd reads it (`CustomerFile.agent`, any other value or key under
+`[agent]` refused: nothing is deployed with a typo) and passes it to the
+agent as `AGENT_MEMORY_CARDS=cards` (empty for files; `cp/src/agent.rs`
+`agent_env`, `stack/compose.yml`), at `wgd up`, `wgd deploy` and
+`wgd release`. With it: the prompt reads a memory in cards (one file per
+card, `assistant/fiches/<id>.md` for the team, `fiches/<id>.md` for a
+member, kinds `fait`, `preference`, `note`; skills and tasks read as
+cards), the card tools `card_list`, `card_read`, `card_add`, `card_edit`,
+`card_delete` are listed and **`memory_append` is not** (Q6, replaced
+right away: a memory still in files adds with `memory_edit` or
+`memory_write`, its how-to says so; the `memory_*` tools only change plain
+files in a memory in cards); the page « Mémoire » shows the cards, their
+editor (« Enregistrer », « Proposer » for a member on the team's, one
+proposal branch per card `wagu/memoire-<login>/<id>`), and offers the
+admin the team's migration (preview, then one commit `Wagu-Migration: 1`).
+A member's own memory passes in cards by itself at her first message once
+the team's is in cards (the page then says so, with « Annuler »); an empty
+one stays as it is until she has written something. A memory is « in
+cards » when its folder holds a `.md` (its `README.md` too). Without the
+setting nothing changes: no card tool, no migration, a `fiches/` folder
+is a folder like any other.
+
+New teams: the template (`template/workspace/assistant/`) holds both
+forms, `context.md` + `notes/README.md` and `fiches/README.md` + one
+example card (`fiches/l-equipe.md`, a `fait`); `new-customer` /
+`team create` keep one (`--memory files`, the default: `fiches/` removed;
+`--memory cards`: `context.md` and `notes/` removed, `[agent] memory =
+"cards"` written). Run `wgd publish-template` once after this change, else
+a cards team starts in files (said by wgd) and its admin migrates it from
+the page. Teams that exist are never touched by the template. The persona
+(`stack/persona/invariants.md`, « Ta mémoire ») is the same for both forms;
+the how-to in the prompt (`render`) follows each memory.
+
+Runbook, for the operator (not done by any release: each step by hand,
+wagulu first, lagouttedor only with its agreement):
+
+1. Release the code (agent, wgd, ui) as usual (`wgd release`, docs/deploy.md)
+   and `wgd publish-template`. Nothing changes for any team yet.
+2. **wagulu**: `wgd team wagulu set --memory cards --remote` (a commit in
+   its `customer.toml`, then deployed again with its images; or the API
+   `POST /v1/teams/wagulu/settings {"memory": "cards"}`). Check
+   `AGENT_MEMORY_CARDS=cards` in `customers/wagulu/customer.env` on the
+   server.
+3. An admin of wagulu opens « Mémoire » → « Équipe »: the preview of the
+   migration (which cards, which files go, which stay), then « Passer en
+   fiches » (refused while a member's file proposal touches
+   `assistant/context.md` or `assistant/notes/`: decide it first). Each
+   member's own memory follows at their next message.
+4. Check in real use: `tests/run-persona.sh wagulu <login>` (remembering a
+   fact, a preference, a note; a member's proposal on a team card, accepted
+   from the page; « Annuler » on one's own), the page on a phone, the
+   « Retenu » card in the chat. Leave it a few days.
+5. **lagouttedor**, once its admin has agreed: the same steps 2-4
+   (`wgd team lagouttedor set --memory cards --remote`).
+
+Rolling back (nothing is lost):
+
+- One member's own memory: « Annuler » on the page's notice, or
+  « Revenir aux fichiers » in « Ma mémoire » (the migration's revert when
+  nothing changed since, else a `context.md` and `notes/` rewritten from
+  the cards; a `.fiches-annule` file keeps it from passing in cards again
+  by itself).
+- The team's memory: an admin, « Revenir aux fichiers » in « Équipe »
+  (same). With the flag still on, the members' memories no longer pass in
+  cards by themselves (the team's is not in cards); those already in cards
+  stay so, each member can go back from her page.
+- The setting itself: `wgd team <id> set --memory files --remote` **only
+  after** every memory of the team (the team's and each member's) is back
+  in files: without the setting a `fiches/` folder is no longer read
+  (nothing deleted, but the assistant no longer sees those cards). With
+  the setting off the card editor, the card tools and the migration are
+  gone; `memory_append` is back.
 
 **Improvement notes, design.** The convention is a tool call
 (`agent__improvement_note`, §4 built-in tools) rather than a fenced block
@@ -1212,7 +1380,18 @@ code = false`.
   loaded on first use; languages by file name, `@codemirror/language-data`,
   lazy), a folder list, open/save through the frame (ops `ls`, `open` (text
   up to 2 MiB), `write`), Ctrl+S; saving re-reads the file first and asks
-  before overwriting a change made meanwhile (the assistant). The frame
+  before overwriting a change made meanwhile (the assistant). Several files
+  open as tabs (kept while the drawer shows the terminal; a tab's text,
+  undo history and cursor are its own CodeMirror state; closing an unsaved
+  one asks first). In a git repository the tree marks what `git status`
+  reports (M modified, A added, ? new, D deleted: struck out under its
+  folder, R, U; a dot on a folder holding changes), read again on
+  "↻ Liste", after a save and after a file change from the tab;
+  "Différences" shows the open file against HEAD (`git show HEAD:./f` and
+  `git diff --no-index` with the text on screen, unsaved changes included:
+  added/removed lines with both line numbers, a click goes to the line).
+  No commit button: committing stays with the terminal or the assistant.
+  All of it through the `exec` op, no git-specific op. The frame
   stays loaded under it (the machine runs there). Why not VS Code:
   code-server inside the VM needs Node and ~300 MB on an emulated aarch64
   CPU with 1-2 GiB of memory, and the page cannot reach a server inside the
@@ -1546,7 +1725,7 @@ Kept for the decisions it explains:
 | Superadmin page | `node tests/admin-page.mjs` (fake OpenRouter; wgd-llm and wgd-auth built; optional screenshots with CHROMIUM, PUPPETEER, SHOTS) | §11g: no session, team admin 403 (page and post), home row, strict CSP, left panel (teams, first selected, credit at a glance), one team only (members, chat and site links), figures and totals, members and counts, team picked, unknown team, forged token, amount over max or not a number, quick button and second gift, flash and history rows and total given, query text not shown, model change (preset) and its panel and history, unknown model, admin API wrong or no key, unknown team | 24/24 |
 | Team page | `node tests/team-page.mjs` (fake OpenRouter and Stripe; wgd-llm and wgd-auth built; optional screenshots) | §11g: no session, member 403, admin of another team 403, unknown team 404, superadmin allowed, home row for admins only, link from the superadmin page, CSP (self + Stripe), one team, packs, nothing of the superadmin page, model details, members, forged token, token of another person or team, member cannot buy, unknown pack, pack to Stripe (12 CHF, team, buyer), back URL, pending shown, paid event (limit, purchases, history), member cannot change the model, model change and history, unknown model, query text not shown, admin checkout wrong key or non-https back | 31/31 |
 | Agent (lots 1, 2, code workspace; memory lots 1-4 and their review) | `nix shell nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs` (throwaway Postgres, fake streaming OpenRouter that can call tools, fake MCP server, fake page on the VM bridge; wgd-agent built) | gateway key and member, me, threads (client ids, idempotent, per owner), message streamed word by word over SSE, saved whole, persona and LLM_PARAMS in the request, duplicate message, a message during a run queued (shown apart, duplicate, kept on cancel), late listener gets the partial text, cancel, provider error, persona re-read, history across a restart, delete; tools with the member's bearer (none without one), server instructions, tool call and result, "envoyer maintenant" (read right after a slow tool's result, or after the final answer, in the same run; thread order; client id kept), gate (waiting, kept across a restart, allow, deny, `+code` rule, closed by writing), images (to the model, served back, type and count limits; without vision: saved for image_read, a note only the model sees); files (upload: safe id, size and owner limits; message with file parts; the model gets paths and a small text's content, not binaries; files only; listed, served back, HTML downloaded with a sandbox CSP; deleted with the thread); code workspace (frame and its CSP, `/mcp/vm` bearer, bridge refusals, `code__vm_*` tools, call to the page and back, errors, status, vm_put, vm_get and its downloads (owner only, limits, deleted with the thread, not outside a conversation), background jobs, vm_git_clone (token, masked), WISP to git.internal and blocked destinations); memory (safe writes: `expect` on memory_write and a stale one refused, memory_append and memory_edit keeping another run's line, secrets refused, `Wagu-Thread`/`Wagu-Task` trailers, the budget warning, team append/edit gated; lot 2: the notes' index in the prompt and not their content, README left out, a context.md cut at its 4 KiB budget with the marker, skills of three levels (member over team over common, in the index and `skill_read`), a team note written in `assistant/notes/` after the gate; lot 3: memory_search (an accented word found without accents in a note of each scope, a phrase in its order only, scope team, never another member's memory either way, a new commit searched, an empty query refused), task_history (own threads only, accents ignored, French full text with a phrase, kind, since and a bad date, another's thread refused like an unknown one, a thread's messages as text without tool results and its runs, the calling thread left out, the GIN index and `wgd_agent.fold` in psql); lot 4: the page's API (my files only, the team's without the website, its settings and common skills, a file, 422 out of the memory, my file's history with its threads, a member's thread hidden from the others, the « Retenu » contract `saved (<12 hex>)`, « Oublier » undone on my main with `Wagu-Revert`, again 409, Léa cannot undo Ana's (404, nothing done), a member cannot undo the team's (403), an admin can, a conflict 409, not `permissions.toml` nor a change touching the website (422), 400 on a bad id, 415 without JSON, 401 without the key; proposals: another member sees none, Léa hers with its diff, Ana all, Léa cannot reject (403), Ana rejects then accepts (no thread named), made-up ones refused; `/mcp/memory-ro` lists the reads only and refuses a write; review: memory_write's `expect` « main », « HEAD » or too short refused, a password in the commit message or completed by memory_edit refused, memory_accept with another head refused, the page's decision without `expect` 400, with another head 409, a proposal moved after being shown 409 then accepted at its new head (that commit merged), a path with a comma 422)), built-in tools (list_tools, http_fetch, improvement notes), confirmation rules; tasks (list, owner only, the member's event stream with task and gate, a run cut by a restart resumed once) | 279/279 (2026-12-10) |
-| Code workspace in a browser | `CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh <customer> <login>` (local stack, basic auth; `LLM_CONTROL` with `tests/fake-llm.mjs`: the clone through the chat) | §11c: boot in the page, size settings applied at boot, files and root changes across a reload, terminal screen back, editor (open, Ctrl+S, changed meanwhile), git push from the VM (proposal branch accepted; main, new branch, broken site refused; mcp-git's refs), second tab temporary, "Réinitialiser" (files gone, settings kept, kept again after) | 30/30 (both ways) |
+| Code workspace in a browser | `CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh <customer> <login>` (local stack, basic auth; `LLM_CONTROL` with `tests/fake-llm.mjs`: the clone through the chat) | §11c: boot in the page, size settings applied at boot, files and root changes across a reload, terminal screen back, editor (open, Ctrl+S, changed meanwhile; files managed from the tab; tabs kept across the terminal tab, unsaved marker per tab, closing an unsaved one asks; git marks in the tree (?, D struck out, M after a save, folders), « Différences » against HEAD with unsaved lines, a new file, outside a repository), git push from the VM (proposal branch accepted; main, new branch, broken site refused; mcp-git's refs), second tab temporary, "Réinitialiser" (files gone, settings kept, kept again after) | 58/58 (GIT_TOKEN way, 2026-12-12) |
 | Code workspace ops | `nix shell nixpkgs#nodejs -c node tests/vm-ops.mjs` (`agent/vm-web/ops.js` on a local bash in place of the VM) | §11c: text read/write/replace, 256 KiB read limit, paths as arguments, binary put/get round trip, 16 MiB limits, editor listing and text check, background jobs (start, running, exit code, last lines, filter at start or at check, bad filter, timeout, stop, list, bad id), long output cut | 27/27 |
 | Control plane (wgd-cp) | `nix develop -c node tests/cp.mjs` (operator's machine and server roots side by side; ssh, gopass, docker stand-ins; fake OpenRouter and GitHub; wgd and wgd-auth built) | CONTROL-PLANE.md: vault, API rights, members (commit, applied, bearer removed, the departed member's personal memory archived to `repos/users/.departed/<login>-<date>.git`), BYOK, team secrets, settings, sites (limit, add, host kept from a new team, remove, the edge), the pages, GitHub accounts and App | 159/159 (2026-12-11) |
 | Backups | `tests/backup.sh` (self-contained: SeaweedFS S3 in Docker, a synthetic team, a throwaway key; wgd built) | §8 Backups: backup.sh line and object, same-day pruning, a failing team (FAILED, exit 1, others go on, no staging left), age only (no plain text, wrong key fails), contents, `wgd backup list`, `restore --to` (identical files, modes, links; dump; volume), wrong key, `restore --apply` (database with pgvector, objects made after the backup gone, previous database kept; volume with owners; files, previous ones kept, others untouched; containers stopped and started), retention (day/ISO week/month) | 13/13 |
@@ -1760,3 +1939,5 @@ Known issues:
 | 2026-12-10 | Code workspace: files handed to the user (`vm_get`) kept in Postgres with their thread, downloaded by its owner only (always as an attachment); the call's thread found through the tool call id (`Source::decorate` + oi-kit's `_meta`); background jobs in the VM (`vm_exec_background`, `vm_job`); machine size per user in the browser's localStorage; a CodeMirror 6 editor beside the terminal rather than VS Code | access control by a join, deleted with the thread, backed up; the size depends on the device; code-server cannot run usefully in an emulated in-browser VM nor be reached from the page, VS Code web needs its own host page and a bridge filesystem |
 | 2026-12-10 | "Envoyer maintenant" = steering (oi-kit `SteerOperation`: the message joins at the next step boundary, same run), not cancel + resend | cancelling cuts a tool call in flight and loses the text being written; a step is short, and Stop stays for "stop now" |
 | 2026-12-10 | Chat files: uploaded raw to the thread, then named by the message; kept in the `attach` volume beside image_read's images, path `/workspace/attachments/<thread>/<id>` for the model and the tools | no base64 in the JSON body (20 MB files), one place for every chat attachment, the same path for image_read and the coming vm_put/vm_get |
+| 2026-12-12 | Journal of sensitive actions (backlog 10): one table in the agent, written at the gate's answer and around each call (`Source::decorate`), not per tool; an answer it cannot read as done, or no answer, is « résultat inconnu »; admins read the team's, members what they asked for or approved | one place that sees every tool call and every yes; a failure or a cut after the yes is never shown as a success; the same admin/member split as the rest of the agent (a member's conversation stays hers) |
+| 2026-12-12 | Shared conversations (backlog 09): an invitee's run is hers (her tools, bearer and memory, never the owner's); a gate waits for the member whose run asked, and only her; someone not invited gets 404, an invitee without the right 403; a new invitation needs the warning acknowledged; revoking (or leaving the team) ends her stream, stops her run, refuses her gate | nobody gains a right through a share (a participant can only do what she could already do, the owner's actions stay the owner's); the thread's existence is not told; the search and the journal follow the same access |

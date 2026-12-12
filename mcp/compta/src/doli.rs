@@ -138,6 +138,34 @@ pub fn invoice_status(v: &Value) -> &'static str {
     }
 }
 
+/// The due date (YYYY-MM-DD) of an invoice that is past it with an amount
+/// left to pay on `today` (YYYY-MM-DD), else None: a draft, a paid or
+/// abandoned (cancelled) one, one with no due date or nothing left.
+pub fn overdue(v: &Value, today: &str) -> Option<String> {
+    if invoice_status(v) != "unpaid" {
+        return None;
+    }
+    let due = v.get("date_lim_reglement").filter(|d| !d.is_null() && d.as_str() != Some(""))?;
+    let due = ts_date(due);
+    (due != "-" && due.as_str() < today && remaining(v) > 0.005).then_some(due)
+}
+
+/// What is left to pay: `remaintopay` (an invoice read alone), else the
+/// total (a list's entry, unpaid).
+pub fn remaining(v: &Value) -> f64 {
+    let r = s(v, "remaintopay");
+    let r = if r.is_empty() { s(v, "total_ttc") } else { r };
+    r.parse().unwrap_or(0.0)
+}
+
+/// Days from one YYYY-MM-DD to another.
+pub fn days_between(from: &str, to: &str) -> i64 {
+    match (date_ts(from), date_ts(to)) {
+        (Ok(a), Ok(b)) => (b - a) / 86400,
+        _ => 0,
+    }
+}
+
 pub fn thirdparty_line(t: &Value) -> String {
     let mut out = format!("#{} {}", s(t, "id"), s(t, "name"));
     for (k, label) in [("code_client", "code"), ("email", "email"), ("phone", "tel"), ("town", "town")] {
@@ -237,6 +265,26 @@ mod tests {
         }
         assert!(date_ts("2026-13-01").is_err());
         assert!(date_ts("09.12.2026").is_err());
+    }
+    #[test]
+    fn overdue_invoices() {
+        let due = |d: &str| json!(date_ts(d).unwrap());
+        let unpaid = json!({"status": "1", "paye": "0", "date_lim_reglement": due("2026-12-01"), "total_ttc": "120", "remaintopay": "20.5"});
+        assert_eq!(overdue(&unpaid, "2026-12-12").as_deref(), Some("2026-12-01"));
+        assert_eq!(overdue(&unpaid, "2026-12-01"), None, "due today: not late yet");
+        let paid = json!({"status": "2", "paye": "1", "date_lim_reglement": due("2026-12-01"), "total_ttc": "120", "remaintopay": "0"});
+        assert_eq!(overdue(&paid, "2026-12-12"), None);
+        let cancelled = json!({"status": "3", "paye": "0", "date_lim_reglement": due("2026-12-01"), "total_ttc": "120"});
+        assert_eq!(overdue(&cancelled, "2026-12-12"), None);
+        let draft = json!({"status": "0", "paye": "0", "date_lim_reglement": due("2026-12-01"), "total_ttc": "120"});
+        assert_eq!(overdue(&draft, "2026-12-12"), None);
+        let nothing_left = json!({"status": "1", "paye": "0", "date_lim_reglement": due("2026-12-01"), "total_ttc": "120", "remaintopay": "0"});
+        assert_eq!(overdue(&nothing_left, "2026-12-12"), None);
+        let no_due = json!({"status": "1", "paye": "0", "date_lim_reglement": "", "total_ttc": "120"});
+        assert_eq!(overdue(&no_due, "2026-12-12"), None);
+        let from_list = json!({"status": "1", "paye": "0", "date_lim_reglement": due("2026-11-30"), "total_ttc": "99.90"});
+        assert_eq!(remaining(&from_list), 99.9);
+        assert_eq!(days_between("2026-11-30", "2026-12-12"), 12);
     }
     #[test]
     fn like_strips() {

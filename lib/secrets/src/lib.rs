@@ -87,12 +87,22 @@ fn iban(text: &str) -> bool {
 }
 
 /// A line like `password: Bijoux2024!` (a password-like key, then one
-/// word that is not a placeholder).
+/// word that is not a placeholder), also after a label: `Wi-Fi : password =
+/// Bijoux2024!` (each `=` or `:` is tried, the key being what follows the
+/// one before it).
 fn password_line(line: &str) -> bool {
+    let seps: Vec<usize> = line.match_indices(['=', ':']).map(|(i, _)| i).collect();
+    seps.iter().enumerate().any(|(n, &at)| {
+        let from = if n == 0 { 0 } else { seps[n - 1] + 1 };
+        // Two separators side by side (`==`, `::`) belong to the first one.
+        (n == 0 || from < at) && password_pair(&line[from..at], &line[at + 1..])
+    })
+}
+
+fn password_pair(key: &str, value: &str) -> bool {
     const WORDS: &[&str] = &["password", "passwd", "pwd", "mdp", "mot de passe", "mot_de_passe", "passphrase", "secret", "token", "api_key", "apikey", "api-key"];
-    let Some(at) = line.find(['=', ':']) else { return false };
-    let key = line[..at].trim().to_lowercase();
-    let value = line[at + 1..].trim_start_matches(['=', ':']).trim().trim_matches(['"', '\'', '`', '*']);
+    let key = key.trim().to_lowercase();
+    let value = value.trim_start_matches(['=', ':']).trim().trim_matches(['"', '\'', '`', '*']);
     let named = key.chars().count() <= 40
         && WORDS.iter().any(|w| {
             key.match_indices(w).any(|(i, _)| {
@@ -161,6 +171,11 @@ mod tests {
     #[test]
     fn added_only_when_new() {
         assert!(added(None, "mdp: hunter22").is_some());
+        // After a label, and a label alone is not a password.
+        assert!(secret("Wi-Fi : password = Bijoux2024!").is_some());
+        assert!(secret("- Wi-Fi : mot de passe : Bijoux2024!").is_some());
+        assert!(secret("Réunion : 10:30, salle B").is_none());
+        assert!(secret("Wi-Fi : le mot de passe est sur le routeur").is_none());
         assert!(added(Some("rien"), "mdp: hunter22").is_some());
         assert!(added(Some("mdp: hunter22"), "mdp: hunter22\nautre ligne").is_none());
         assert!(added(Some("x"), "rien de secret").is_none());

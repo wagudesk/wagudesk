@@ -352,6 +352,8 @@ pub struct Settings {
     pub monthly_usd: Option<Option<f64>>,
     /// [sites] max; Some(None): back to the default (sites::DEFAULT_MAX).
     pub sites_max: Option<Option<u32>>,
+    /// customer.toml [agent] memory (files: the line removed, the default).
+    pub memory: Option<crate::MemoryMode>,
 }
 
 impl Settings {
@@ -372,6 +374,9 @@ impl Settings {
             Some(Some(n)) => v.push(format!("sites {n}")),
             Some(None) => v.push("sites: default".into()),
             None => {}
+        }
+        if let Some(m) = self.memory {
+            v.push(format!("memory {}", m.as_str()));
         }
         v.join(", ")
     }
@@ -434,6 +439,21 @@ pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
         }
         None => {}
     }
+    // [agent] memory: "cards", or the line removed (files, the default).
+    match s.memory {
+        Some(crate::MemoryMode::Cards) => {
+            if doc.get("agent").is_none() {
+                doc["agent"] = toml_edit::table();
+            }
+            doc["agent"]["memory"] = toml_edit::value("cards");
+        }
+        Some(crate::MemoryMode::Files) => {
+            if let Some(t) = doc.get_mut("agent").and_then(|l| l.as_table_like_mut()) {
+                t.remove("memory");
+            }
+        }
+        None => {}
+    }
     let out = doc.to_string();
     if out == text {
         bail!("nothing changes");
@@ -469,8 +489,8 @@ pub fn settings(ctx: &Ctx, id: &str, s: &Settings, by: &str, remote_stack: bool)
 /// `wgd team <id> create …`: new-customer (its first admin in
 /// customer.toml), then with --remote the first deploy, sign-ins and MCP
 /// bearers, in one go.
-pub fn create(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str, remote_stack: bool) -> Result<()> {
-    crate::new_customer_with(ctx, id, name, domain, admin, by)?;
+pub fn create(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, memory: crate::MemoryMode, by: &str, remote_stack: bool) -> Result<()> {
+    crate::new_customer_with(ctx, id, name, domain, admin, memory, by)?;
     if !remote_stack {
         return Ok(());
     }
@@ -487,9 +507,10 @@ pub fn settings_cmd(ctx: &Ctx, id: &str, s: &Settings, by: &str, remote_stack: b
     r
 }
 
-pub fn create_cmd(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, by: &str, remote_stack: bool) -> Result<()> {
-    let r = create(ctx, id, name, domain, admin, by, remote_stack);
-    let detail = format!("{name}{}", admin.map(|(e, _)| format!(", admin {e}")).unwrap_or_default());
+pub fn create_cmd(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(&str, &str)>, memory: crate::MemoryMode, by: &str, remote_stack: bool) -> Result<()> {
+    let r = create(ctx, id, name, domain, admin, memory, by, remote_stack);
+    let cards = if memory == crate::MemoryMode::Cards { ", memory cards" } else { "" };
+    let detail = format!("{name}{}{cards}", admin.map(|(e, _)| format!(", admin {e}")).unwrap_or_default());
     record(ctx, id, by, "team.create", &detail, r.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
     r
 }
@@ -931,7 +952,7 @@ site = true
 
     #[test]
     fn settings() {
-        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)), sites_max: Some(Some(5)) };
+        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)), sites_max: Some(Some(5)), memory: None };
         let out = edit_settings(CT, &s).unwrap();
         assert!(out.contains("name = \"Bob\" # Bob from sales") && out.starts_with("# The team\n"));
         let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
@@ -941,6 +962,19 @@ site = true
         assert_eq!(cf.sites.max, Some(5));
         let back = edit_settings(&out, &Settings { monthly_usd: Some(None), sites_max: Some(None), ..Default::default() }).unwrap();
         assert!(!back.contains("monthly_usd") && !back.contains("max ="));
+        // [agent] memory: cards written, files = the line removed (the default).
+        let cards = edit_settings(CT, &Settings { memory: Some(crate::MemoryMode::Cards), ..Default::default() }).unwrap();
+        assert!(cards.contains("[agent]\nmemory = \"cards\""), "{cards}");
+        let cf: crate::CustomerFile = toml::from_str(&cards).unwrap();
+        assert_eq!(cf.agent.memory, crate::MemoryMode::Cards);
+        let files = edit_settings(&cards, &Settings { memory: Some(crate::MemoryMode::Files), ..Default::default() }).unwrap();
+        assert!(!files.contains("memory ="));
+        assert_eq!(toml::from_str::<crate::CustomerFile>(&files).unwrap().agent.memory, crate::MemoryMode::Files);
+        assert!(edit_settings(CT, &Settings { memory: Some(crate::MemoryMode::Files), ..Default::default() }).unwrap_err().to_string().contains("nothing changes"));
+        // A value that is neither, or an unknown key: customer.toml refused.
+        assert!(toml::from_str::<crate::CustomerFile>(&format!("{CT}\n[agent]\nmemory = \"fiches\"\n")).is_err());
+        assert!(toml::from_str::<crate::CustomerFile>(&format!("{CT}\n[agent]\nmemroy = \"cards\"\n")).is_err());
+        assert!(crate::MemoryMode::parse("cards").is_ok() && crate::MemoryMode::parse("on").is_err());
         let e = |s: Settings| edit_settings(CT, &s).unwrap_err().to_string();
         assert!(e(Settings { modules: vec![("site".into(), true)], ..Default::default() }).contains("module"));
         assert!(e(Settings { monthly_usd: Some(Some(0.0)), ..Default::default() }).contains("monthly"));

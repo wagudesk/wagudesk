@@ -1,8 +1,14 @@
 //! Notifications (docs/BACKLOG.md 01): when a task's run ends (done,
-//! failed, interrupted) or waits for a confirmation, its owner gets one
-//! line in « Notifications »: status, title, what it came to, a link to
-//! the thread. Only the owner: the thread is theirs, and so are its
-//! confirmations (the gate answers in their name).
+//! failed, interrupted) or waits for a confirmation, the member it ran for
+//! gets one line in « Notifications »: status, title, what it came to, a
+//! link to the thread. Its confirmations are hers (the gate answers in
+//! her name).
+//!
+//! A shared thread (docs/BACKLOG.md 09): who follows it up (else its
+//! owner) is also told when someone else's run of it ends (not that it
+//! waits: that confirmation is not hers to give); an invitee is told she
+//! was invited (`shared`) or given the follow-up (`follow`). Taken back,
+//! her notifications of the thread go with the access.
 //!
 //! - one per (run, status): the same change told twice is one line; not
 //!   for a conversation someone has on screen (its events listened to);
@@ -30,6 +36,12 @@ use uuid::Uuid;
 
 /// The statuses told.
 pub const TOLD: &[&str] = &["done", "failed", "waiting", "interrupted"];
+
+/// One per (run, status, member): a run of a shared thread may tell two.
+pub const SCHEMA: &str = r#"
+alter table wgd_agent.notifications drop constraint if exists notifications_run_id_status_key;
+create unique index if not exists notifications_run_login on wgd_agent.notifications (run_id, status, login);
+"#;
 const NOTIFY_DAYS: i32 = 30;
 const LIST_MAX: i64 = 50;
 
@@ -42,18 +54,85 @@ fn row(r: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
-/// A run of `thread` ended with `status`: its owner told, once.
-pub async fn on_finish(app: &App, owner: &str, thread: Uuid, run: Uuid, status: &str, title: Option<&str>, kind: &str, summary: Option<&str>) {
+/// A run of `thread` ended with `status`: the member it ran for told,
+/// once; in a shared thread, who follows it up too (else its owner) when
+/// the run was someone else's.
+pub async fn on_finish(app: &Arc<App>, owner: &str, thread: Uuid, run: Uuid, status: &str, title: Option<&str>, kind: &str, summary: Option<&str>) {
     if !TOLD.contains(&status) {
         return;
     }
-    // A conversation someone has on screen: seen there already.
-    if kind == "chat" && app.live(thread).tx.receiver_count() > 0 {
+    // A conversation someone has on screen: seen there already (her page
+    // marks one read when it is the thread on screen, tasks.svelte.js).
+    if !(kind == "chat" && app.live(thread).tx.receiver_count() > 0) {
+        tell(app, owner, thread, run, status, title, kind, summary).await;
+    }
+    if status == "waiting" {
         return;
     }
     let r = sqlx::query(
+        "select t.owner, t.follow, exists (select 1 from wgd_agent.shares s where s.thread_id = t.id) as shared,
+                exists (select 1 from wgd_agent.shares s where s.thread_id = t.id and s.login = t.follow) as follow_invited
+         from wgd_agent.threads t where t.id = $1",
+    )
+    .bind(thread)
+    .fetch_optional(app.db.pool())
+    .await;
+    match r {
+        Ok(Some(r)) => {
+            let (t_owner, follow, shared, invited): (String, Option<String>, bool, bool) = (r.get("owner"), r.get("follow"), r.get("shared"), r.get("follow_invited"));
+            if let Some(other) = also_told(owner, &t_owner, follow.as_deref(), invited, shared) {
+                tracing::info!(%thread, login = other, status, "shared thread: its follow-up told");
+                tell(app, &other, thread, run, status, title, kind, summary).await;
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(%thread, "notification (shared): {e:#}"),
+    }
+}
+
+/// Who else hears of a run's end besides `actor` (whose run it was): in a
+/// shared thread, who follows it up (if still the owner or invited), else
+/// its owner; nobody when that is `actor` herself or nothing is shared.
+pub fn also_told(actor: &str, owner: &str, follow: Option<&str>, follow_invited: bool, shared: bool) -> Option<String> {
+    if !shared {
+        return None;
+    }
+    let other = match follow {
+        Some(f) if f == owner || follow_invited => f,
+        _ => owner,
+    };
+    (other != actor).then(|| other.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::also_told;
+
+    #[test]
+    fn who_else_is_told() {
+        // Not shared: only the member whose run it was.
+        assert_eq!(also_told("lea", "ana", None, false, false), None);
+        // A participant's run: the owner, or who follows it up.
+        assert_eq!(also_told("lea", "ana", None, false, true).as_deref(), Some("ana"));
+        assert_eq!(also_told("ana", "ana", Some("max"), true, true).as_deref(), Some("max"));
+        assert_eq!(also_told("lea", "ana", Some("max"), true, true).as_deref(), Some("max"));
+        // Herself following it up: nobody else.
+        assert_eq!(also_told("max", "ana", Some("max"), true, true), None);
+        // A follow-up whose invitation went: back to the owner.
+        assert_eq!(also_told("lea", "ana", Some("max"), false, true).as_deref(), Some("ana"));
+        assert_eq!(also_told("ana", "ana", None, false, true), None);
+    }
+}
+
+/// One notification to `login` (once per run and status), live on her
+/// events and her devices (push.rs: the title and the state, never what
+/// it came to).
+#[allow(clippy::too_many_arguments)]
+pub async fn tell(app: &Arc<App>, login: &str, thread: Uuid, run: Uuid, status: &str, title: Option<&str>, kind: &str, summary: Option<&str>) {
+    let owner = login;
+    let r = sqlx::query(
         "insert into wgd_agent.notifications (id, login, thread_id, run_id, status, kind, title, summary) values ($1, $2, $3, $4, $5, $6, $7, $8)
-         on conflict (run_id, status) do nothing returning id, thread_id, status, kind, title, summary, created_at, read_at",
+         on conflict (run_id, status, login) do nothing returning id, thread_id, status, kind, title, summary, created_at, read_at",
     )
     .bind(Uuid::new_v4())
     .bind(owner)
@@ -66,13 +145,17 @@ pub async fn on_finish(app: &App, owner: &str, thread: Uuid, run: Uuid, status: 
     .fetch_optional(app.db.pool())
     .await;
     match r {
-        Ok(Some(r)) => app.tasks.send_to(owner, "notification", row(&r)),
+        Ok(Some(r)) => {
+            app.tasks.send_to(owner, "notification", row(&r));
+            // On the member's devices too (push.rs), without the outcome text.
+            crate::push::send(app.clone(), owner.to_string(), status.to_string(), crate::push::payload(title, status, thread));
+        }
         Ok(None) => {}
         Err(e) => tracing::warn!(%thread, "notification: {e:#}"),
     }
 }
 
-/// The owner opened the thread: its notifications are read.
+/// The member opened the thread (hers or shared with her): her notifications of it are read.
 pub async fn read_thread(app: &App, owner: &str, thread: Uuid) {
     match sqlx::query("update wgd_agent.notifications set read_at = now() where login = $1 and thread_id = $2 and read_at is null").bind(owner).bind(thread).execute(app.db.pool()).await {
         Ok(r) if r.rows_affected() > 0 => app.tasks.send_to(owner, "notifications_read", json!({ "thread": thread })),

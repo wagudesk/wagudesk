@@ -10,7 +10,8 @@
 //! the path mcp-site's image_read already reads; any other tool (vm_put…)
 //! turns it back into the file with `resolve`, for the member speaking only.
 //! Whatever lands in the thread's directory (a tool's output too) is listed
-//! in the page's side panel and served back to its owner.
+//! in the page's side panel and served back to its owner (and to its
+//! invitees while it is shared, docs/BACKLOG.md 09).
 
 use crate::App;
 use axum::{
@@ -148,19 +149,23 @@ fn size_fr(n: u64) -> String {
     }
 }
 
-/// The member and their thread's directory, or the answer to give.
-async fn owned(app: &App, h: &HeaderMap, id: &str) -> Result<(String, Uuid, PathBuf), Response> {
+/// The member and the thread's directory (its owner's), or the answer to
+/// give. A shared thread's files are read by its invitees too
+/// (docs/BACKLOG.md 09); only its owner adds some (`upload`): 403 for an
+/// invitee, 404 for anyone else (as for an unknown thread).
+async fn owned(app: &App, h: &HeaderMap, id: &str, upload: bool) -> Result<(String, Uuid, PathBuf), Response> {
     let m = crate::api::who(app, h)?;
     let thread = Uuid::parse_str(id).map_err(|_| err(StatusCode::BAD_REQUEST, "identifiant : un UUID"))?;
-    match app.db.thread(thread, &m.login).await {
-        Ok(Some(_)) => {}
+    let owner = match app.db.access(thread, &m.login).await {
+        Ok(Some(a)) if upload && a.owner != m.login => return Err(err(StatusCode::FORBIDDEN, "seule la personne qui a créé la conversation peut y joindre des fichiers")),
+        Ok(Some(a)) => a.owner,
         Ok(None) => return Err(err(StatusCode::NOT_FOUND, "fil inconnu")),
         Err(e) => {
             tracing::error!("{e:#}");
             return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne"));
         }
-    }
-    let dir = thread_dir(app, &m.login, thread).ok_or_else(|| err(StatusCode::NOT_IMPLEMENTED, "pas de pièces jointes sur ce serveur"))?;
+    };
+    let dir = thread_dir(app, &owner, thread).ok_or_else(|| err(StatusCode::NOT_IMPLEMENTED, "pas de pièces jointes sur ce serveur"))?;
     Ok((m.login, thread, dir))
 }
 
@@ -171,7 +176,7 @@ struct UploadQ {
 
 /// POST …/files?name=<the file's name>, the bytes as the body.
 async fn upload(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<UploadQ>, body: Bytes) -> Response {
-    let (_, _, dir) = match owned(&app, &h, &id).await {
+    let (_, _, dir) = match owned(&app, &h, &id, true).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -193,7 +198,7 @@ async fn upload(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String
 
 /// The thread's files, the newest last; the names the user gave them.
 async fn list(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let (_, thread, dir) = match owned(&app, &h, &id).await {
+    let (_, thread, dir) = match owned(&app, &h, &id, false).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -237,7 +242,7 @@ async fn download(State(app): State<Arc<App>>, h: HeaderMap, Path((id, name)): P
             return r;
         }
     }
-    let (_, _, dir) = match owned(&app, &h, &id).await {
+    let (_, _, dir) = match owned(&app, &h, &id, false).await {
         Ok(x) => x,
         Err(r) => return r,
     };

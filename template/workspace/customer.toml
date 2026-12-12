@@ -22,6 +22,12 @@ mail = false     # [mail] below
 compta = false   # dolibarr/
 dns = false      # [dns] below
 
+# The assistant. memory = "files" (default: assistant/context.md and notes/)
+# or "cards" (assistant/fiches/, one card per thing kept, edited from the
+# « Mémoire » page): `wgd team <id> set --memory cards`.
+# [agent]
+# memory = "cards"
+
 # Mail (module `mail`): one [[mail.accounts]] per mailbox. Without `owner`
 # it is the team's (shared); with `owner` (a user's login) only that user
 # sees it. provider = "infomaniak" | "gmail" fills in the servers; for any
