@@ -4,6 +4,18 @@ Ce fichier sert à reprendre sans relire la conversation. Travail fait en
 parallèle par plusieurs tâches, chacune sur sa branche, puis réunies sur une
 branche d'intégration.
 
+## Depuis le 12 décembre au soir
+
+- `integ/ui-3` **mergé dans `main` (207e16a), poussé, déployé** (lagouttedor,
+  wagulu, wgd-cp, wgd-auth) ; `wgd publish-template` fait ; **wagulu en
+  `memory = "cards"`** (une admin doit encore cliquer « Passer en fiches ») ;
+  issues #5 #6 #7 #10 #11 #12 #27 fermées, #28 ouverte jusqu'à la migration.
+- `integ/2` (au-dessus de `main`, pas mergé) : décisions de l'utilisateur
+  sur le journal (brouillons notés, export CSV, un membre voit ce qui le
+  concerne, 365 jours) et sur le partage (fils et tâches planifiées entières
+  partageables, pièces jointes pour une participante). Tests : agent 100,
+  `tests/agent.mjs` **759/759**.
+
 ## État des branches
 
 | Où | Quoi | État |
