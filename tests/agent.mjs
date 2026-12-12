@@ -1934,10 +1934,10 @@ try {
     'GET /memory/team/cards: skills and scheduled tasks as cards; the files left (context.md, notes/)', [Object.keys(byId), x.json?.legacy])
   x = await call('GET', '/api/v1/memory/team/cards', 'lea')
   check(x.status === 200 && x.json.cards.find((c) => c.id === 'horaires-boutique')?.thread === null && x.json.cards.find((c) => c.id === 'horaires-boutique')?.other_thread === true, 'GET /memory/team/cards: another member\'s conversation not linked', x.json?.cards?.find((c) => c.id === 'horaires-boutique'))
-  const xm = await call('GET', '/api/v1/memory/me/cards', 'lea')
+  const xmc = await call('GET', '/api/v1/memory/me/cards', 'lea')
   x = await call('GET', '/api/v1/memory/me/cards')
-  check(xm.status === 200 && xm.json.in_cards === false && !xm.json.cards.some((c) => /rdv-matin|idees/.test(c.id)) && x.json?.in_cards === true && x.json.cards.some((c) => c.id === 'rdv-matin' && c.kind === 'preference') && x.json.cards.some((c) => c.id === 'idees' && c.title === 'Idées de cadeaux'),
-    'GET /memory/me/cards: one\'s own only (Léa not in cards, Ana\'s cards to Ana)', [xm.json, x.json?.cards?.map((c) => c.id)])
+  check(xmc.status === 200 && xmc.json.in_cards === false && !xmc.json.cards.some((c) => /rdv-matin|idees/.test(c.id)) && x.json?.in_cards === true && x.json.cards.some((c) => c.id === 'rdv-matin' && c.kind === 'preference') && x.json.cards.some((c) => c.id === 'idees' && c.title === 'Idées de cadeaux'),
+    'GET /memory/me/cards: one\'s own only (Léa not in cards, Ana\'s cards to Ana)', [xmc.json, x.json?.cards?.map((c) => c.id)])
   x = await call('GET', '/api/v1/memory/nope/cards')
   check(x.status === 404, `GET /memory/nope/cards: 404 (${x.status})`)
   // Taken out: the next tests see the memory as it was.
