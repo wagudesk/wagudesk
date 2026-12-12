@@ -5,7 +5,7 @@
 // env: WGD_AGENT_BIN (default target/release/wgd-agent).
 import http from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -146,6 +146,8 @@ const startAgent = async (extra = {}) => {
       AGENT_MEMBERS: join(dir, 'members.json'), AGENT_TOOLS: join(dir, 'tools.json'), AGENT_SYSTEM: join(dir, 'SYSTEM.md'), AGENT_NAME: 'Wagu', AGENT_TEAM: 'atelier', AGENT_AUTH_URL: 'https://auth.desk.example/', AGENT_SUPERADMINS: 'boss@x.example, Max@Atelier.example',
       LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1`, LLM_PARAMS: JSON.stringify({ provider: { only: ['inceptron/fp4'] } }), LLM_VISION: '1',
       RUST_LOG: 'warn,wgd_agent=info',
+      // A fake push service on loopback, in plain http (audit 5C).
+      PUSH_HOSTS: 'http://127.0.0.1',
       ...extra,
     },
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -1548,6 +1550,93 @@ try {
   nx = await call('GET', '/api/v1/notifications')
   check(!nOf(nx.json, TF), 'a deleted thread: its notifications gone', nOf(nx.json, TF))
 
+  // ---------- Audit 5C: Web Push (a fake push service; what it gets, decrypted) ----------
+  const pushes = []
+  const pushSrv = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => { pushes.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks) }); res.writeHead(req.url.includes('gone') ? 410 : 201); res.end() })
+  })
+  await new Promise((ok) => pushSrv.listen(0, '127.0.0.1', ok))
+  const b64u = (b) => Buffer.from(b).toString('base64url')
+  // RFC 8291 (aes128gcm), the receiving side.
+  const decryptPush = (body, ua, authSecret) => {
+    const salt = body.subarray(0, 16), idlen = body[20], asPub = body.subarray(21, 21 + idlen), ct = body.subarray(21 + idlen)
+    const hmac = (k, d) => createHmac('sha256', k).update(d).digest()
+    const ikm = hmac(hmac(authSecret, ua.computeSecret(asPub)), Buffer.concat([Buffer.from('WebPush: info\0'), ua.getPublicKey(), asPub, Buffer.from([1])]))
+    const prk = hmac(salt, ikm)
+    const cek = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).subarray(0, 16)
+    const nonce = hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).subarray(0, 12)
+    const d = createDecipheriv('aes-128-gcm', cek, nonce)
+    d.setAuthTag(ct.subarray(ct.length - 16))
+    const plain = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()])
+    let end = plain.length - 1
+    while (end > 0 && plain[end] === 0) end--
+    return JSON.parse(plain.subarray(0, end).toString())
+  }
+  x = await call('GET', '/api/v1/push')
+  const vapid = x.json?.key
+  check(x.status === 200 && Buffer.from(vapid || '', 'base64url').length === 65 && x.json.devices === 0, 'GET /push: the VAPID public key (65 bytes), no device yet', x.json)
+  x = await call('GET', '/api/v1/push')
+  check(x.json?.key === vapid, 'the VAPID key is kept (the same twice)')
+  const ua = createECDH('prime256v1'); ua.generateKeys()
+  const authSecret = randomBytes(16)
+  const pushPort = pushSrv.address().port
+  const endpoint = `http://127.0.0.1:${pushPort}/push/ana-1`
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint: 'https://evil.example/push', p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret) })
+  check(x.status === 400, `a push endpoint off the push services: refused (${x.status})`)
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed', 'waiting'] })
+  check(x.status === 200 && x.json.statuses.join(',') === 'failed,waiting', 'POST /push/subscribe: this device, for failures and confirmations', x.json)
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint: `http://127.0.0.1:${pushPort}/push/gone`, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed'] })
+  x = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint })}`)
+  check(x.json?.this?.join(',') === 'failed,waiting' && x.json.devices === 2, 'GET /push?endpoint=: what this device gets', x.json)
+  // A failed run nobody watches: on the device, encrypted and signed; its title and state, not its outcome.
+  const TP5 = randomUUID()
+  await call('PUT', `/api/v1/threads/${TP5}`)
+  mode = 'error'
+  await call('POST', `/api/v1/threads/${TP5}/messages`, 'ana', { id: randomUUID(), text: 'Échoue vers le téléphone' })
+  for (let i = 0; i < 100 && !pushes.some((p) => p.url === '/push/ana-1'); i++) await sleep(200)
+  mode = 'normal'
+  const pu = pushes.find((p) => p.url === '/push/ana-1')
+  check(pu && pu.headers['content-encoding'] === 'aes128gcm' && /^vapid t=.+, k=/.test(pu.headers.authorization || '') && pu.headers.authorization.includes(`k=${vapid}`) && /^\d+$/.test(pu.headers.ttl || ''), 'a push: aes128gcm, VAPID signed with our key, one TTL', pu?.headers)
+  let pl = null
+  try { pl = decryptPush(pu.body, ua, authSecret) } catch (e) { pl = String(e) }
+  check(pl?.title === 'Échoue vers le téléphone' && pl.body === 'Échec' && pl.url === `t/${TP5}` && !JSON.stringify(pl).includes('modèle'), 'decrypted on the device: the title, « Échec », its thread; not the outcome text', pl)
+  for (let i = 0; i < 30 && !pushes.some((p) => p.url === '/push/gone'); i++) await sleep(200)
+  await sleep(300)
+  x = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint: `http://127.0.0.1:${pushPort}/push/gone` })}`)
+  check(pushes.some((p) => p.url === '/push/gone') && x.json?.this === null && x.json.devices === 1, 'a device the push service says is gone (410): deleted', x.json)
+  // A run that ends well: this device asked only for failures and confirmations.
+  const n0 = pushes.length
+  const TP6 = randomUUID()
+  await call('PUT', `/api/v1/threads/${TP6}`)
+  await call('POST', `/api/v1/threads/${TP6}/messages`, 'ana', { id: randomUUID(), text: 'Réussis sans moi' })
+  await sleep(2500)
+  check(pushes.length === n0, 'a status the device did not pick: no push', pushes.slice(n0).map((p) => p.url))
+  x = await call('POST', '/api/v1/push/test')
+  for (let i = 0; i < 30 && pushes.length === n0; i++) await sleep(200)
+  check(x.status === 200 && pushes.length === n0 + 1 && decryptPush(pushes.at(-1).body, ua, authSecret).body === 'Les notifications arrivent sur cet appareil.', 'POST /push/test: a test to the device, whatever it picked', [x.json, pushes.length - n0])
+  x = await call('POST', '/api/v1/push/unsubscribe', 'max', { endpoint })
+  check(x.json?.removed === 0, 'someone else cannot remove my device', x.json)
+  // The endpoint alone does not take a device over: the keys too (only the browser that subscribed has them).
+  const ua2 = createECDH('prime256v1'); ua2.generateKeys()
+  x = await call('POST', '/api/v1/push/subscribe', 'max', { endpoint, p256dh: b64u(ua2.getPublicKey()), auth: b64u(randomBytes(16)) })
+  const xm = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint })}`)
+  check(x.status === 409 && xm.json?.this?.join(',') === 'failed,waiting', `another login with my endpoint, other keys: refused (${x.status}), still mine`, xm.json)
+  x = await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: [] })
+  check(x.status === 400, `no state picked: refused (${x.status})`)
+  // At most 10 devices a login: the oldest go, never the one just added.
+  for (let i = 0; i < 11; i++) await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint: `http://127.0.0.1:${pushPort}/push/many-${i}`, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed'] })
+  x = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint: `http://127.0.0.1:${pushPort}/push/many-10` })}`)
+  const xo = await call('GET', `/api/v1/push?${new URLSearchParams({ endpoint })}`)
+  check(x.json?.devices === 10 && x.json.this?.join(',') === 'failed' && xo.json?.this === null, 'at most 10 devices: the oldest gone, the newest kept', [x.json, xo.json])
+  for (let i = 0; i < 11; i++) await call('POST', '/api/v1/push/unsubscribe', 'ana', { endpoint: `http://127.0.0.1:${pushPort}/push/many-${i}` })
+  await call('POST', '/api/v1/push/subscribe', 'ana', { endpoint, p256dh: b64u(ua.getPublicKey()), auth: b64u(authSecret), statuses: ['failed', 'waiting'] })
+  x = await call('POST', '/api/v1/push/unsubscribe', 'ana', { endpoint })
+  const xt = await call('POST', '/api/v1/push/test')
+  check(x.json?.removed === 1 && xt.status === 409, 'POST /push/unsubscribe: gone; no device left to test', [x.json, xt.status])
+  pushSrv.close()
+
   // ---------- Audit 3C: a page per scheduled task ----------
   x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/releve.md' })}`)
   check(x.status === 200 && x.json.title === 'Relevé du lundi' && x.json.schedule_text === 'chaque vendredi à 09:30' && /RELEVE-BODY/.test(x.json.body) && x.json.commit && x.json.edit === 'direct' && x.json.runs.length >= 3 && x.json.runs.some((r) => r.thread === TBUSY2 && r.status === 'done' && r.trigger === 'manual' && typeof r.seconds === 'number'), 'GET /schedules/task: its definition, instructions, commit and every run (state, duration, thread)', { ...x.json, runs: x.json?.runs?.slice(0, 3) })
@@ -1775,6 +1864,12 @@ try {
     body = await np.evaluate(() => document.body.innerText)
     check(/Notifications/.test(body) && /Relevé du lundi/.test(body) && /Finie · tâche planifiée/.test(body) && /Attend ta confirmation/.test(body), 'browser: /notifications lists them (status, kind, title)', body.slice(0, 900))
     await shot(np, 'notifications')
+    // 5C: « Sur cet appareil » in the notifications; the push service worker served.
+    const dev = await np.evaluate(() => document.querySelector('.device')?.innerText ?? '')
+    check(/Sur cet appareil/.test(dev) && /Activer sur cet appareil/.test(dev), 'browser: « Sur cet appareil » offers to turn notifications on', dev)
+    const swr = await np.evaluate(async () => { const r = await fetch('/push-sw.js'); return { status: r.status, type: r.headers.get('content-type'), text: await r.text() } })
+    // It handles pushes and taps, and controls the open pages at once (a tap can then navigate one).
+    check(swr.status === 200 && /javascript/.test(swr.type || '') && /addEventListener\('push'/.test(swr.text) && /notificationclick/.test(swr.text) && /clients\.claim\(\)/.test(swr.text), 'the push service worker is served (push, tap, claims the pages)', { ...swr, text: swr.text.slice(0, 200) })
     const ep = await open('ana', 1280, '/activite?vue=planifiees')
     check(await click(ep, 'Modifier l\'horaire'), 'browser: « Modifier l\'horaire »')
     // No cron to write: « Certains jours », Tuesday only, 07:00 (the cron saved is built from it).

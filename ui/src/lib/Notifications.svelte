@@ -7,6 +7,7 @@
   import { base } from './base.js'
   import { notes, loadNotes, readNotes } from './tasks.svelte.js'
   import Icon from './Icon.svelte'
+  import PushSettings from './PushSettings.svelte'
 
   // embedded: a tab or a part of « Activité »; unreadOnly and limit: its overview (the unread ones, a few).
   let { embedded = false, unreadOnly = false, limit = 0 } = $props()
@@ -72,11 +73,15 @@
 {/snippet}
 
 <div class="notes" class:embedded>
-  <div class="top">
-    {#if !embedded}<h1>Notifications</h1>{/if}
-    {#if notes.unread}<button class="btn ghost small" onclick={() => readNotes()}>Tout marquer comme lu</button>{/if}
-  </div>
-  {#if !unreadOnly}<p class="hint">Quand une de vos tâches finit, échoue ou attend votre confirmation. Gardées 30 jours.</p>{/if}
+  {#if !embedded}<h1>Notifications</h1>{/if}
+  <!-- This device's settings first; the list's own line (what it holds, mark all read) just above it. -->
+  {#if !unreadOnly}<PushSettings />{/if}
+  {#if !unreadOnly || notes.unread}
+    <div class="top">
+      {#if !unreadOnly}<p class="hint">Quand une de vos tâches finit, échoue ou attend votre confirmation. Gardées 30 jours.</p>{/if}
+      {#if notes.unread}<button class="btn ghost small" onclick={() => readNotes()}>Tout marquer comme lu</button>{/if}
+    </div>
+  {/if}
   {#if notes.loaded && !entries.length}
     <p class="empty">{unreadOnly ? 'Rien de nouveau.' : 'Rien pour l\'instant.'}</p>
   {/if}
@@ -111,9 +116,10 @@
 <style>
   .notes { width: 100%; max-width: 780px; margin: 0 auto; padding: 24px 20px; overflow-y: auto; }
   .notes.embedded { padding: 0; max-width: none; overflow: visible; }
-  .top { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
-  h1 { font: 600 24px var(--title); margin: 0; }
-  .hint { font-size: 13px; color: var(--faint); margin: 6px 0 16px; }
+  .top { display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap; margin: 4px 0 12px; }
+  .top .btn { margin-left: auto; }
+  h1 { font: 600 24px var(--title); margin: 0 0 16px; }
+  .hint { font-size: 13px; color: var(--faint); margin: 0; }
   .empty { color: var(--muted); }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .note { width: 100%; display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }

@@ -168,6 +168,7 @@ impl Db {
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await.context("Postgres")?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.context("schema")?;
+        sqlx::raw_sql(crate::push::SCHEMA).execute(&pool).await.context("push schema")?;
         Ok(Self(pool))
     }
 

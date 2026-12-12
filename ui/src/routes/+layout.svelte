@@ -6,7 +6,7 @@
   import { goto } from '$app/navigation'
   import { base } from '#lib/base.js'
   import { app, boot, refreshThreads, refreshCredit } from '#lib/state.svelte.js'
-  import { api } from '#lib/api.js'
+  import { api, forgetPushDevice } from '#lib/api.js'
   import Icon from '#lib/Icon.svelte'
   import Terminal from '#lib/Terminal.svelte'
   import { vm, show } from '#lib/vm.svelte.js'
@@ -40,6 +40,14 @@
       app.threads = app.threads.filter((x) => x.id !== t.id)
       if (current === t.id) goto(`${base}/`)
     } catch (e) { alert(e.message) }
+  }
+
+  // Signing out: this device stops getting the member's notifications first.
+  async function signOut(e) {
+    e.preventDefault()
+    const href = e.currentTarget.href
+    await forgetPushDevice()
+    location.href = href
   }
 
   const money = (n) => `${(Math.round(n * 100) / 100).toFixed(2).replace('.', ',')} $`
@@ -133,7 +141,7 @@
         <div class="who">
           <span class="initial">{(app.me?.name || app.me?.login || '?').slice(0, 1).toUpperCase()}</span>
           <span class="name">{app.me?.name || app.me?.login || ''}</span>
-          {#if app.sso}<a class="icon" href="/__wgd/auth/logout" title="Se déconnecter" aria-label="Se déconnecter"><Icon name="out" size={17} /></a>{/if}
+          {#if app.sso}<a class="icon" href="/__wgd/auth/logout" onclick={signOut} title="Se déconnecter" aria-label="Se déconnecter"><Icon name="out" size={17} /></a>{/if}
         </div>
       </div>
     </aside>

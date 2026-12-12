@@ -43,7 +43,7 @@ fn row(r: &sqlx::postgres::PgRow) -> Value {
 }
 
 /// A run of `thread` ended with `status`: its owner told, once.
-pub async fn on_finish(app: &App, owner: &str, thread: Uuid, run: Uuid, status: &str, title: Option<&str>, kind: &str, summary: Option<&str>) {
+pub async fn on_finish(app: &Arc<App>, owner: &str, thread: Uuid, run: Uuid, status: &str, title: Option<&str>, kind: &str, summary: Option<&str>) {
     if !TOLD.contains(&status) {
         return;
     }
@@ -66,7 +66,11 @@ pub async fn on_finish(app: &App, owner: &str, thread: Uuid, run: Uuid, status: 
     .fetch_optional(app.db.pool())
     .await;
     match r {
-        Ok(Some(r)) => app.tasks.send_to(owner, "notification", row(&r)),
+        Ok(Some(r)) => {
+            app.tasks.send_to(owner, "notification", row(&r));
+            // On the member's devices too (push.rs), without the outcome text.
+            crate::push::send(app.clone(), owner.to_string(), status.to_string(), crate::push::payload(title, status, thread));
+        }
         Ok(None) => {}
         Err(e) => tracing::warn!(%thread, "notification: {e:#}"),
     }

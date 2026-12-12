@@ -49,6 +49,11 @@ export const api = {
   // The member's server machine (vm-runner): state, disk, background commands; reset.
   scheduleTask: (scope, path) => call('GET', `/schedules/task?${new URLSearchParams({ scope, path })}`),
   scheduleBody: (scope, path, body, expect) => call('POST', '/schedules/body', { scope, path, body, expect }),
+  // Web Push (agent/src/push.rs): the key, this device's subscription, a test.
+  push: (endpoint) => call('GET', `/push${endpoint ? `?${new URLSearchParams({ endpoint })}` : ''}`),
+  pushSubscribe: (s) => call('POST', '/push/subscribe', s),
+  pushUnsubscribe: (endpoint) => call('POST', '/push/unsubscribe', { endpoint }),
+  pushTest: () => call('POST', '/push/test', {}),
   serverVm: () => call('GET', '/vm/server'),
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".
@@ -150,4 +155,19 @@ export async function sso() {
     const r = await fetch('/__wgd/auth/mode', { cache: 'no-store' })
     return r.ok && (await r.text()).trim() === 'sso'
   } catch { return false }
+}
+
+/** Before signing out: this device no longer gets the member's
+ *  notifications (Web Push, push.rs); the browser's subscription goes too.
+ *  Never holds the sign-out up (2 s at most). */
+export async function forgetPushDevice() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+  const drop = (async () => {
+    const reg = await navigator.serviceWorker.getRegistration(`${base}/`)
+    const s = await reg?.pushManager?.getSubscription()
+    if (!s) return
+    await api.pushUnsubscribe(s.endpoint).catch(() => {})
+    await s.unsubscribe().catch(() => {})
+  })().catch(() => {})
+  await Promise.race([drop, new Promise((ok) => setTimeout(ok, 2000))])
 }

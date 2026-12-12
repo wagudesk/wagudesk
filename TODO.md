@@ -74,7 +74,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 
 ### P0 — à faire en premier
 
-- [x] 01. Notifications de tâches (S–M) — fait le 2026-12-12 (agent/src/notify.rs, page « Notifications ») : une par (run, état) pour son propriétaire (finie, échec, à confirmer, interrompue), lien vers le fil, lue à l'ouverture, gardée 30 jours, partie avec le fil ; pas pour une conversation à l'écran. Hors MVP : push, Slack, mail
+- [x] 01. Notifications de tâches (S–M) — fait le 2026-12-12 (agent/src/notify.rs, page « Notifications ») : une par (run, état) pour son propriétaire (finie, échec, à confirmer, interrompue), lien vers le fil, lue à l'ouverture, gardée 30 jours, partie avec le fil ; pas pour une conversation à l'écran. Push fait aussi le 2026-12-12 (agent/src/push.rs, « Sur cet appareil » dans l'onglet Notifications) : Web Push chiffré et signé (VAPID), par appareil et par état, le titre et l'état seulement, jamais le contenu ; un essai, coupé à la déconnexion ; reste un essai sur un vrai téléphone après déploiement. Hors MVP : Slack, mail
 - [x] 02. Gestion des tâches planifiées (M) — fait le 2026-12-12 : « Modifier l'horaire » (prochains passages en heure locale avant d'enregistrer), un seul passage à la fois (page et planificateur : verrou par tâche, refus avec lien vers le passage en cours)
 - [ ] 03. Suggestion de skill après une tâche réussie (S–M) — rien ; les skills s'écrivent aujourd'hui en demandant à l'assistant
 - [ ] 04. Déclencheur Dolibarr : facture échue → brouillon de relance → notification (M–L) — rien ; à bâtir sur le planificateur, un brouillon par facture et par rappel
