@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const t0 = Date.now()
+if (process.env.SHOTS) mkdirSync(process.env.SHOTS, { recursive: true })
 const log = (...a) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s`, ...a)
 let pass = 0, fail = 0
 const check = (ok, what, detail) => { ok ? pass++ : fail++; log(ok ? 'PASS' : 'FAIL', what, ok || detail == null ? '' : `\n      ${String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 1200)}`) }
@@ -3357,7 +3358,7 @@ try {
     await wp.click('textarea'); await wp.keyboard.type('Réfléchis longuement'); await wp.keyboard.press('Enter')
     await sleep(1200)
     const dot = await wp.evaluate(() => { const r = document.querySelector('.working .pd')?.getBoundingClientRect(); const f = document.querySelector('.foot')?.getBoundingClientRect(); return r && f ? { w: Math.round(r.width), gap: Math.round(f.top - r.bottom) } : null })
-    await wp.screenshot({ path: join(process.env.SHOTS, 'working.png') })
+    await snap(wp, join(process.env.SHOTS, 'working.png'))
     check(dot && dot.w >= 55 && dot.gap >= 0 && dot.gap <= 24, 'browser: the working animation, 1.8 times bigger, close to the input', dot)
     await sleep(3500)
     mode = 'normal'
