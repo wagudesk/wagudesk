@@ -152,6 +152,11 @@ pub fn router(app: Arc<App>) -> Router {
         StreamableHttpService::new(move || Ok(Tools::new(app.clone(), ws.clone())), Arc::new(LocalSessionManager::default()), config)
     };
     let mcp = Router::new().route_service("/mcp/vm", service).layer(middleware::from_fn_with_state(app.clone(), auth));
+    // The page's view of the member's server machine (« Machine serveur »).
+    let server = Router::new()
+        .route("/api/v1/vm/server", axum::routing::get(server_info))
+        .route("/api/v1/vm/server/reset", axum::routing::post(server_reset))
+        .with_state(app.clone());
     let page = Router::new()
         .route("/vm/bridge", axum::routing::get(bridge))
         .route("/vm/wisp/", axum::routing::get(wisp_upgrade))
@@ -167,7 +172,7 @@ pub fn router(app: Arc<App>) -> Router {
         // The frame's policy: everything from here; WebAssembly (unkernel's
         // JIT) and its blob: workers; embedded by the chat page only.
         .layer(header("content-security-policy", FRAME_CSP));
-    mcp.merge(page)
+    mcp.merge(page).merge(server)
 }
 
 /// The bearer of a member (the one wgd gives them for the MCP servers): the
@@ -632,6 +637,54 @@ impl ServerHandler for Tools {
     }
 }
 
+
+impl Workspace {
+    /// The team has server machines (vm-runner).
+    pub fn server_on(&self) -> bool {
+        self.runner_key.is_some()
+    }
+}
+
+/// GET /api/v1/vm/server: the member's server machine (state, disk,
+/// background commands), without starting it; {available: false} when
+/// the team has none.
+async fn server_info(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let m = match crate::api::who(&app, &headers) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let vm = app.vm.as_ref().expect("routes only when on");
+    if !vm.server_on() {
+        return axum::Json(json!({ "available": false })).into_response();
+    }
+    if !vm.runner.connected() {
+        return axum::Json(json!({ "available": true, "connected": false })).into_response();
+    }
+    match vm.runner.call(&m.login, "info", json!({}), Duration::from_secs(20)).await {
+        Ok(v) => axum::Json(json!({ "available": true, "connected": true, "machine": v })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+/// POST /api/v1/vm/server/reset: the member's server machine stopped and
+/// its disk deleted (the page asked them first).
+async fn server_reset(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let m = match crate::api::who(&app, &headers) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let vm = app.vm.as_ref().expect("routes only when on");
+    if !vm.server_on() {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "pas de machine serveur pour cette équipe" }))).into_response();
+    }
+    match vm.runner.call(&m.login, "reset", json!({}), Duration::from_secs(60)).await {
+        Ok(v) => {
+            tracing::info!(login = m.login, "server machine reset");
+            axum::Json(json!({ "ok": true, "message": v })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({ "error": e }))).into_response(),
+    }
+}
 #[cfg(test)]
 mod tests {
     #[test]

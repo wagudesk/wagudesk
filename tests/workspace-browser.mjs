@@ -20,7 +20,7 @@
 import http from 'node:http'
 import net from 'node:net'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID, randomBytes } from 'node:crypto'
@@ -69,6 +69,7 @@ async function newPage() {
   const p = await browser.newPage()
   await p.setViewport({ width: 1400, height: 1000 })
   p.on('dialog', (d) => { dialogs.push(d.message()); void d.accept() })
+  p.on('pageerror', (e) => log('PAGEERROR', e.message))
   p.on('pageerror', (e) => log('page error:', e.message))
   return p
 }
@@ -233,6 +234,46 @@ try {
   await click(page, '.ed .files li button', 'blob.bin')
   await page.waitForFunction(() => /Fichier binaire/.test(document.querySelector('.ed .media')?.textContent ?? ''), { timeout: 30_000 }).catch(() => {})
   check(await page.evaluate(() => /Fichier binaire/.test(document.querySelector('.ed .media')?.textContent ?? '') && !!document.querySelector('.ed .bar button:not([disabled])[title="Télécharger ce fichier"]')), 'a binary file: no preview, « Télécharger »')
+  // Managing files from the tab (UI-2): a new file, renamed, a file dropped in, found by name, the image zoomed, deleted.
+  await click(page, '.ed .files li button', 'keep.txt')
+  await page.click('.ed .tools button[aria-label="Nouveau fichier"]')
+  await page.waitForSelector('#files-name', { timeout: 10_000 })
+  await page.type('#files-name', `new-${mark}.md`)
+  await page.waitForFunction((m) => document.querySelector('#files-name')?.value === `new-${m}.md` && !document.querySelector('.ed .naming button')?.disabled, { timeout: 10_000 }, mark)
+  await click(page, '.ed .naming button', 'Créer')
+  r = null
+  for (let i = 0; i < 30 && !r?.out?.includes(`new-${mark}.md`); i++) { await new Promise((ok) => setTimeout(ok, 500)); r = await sh(f, 'ls ~/work/notes') }
+  check(r.out.includes(`new-${mark}.md`), 'a new file, created from the tab (next to the open one)', [r, await page.evaluate(() => ({ bar: document.querySelector('.ed .bar')?.innerText, value: document.querySelector('#files-name')?.value }))])
+  await page.click('.ed .bar button[title="Renommer ce fichier"]')
+  await page.waitForSelector('#files-name', { timeout: 10_000 })
+  await page.click('#files-name', { clickCount: 3 })
+  await page.type('#files-name', `renamed-${mark}.md`)
+  await page.keyboard.press('Enter')
+  for (let i = 0; i < 30 && !r?.out?.includes(`renamed-${mark}.md`); i++) { await new Promise((ok) => setTimeout(ok, 500)); r = await sh(f, 'ls ~/work/notes') }
+  check(r.out.includes(`renamed-${mark}.md`) && !r.out.includes(`new-${mark}.md`), 'renamed from the tab', r)
+  const up = await page.$('.ed .tools input[type=file]')
+  const upPath = `/tmp/wgd-upload-${mark}.txt`
+  writeFileSync(upPath, `uploaded ${mark}\n`)
+  await up.uploadFile(upPath)
+  for (let i = 0; i < 30 && !r?.out?.includes(`uploaded ${mark}`); i++) { await new Promise((ok) => setTimeout(ok, 500)); r = await sh(f, `cat ~/work/notes/wgd-upload-${mark}.txt 2>/dev/null`) }
+  check(r.out.includes(`uploaded ${mark}`), 'a file dropped in from the computer (button), in the open file\'s folder', r)
+  await page.type('#files-find', 'dot')
+  await page.waitForFunction(() => [...document.querySelectorAll('.ed .files li button')].some((b) => /media\/dot\.png/.test(b.textContent)), { timeout: 15_000 }).catch(() => {})
+  check(await page.evaluate(() => [...document.querySelectorAll('.ed .files li button')].some((b) => /media\/dot\.png/.test(b.textContent))), 'found by name (BusyBox find): notes/media/dot.png')
+  await click(page, '.ed .files li button', 'dot.png')
+  await page.waitForSelector('.ed .media .imgbtn', { timeout: 15_000 })
+  await page.click('.ed .media .imgbtn')
+  check(await page.evaluate(() => document.querySelector('.ed .media .imgbtn')?.classList.contains('zoom')), 'the image in real size on a click')
+  await shot(page, '4c-files-manage')
+  await page.click('#files-find', { clickCount: 3 }); await page.keyboard.press('Backspace')
+  await page.waitForFunction((m) => [...document.querySelectorAll('.ed .files li button')].some((b) => b.textContent.includes(`renamed-${m}.md`)), { timeout: 15_000 }, mark)
+  await click(page, '.ed .files li button', `renamed-${mark}.md`)
+  await page.waitForFunction((m) => document.querySelector('.ed .bar .name')?.textContent.includes(`renamed-${m}.md`) && !document.querySelector('.ed .bar button[title="Supprimer ce fichier"]')?.disabled, { timeout: 15_000 }, mark)
+  await page.click('.ed .bar button[title="Supprimer ce fichier"]')
+  await page.waitForFunction(() => [...document.querySelectorAll('.ed .bar button')].some((b) => b.textContent.trim() === 'Supprimer'), { timeout: 10_000 })
+  await click(page, '.ed .bar button', 'Supprimer')
+  for (let i = 0; i < 30 && r?.out?.includes(`renamed-${mark}.md`) !== false; i++) { await new Promise((ok) => setTimeout(ok, 500)); r = await sh(f, 'ls ~/work/notes') }
+  check(!r.out.includes(`renamed-${mark}.md`), 'deleted from the tab (after « Supprimer » in the page)', r)
   await click(page, '.drawer .tabs button', 'Terminal')
 
   // ---------- git push from the VM ----------

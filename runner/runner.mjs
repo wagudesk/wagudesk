@@ -184,6 +184,15 @@ async function handle({ id, login, op, args }) {
   try {
     if (!LOGIN.test(login ?? '')) throw new Error('bad login')
     if (op === 'stop') return reply(id, { ok: true, result: (await stop(login, 'asked')) ? 'Server machine stopped (its files stay on the server).' : 'The server machine was not running.' })
+    if (op === 'info') {
+      // The member's machine as the page shows it, without starting it.
+      const m = vms.get(login)
+      let disk = null
+      try { const st = statSync(join(DATA, 'disks', `${login}.img`)); disk = { size: st.size, used: st.blocks * 512 } } catch {}
+      let jobs = ''
+      if (m?.kernel) jobs = await fileOps.job(m.kernel, {}).catch(() => '')
+      return reply(id, { ok: true, result: { state: !m ? 'off' : m.kernel ? 'ready' : 'booting', disk, jobs, idle_s: IDLE_S, last: m ? new Date(m.last).toISOString() : null } })
+    }
     if (op === 'reset') {
       await stop(login, 'reset')
       rmSync(join(DATA, 'disks', `${login}.img`), { force: true })

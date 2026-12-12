@@ -38,6 +38,7 @@ fn row(r: &sqlx::postgres::PgRow) -> Value {
         "id": r.get::<Uuid, _>("id"), "thread": r.get::<Uuid, _>("thread_id"), "status": r.get::<String, _>("status"),
         "kind": r.get::<String, _>("kind"), "title": r.get::<Option<String>, _>("title"), "summary": r.get::<Option<String>, _>("summary"),
         "at": r.get::<DateTime<Utc>, _>("created_at"), "read": r.get::<Option<DateTime<Utc>>, _>("read_at").is_some(),
+        "parent": r.try_get::<Option<Uuid>, _>("parent").ok().flatten(), "parent_title": r.try_get::<Option<String>, _>("parent_title").ok().flatten(),
     })
 }
 
@@ -130,7 +131,11 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
         Ok(m) => m,
         Err(r) => return r,
     };
-    let rows = match sqlx::query("select id, thread_id, status, kind, title, summary, created_at, read_at from wgd_agent.notifications where login = $1 order by created_at desc limit $2")
+    // With the sub-agents' parent conversation (the page groups them under it).
+    let rows = match sqlx::query(
+        "select n.id, n.thread_id, n.status, n.kind, n.title, n.summary, n.created_at, n.read_at, t.parent, p.title as parent_title from wgd_agent.notifications n
+         left join wgd_agent.threads t on t.id = n.thread_id left join wgd_agent.threads p on p.id = t.parent where n.login = $1 order by n.created_at desc limit $2",
+    )
         .bind(&m.login)
         .bind(LIST_MAX)
         .fetch_all(app.db.pool())
