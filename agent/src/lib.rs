@@ -17,7 +17,8 @@
 //! volume it reads chat attachments from; unset: no files in the chat),
 //! AGENT_UI_DIR (the chat page, ui/build: served for any other path),
 //! AGENT_SKILLS_DIR (wagudesk's common skills, stack/skills in the image:
-//! memory.rs),
+//! memory.rs), AGENT_MEMORY_CARDS (1: the memory read as cards, a team's
+//! opt-in: cards.rs, docs/MEMORY.md §12),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs).
 

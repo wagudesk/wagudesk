@@ -8,7 +8,8 @@ passées), 4 (page « Mémoire », carte « Retenu », lecture seule des sous-ag
 ce qui est proposé ici n'était codé ; ce qui existait est décrit au §1
 (les numéros de ligne y datent d'avant le lot 1 ; `CONTEXT_MAX` n'existe
 plus depuis le lot 2). **La mémoire en fiches** (audit 10C) : décidée au
-§12 (2026-12-12 : Q1 à Q6, M12), rien de codé encore. Regroupe
+§12 (2026-12-12 : Q1 à Q6, M12) ; son lot 1 (format et lecture, derrière
+`AGENT_MEMORY_CARDS`) est codé. Regroupe
 trois entrées de TODO.md : « Workspace : la mémoire de l'agent complet,
 ses skills, ses tâches passées, ses tâches récurrentes, ses scripts, un
 scheduler… », « Mémoire de l'agent (workspace) : à concevoir » et « Lot 3 :
@@ -844,7 +845,8 @@ l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
 
 ## 12. La mémoire en fiches (audit 10C) : décidé
 
-État : **décidé le 2026-12-12**, rien de codé encore (lots au §12.8).
+État : **décidé le 2026-12-12** ; le lot 1 (format et lecture) est codé,
+les lots 2 à 6 restent (§12.8).
 Les réponses de l'utilisateur aux questions du §12.9 :
 
 - **Q1** : **une branche par fiche** pour les propositions d'un membre
@@ -1338,6 +1340,65 @@ changement ; déploiement seulement avec accord.
    réservés) ;
    le prompt d'une mémoire avec fiches (ordre stable, coupe au budget,
    « titre seulement ») et d'une mémoire sans (identique à avant).
+
+   **Fait (2026-12-12).** Ce qui est codé (`agent/src/cards.rs`, module
+   enfant de `memory.rs` : `memory::cards`, il se sert de son client) :
+   - `AGENT_MEMORY_CARDS` (`1`, `on`, `true`, `yes`, `cards`) dans
+     l'agent seulement ; `customer.toml` → wgd attend le lot 6. Sans lui,
+     rien n'est lu de plus et le prompt est identique ;
+   - le format : `frontmatter` (un en-tête entre deux lignes `---`, BOM,
+     CRLF et lignes vides devant tolérés) et `fields` (`clé: valeur`, une
+     paire de guillemets retirée), partagés avec `skill_meta`.
+     `schedule::parse` garde son propre lecteur pour l'instant (un autre
+     chantier y touche, les tâches ponctuelles) : à brancher au lot 2 ;
+   - `parse` (jamais d'échec) : sans en-tête, une note titrée par sa
+     première ligne ; sans `kind`, une note ; une clé inconnue gardée
+     (`extra`, réécrite à sa place par `to_text`) ; genre inconnu, titre
+     vide, ligne illisible, `pin` illisible ou en-tête sans fin : fiche
+     « à réparer » (`broken`), titre = l'id, texte brut gardé ;
+   - pour le lot 2 (testés, pas encore appelés) : `to_text` (clés
+     connues dans l'ordre, puis les inconnues, des guillemets quand la
+     relecture changerait la valeur), `validate` (genre, titre ≤ 100
+     sur une ligne, étiquettes, corps 2 Kio / 64 Kio, `source`, `thread`,
+     dates `AAAA-MM-JJ`, clés inconnues), `advice` (fait ou préférence
+     au-delà de 600 caractères), `slug` et `valid_id` (ids réservés
+     `skill`, `tache`, `readme`) ;
+   - la lecture : `Snapshot.cards` (avec le drapeau seulement), les
+     fichiers `.md` directement dans `fiches/` (ou `assistant/fiches/`),
+     `README.md` exclu mais suffisant pour être « en fiches » ; 300 au
+     plus (le reste compté dans l'index), lus au commit listé, 8 à la
+     fois ; le corps d'une note non épinglée n'est pas gardé ; un fichier
+     de plus de 256 Kio ou pas texte : « à réparer » ;
+   - le prompt (`cards::render`, appelé par `render`) : « Ce que tu sais
+     de l'équipe (ses fiches : assistant/fiches/) » et « … de {who} (ses
+     fiches : fiches/, lui seul les voit) », chaque fiche
+     `- [id] (préférence) Titre : corps`, épinglées puis préférences
+     puis faits puis par id, dans le budget M2 (moins ce qu'un
+     `context.md` resté là en prend : il est montré aussi, comme avant) ;
+     la première qui ne tient pas et les suivantes passent en « Titre
+     seulement » (60 lignes au plus) ; les notes et les fiches à réparer
+     dans « Tes notes » (`- [id] (à qui) : titre`, « (à réparer :
+     raison) »), avec la règle « une fiche [id] est le fichier
+     fiches/<id>.md… » : au lot 1, le modèle les lit avec `memory_read`
+     (`card_read` vient au lot 2) ;
+   - `GET /api/v1/memory/{scope}/cards` (`memory_api.rs`, 404 sans le
+     drapeau) → `{scope, commit, in_cards, cards:[{id, path, kind, title,
+     tags, pin, body?, source, thread, other_thread, created, updated,
+     broken?}], more, legacy}` : les fiches, puis les skills
+     (`skill/<dossier>`, le corps = la description) et les tâches
+     (`tache/<nom>`, « à réparer » si elle ne tourne pas) ; `legacy` = le
+     `context.md` et les `notes/` qui restent ; le fil d'une fiche n'est
+     rendu qu'à son propriétaire, comme `log`.
+
+   Tests : `cargo test` de l'agent (8 de plus dans `cards.rs` :
+   aller-retour de l'en-tête, lecture tolérante, fiche cassée gardée,
+   `frontmatter`/`fields`, ids, validation, ordre du prompt, budget puis
+   titres) ; `tests/agent.mjs`, bloc « Memory cards, lot 1 » (sans le
+   drapeau : prompt inchangé et 404 ; avec : ordre, coupe au budget avec
+   le `context.md` resté, notes en index sans corps, fiche à réparer, pas
+   le README, membre pas encore en fiches inchangé puis ses fiches ; la
+   route : genres, étiquettes, épingle, skills et tâches, `legacy`, le fil
+   caché à Léa, chacun sa mémoire, 404 sur un scope inconnu).
 2. **Outils de fiche** : `card_list/read/add/edit/delete` (les cinq
    genres : un skill et une tâche aussi), gate, jeux lecture seule,
    `source`/dates posés par le serveur, carte « Retenu », la branche

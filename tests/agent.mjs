@@ -1876,6 +1876,79 @@ try {
   rs = results(t)
   check(/no sub-agent of this conversation is running/.test(rs[0]?.text || '') && rs[1]?.ok === false && /no sub-agent/.test(rs[1]?.text || ''), 'another conversation: no sub-agent to wait for, not another\'s', rs.map((p) => p.text))
 
+  // ---------- Memory cards, lot 1 ----------
+  // docs/MEMORY.md §12 (cards.rs): cards written by hand in the fake
+  // repositories; without AGENT_MEMORY_CARDS nothing changes, with it the
+  // prompt and GET /memory/{scope}/cards read them. Taken out at the end.
+  const wsCards = {
+    'assistant/fiches/horaires-boutique.md': `---\nkind: fait\ntitle: Horaires de la boutique\ntags: boutique, clients\nsource: conversation\nthread: ${T5}\ncreated: 2026-12-12\n---\nDu mardi au samedi (CARD-HORAIRES).\nFermé le lundi.\n`,
+    'assistant/fiches/vouvoyer-clients.md': '---\nkind: preference\ntitle: On vouvoie les clients\n---\nToujours le vous avec les clients (CARD-VOUS).\n',
+    'assistant/fiches/livraisons.md': '---\nkind: note\ntitle: Livraisons\ntags: logistique\n---\nCARD-NOTE-BODY: La Poste, puis DHL.\n',
+    'assistant/fiches/tva.md': '---\nkind: note\ntitle: TVA\npin: true\n---\nTaux normal 8,1 % (CARD-PIN).\n',
+    'assistant/fiches/paul.md': '---\nkind: contact\ntitle: Paul\n---\nCARD-BROKEN-BODY\n',
+    'assistant/fiches/README.md': '# Les fiches de l\'équipe\nCARD-README\n',
+    'assistant/fiches/z-gros.md': `---\nkind: fait\ntitle: Gros fait\n---\n${'G'.repeat(7900)} (CARD-GROS)\n`,
+  }
+  const wsBefore = { ...repos.workspace.main.files }
+  // The contexts as the tests before left them (their first line).
+  const orgCtx = wsBefore['assistant/context.md'].split('\n')[0], anaCtx = repos['user-ana'].main.files['context.md'].split('\n')[0]
+  Object.assign(repos.workspace.main.files, wsCards)
+  repos.workspace.main.commit = newId()
+  const TK = randomUUID()
+  await call('PUT', `/api/v1/threads/${TK}`)
+  script.push({ text: 'Sans fiches.' })
+  reqs0 = requests.length
+  await turn(TK, { text: 'Bonjour' })
+  s = sysOf(reqs0)
+  x = await call('GET', '/api/v1/memory/team/cards')
+  check(s.includes(orgCtx) && !/CARD-|\[horaires-boutique\]|ses fiches/.test(s) && x.status === 404, `cards without AGENT_MEMORY_CARDS: the prompt as before, no route (${x.status})`, s)
+
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  script.push({ text: 'Avec fiches.' })
+  reqs0 = requests.length
+  await turn(TK, { text: 'Encore' })
+  s = sysOf(reqs0)
+  const teamBlock = s.slice(s.indexOf('# Ce que tu sais de l\'équipe (ses fiches'), s.indexOf('# Ce que tu sais de l\'équipe (mémoire de l\'équipe'))
+  check(/\(ses fiches : assistant\/fiches\/\)/.test(s) && /- \[tva\] \(note épinglée\) TVA : Taux normal 8,1 % \(CARD-PIN\)\.\n- \[vouvoyer-clients\] \(préférence\) On vouvoie les clients : Toujours le vous avec les clients \(CARD-VOUS\)\.\n- \[horaires-boutique\] Horaires de la boutique : Du mardi au samedi \(CARD-HORAIRES\)\.\n  Fermé le lundi\./.test(teamBlock),
+    'cards: the team\'s facts and preferences in full, stable order (pinned, preference, fact)', teamBlock.slice(0, 800))
+  check(/Titre seulement \(le budget du prompt est plein[^\n]*\n- \[z-gros\] \(fait\) Gros fait/.test(teamBlock) && !s.includes('CARD-GROS'), 'cards: past the budget (with the context.md left there), a fact by title only', teamBlock.slice(-400))
+  check(s.includes(orgCtx) && /- \[livraisons\] \(équipe\) : Livraisons/.test(s) && !s.includes('CARD-NOTE-BODY') && /- \[paul\] \(équipe\) : paul \(à réparer : genre inconnu : contact/.test(s) && !/CARD-README|CARD-BROKEN-BODY/.test(s) && /assistant\/fiches\/<id>\.md \(scope "team"\)/.test(s),
+    'cards: the context.md left there, notes by title in the index, a broken card « à réparer », not the README', s)
+  check(s.includes(anaCtx) && !/ses fiches : fiches\//.test(s), 'cards: a member not in cards yet: her context.md as before', s.slice(s.indexOf('# Ce que tu sais de Ana')).slice(0, 200))
+  // Ana's own memory in cards (her context.md still there: both shown).
+  repos['user-ana'].main.files['fiches/rdv-matin.md'] = '---\nkind: preference\ntitle: Rendez-vous le matin\n---\nPlutôt le matin (CARD-ANA).\n'
+  repos['user-ana'].main.files['fiches/idees.md'] = 'Idées de cadeaux\nCARD-ANA-NOTE\n'
+  repos['user-ana'].main.commit = newId()
+  script.push({ text: 'Avec ses fiches.' })
+  reqs0 = requests.length
+  await turn(TK, { text: 'Et moi ?' })
+  s = sysOf(reqs0)
+  check(/# Ce que tu sais de Ana Lopes \(ses fiches : fiches\/, lui seul les voit\)\n\n- \[rdv-matin\] \(préférence\) Rendez-vous le matin : Plutôt le matin \(CARD-ANA\)\./.test(s) && s.includes(anaCtx) && /- \[idees\] \(à Ana Lopes\) : Idées de cadeaux/.test(s) && !s.includes('CARD-ANA-NOTE'),
+    'cards: Ana\'s own cards (a preference in full, a note without header by its first line), her context.md too', s)
+  x = await call('GET', '/api/v1/memory/team/cards')
+  const byId = Object.fromEntries((x.json?.cards || []).map((c) => [c.id, c]))
+  check(x.status === 200 && x.json.in_cards === true && byId['horaires-boutique']?.kind === 'fait' && byId['horaires-boutique'].tags.join() === 'boutique,clients' && byId['horaires-boutique'].thread === T5 && byId['horaires-boutique'].other_thread === false && byId.tva?.pin === true && /CARD-PIN/.test(byId.tva.body) && byId.livraisons?.kind === 'note' && byId.livraisons.body === undefined && /genre inconnu/.test(byId.paul?.broken || '') && /CARD-BROKEN-BODY/.test(byId.paul.body) && !byId.README && !byId.readme,
+    'GET /memory/team/cards: kind, tags, pin, a note without its body, the broken one with its raw text, not the README', x.json)
+  check(byId['skill/devis']?.kind === 'skill' && byId['skill/devis'].title === 'devis' && byId['skill/devis'].path === 'skills/devis/SKILL.md' && Object.values(byId).some((c) => c.kind === 'tache' && c.id.startsWith('tache/')) && x.json.legacy.includes('assistant/context.md') && x.json.legacy.includes('assistant/notes/fournisseurs.md'),
+    'GET /memory/team/cards: skills and scheduled tasks as cards; the files left (context.md, notes/)', [Object.keys(byId), x.json?.legacy])
+  x = await call('GET', '/api/v1/memory/team/cards', 'lea')
+  check(x.status === 200 && x.json.cards.find((c) => c.id === 'horaires-boutique')?.thread === null && x.json.cards.find((c) => c.id === 'horaires-boutique')?.other_thread === true, 'GET /memory/team/cards: another member\'s conversation not linked', x.json?.cards?.find((c) => c.id === 'horaires-boutique'))
+  const xm = await call('GET', '/api/v1/memory/me/cards', 'lea')
+  x = await call('GET', '/api/v1/memory/me/cards')
+  check(xm.status === 200 && xm.json.in_cards === false && !xm.json.cards.some((c) => /rdv-matin|idees/.test(c.id)) && x.json?.in_cards === true && x.json.cards.some((c) => c.id === 'rdv-matin' && c.kind === 'preference') && x.json.cards.some((c) => c.id === 'idees' && c.title === 'Idées de cadeaux'),
+    'GET /memory/me/cards: one\'s own only (Léa not in cards, Ana\'s cards to Ana)', [xm.json, x.json?.cards?.map((c) => c.id)])
+  x = await call('GET', '/api/v1/memory/nope/cards')
+  check(x.status === 404, `GET /memory/nope/cards: 404 (${x.status})`)
+  // Taken out: the next tests see the memory as it was.
+  repos.workspace.main.files = wsBefore
+  repos.workspace.main.commit = newId()
+  delete repos['user-ana'].main.files['fiches/rdv-matin.md']
+  delete repos['user-ana'].main.files['fiches/idees.md']
+  repos['user-ana'].main.commit = newId()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.

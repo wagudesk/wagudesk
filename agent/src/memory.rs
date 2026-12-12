@@ -74,6 +74,11 @@ use futures::StreamExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Memory as cards (docs/MEMORY.md §12), behind AGENT_MEMORY_CARDS: a
+/// child module, it uses this one's client and helpers.
+#[path = "cards.rs"]
+pub(crate) mod cards;
+
 /// Skills and notes read per repository (their titles, for the indexes).
 const SKILLS_MAX: usize = 60;
 const NOTES_MAX: usize = 60;
@@ -217,6 +222,9 @@ struct Snapshot {
     /// tasks/*.md: (path, text), the scheduled tasks (schedule.rs).
     tasks: Vec<(String, String)>,
     tasks_more: usize,
+    /// The memory's cards (cards.rs): None without AGENT_MEMORY_CARDS or
+    /// when it is not in cards.
+    cards: Option<Arc<cards::CardSet>>,
     /// assistant.toml (the team's only).
     name: Option<String>,
     tone: Option<String>,
@@ -314,30 +322,22 @@ fn who_json(m: &Member) -> Value {
 fn skill_meta(path: &str, text: &str) -> Skill {
     let folder = path.trim_end_matches("/SKILL.md").rsplit('/').next().unwrap_or(path).to_string();
     let (mut name, mut description) = (folder, String::new());
-    let mut lines = text.lines();
-    let mut body_first = None;
-    if text.trim_start().starts_with("---") {
-        lines.next();
-        for l in lines.by_ref() {
-            if l.trim() == "---" {
-                break;
-            }
-            let unquote = |v: &str| v.trim().trim_matches(['"', '\'']).to_string();
-            if let Some(v) = l.strip_prefix("name:") {
-                name = unquote(v);
-            } else if let Some(v) = l.strip_prefix("description:") {
-                description = unquote(v);
-            }
-        }
-    }
-    for l in lines {
-        if !l.trim().is_empty() {
-            body_first = Some(l.trim().trim_start_matches('#').trim().to_string());
-            break;
+    // The header reader of the cards (an unclosed one: all header).
+    let t = text.trim_start();
+    let (head, body) = match cards::frontmatter(t) {
+        Ok(Some(x)) => x,
+        Ok(None) => ("", t),
+        Err(_) => (t.split_once('\n').map_or("", |(_, rest)| rest), ""),
+    };
+    for (k, v) in cards::fields(head).into_iter().flatten() {
+        match k.as_str() {
+            "name" => name = v,
+            "description" => description = v,
+            _ => {}
         }
     }
     if description.is_empty() {
-        description = body_first.unwrap_or_default();
+        description = body.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| l.trim_start_matches('#').trim().to_string()).unwrap_or_default();
     }
     Skill { name, description: description.chars().take(300).collect(), path: path.to_string() }
 }
@@ -763,6 +763,9 @@ impl Memory {
                     s.tasks.push((f.path.clone(), t));
                 }
             }
+            if cards::enabled() {
+                s.cards = self.read_cards(repo, &all.files, &commit, team).await?;
+            }
         }
         self.cache.lock().unwrap().insert(repo.to_string(), s.clone());
         Ok(s)
@@ -935,13 +938,32 @@ impl Memory {
         });
         let who = if m.name.is_empty() { m.login.clone() } else { m.name.clone() };
         let mut mem = String::new();
+        // A memory in cards (cards.rs): its facts and preferences in full
+        // within the budget (what a context.md left there uses counts),
+        // its notes in the notes' index.
+        let in_cards = |s: &Snapshot, whose: &str, team: bool, budget: usize| {
+            s.cards.as_ref().map(|set| {
+                let legacy = s.context.trim().len().min(budget);
+                cards::render(set, whose, team, budget - legacy)
+            })
+        };
+        let org_cards = in_cards(&org, "équipe", true, TEAM_CONTEXT_BUDGET);
+        let mine_cards = in_cards(&mine, &format!("à {who}"), false, MY_CONTEXT_BUDGET);
+        if let Some((block, _)) = &org_cards {
+            mem.push_str(&format!("# Ce que tu sais de l'équipe (ses fiches : assistant/fiches/)\n\n{}\n\n", if block.is_empty() { "(rien encore)" } else { block }));
+        }
         if !org.context.trim().is_empty() {
             mem.push_str(&format!("# Ce que tu sais de l'équipe (mémoire de l'équipe : assistant/context.md)\n\n{}\n\n", cut(&org.context, TEAM_CONTEXT_BUDGET)));
         }
-        mem.push_str(&format!(
-            "# Ce que tu sais de {who} (sa mémoire personnelle : context.md, lui seul la voit)\n\n{}\n\n",
-            if mine.context.trim().is_empty() { "(rien encore)".to_string() } else { cut(&mine.context, MY_CONTEXT_BUDGET) }
-        ));
+        if let Some((block, _)) = &mine_cards {
+            mem.push_str(&format!("# Ce que tu sais de {who} (ses fiches : fiches/, lui seul les voit)\n\n{}\n\n", if block.is_empty() { "(rien encore)" } else { block }));
+        }
+        if mine_cards.is_none() || !mine.context.trim().is_empty() {
+            mem.push_str(&format!(
+                "# Ce que tu sais de {who} (sa mémoire personnelle : context.md, lui seul la voit)\n\n{}\n\n",
+                if mine.context.trim().is_empty() { "(rien encore)".to_string() } else { cut(&mine.context, MY_CONTEXT_BUDGET) }
+            ));
+        }
         // Skills: the member's, then the team's, then wagudesk's common
         // ones; a name already listed hides the next levels' (M7).
         let mut seen: Vec<&str> = Vec::new();
@@ -959,16 +981,23 @@ impl Memory {
                 index(&skills, mine.skills_more + org.skills_more, "memory_list, dossier skills/")
             ));
         }
-        let notes: Vec<String> = mine
-            .notes
-            .iter()
-            .map(|n| format!("- {} (à {who}) : {}", n.path, n.title))
+        let card_notes = |c: &Option<(String, Vec<String>)>| c.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+        let notes: Vec<String> = card_notes(&mine_cards)
+            .into_iter()
+            .chain(mine.notes.iter().map(|n| format!("- {} (à {who}) : {}", n.path, n.title)))
+            .chain(card_notes(&org_cards))
             .chain(org.notes.iter().map(|n| format!("- {} (équipe) : {}", n.path, n.title)))
             .collect();
-        if !notes.is_empty() || mine.notes_more + org.notes_more > 0 {
+        let cards_more = mine.cards.as_ref().map_or(0, |c| c.more) + org.cards.as_ref().map_or(0, |c| c.more);
+        if !notes.is_empty() || mine.notes_more + org.notes_more + cards_more > 0 {
+            let in_cards = if mine_cards.is_some() || org_cards.is_some() {
+                " Une fiche [id] est le fichier fiches/<id>.md (scope \"me\") ou assistant/fiches/<id>.md (scope \"team\")."
+            } else {
+                ""
+            };
             mem.push_str(&format!(
-                "# Tes notes\n\nLe détail rangé par sujet, ici le titre seulement : quand le sujet revient, lis la note avec memory_read (scope \"me\" pour celles de {who}, \"team\" pour celles de l'équipe) avant de redemander.\n\n{}\n\n",
-                index(&notes, mine.notes_more + org.notes_more, "memory_list, dossiers notes/ et assistant/notes/")
+                "# Tes notes\n\nLe détail rangé par sujet, ici le titre seulement : quand le sujet revient, lis la note avec memory_read (scope \"me\" pour celles de {who}, \"team\" pour celles de l'équipe) avant de redemander.{in_cards}\n\n{}\n\n",
+                index(&notes, mine.notes_more + org.notes_more + cards_more, "memory_list, dossiers notes/ et assistant/notes/")
             ));
         }
         let (tz, now) = (crate::schedule::tz(), chrono::Utc::now());

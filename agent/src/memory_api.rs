@@ -11,6 +11,8 @@
 //! GET  /api/v1/memory/{scope}/file?path=     -> {path, commit, content}
 //! GET  /api/v1/memory/{scope}/log[?path=&n=] -> {entries:[{commit, short, date, author, subject, thread, other_thread, task, reverts, undone}]}
 //! POST /api/v1/memory/{scope}/revert {commit} -> {commit, reverted, files}
+//! GET  /api/v1/memory/{scope}/cards          -> {scope, commit, in_cards, cards:[{id, path, kind, title, tags, pin, body?, source, thread, other_thread, created, updated, broken?}], more, legacy}
+//!      (only with AGENT_MEMORY_CARDS, else 404: docs/MEMORY.md §12)
 //! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, head, mine, files, log, diff}], can_decide}
 //! POST /api/v1/memory/proposals/{login}/{accept|reject} {expect} -> {ok, message}
 //!      (expect: the head shown; 409 when the proposal changed since)
@@ -41,6 +43,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/memory/{scope}/file", get(file))
         .route("/api/v1/memory/{scope}/log", get(log))
         .route("/api/v1/memory/{scope}/revert", post(revert))
+        .route("/api/v1/memory/{scope}/cards", get(cards))
         .with_state(app)
 }
 
@@ -219,4 +222,51 @@ async fn decide(State(app): St, Path((login, action)): Path<(String, String)>, h
             err(StatusCode::CONFLICT, "la mémoire de l'équipe n'a pas pu changer (elle a peut-être bougé entre-temps) : rechargez et réessayez")
         }
     }
+}
+
+/// GET /api/v1/memory/{scope}/cards (docs/MEMORY.md §12, lot 1; read
+/// only): the memory as cards, when the team has AGENT_MEMORY_CARDS (404
+/// otherwise). `cards`: the cards' folder (a broken one with `broken`),
+/// then the skills and the scheduled tasks; `in_cards`: its folder holds
+/// a card; `legacy`: what is left of the files (context.md, notes/). A
+/// card's conversation is linked for its owner only, like the log.
+async fn cards(State(app): St, Path(scope): Path<String>, h: HeaderMap) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    if !crate::memory::cards::enabled() {
+        return err(StatusCode::NOT_FOUND, "la mémoire en fiches n'est pas activée pour cette équipe");
+    }
+    let (commit, in_cards, list, legacy, more) = match mem.page_cards(scope, &m).await {
+        Ok(x) => x,
+        Err(e) => return page(e),
+    };
+    let thread = |c: &crate::memory::cards::Card| c.thread.as_deref().and_then(|t| uuid::Uuid::parse_str(t).ok());
+    let ids: Vec<uuid::Uuid> = list.iter().filter_map(thread).collect();
+    let owned = match app.db.owned_threads(&m.login, &ids).await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::error!("memory cards: {e:#}");
+            Default::default()
+        }
+    };
+    let cards: Vec<Value> = list
+        .iter()
+        .map(|c| {
+            let other = c.thread.is_some() && !thread(c).is_some_and(|t| owned.contains(&t));
+            let mut v = serde_json::to_value(c).unwrap_or_default();
+            if other {
+                v["thread"] = Value::Null;
+            }
+            v["other_thread"] = json!(other);
+            v
+        })
+        .collect();
+    Json(json!({
+        "scope": if scope == Scope::Me { "me" } else { "team" },
+        "commit": Some(commit).filter(|c| !c.is_empty()),
+        "in_cards": in_cards,
+        "cards": cards,
+        "more": more,
+        "legacy": legacy,
+    }))
+    .into_response()
 }
