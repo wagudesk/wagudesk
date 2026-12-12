@@ -5,6 +5,13 @@
 // env: WGD_AGENT_BIN (default target/release/wgd-agent).
 import http from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
+// A screenshot is evidence, not a check: Chromium sometimes stalls on one
+// (Page.captureScreenshot timed out, seen on the memory page); give it 20 s,
+// then go on without it instead of aborting the whole suite.
+const snap = (p, path) => Promise.race([
+  p.screenshot({ path, fullPage: true }),
+  new Promise((_, no) => setTimeout(() => no(new Error("timed out")), 20000)),
+]).catch((e) => console.log(`screenshot ${path} skipped: ${e.message}`))
 import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -2411,12 +2418,12 @@ try {
     await m3p.waitForSelector('.passed', { timeout: 10_000 }).catch(() => {})
     const m3txt = await m3p.evaluate(() => document.querySelector('.passed')?.innerText ?? '')
     check(/Votre mémoire est passée en fiches/.test(m3txt) && /Annuler/.test(m3txt) && await m3p.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: /memoire says my memory passed in cards, with « Annuler » (phone)', m3txt)
-    await m3p.screenshot({ path: join(process.env.SHOTS, 'memoire-fiches-avis.png'), fullPage: true })
+    await snap(m3p, join(process.env.SHOTS, 'memoire-fiches-avis.png'))
     const m3clicked = await m3p.evaluate(() => { const b = [...document.querySelectorAll('.passed button')].find((e) => e.textContent.trim() === 'Annuler'); b?.click(); return !!b })
     let m3after = ''
     for (let i = 0; i < 30 && !/revenue aux fichiers/.test(m3after); i++) { await sleep(200); m3after = await m3p.evaluate(() => document.body.innerText) }
     check(m3clicked && /revenue aux fichiers/.test(m3after) && !(await m3p.$('.passed')) && m3err.length === 0, 'browser: « Annuler » puts it back in files, the notice gone', [m3after.slice(0, 400), m3err])
-    await m3p.screenshot({ path: join(process.env.SHOTS, 'memoire-fiches-annule.png'), fullPage: true })
+    await snap(m3p, join(process.env.SHOTS, 'memoire-fiches-annule.png'))
     await m3b.close()
   } else {
     x = await call('POST', '/api/v1/memory/me/migrate/undo', 'ana', {})
@@ -2497,7 +2504,7 @@ try {
   const m4err = []
   const m4until = async (p, f, arg, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f, arg); if (v) return v; await sleep(100) } return v }
   const m4click = (p, sel, text) => p.evaluate((s, t) => { const b = [...document.querySelectorAll(s)].find((e) => e.textContent.trim().startsWith(t)); b?.click(); return !!b }, sel, text)
-  const m4shot = (p, n) => p.screenshot({ path: join(process.env.SHOTS, n), fullPage: true })
+  const m4shot = (p, n) => snap(p, join(process.env.SHOTS, n))
   const m4text = (p) => p.evaluate(() => document.body.innerText)
   const m4titles = (p) => p.evaluate(() => [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()))
   // Léa's proposal touches the context.md: the migration waits (said in the preview).
@@ -2817,7 +2824,7 @@ try {
     const m5until = async (p, f, arg, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f, arg); if (v) return v; await sleep(100) } return v }
     const m5click = (p, sel, text) => p.evaluate((s, tx) => { const b = [...document.querySelectorAll(s)].find((e) => e.textContent.trim().startsWith(tx)); b?.click(); return !!b }, sel, text)
     const m5fill = (p, sel, v) => p.$eval(sel, (el, val) => { el.value = val; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })) }, v)
-    const m5shot = (p, n) => p.screenshot({ path: join(process.env.SHOTS, n), fullPage: true })
+    const m5shot = (p, n) => snap(p, join(process.env.SHOTS, n))
     const m5a = await m5page('ana', 1280, 900)
     // The admin: « Nouvelle fiche », filled, « Enregistrer ».
     await m5a.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
@@ -2947,7 +2954,7 @@ try {
       await sleep(1500) // the page keeps a stream open: never idle
       return page
     }
-    const shot = (page, name) => page.screenshot({ path: join(process.env.SHOTS, `${name}.png`), fullPage: true })
+    const shot = (page, name) => snap(page, join(process.env.SHOTS, `${name}.png`))
     const click = async (page, text) => {
       const ok = await page.evaluate((t) => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === t); b?.click(); return !!b }, text)
       await sleep(800)
