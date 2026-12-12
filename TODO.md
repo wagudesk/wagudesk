@@ -107,6 +107,10 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 
 Premier lot recommandé : 01 + 02, puis 03 à l'essai, puis le pilote 04 ; 06 si le pilote montre des étapes perdues.
 
+### Audit de l'interface, lot « Plus tard »
+
+- [x] 7C. Éditeur complet (onglet « Fichiers ») — fait le 2026-12-12 (Editor.svelte) : plusieurs fichiers en onglets (gardés en passant au terminal, marque « non enregistré » par onglet, question avant d'en fermer un non enregistré) ; état git dans l'arborescence (M, A, ?, D barré, R, U ; point sur un dossier qui contient des changements), relu avec « ↻ Liste » et après un enregistrement ; « Différences » : le fichier ouvert comparé au dernier commit, changements non enregistrés compris. Le commit reste au terminal ou à l'assistant
+
 ## Side quest : remplacer IronClaw
 
 IronClaw a peu de chances d'être maintenu : on le réimplémente à notre façon, en Rust, en s'inspirant de la pile de goose (rmcp, agent-client-protocol, axum, tokio, reqwest, schemars, opentelemetry).
