@@ -36,6 +36,7 @@ mod memory_api;
 mod notify;
 mod push;
 mod schedule;
+mod search;
 mod subtasks;
 mod suggest;
 mod view;

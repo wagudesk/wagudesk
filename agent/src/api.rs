@@ -55,6 +55,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::notify::router(app.clone()))
         .merge(crate::push::router(app.clone()))
         .merge(crate::suggest::router(app.clone()))
+        .merge(crate::search::router(app.clone()))
         .merge(crate::tasks::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),

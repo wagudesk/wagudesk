@@ -8,6 +8,9 @@
 //! French full-text index on each thread's title and summary, accents
 //! folded by `wgd_agent.fold` (no unaccent extension: it is not immutable
 //! and not always there), lexical only.
+//!
+//! Messages (search.rs, docs/BACKLOG.md 08): the same on each message's
+//! visible text, a stored column `doc` (generated) with its GIN index.
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -177,6 +180,20 @@ create or replace function wgd_agent.thread_doc(title text, summary text) return
   select to_tsvector('french'::regconfig, wgd_agent.fold(coalesce(title, '') || ' ' || coalesce(summary, '')))
 $f$;
 create index if not exists threads_fts on wgd_agent.threads using gin (wgd_agent.thread_doc(title, summary));
+-- Messages' full text (search.rs, docs/BACKLOG.md 08): what the person
+-- sees of a message, the user's and the assistant's text blocks of a
+-- visible one (no tool calls or results, no thinking), in order; French,
+-- accents folded, stored and GIN-indexed (gone with its thread).
+create or replace function wgd_agent.message_text(body jsonb) returns text language sql immutable parallel safe as $f$
+  select case when body->>'role' in ('user', 'assistant') and coalesce(body->'metadata'->>'userVisible', 'true') = 'true' and jsonb_typeof(body->'content') = 'array'
+    then coalesce((select string_agg(c.v->>'text', E'\n' order by c.n) from jsonb_array_elements(body->'content') with ordinality as c(v, n) where c.v->>'type' = 'text'), '')
+    else '' end
+$f$;
+create or replace function wgd_agent.message_doc(body jsonb) returns tsvector language sql immutable parallel safe as $f$
+  select to_tsvector('french'::regconfig, wgd_agent.fold(left(wgd_agent.message_text(body), 100000)))
+$f$;
+alter table wgd_agent.messages add column if not exists doc tsvector generated always as (wgd_agent.message_doc(body)) stored;
+create index if not exists messages_fts on wgd_agent.messages using gin (doc);
 "#;
 
 const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary, parent";
