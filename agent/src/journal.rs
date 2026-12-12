@@ -513,7 +513,7 @@ async fn reader(app: &App, h: &HeaderMap) -> Result<(Member, bool, Vec<String>),
 async fn select(app: &App, admin: bool, login: &str, keys: &[String], c: &Checked, limit: i64) -> Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(&format!(
         "select j.*, t.title as thread_title, t.owner as thread_owner,
-                exists (select 1 from wgd_agent.shares s where s.thread_id = j.thread_id and s.login = $2) as shared_with_me
+                exists (select 1 from wgd_agent.shared_access s where s.thread_id = j.thread_id and s.login = $2) as shared_with_me
          from wgd_agent.journal j left join wgd_agent.threads t on t.id = j.thread_id
          where {SEES}
            and ($4::text is null or j.kind = $4)

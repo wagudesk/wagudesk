@@ -36,7 +36,7 @@
   <div class="links">
     {#if kind === 'scheduled'}
       {#if parsed.where}<span>{parsed.where}</span>{/if}
-      <a href="{base}/activite?vue=planifiees">Voir dans « Planifiées »</a>
+      {#if origin?.path}<a href="{base}/activite/tache?{new URLSearchParams({ scope: origin.scope, path: origin.path, ...(origin.of ? { of: origin.of } : {}) })}">Page de la tâche</a>{:else}<a href="{base}/activite?vue=planifiees">Voir dans « Planifiées »</a>{/if}
     {:else if kind === 'sub' && origin?.parent}
       <span>Depuis <a href="{base}/t/{origin.parent}">{origin.parent_title || 'la conversation'}</a></span>
     {/if}

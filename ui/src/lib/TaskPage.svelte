@@ -7,9 +7,12 @@
   import { base } from './base.js'
   import { api } from './api.js'
   import Icon from './Icon.svelte'
+  import TaskShare from './TaskShare.svelte'
 
   const scope = $derived(page.url.searchParams.get('scope') ?? 'me')
   const path = $derived(page.url.searchParams.get('path') ?? '')
+  // Another member's own task shared with me (docs/BACKLOG.md 09).
+  const of = $derived(page.url.searchParams.get('of') ?? '')
   let t = $state(null)
   let error = $state('')
   let note = $state('')
@@ -18,9 +21,9 @@
   let draft = $state('')
 
   async function load() {
-    try { t = await api.scheduleTask(scope, path); error = '' } catch (e) { error = e.message }
+    try { t = await api.scheduleTask(scope, path, of); error = '' } catch (e) { error = e.message }
   }
-  $effect(() => { scope; path; void load() })
+  $effect(() => { scope; path; of; void load() })
 
   async function run() {
     busy = true; error = ''; note = ''
@@ -68,7 +71,7 @@
       <div class="meta">
         <span class="chip" class:on={t.enabled && !t.passed}>{t.passed ? 'Passée' : t.enabled ? 'Active' : 'Coupée'}</span>
         <span title={t.schedule}>{t.schedule_text} <span class="zone">({t.tz})</span></span>
-        <span>· {t.scope === 'team' ? `équipe, au nom de ${t.owner}` : 'à moi'}</span>
+        <span>· {t.scope === 'team' ? `équipe, au nom de ${t.owner}` : t.of ? `à ${t.sharing?.owner_name ?? t.of}` : 'à moi'}</span>
         <code>{t.path}</code>
       </div>
       <div class="actions">
@@ -79,9 +82,11 @@
       {#if note}<p class="note">{note}</p>{/if}
     </header>
 
+    <TaskShare {t} onchange={load} />
+
     <div class="cols">
       <div class="box">
-        <div class="bhead"><h2>Ce qu'elle fait</h2>{#if !editing}<button class="link" onclick={edit}>{t.edit === 'proposal' ? 'Proposer une modification' : 'Modifier'}</button>{/if}</div>
+        <div class="bhead"><h2>Ce qu'elle fait</h2>{#if !editing && t.edit !== 'none'}<button class="link" onclick={edit}>{t.edit === 'proposal' ? 'Proposer une modification' : 'Modifier'}</button>{/if}</div>
         {#if editing}
           <label for="task-body" class="lbl">Instructions données à l'assistant à chaque passage</label>
           <textarea id="task-body" bind:value={draft} rows="10"></textarea>
@@ -109,7 +114,7 @@
 
     <div class="box">
       <div class="bhead"><h2>Passages <span class="n">{t.runs.length}</span></h2>{#if t.runs.length}<span class="hint">Coût total : {money(total)}</span>{/if}</div>
-      {#if !t.can_run}
+      {#if !t.history}
         <p class="hint">L'historique est visible de la personne au nom de qui elle tourne et des admins.</p>
       {:else if !t.runs.length}
         <p class="hint">Pas encore passée.</p>

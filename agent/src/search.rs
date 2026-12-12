@@ -93,7 +93,7 @@ pub async fn search(app: &App, owner: &str, query: &str, exclude: Option<Uuid>, 
                   ts_rank(m.doc, q.q) as rank,
                   row_number() over (partition by m.thread_id order by ts_rank(m.doc, q.q) desc, m.seq desc) as n
            from wgd_agent.messages m join wgd_agent.threads t on t.id = m.thread_id, q
-           where (t.owner = $1 or exists (select 1 from wgd_agent.shares s where s.thread_id = t.id and s.login = $1))
+           where (t.owner = $1 or exists (select 1 from wgd_agent.shared_access s where s.thread_id = t.id and s.login = $1))
              and m.doc @@ q.q and ($3::uuid is null or t.id <> $3)
          ),
          best as (select * from found where n <= $5 order by rank desc, seq desc limit $4)

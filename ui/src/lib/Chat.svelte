@@ -463,11 +463,11 @@
       {:else}
         {#if othersGates && gates.length && !running}<div class="note"><Icon name="shield" size={14} /> Une confirmation attend la réponse de {nameOf(othersGates)}.</div>{/if}
         {#if access === 'write'}<div class="note"><Icon name="users" size={14} /> Partagée par {nameOf(threadOwner)} : l'assistant agit ici avec vos accès, et tout reste visible des personnes de la conversation.</div>{/if}
-        <Composer images={app.me?.images} files={access === 'owner' && app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
+        <Composer images={app.me?.images} files={(access === 'owner' || access === 'write') && app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
       {/if}
     </div>
     {#if prefs.panel}
-      <Panel {id} messages={partial ? [...messages, partial] : messages} {running} {gates} {queued} {failure} {files} gatesFor={othersGates ? nameOf(othersGates) : null} onshare={load} />
+      <Panel {id} messages={partial ? [...messages, partial] : messages} {running} {gates} {queued} {failure} {files} gatesFor={othersGates ? nameOf(othersGates) : null} onshare={load} nameOf={shared ? nameOf : null} />
     {/if}
   {/if}
 </div>

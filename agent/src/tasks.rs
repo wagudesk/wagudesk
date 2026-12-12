@@ -534,7 +534,7 @@ pub async fn list(app: &App, owner: &str) -> Result<Vec<Value>> {
            -- Hers: those whose last run was hers (its gates wait for her),
            -- in her threads or one shared with her (docs/BACKLOG.md 09).
            and coalesce(r.owner, t.owner) = $1
-           and (t.owner = $1 or exists (select 1 from wgd_agent.shares s where s.thread_id = t.id and s.login = $1))
+           and (t.owner = $1 or exists (select 1 from wgd_agent.shared_access s where s.thread_id = t.id and s.login = $1))
          order by (t.status = any($2)) desc, t.updated_at desc limit 60",
     )
     .bind(owner)

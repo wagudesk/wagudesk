@@ -57,8 +57,12 @@ export const api = {
   scheduleSet: (scope, path, when) => call('POST', '/schedules/schedule', { scope, path, ...when }),
   schedulePreview: (when) => call('GET', `/schedules/preview?${new URLSearchParams(when)}`),
   // The member's server machine (vm-runner): state, disk, background commands; reset.
-  scheduleTask: (scope, path) => call('GET', `/schedules/task?${new URLSearchParams({ scope, path })}`),
+  // of: another member's own task shared with me (docs/BACKLOG.md 09).
+  scheduleTask: (scope, path, of) => call('GET', `/schedules/task?${new URLSearchParams({ scope, path, ...(of ? { of } : {}) })}`),
   scheduleBody: (scope, path, body, expect) => call('POST', '/schedules/body', { scope, path, body, expect }),
+  // A whole scheduled task shared (its page and its runs): role "read" or "write".
+  taskShare: (scope, path, login, role, acknowledged) => call('PUT', '/schedules/shares', { scope, path, login, role, acknowledged }),
+  taskUnshare: (scope, path, login, of) => call('DELETE', '/schedules/shares', { scope, path, login, of }),
   // Web Push (agent/src/push.rs): the key, this device's subscription, a test.
   push: (endpoint) => call('GET', `/push${endpoint ? `?${new URLSearchParams({ endpoint })}` : ''}`),
   pushSubscribe: (s) => call('POST', '/push/subscribe', s),

@@ -277,6 +277,8 @@ pub(crate) struct Seen {
     /// team task's run an admin reads).
     pub role: &'static str,
     pub follow: Option<String>,
+    /// How an invitee has it (store::Access::via: share, task, parent).
+    pub via: Option<String>,
 }
 
 impl Seen {
@@ -291,11 +293,11 @@ impl Seen {
 /// existence is not told).
 pub(crate) async fn readable(app: &App, m: &Member, id: Uuid) -> anyhow::Result<Option<Seen>> {
     if let Some(a) = app.db.access(id, &m.login).await? {
-        return Ok(Some(Seen { thread: a.thread, owner: a.owner, role: a.role.as_str(), follow: a.follow }));
+        return Ok(Some(Seen { thread: a.thread, owner: a.owner, role: a.role.as_str(), follow: a.follow, via: a.via }));
     }
     if is_admin(m) {
         if let Some((t, owner)) = app.db.team_task_thread(id).await? {
-            return Ok(Some(Seen { thread: t, owner, role: "team", follow: None }));
+            return Ok(Some(Seen { thread: t, owner, role: "team", follow: None, via: None }));
         }
     }
     Ok(None)
@@ -380,11 +382,10 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
         if let Ok(Some(r)) = sqlx::query("select task, trigger from wgd_agent.schedule_runs where thread_id = $1").bind(id).fetch_optional(app.db.pool()).await {
             use sqlx::Row;
             let task: String = r.get("task");
-            let (scope, path) = match task.strip_prefix("team:") {
-                Some(p) => ("team", p.to_string()),
-                None => ("me", task.splitn(3, ':').nth(2).unwrap_or("").to_string()),
-            };
-            origin = json!({ "scope": scope, "path": path, "trigger": r.get::<String, _>("trigger") });
+            // `of`: another member's own task (its page opens when it is shared with me).
+            let (scope, of, path) = crate::schedule::key_parts(&task).unwrap_or(("me", None, String::new()));
+            let of = of.filter(|o| *o != m.login);
+            origin = json!({ "scope": scope, "of": of, "path": path, "trigger": r.get::<String, _>("trigger") });
         }
     } else if let Some(p) = t.parent {
         let title: Option<String> = sqlx::query_scalar("select title from wgd_agent.threads where id = $1").bind(p).fetch_optional(app.db.pool()).await.ok().flatten().flatten();
@@ -393,7 +394,7 @@ async fn thread(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respons
     let other = (seen.role == "team").then(|| seen.owner.clone());
     Json(json!({
         "thread": t, "origin": origin, "readonly": !seen.writes(), "owner": other, "messages": messages, "gates": gates, "running": live.running.load(Ordering::SeqCst), "partial": live.partial(), "queued": live.queued(),
-        "access": seen.role, "thread_owner": seen.owner, "follow": seen.follow, "shares": shares, "names": names, "gates_for": gates_for, "actor": actor,
+        "access": seen.role, "via": seen.via, "thread_owner": seen.owner, "follow": seen.follow, "shares": shares, "names": names, "gates_for": gates_for, "actor": actor,
     }))
     .into_response()
 }
@@ -478,10 +479,6 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
         Ok(s) => s,
         Err(r) => return r,
     };
-    // Files live with the thread's owner (files.rs): only she attaches them.
-    if !req.files.is_empty() && seen.owner != m.login {
-        return err(StatusCode::FORBIDDEN, "seule la personne qui a créé la conversation peut y joindre des fichiers");
-    }
     // The same message again (a retry): nothing new.
     match app.db.has_client_message(thread, client).await {
         Ok(true) => return (StatusCode::OK, Json(json!({ "run": false, "duplicate": true }))).into_response(),
@@ -502,7 +499,7 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     // Notes only the model reads: where the images and files are.
     let mut notes = Vec::new();
     if !req.files.is_empty() {
-        match crate::files::prepare(&app, &m.login, thread, &req.files).await {
+        match crate::files::prepare(&app, &seen.owner, thread, &req.files).await {
             Ok((shown, note)) => {
                 message.metadata.set_operation_note("wgd", "files", shown);
                 notes.push(note);
@@ -513,7 +510,7 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
     let message = message.with_id(client.to_string());
     // A model that does not see images reads them with mcp-site's image_read.
     if !req.images.is_empty() && app.model.supports_vision != Some(true) {
-        match attach(&app, &m.login, thread, client, &req.images).await {
+        match attach(&app, &seen.owner, thread, client, &req.images).await {
             Ok(note) => notes.push(note),
             Err(e) => tracing::warn!(thread = %thread, "images for image_read: {e:#}"),
         }

@@ -3,15 +3,20 @@
 //! the `attach` volume (AGENT_ATTACH_DIR), next to the images kept for
 //! image_read:
 //!
-//!   <AGENT_ATTACH_DIR>/tenants/wgd/users/<login>/attachments/<thread>/<id>
+//!   <AGENT_ATTACH_DIR>/tenants/wgd/users/<owner>/attachments/<thread>/<id>
 //!
+//! One directory per thread, its owner's: a shared thread's participant
+//! (docs/BACKLOG.md 09, `write`) attaches files there too, each recorded
+//! with its author (wgd_agent.thread_files); they go with the thread.
+//! Same limits for everyone (FILE_MAX, FILES_MAX a message).
 //! `<id>` = 8 hex chars, '-', the file's name made safe ([A-Za-z0-9._-]).
 //! The model sees `/workspace/attachments/<thread>/<id>` (`model_path`),
 //! the path mcp-site's image_read already reads; any other tool (vm_put…)
-//! turns it back into the file with `resolve`, for the member speaking only.
+//! turns it back into the file with `resolve`, for a member who may open
+//! that thread only (so a participant's run reads the thread's files).
 //! Whatever lands in the thread's directory (a tool's output too) is listed
-//! in the page's side panel and served back to its owner (and to its
-//! invitees while it is shared, docs/BACKLOG.md 09).
+//! in the page's side panel and served back to its owner and to its
+//! invitees while it is shared (to read: download only).
 
 use crate::App;
 use axum::{
@@ -61,13 +66,22 @@ pub fn model_path(thread: Uuid, id: &str) -> String {
 }
 
 /// The file behind a path the model saw (`/workspace/attachments/<thread>/
-/// <id>`), among `login`'s own attachments; None if it is not one.
-pub fn resolve(app: &App, login: &str, path: &str) -> Option<PathBuf> {
+/// <id>`), for the run of `login`: in the directory of a thread she may
+/// open (hers, or shared with her: its owner's directory, where a
+/// participant's files are kept too, docs/BACKLOG.md 09), else among her
+/// own (images a participant attached before); None if it is not one.
+pub async fn resolve(app: &App, login: &str, path: &str) -> Option<PathBuf> {
     let rest = path.trim().strip_prefix("/workspace/attachments/")?;
     let (thread, id) = rest.split_once('/')?;
     let thread = Uuid::parse_str(thread).ok()?;
     if !valid_id(id) {
         return None;
+    }
+    if let Ok(Some(a)) = app.db.access(thread, login).await {
+        let f = thread_dir(app, &a.owner, thread)?.join(id);
+        if f.is_file() {
+            return Some(f);
+        }
     }
     let f = thread_dir(app, login, thread)?.join(id);
     f.is_file().then_some(f)
@@ -149,15 +163,16 @@ fn size_fr(n: u64) -> String {
     }
 }
 
-/// The member and the thread's directory (its owner's), or the answer to
-/// give. A shared thread's files are read by its invitees too
-/// (docs/BACKLOG.md 09); only its owner adds some (`upload`): 403 for an
-/// invitee, 404 for anyone else (as for an unknown thread).
+/// The member and the thread's directory (its owner's: the thread's one
+/// place), or the answer to give. A shared thread's files are read by its
+/// invitees too (docs/BACKLOG.md 09); its owner and the invitees taking
+/// part add some (`upload`): 403 for one who may only read, 404 for
+/// anyone else (as for an unknown thread).
 async fn owned(app: &App, h: &HeaderMap, id: &str, upload: bool) -> Result<(String, Uuid, PathBuf), Response> {
     let m = crate::api::who(app, h)?;
     let thread = Uuid::parse_str(id).map_err(|_| err(StatusCode::BAD_REQUEST, "identifiant : un UUID"))?;
     let owner = match app.db.access(thread, &m.login).await {
-        Ok(Some(a)) if upload && a.owner != m.login => return Err(err(StatusCode::FORBIDDEN, "seule la personne qui a créé la conversation peut y joindre des fichiers")),
+        Ok(Some(a)) if upload && a.role == crate::store::Role::Read => return Err(err(StatusCode::FORBIDDEN, "lecture seule : vous ne pouvez pas joindre de fichier à cette conversation")),
         Ok(Some(a)) => a.owner,
         Ok(None) => return Err(err(StatusCode::NOT_FOUND, "fil inconnu")),
         Err(e) => {
@@ -176,7 +191,7 @@ struct UploadQ {
 
 /// POST …/files?name=<the file's name>, the bytes as the body.
 async fn upload(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<UploadQ>, body: Bytes) -> Response {
-    let (_, _, dir) = match owned(&app, &h, &id, true).await {
+    let (login, thread, dir) = match owned(&app, &h, &id, true).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -192,8 +207,14 @@ async fn upload(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String
         tracing::error!("upload: {e:#}");
         return err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne");
     }
+    // Who attached it (a participant's too: docs/BACKLOG.md 09).
+    if let Err(e) = app.db.add_thread_file(thread, &fid, &login).await {
+        tracing::error!("upload: {e:#}");
+        let _ = tokio::fs::remove_file(dir.join(&fid)).await;
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne");
+    }
     let mime = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).filter(|m| !m.is_empty() && m.len() < 120).unwrap_or_else(|| mime_of(&fid));
-    Json(json!({ "file": { "id": fid, "name": q.name.trim(), "mime": mime, "size": body.len() } })).into_response()
+    Json(json!({ "file": { "id": fid, "name": q.name.trim(), "mime": mime, "size": body.len(), "author": login } })).into_response()
 }
 
 /// The thread's files, the newest last; the names the user gave them.
@@ -214,6 +235,8 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>)
             }
         }
     }
+    // Who attached each (none said: its owner, from before, or a tool's output).
+    let authors = app.db.thread_file_authors(thread).await.unwrap_or_default();
     let mut files = Vec::new();
     if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
         while let Ok(Some(e)) = rd.next_entry().await {
@@ -224,7 +247,7 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>)
             }
             let at = meta.modified().ok().map(chrono::DateTime::<chrono::Utc>::from);
             let name = names.get(&id).cloned().unwrap_or_else(|| display_name(&id).to_string());
-            files.push(json!({ "id": id, "name": name, "mime": mime_of(&id), "size": meta.len(), "at": at }));
+            files.push(json!({ "id": id, "name": name, "mime": mime_of(&id), "size": meta.len(), "at": at, "author": authors.get(&id) }));
         }
     }
     files.sort_by(|a, b| a["at"].as_str().cmp(&b["at"].as_str()));
@@ -286,12 +309,13 @@ pub struct FileRef {
 
 /// The files of a message, checked: what the page shows (an operation note
 /// on the user's message, never sent to the model) and the note only the
-/// model reads (where they are, the text of small ones).
-pub async fn prepare(app: &App, login: &str, thread: Uuid, refs: &[FileRef]) -> Result<(Value, Message), (StatusCode, &'static str)> {
+/// model reads (where they are, the text of small ones). `owner`: the
+/// thread's (its directory holds every file of it, a participant's too).
+pub async fn prepare(app: &App, owner: &str, thread: Uuid, refs: &[FileRef]) -> Result<(Value, Message), (StatusCode, &'static str)> {
     if refs.len() > FILES_MAX {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "8 fichiers au plus par message"));
     }
-    let dir = thread_dir(app, login, thread).ok_or((StatusCode::UNPROCESSABLE_ENTITY, "pas de pièces jointes sur ce serveur"))?;
+    let dir = thread_dir(app, owner, thread).ok_or((StatusCode::UNPROCESSABLE_ENTITY, "pas de pièces jointes sur ce serveur"))?;
     let mut shown = Vec::new();
     let mut lines = Vec::new();
     for f in refs {

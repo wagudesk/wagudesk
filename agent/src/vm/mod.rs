@@ -538,8 +538,9 @@ impl Tools {
                 if self.app.attach_dir.is_none() {
                     return Err("chat attachments are not available here (AGENT_ATTACH_DIR not set)".into());
                 }
-                // Among the caller's own attachments only (files.rs).
+                // The attachments of a thread the caller may open (hers, or shared with her: files.rs).
                 let file = crate::files::resolve(&self.app, &c.login, p)
+                    .await
                     .ok_or_else(|| format!("no such attachment: {p} (a path /workspace/attachments/<thread>/<file>, as given in the conversation)"))?;
                 let size = tokio::fs::metadata(&file).await.map_err(|_| format!("no such attachment: {p}"))?.len();
                 if size > FILE_MAX as u64 {
