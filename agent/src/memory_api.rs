@@ -8,12 +8,17 @@
 //! workspace or GitHub.
 //!
 //! GET  /api/v1/memory/{scope}/files          -> {scope, commit, files:[{path, size}], can_undo, settings?}
-//! GET  /api/v1/memory/{scope}/file?path=     -> {path, commit, content}
+//! GET  /api/v1/memory/{scope}/file?path=[&rev=] -> {path, commit, content}
+//!      (rev: a commit of its history instead of main, a card's old version)
 //! GET  /api/v1/memory/{scope}/log[?path=&n=] -> {entries:[{commit, short, date, author, subject, thread, other_thread, task, reverts, undone}]}
 //! POST /api/v1/memory/{scope}/revert {commit} -> {commit, reverted, files}
 //! GET  /api/v1/memory/{scope}/cards          -> {scope, commit, in_cards, cards:[{id, path, kind, title, tags, pin, body?, source, thread, other_thread, created, updated, broken?}], more, legacy}
 //!      (only with AGENT_MEMORY_CARDS, else 404: docs/MEMORY.md §12; and
-//!      migration: {commit, date, auto, undone} | null, the latest one)
+//!      migration: {commit, date, auto, undone} | null, the latest one;
+//!      budget: {used, max, legacy, titles} | null, the prompt's gauge, lot 4)
+//! POST /api/v1/memory/{scope}/cards/{id}/restore {commit, expect?} -> {status: saved|proposed|unchanged, message, id}
+//!      (« Revenir à cette version », §12.4, lot 4: the card's text at that
+//!      commit as a new commit; a member on the team: a card's proposal)
 //! POST /api/v1/memory/{scope}/migrate {dry_run, expect} -> preview {commit, cards, removed, kept, blocked}
 //!      or {commit, cards, message} (one commit `Wagu-Migration: 1`; the
 //!      team's by an admin, 409 while a `wagu/memoire-<login>` proposal
@@ -57,6 +62,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/memory/{scope}/log", get(log))
         .route("/api/v1/memory/{scope}/revert", post(revert))
         .route("/api/v1/memory/{scope}/cards", get(cards))
+        .route("/api/v1/memory/{scope}/cards/{*rest}", post(card_action))
         .route("/api/v1/memory/{scope}/migrate", post(migrate))
         .route("/api/v1/memory/{scope}/migrate/undo", post(unmigrate))
         .with_state(app)
@@ -118,12 +124,14 @@ struct PathQ {
     path: Option<String>,
     #[serde(default)]
     n: Option<u32>,
+    #[serde(default)]
+    rev: Option<String>,
 }
 
 async fn file(State(app): St, Path(scope): Path<String>, h: HeaderMap, Query(q): Query<PathQ>) -> Response {
     let (m, mem, scope) = open!(app, h, Some(&scope));
     let path = q.path.unwrap_or_default();
-    match mem.page_file(scope, &m, &path).await {
+    match mem.page_file(scope, &m, &path, q.rev.as_deref()).await {
         Ok((content, commit)) => Json(json!({ "path": path.trim(), "commit": commit, "content": content })).into_response(),
         Err(e) => page(e),
     }
@@ -267,7 +275,7 @@ async fn cards(State(app): St, Path(scope): Path<String>, h: HeaderMap) -> Respo
     if !crate::memory::cards::enabled() {
         return err(StatusCode::NOT_FOUND, "la mémoire en fiches n'est pas activée pour cette équipe");
     }
-    let (commit, in_cards, list, legacy, more) = match mem.page_cards(scope, &m).await {
+    let crate::memory::cards::PageCards { commit, in_cards, cards: list, legacy, more, budget } = match mem.page_cards(scope, &m).await {
         Ok(x) => x,
         Err(e) => return page(e),
     };
@@ -305,8 +313,32 @@ async fn cards(State(app): St, Path(scope): Path<String>, h: HeaderMap) -> Respo
         "more": more,
         "legacy": legacy,
         "migration": migration,
+        "budget": budget,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct RestoreReq {
+    commit: String,
+    #[serde(default)]
+    expect: Option<String>,
+}
+
+/// POST /api/v1/memory/{scope}/cards/{id}/restore (lot 4): `rest` is
+/// `<id>/<action>` (an id may hold a `/`: `skill/devis`). Editing a card
+/// from the page (create, change, delete) is lot 5.
+async fn card_action(State(app): St, Path((scope, rest)): Path<(String, String)>, h: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    if !crate::memory::cards::enabled() {
+        return err(StatusCode::NOT_FOUND, "la mémoire en fiches n'est pas activée pour cette équipe");
+    }
+    let Some((id, "restore")) = rest.rsplit_once('/') else { return err(StatusCode::NOT_FOUND, "action inconnue (restore)") };
+    let Ok(req) = serde_json::from_value::<RestoreReq>(body) else { return err(StatusCode::BAD_REQUEST, "commit : la version à remettre") };
+    match mem.page_restore(scope, &m, id, &req.commit, req.expect.as_deref()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => page(e),
+    }
 }
 
 #[derive(Deserialize)]

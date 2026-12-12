@@ -845,8 +845,9 @@ l'admin qui ouvre le fil d'une tâche d'équipe d'un membre (M4, partiel).
 
 ## 12. La mémoire en fiches (audit 10C) : décidé
 
-État : **décidé le 2026-12-12** ; les lots 1 (format et lecture), 2 (outils de fiche) et 3
-(migration) sont codés, les lots 4 à 6 restent (§12.8).
+État : **décidé le 2026-12-12** ; les lots 1 (format et lecture), 2 (outils de fiche), 3
+(migration) et 4 (la page en fiches, en lecture) sont codés, les lots 5 et 6
+restent (§12.8).
 Les réponses de l'utilisateur aux questions du §12.9 :
 
 - **Q1** : **une branche par fiche** pour les propositions d'un membre
@@ -1160,7 +1161,9 @@ parlent en `(scope, id)` et laissent le serveur écrire l'en-tête :
 - **Historique et « Annuler »** : l'historique d'une fiche est
   `GET /{scope}/log?path=<chemin de la fiche>` (existe). « Revenir à
   cette version » écrit le contenu de la fiche à ce commit-là (un commit
-  normal, `Wagu-Revert: <commit>`), au lieu d'un `revert` git : un commit
+  normal, `Wagu-Restore: <commit>` — pas `Wagu-Revert`, qui marque le
+  commit nommé « annulé », la migration comprise, lot 4), au lieu d'un
+  `revert` git : un commit
   qui touche plusieurs fiches (la migration, une proposition fusionnée)
   ne bloque pas, et il n'y a pas de conflit. « Oublier » de la carte
   « Retenu » garde le `revert` du commit (`undo` ; un outil de fiche n'en
@@ -1289,7 +1292,10 @@ budget:{used, max}, legacy:[…]}` ; `POST /{scope}/cards` (créer) ;
 /proposals/{login}/cards/{id}/{accept|reject|replace} {expect}`
 (`expect` = la `head` montrée ; `replace` en cas de conflit, §12.4) ;
 `POST /{scope}/migrate {dry_run, expect?}`. `GET /{scope}/cards` est
-fait au lot 1 (lecture seule, sans `author` ni `budget` : lot 4).
+fait au lot 1 (lecture seule) ; `budget` (`{used, max, legacy, titles}`)
+et `POST /{scope}/cards/{id}/restore {commit, expect?}` au lot 4 ; pas
+d'`author` par fiche dans la liste (un `log` par fiche : trop cher pour
+300 fiches), le lecteur le prend dans l'historique de la fiche.
 
 ### 12.7 Risques, et ce qui n'en fait pas partie
 
@@ -1652,6 +1658,100 @@ changement ; déploiement seulement avec accord.
    historique d'une fiche, « Revenir à cette version », aperçu et bouton
    de migration. *Tests* : API dans `tests/agent.mjs`, Chromium
    (téléphone compris).
+
+   **Fait (2026-12-12).** Toujours derrière `AGENT_MEMORY_CARDS` : sans
+   lui (`GET /{scope}/cards` en 404), la page est celle d'avant, octet
+   pour octet à l'écran ; une mémoire pas en fiches garde la page des
+   fichiers, avec l'offre de migration en plus. Ce qui est codé :
+   - **la migration depuis la page** : l'onglet « Équipe » d'une mémoire
+     pas en fiches dit à un membre ce que c'est et qu'un admin s'en charge
+     (pas de bouton) ; à un admin, « Voir l'aperçu du passage en fiches »
+     (`dry_run`) : le nombre de fiches par genre, chaque fiche à déplier
+     (titre, id, corps en Markdown), les fichiers retirés et gardés,
+     `blocked` affiché tel quel (« Pas encore : une proposition de lea
+     touche… ») avec « Passer en fiches » grisé ; puis le bouton, qui
+     envoie le `commit` de l'aperçu en `expect` (un 409 « a changé »
+     recharge l'aperçu). « Ma mémoire » offre la même chose (« Vous avez
+     remis votre mémoire en fichiers » après un « Annuler ») quand elle a
+     des fichiers ;
+   - **les fiches** (une mémoire en fiches, `?scope=&card=`) : groupées
+     par genre (Faits, Préférences, Notes, Skills, Tâches), chacune une
+     carte (titre, « épinglée », « à réparer », « titre seulement », le
+     début du corps, les étiquettes, la date) ; filtres en puces (genre
+     avec les nombres, « Épinglées », « À réparer » s'il y en a), une
+     liste d'étiquettes, tri « récentes » ou A-Z, recherche dans le titre,
+     l'id et le corps (accents ignorés ; le corps d'une note n'est pas
+     dans la liste : son titre seulement) ; la jauge « Faits et
+     préférences : 0,4 Ko sur 8 Ko dans le prompt » (avec la part d'un
+     `context.md` resté là) et le nombre de fiches « titre seulement » ;
+   - **`budget`** dans `GET /{scope}/cards` (`cards::budget`, la même
+     coupe que le prompt : `fit` est partagé avec `render`) : `{used,
+     max, legacy, titles}` (`titles` : les ids « titre seulement ») ;
+   - **le lecteur** : titre, genre, champs (étiquettes, d'où — une
+     conversation, une tâche, le passage en fiches —, le lien vers la
+     conversation pour son propriétaire, créée, modifiée, dernier
+     changement et son auteur pris dans l'historique, le fichier), le
+     corps en Markdown sans l'en-tête (une fiche « à réparer » : son texte
+     brut et pourquoi), « Ouvrir la tâche » pour une tâche ; sur un
+     téléphone la liste ou le lecteur (« Toutes les fiches » pour
+     revenir) ;
+   - **l'historique d'une fiche** (`log?path=`) avec « Voir cette
+     version » (`GET /{scope}/file?path=&rev=<commit>`, nouveau) et
+     **« Revenir à cette version »** : `POST /{scope}/cards/{id}/restore
+     {commit, expect}` (`Memory::page_restore`) écrit le texte de la
+     fiche à ce commit (pris dans l'historique de `main`) par
+     `card_change`, donc sur `main` pour sa mémoire et pour une admin, en
+     proposition `wagu/fiche-<login>/<id>` pour un membre sur l'équipe
+     (le bouton dit alors « Proposer cette version ») ; `expect` = le
+     commit de la liste (une fiche changée depuis : 409) ; message
+     « Fiche <id> : retour à la version <court> », trailer
+     `Wagu-Restore: <commit>` ; même texte : rien d'écrit
+     (`unchanged`) ; une version où la fiche n'existait pas : 409 ;
+   - **« Revenir aux fichiers »** en bas de la liste (sa mémoire, ou
+     l'équipe pour un admin, avec confirmation), et « Fichiers de la
+     mémoire » (`?vue=fichiers` : réglages, pièces jointes, l'historique
+     de tout) avec « ← Les fiches ».
+
+   **Choix et écarts** : `Wagu-Restore` au lieu du `Wagu-Revert` prévu
+   au §12.4 (revenir à la version de la migration aurait marqué la
+   migration « annulée » et faussé `last_migration`) ; pas d'`author`
+   par fiche dans la liste (§12.6) ; « depuis une conversation / une
+   tâche / à la main » n'est pas un filtre (la source est dans le
+   lecteur) ; la restauration d'un skill ou d'une tâche marche aussi
+   (son fichier), sans test à part.
+
+   Tests (84 `cargo test`, 594 dans `tests/agent.mjs`, 0 en échec) :
+   `cargo test` de l'agent (1 de plus : `budget_gauge`, la jauge
+   suit la coupe du prompt, `context.md` compris) ; `tests/agent.mjs`,
+   bloc « Memory cards, lot 4 » : la route sans migration (pas de
+   jauge) ; dans Chromium, un membre lit pourquoi (pas de bouton),
+   l'admin voit l'aperçu bloqué par la proposition de Léa (dit tel quel,
+   bouton grisé), puis l'aperçu (genres, retirés, gardés) et migre ; la
+   jauge (`budget`, une fiche « titre seulement ») ; les fiches par
+   genre, filtre par genre, recherche dans les corps (accents), rien
+   trouvé puis « Tout montrer », filtre par étiquette ; le lecteur
+   (`?card=`, champs, Markdown sans en-tête, historique) ; l'historique
+   d'une fiche après un `card_edit`, `file?rev=` (400 sinon) ; Léa sur
+   téléphone (le lecteur seul, « Proposer cette version », pas de
+   « Revenir aux fichiers », pas de défilement horizontal) ; « Revenir à
+   cette version » par l'admin depuis la page (`Wagu-Restore`, la
+   migration pas marquée annulée) ; Léa : une proposition, `main`
+   intact ; 409 sur une fiche changée depuis, 409 sur une version sans
+   la fiche, 404 sur un commit inconnu, rien d'écrit pour le même texte,
+   404 pour les autres actions (lot 5) ; « Revenir aux fichiers » depuis
+   la page ; sans le drapeau, pas de route `restore`.
+
+   **Pour le lot 5** : commencer par les routes d'écriture de fiche
+   (`POST /{scope}/cards` créer, `POST /{scope}/cards/{id}` `{expect,
+   title?, kind?, tags?, pin?, body?}`, `…/delete {expect}`) dans
+   `card_action` (memory_api.rs, qui ne connaît que `restore`), sur
+   `card_change` comme `page_restore` ; puis l'éditeur (M12) dans le
+   lecteur (il a déjà les champs et le corps ; « Enregistrer » /
+   « Proposer », `expect` = le commit de la liste), « Nouvelle fiche »
+   en tête de la liste ; puis les propositions par fiche dans la page
+   (avant / après champ par champ, conflit, « Remplacer », « Tout
+   accepter » par membre) — aujourd'hui une proposition de fiche s'y
+   montre en diff de fichier, comme les autres.
 5. **Modifier et proposer par fiche** : éditeur (M12), routes de fiche,
    propositions lues par branche de fiche, accepter (fusion de la
    branche) / refuser (branche effacée) / remplacer (conflit), « Tout

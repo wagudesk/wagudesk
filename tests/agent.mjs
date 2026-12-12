@@ -2465,6 +2465,204 @@ try {
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
 
+  // ---------- Memory cards, lot 4 ----------
+  // docs/MEMORY.md §12.6 (the « Mémoire » page in cards, read only): the
+  // migration offered from the « Équipe » tab (a member reads why; an admin
+  // previews, `blocked` said as is, then migrates), the cards listed by
+  // kind with filters, search and the prompt's gauge (`budget`), a card's
+  // reader and history, « Revenir à cette version » (a new commit
+  // `Wagu-Restore`; a member's: a card's proposal), « Revenir aux
+  // fichiers ». In Chromium when there is one (desktop and phone), else by
+  // the API. Taken out at the end.
+  const m4Ws = { ...repos.workspace.main.files }, m4Ana = { ...repoOf('user-ana').main.files }, m4Lea = { ...repoOf('user-lea').main.files }
+  Object.assign(repos.workspace.main.files, {
+    'assistant/context.md': '# Contexte\n\nL\'Atelier fait des bijoux (M4-ORG).\n\n- Toujours vouvoyer les clients (M4-VOUS).\n- Livraison le vendredi.\n\n## Horaires\n\nDu mardi au samedi (M4-H).\n\n## Couleurs\n\nOr et argent, **jamais** de plaqué (M4-COUL).\n',
+    'assistant/notes/fournisseurs.md': '# Fournisseurs d\'argent\nLa maison Durand, à Lyon (M4-NOTE).\n',
+    'assistant/notes/plan.pdf': 'PDF',
+  })
+  repos.workspace.main.commit = newId()
+  const m4Before = repos.workspace.main.commit
+  const m4Wf = () => repos.workspace.main.files
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  x = await call('GET', '/api/v1/memory/team/cards')
+  check(x.status === 200 && x.json.in_cards === false && x.json.budget === null, 'GET /memory/team/cards before the migration: not in cards, no gauge', x.json)
+  // A card added by hand after the migration: tags, and too big for the prompt.
+  const m4AddGros = () => {
+    repos.workspace.main.files['assistant/fiches/m4-gros.md'] = `---\nkind: fait\ntitle: Gros fait\ntags: boutique, m4tag\n---\n${'G'.repeat(8000)} (M4-GROS)\n`
+    repos.workspace.main.commit = newId()
+  }
+  const m4UI = !!(process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR)
+  let m4b = null, m4p = null, m4l = null
+  const m4err = []
+  const m4until = async (p, f, arg, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f, arg); if (v) return v; await sleep(100) } return v }
+  const m4click = (p, sel, text) => p.evaluate((s, t) => { const b = [...document.querySelectorAll(s)].find((e) => e.textContent.trim().startsWith(t)); b?.click(); return !!b }, sel, text)
+  const m4shot = (p, n) => p.screenshot({ path: join(process.env.SHOTS, n), fullPage: true })
+  const m4text = (p) => p.evaluate(() => document.body.innerText)
+  const m4titles = (p) => p.evaluate(() => [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()))
+  // Léa's proposal touches the context.md: the migration waits (said in the preview).
+  await propose('- Fermé en août (M4-PROP).')
+  if (m4UI) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    m4b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const page4 = async (login, w, h) => {
+      const p = await m4b.newPage()
+      p.on('pageerror', (e) => m4err.push(e.message))
+      p.on('dialog', (d) => d.accept())
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': login })
+      await p.setViewport({ width: w, height: h, deviceScaleFactor: 1 })
+      return p
+    }
+    m4p = await page4('ana', 1280, 900)
+    m4l = await page4('lea', 390, 900)
+    // A member: why, no button.
+    await m4l.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    const m4lm = await m4until(m4l, () => document.querySelector('.migr')?.innerText)
+    check(/encore en fichiers/.test(m4lm || '') && /Un admin peut la passer en fiches/.test(m4lm) && !(await m4l.$('.migr button')), 'browser (member): the team\'s memory not in cards, why, and no migration button', m4lm)
+    // The admin: the preview, blocked by Léa's proposal (said as is).
+    await m4p.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => !!document.querySelector('.migr button'))
+    await m4click(m4p, '.migr button', 'Voir l\'aperçu')
+    const m4bl = await m4until(m4p, () => document.querySelector('.migr .blocked')?.innerText)
+    const m4dis = await m4p.evaluate(() => [...document.querySelectorAll('.migr button')].find((b) => b.textContent.trim() === 'Passer en fiches')?.disabled)
+    check(/Pas encore : une proposition de lea touche assistant\/context\.md : tranchez-la d'abord/.test(m4bl || '') && m4dis === true && !m4Wf()['assistant/fiches/horaires.md'], 'browser: the preview says what blocks it (Léa\'s proposal), « Passer en fiches » disabled', m4bl)
+    await m4shot(m4p, 'memoire-fiches4-apercu-bloque.png')
+    delete repos.workspace['wagu/memoire-lea']
+    await m4click(m4p, '.migr button', 'Fermer l\'aperçu')
+    await m4until(m4p, () => !!document.querySelector('.migr button'))
+    await m4click(m4p, '.migr button', 'Voir l\'aperçu')
+    const m4pv = await m4until(m4p, () => !document.querySelector('.migr .blocked') && document.querySelector('.pgroups') && document.querySelector('.migr').innerText)
+    check(/Rien n'est encore écrit/.test(m4pv || '') && /Faits \(\d+\)/i.test(m4pv) && /Préférences \(1\)/i.test(m4pv) && /Notes \(\d+\)/i.test(m4pv) && /Fournisseurs d'argent/.test(m4pv) && /Couleurs/.test(m4pv) && /Retirés.*assistant\/context\.md/s.test(m4pv) && /Gardés tels quels.*assistant\/notes\/plan\.pdf/s.test(m4pv),
+      'browser: the preview, cards by kind, files removed and kept', m4pv)
+    await m4shot(m4p, 'memoire-fiches4-apercu.png')
+    await m4click(m4p, '.migr button', 'Passer en fiches')
+    await m4until(m4p, () => document.querySelectorAll('.ccard').length > 0)
+  } else {
+    delete repos.workspace['wagu/memoire-lea']
+    x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
+    x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: false, expect: x.json?.commit })
+  }
+  const m4Mig = repos.workspace.main.commit
+  check(gitOps.at(-1)?.message === 'Mémoire passée en fiches\n\nWagu-Migration: 1' && /Du mardi au samedi \(M4-H\)/.test(m4Wf()['assistant/fiches/horaires.md'] || '') && !('assistant/context.md' in m4Wf()), 'migrated from the page: the one commit, the cards written', gitOps.at(-1)?.message)
+  m4AddGros()
+  x = await call('GET', '/api/v1/memory/team/cards')
+  const m4Cards = x.json
+  const m4b0 = m4Cards?.budget
+  check(x.status === 200 && m4Cards.in_cards && m4b0?.max === 8192 && m4b0.legacy === 0 && m4b0.used > 100 && m4b0.used < 1000 && JSON.stringify(m4b0.titles) === '["m4-gros"]',
+    'GET /memory/team/cards: the gauge (`budget`: bytes used of 8 KiB, the card past it « titre seulement »)', m4b0)
+  if (m4UI) {
+    await m4p.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => document.querySelectorAll('.ccard').length > 0 && document.querySelector('.gauge'))
+    const m4groups = await m4p.evaluate(() => [...document.querySelectorAll('.clist .group')].map((e) => e.textContent.trim()))
+    const m4gauge = await m4p.evaluate(() => document.querySelector('.gauge')?.innerText ?? '')
+    const m4gros = await m4p.evaluate(() => [...document.querySelectorAll('.ccard')].find((e) => /Gros fait/.test(e.innerText))?.innerText ?? '')
+    check(JSON.stringify(m4groups.filter((g) => ['Faits', 'Préférences', 'Notes', 'Skills'].includes(g))) === '["Faits","Préférences","Notes","Skills"]' && /Faits et préférences : .* sur 8 Ko dans le prompt/.test(m4gauge) && /1 fiche en « titre seulement »/.test(m4gauge) && /titre seulement/.test(m4gros) && /m4tag/.test(m4gros),
+      'browser: the cards grouped by kind, the gauge, a card « titre seulement » with its tags', [m4groups, m4gauge, m4gros])
+    await m4shot(m4p, 'memoire-fiches4-liste.png')
+    await m4click(m4p, '.filter', 'Notes')
+    const m4notes = await m4until(m4p, () => { const t = [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()); return t.includes('Fournisseurs d\'argent') && !t.includes('Couleurs') && t })
+    await m4click(m4p, '.filter', 'Notes')
+    await m4p.type('.search', 'plaqué')
+    const m4found = await m4until(m4p, () => { const t = [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()); return t.length === 1 && t })
+    await m4p.$eval('.search', (el) => { el.value = 'rien-de-tel'; el.dispatchEvent(new Event('input', { bubbles: true })) })
+    const m4none = await m4until(m4p, () => /Aucune fiche ne correspond/.test(document.querySelector('.clist')?.innerText || ''))
+    await m4click(m4p, '.clist .link', 'Tout montrer')
+    await m4p.select('select[aria-label="Étiquette"]', 'm4tag')
+    const m4tagged = await m4until(m4p, () => { const t = [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()); return t.length === 1 && t })
+    await m4p.select('select[aria-label="Étiquette"]', '')
+    check(!!m4notes && JSON.stringify(m4found) === '["Couleurs"]' && m4none && JSON.stringify(m4tagged) === '["Gros fait"]' && (await m4titles(m4p)).length >= 8,
+      'browser: filter by kind, search in the bodies (accents), nothing found then « Tout montrer », filter by tag', [m4notes, m4found, m4none, m4tagged])
+    await m4click(m4p, '.ccard', 'Couleurs')
+    const m4rd = await m4until(m4p, () => document.querySelector('.rbody strong') && document.querySelector('.log li .subj') && document.querySelector('.reader').innerText)
+    check(/Couleurs/.test(m4rd || '') && /Fait/.test(m4rd) && /le passage en fiches/.test(m4rd) && /assistant\/fiches\/couleurs\.md/.test(m4rd) && /Mémoire passée en fiches/.test(m4rd) && /version actuelle/.test(m4rd) && !/Revenir à cette version/.test(m4rd) && await m4p.evaluate(() => document.querySelector('.rbody strong')?.textContent === 'jamais' && !/kind:/.test(document.querySelector('.rbody').innerText)) && new URL(m4p.url()).searchParams.get('card') === 'couleurs',
+      'browser: a card in its reader (?card=), its fields, its body in Markdown without its header, its history', m4rd)
+    await m4shot(m4p, 'memoire-fiches4-lecteur.png')
+  }
+  // A card changed by the assistant, then its history and « Revenir à cette version ».
+  const m4T = randomUUID()
+  await call('PUT', `/api/v1/threads/${m4T}`)
+  script.push({ tool: 'memory__card_edit', args: { scope: 'team', id: 'horaires', old: 'Du mardi au samedi (M4-H).', new: 'Tous les jours (M4-EDIT).' }, id: 'call_m4_edit' }, { text: 'Changé.' })
+  t = await turn(m4T, { text: 'Nos horaires changent' })
+  t = await turn(m4T, { gate: 'call_m4_edit', allow: true })
+  const m4Edit = repos.workspace.main.commit
+  check(/M4-EDIT/.test(m4Wf()['assistant/fiches/horaires.md'] || ''), 'the assistant changed a card (the history has two versions)', result(t))
+  x = await call('GET', '/api/v1/memory/team/log?path=assistant/fiches/horaires.md')
+  const m4log = x.json?.entries ?? []
+  check(m4log.length >= 2 && m4Edit.startsWith(m4log[0].commit.slice(0, 7)) && m4log[1].subject === 'Mémoire passée en fiches', 'a card\'s history: the log of its file', m4log.map((e) => e.subject))
+  x = await call('GET', `/api/v1/memory/team/file?path=assistant/fiches/horaires.md&rev=${m4Mig}`)
+  check(x.status === 200 && /Du mardi au samedi \(M4-H\)/.test(x.json?.content || ''), 'file?rev=: a card\'s old version', x.json)
+  x = await call('GET', '/api/v1/memory/team/file?path=assistant/fiches/horaires.md&rev=main')
+  check(x.status === 400, `file?rev= not a commit: 400 (${x.status})`)
+  const m4Old = repos.workspace.main.files['assistant/fiches/horaires.md']
+  let m4ops = gitOps.length
+  if (m4UI) {
+    // Léa (phone): the reader alone, « Proposer cette version », no « Revenir aux fichiers ».
+    await m4l.goto(BASE + '/memoire?scope=team&card=horaires', { waitUntil: 'domcontentloaded' })
+    const m4lr = await m4until(m4l, () => document.querySelector('.reader .restore') && document.querySelector('.reader').innerText)
+    const m4lvis = await m4l.evaluate(() => ({ list: getComputedStyle(document.querySelector('.clist')).display, back: getComputedStyle(document.querySelector('.back')).display, w: document.documentElement.scrollWidth }))
+    check(/Tous les jours \(M4-EDIT\)/.test(m4lr || '') && /Proposer cette version/.test(m4lr) && !/Revenir aux fichiers/.test(await m4text(m4l)) && m4lvis.list === 'none' && m4lvis.back !== 'none' && m4lvis.w <= 390,
+      'browser (member, phone): the reader alone with « Toutes les fiches », « Proposer cette version », no « Revenir aux fichiers »', [m4lr, m4lvis])
+    await m4shot(m4l, 'memoire-fiches4-membre-tel.png')
+    await m4l.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4l, () => document.querySelectorAll('.ccard').length > 0)
+    check(await m4l.evaluate(() => document.documentElement.scrollWidth <= 390 && getComputedStyle(document.querySelector('.reader')).display === 'none'), 'browser (phone): the list alone, no horizontal scroll')
+    await m4shot(m4l, 'memoire-fiches4-liste-tel.png')
+    // (Its event streams hold browser connections: closed before Ana's clicks.)
+    await m4l.close()
+    // Ana: « Revenir à cette version » from the reader.
+    await m4p.goto(BASE + '/memoire?scope=team&card=horaires', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => document.querySelector('.reader .restore'))
+    await m4click(m4p, '.reader .restore', 'Revenir à cette version')
+    const m4done = await m4until(m4p, () => /La fiche est revenue à la version/.test(document.querySelector('.done')?.innerText || '') && /Du mardi au samedi/.test(document.querySelector('.rbody')?.innerText || '') && document.querySelector('.done').innerText)
+    check(!!m4done, 'browser: « Revenir à cette version », said, the reader shows it', m4done)
+  } else {
+    x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig, expect: repos.workspace.main.commit })
+  }
+  const m4R = gitOps.at(-1)
+  check(gitOps.length === m4ops + 1 && m4R?.what === 'commit' && m4R.branch === 'main' && m4R.who?.login === 'ana' && m4R.message === `Fiche horaires : retour à la version ${m4Mig.slice(0, 7)}\n\nWagu-Restore: ${m4Mig}` && m4Wf()['assistant/fiches/horaires.md'] === commits[m4Mig].files['assistant/fiches/horaires.md'] && m4Old !== m4Wf()['assistant/fiches/horaires.md'],
+    'restore (admin): the card\'s text then, as a new commit on main (`Wagu-Restore`, not a revert)', m4R)
+  x = await call('GET', '/api/v1/memory/team/cards')
+  check(x.json?.migration?.undone === false, 'a restore to the migration\'s version does not mark the migration undone', x.json?.migration)
+  // Léa: a proposal for that card; main untouched.
+  const m4Main = repos.workspace.main.commit
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'lea', { commit: m4Edit })
+  check(x.status === 200 && x.json.status === 'proposed' && /M4-EDIT/.test(repos.workspace['wagu/fiche-lea/horaires']?.files['assistant/fiches/horaires.md'] || '') && repos.workspace.main.commit === m4Main, 'restore (member, team): a proposal on the card\'s branch, main untouched', [x.status, x.json])
+  delete repos.workspace['wagu/fiche-lea/horaires']
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Edit, expect: m4Edit })
+  check(x.status === 409 && /a changé depuis/.test(x.json?.error || '') && repos.workspace.main.commit === m4Main, `restore with a card changed since it was read: 409 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Before })
+  check(x.status === 409 && /n'existait pas/.test(x.json?.error || ''), `restore to a version without the card: 409 (${x.status})`, x.json)
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: 'abcdef1' })
+  const m4unk = x.status
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig })
+  check(m4unk === 404 && x.status === 200 && x.json.status === 'unchanged' && repos.workspace.main.commit === m4Main, `restore: an unknown commit 404 (${m4unk}), the same text: unchanged, no commit`, x.json)
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/delete', 'ana', { expect: m4Main })
+  check(x.status === 404, `a card's other actions (lot 5): 404 (${x.status})`)
+  // « Revenir aux fichiers » (the admin, from the page): a card changed since, rewritten.
+  if (m4UI) {
+    await m4p.goto(BASE + '/memoire?scope=team', { waitUntil: 'domcontentloaded' })
+    await m4until(m4p, () => document.querySelectorAll('.ccard').length > 0)
+    await m4click(m4p, '.cfoot button', 'Revenir aux fichiers')
+    const m4back = await m4until(m4p, () => /revenue aux fichiers/.test(document.querySelector('.done')?.innerText || '') && document.querySelector('.panes') && !document.querySelector('.ccard') && document.querySelector('.migr')?.innerText)
+    check(!!m4back && /Voir l'aperçu/.test(m4back) && m4err.length === 0, 'browser: « Revenir aux fichiers », the files\' page again with the offer, no page error', [m4back, m4err])
+    await m4b.close()
+  } else {
+    x = await call('POST', '/api/v1/memory/team/migrate/undo', 'ana', {})
+  }
+  check(/Du mardi au samedi \(M4-H\)/.test(m4Wf()['assistant/context.md'] || '') && !Object.keys(m4Wf()).some((p) => p.startsWith('assistant/fiches/') && p.endsWith('.md')), 'back to files: a context.md again, no card left', Object.keys(m4Wf()).filter((p) => p.startsWith('assistant/')))
+  // Taken out: the next tests see the memory as it was; without the flag, no route.
+  repos.workspace.main.files = m4Ws
+  repos.workspace.main.commit = newId()
+  repos['user-ana'].main.files = m4Ana
+  repos['user-ana'].main.commit = newId()
+  repos['user-lea'].main.files = m4Lea
+  repos['user-lea'].main.commit = newId()
+  for (const b of Object.keys(repos.workspace)) if (b.startsWith('wagu/')) delete repos.workspace[b]
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  x = await call('POST', '/api/v1/memory/team/cards/horaires/restore', 'ana', { commit: m4Mig })
+  check(x.status === 404, `without AGENT_MEMORY_CARDS: no restore route (${x.status})`)
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.

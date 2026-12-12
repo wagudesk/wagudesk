@@ -1123,14 +1123,20 @@ impl Memory {
     /// A file of a memory on main, and the commit it was read at. The
     /// team's scope also reads wagudesk's common skills, as
     /// `common/<name>/SKILL.md` (not git: no commit).
-    pub(crate) async fn page_file(&self, scope: Scope, m: &Member, path: &str) -> Result<(String, String), PageError> {
+    /// `rev`: a commit instead of main (a card's old version, lot 4).
+    pub(crate) async fn page_file(&self, scope: Scope, m: &Member, path: &str, rev: Option<&str>) -> Result<(String, String), PageError> {
         if scope == Scope::Team {
             if let Some(rest) = path.strip_prefix("common/") {
                 return self.common.iter().find(|(k, _)| k.path == rest).map(|(_, t)| (t.clone(), String::new())).ok_or((StatusCode::NOT_FOUND, "fichier inconnu".into()));
             }
         }
         let p = Self::readable(scope, path)?;
-        match self.read(&self.page_repo(scope, m), "main", &p).await {
+        let rev = match rev.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) if commit_id(r) => r,
+            Some(_) => return Err((StatusCode::BAD_REQUEST, "rev : 7 à 40 chiffres hexadécimaux".into())),
+            None => "main",
+        };
+        match self.read(&self.page_repo(scope, m), rev, &p).await {
             Ok((Some(t), _)) if t.len() > FILE_MAX => Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{p} : trop grand pour être montré ici"))),
             Ok((Some(t), at)) => Ok((t, at)),
             Ok((None, _)) => Err((StatusCode::NOT_FOUND, "fichier inconnu".into())),

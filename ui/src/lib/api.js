@@ -59,12 +59,17 @@ export const api = {
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".
   memoryFiles: (s) => call('GET', `/memory/${s}/files`),
-  memoryFile: (s, p) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}`),
+  // rev: a commit of its history instead of main (a card's old version).
+  memoryFile: (s, p, rev) => call('GET', `/memory/${s}/file?path=${encodeURIComponent(p)}${rev ? `&rev=${encodeURIComponent(rev)}` : ''}`),
   memoryLog: (s, p) => call('GET', `/memory/${s}/log${p ? `?path=${encodeURIComponent(p)}` : ''}`).then((r) => r.entries),
   memoryRevert: (s, commit) => call('POST', `/memory/${s}/revert`, { commit }),
   // Memory as cards (docs/MEMORY.md §12; 404 without AGENT_MEMORY_CARDS).
   memoryCards: (s) => call('GET', `/memory/${s}/cards`),
   memoryUnmigrate: (s) => call('POST', `/memory/${s}/migrate/undo`, {}),
+  // The preview (dry_run), then the one commit at the previewed commit (expect).
+  memoryMigrate: (s, body) => call('POST', `/memory/${s}/migrate`, body),
+  // « Revenir à cette version » of a card (its id may hold a /): {status, message}.
+  memoryRestore: (s, id, commit, expect) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}/restore`, { commit, expect }),
   proposals: () => call('GET', '/memory/proposals'),
   // card: a card's proposal (wagu/fiche-<login>/<id>, docs/MEMORY.md §12.4); its id may hold a /.
   decide: (login, accept, expect, card) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${card ? `cards/${card.split('/').map(encodeURIComponent).join('/')}/` : ''}${accept ? 'accept' : 'reject'}`, { expect }),

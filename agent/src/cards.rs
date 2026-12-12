@@ -477,20 +477,8 @@ fn full_line(c: &Card) -> String {
 /// only, never dropped silently. And the notes' index lines (`whose`:
 /// « à Ana », « équipe »), a broken card among them, marked.
 pub(crate) fn render(set: &CardSet, whose: &str, team: bool, budget: usize) -> (String, Vec<String>) {
-    let mut full: Vec<&Card> = set.cards.iter().filter(|c| c.in_full()).collect();
-    let rank = |c: &Card| if c.pin { 0 } else if c.kind == Kind::Preference { 1 } else { 2 };
-    full.sort_by(|a, b| (rank(a), &a.id).cmp(&(rank(b), &b.id)));
-    let (mut lines, mut titles, mut used) = (Vec::new(), Vec::new(), 0);
-    for c in full {
-        let l = full_line(c);
-        // Once one does not fit, the next ones go by title too (stable).
-        if titles.is_empty() && used + l.len() + 1 <= budget {
-            used += l.len() + 1;
-            lines.push(l);
-        } else {
-            titles.push(format!("- [{}] ({}) {}", c.id, c.kind.label(), c.title));
-        }
-    }
+    let (lines, over, _) = fit(set, budget);
+    let titles: Vec<String> = over.iter().map(|c| format!("- [{}] ({}) {}", c.id, c.kind.label(), c.title)).collect();
     let mut block = lines.join("\n");
     if !titles.is_empty() {
         let d = dir(team);
@@ -510,6 +498,46 @@ pub(crate) fn render(set: &CardSet, whose: &str, team: bool, budget: usize) -> (
         })
         .collect();
     (block, notes)
+}
+
+/// The cards the prompt shows in full within `budget` bytes, in its
+/// stable order (pinned, preferences, facts, then by id): their lines, the
+/// cards past the budget (by title only: once one does not fit, the next
+/// ones too, stable) and the bytes used. `render` and the page's gauge.
+fn fit(set: &CardSet, budget: usize) -> (Vec<String>, Vec<&Card>, usize) {
+    let mut full: Vec<&Card> = set.cards.iter().filter(|c| c.in_full()).collect();
+    let rank = |c: &Card| if c.pin { 0 } else if c.kind == Kind::Preference { 1 } else { 2 };
+    full.sort_by(|a, b| (rank(a), &a.id).cmp(&(rank(b), &b.id)));
+    let (mut lines, mut over, mut used) = (Vec::new(), Vec::new(), 0);
+    for c in full {
+        let l = full_line(c);
+        if over.is_empty() && used + l.len() + 1 <= budget {
+            used += l.len() + 1;
+            lines.push(l);
+        } else {
+            over.push(c);
+        }
+    }
+    (lines, over, used)
+}
+
+/// The page's gauge (GET /{scope}/cards, lot 4): how much of the prompt's
+/// budget the facts and preferences use (a context.md left there counts
+/// first, like `Memory::render`), and the cards shown by title only.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(crate) struct Budget {
+    pub used: usize,
+    pub max: usize,
+    /// What a context.md left there takes of it.
+    pub legacy: usize,
+    /// The ids « titre seulement ».
+    pub titles: Vec<String>,
+}
+
+pub(crate) fn budget(set: &CardSet, context: &str, max: usize) -> Budget {
+    let legacy = context.trim().len().min(max);
+    let (_, over, used) = fit(set, max - legacy);
+    Budget { used: legacy + used, max, legacy, titles: over.iter().map(|c| c.id.clone()).collect() }
 }
 
 /// How to use the memory (`render`'s « Ta mémoire ») when one of them is
@@ -583,7 +611,7 @@ impl Memory {
     /// commit, whether it is in cards, its cards (the cards' folder, then
     /// skills, then tasks) and what is left of the files' format (a
     /// context.md, notes/).
-    pub(crate) async fn page_cards(&self, scope: Scope, m: &Member) -> Result<(String, bool, Vec<Card>, Vec<String>, usize), PageError> {
+    pub(crate) async fn page_cards(&self, scope: Scope, m: &Member) -> Result<PageCards, PageError> {
         let team = scope == Scope::Team;
         let repo = self.page_repo(scope, m);
         let s = self.snapshot(&repo, if team { "assistant/context.md" } else { "context.md" }, team).await.map_err(unreachable)?;
@@ -608,8 +636,31 @@ impl Memory {
             legacy.push(if team { "assistant/context.md" } else { "context.md" }.to_string());
         }
         legacy.extend(s.notes.iter().map(|n| n.path.clone()));
-        Ok((s.commit.clone(), s.cards.is_some(), out, legacy, s.cards.as_ref().map_or(0, |c| c.more)))
+        let max = if team { TEAM_CONTEXT_BUDGET } else { MY_CONTEXT_BUDGET };
+        Ok(PageCards {
+            commit: s.commit.clone(),
+            in_cards: s.cards.is_some(),
+            cards: out,
+            legacy,
+            more: s.cards.as_ref().map_or(0, |c| c.more),
+            budget: s.cards.as_ref().map(|set| budget(set, &s.context, max)),
+        })
     }
+}
+
+/// A memory as the page lists it in cards (`Memory::page_cards`).
+pub(crate) struct PageCards {
+    pub commit: String,
+    /// Its cards' folder holds a card.
+    pub in_cards: bool,
+    /// The cards' folder, then the skills, then the tasks.
+    pub cards: Vec<Card>,
+    /// What is left of the files' format (a context.md, notes/).
+    pub legacy: Vec<String>,
+    /// Cards past CARDS_MAX (not read).
+    pub more: usize,
+    /// In cards: the prompt's budget (lot 4's gauge).
+    pub budget: Option<Budget>,
 }
 
 // ------------------------------------------------------------------ writing
@@ -851,6 +902,67 @@ impl Memory {
             }
         }
         Err(last)
+    }
+
+    /// POST /{scope}/cards/{id}/restore (§12.4, lot 4), « Revenir à cette
+    /// version »: the card's text at `commit` written back as a new commit
+    /// (not a git revert: a commit that touched several cards, like the
+    /// migration, does not block), where `card_target` says: mine or the
+    /// team's by an admin on main, the team's by a member a proposal on the
+    /// card's branch. `expect`: the commit the page read the card at (a
+    /// change since: 409). Trailer `Wagu-Restore: <commit>` (not
+    /// Wagu-Revert: that one marks a commit undone, the migration's too).
+    pub(crate) async fn page_restore(&self, scope: Scope, m: &Member, id: &str, commit: &str, expect: Option<&str>) -> Result<Value, PageError> {
+        let r = Ref::parse(id).map_err(|_| (StatusCode::NOT_FOUND, "fiche inconnue".to_string()))?;
+        let commit = commit.trim();
+        if !commit_id(commit) {
+            return Err((StatusCode::BAD_REQUEST, "commit : 7 à 40 chiffres hexadécimaux".into()));
+        }
+        if !self.in_cards(scope, m).await.map_err(unreachable)? {
+            return Err((StatusCode::CONFLICT, "cette mémoire n'est pas en fiches".into()));
+        }
+        let repo = self.page_repo(scope, m);
+        let path = r.path(scope == Scope::Team);
+        // A version of this memory's main (another repository's commit is not in it).
+        let full = match self.get("rev", &[("repo", &repo), ("rev", commit)]).await.map_err(unreachable)? {
+            res if res.status().is_success() => res.text().await.unwrap_or_default().trim().to_string(),
+            _ => return Err((StatusCode::NOT_FOUND, "version inconnue dans cette mémoire".into())),
+        };
+        let base = match self.get("merge-base", &[("repo", &repo), ("from", &full), ("to", "main")]).await.map_err(unreachable)? {
+            res if res.status().is_success() => res.text().await.unwrap_or_default().trim().to_string(),
+            _ => String::new(),
+        };
+        if base != full {
+            return Err((StatusCode::NOT_FOUND, "cette version n'est pas dans l'historique de la mémoire".into()));
+        }
+        let old = match self.file_at(&repo, &full, &path).await {
+            Ok(Some(t)) => t,
+            Ok(None) => return Err((StatusCode::CONFLICT, "à cette version, la fiche n'existait pas".into())),
+            Err(e) if e.ends_with("is not a text file") => return Err((StatusCode::UNPROCESSABLE_ENTITY, "pas un fichier texte".into())),
+            Err(e) => return Err(unreachable(e)),
+        };
+        let short = &full[..full.len().min(7)];
+        let msg = format!("Fiche {} : retour à la version {short}\n\nWagu-Restore: {full}", r.id());
+        let res = self.card_change(scope, m, &r, &msg, expect, &[], |_| Ok(Some(old.clone()))).await.map_err(|e| {
+            if e.contains("changed since you read it") {
+                (StatusCode::CONFLICT, "la fiche a changé depuis : rechargez".to_string())
+            } else if e.starts_with("refused") {
+                (StatusCode::UNPROCESSABLE_ENTITY, "refusé : cette version contient ce qui ressemble à un mot de passe, une clé ou des coordonnées bancaires".to_string())
+            } else if e.starts_with("over ") {
+                (StatusCode::UNPROCESSABLE_ENTITY, "cette version est trop grande pour la mémoire".to_string())
+            } else {
+                unreachable(e)
+            }
+        })?;
+        tracing::info!(login = m.login, scope = ?scope, card = r.id(), commit = full, "memory card restored");
+        let (status, message) = if res.ends_with(": unchanged") {
+            ("unchanged", "La fiche est déjà telle qu'à cette version.".to_string())
+        } else if res.contains(": proposed on ") {
+            ("proposed", "Proposé : un admin de l'équipe accepte ce retour en arrière avant qu'il s'applique.".to_string())
+        } else {
+            ("saved", format!("La fiche est revenue à la version {short}."))
+        };
+        Ok(json!({ "status": status, "message": message, "id": r.id() }))
     }
 
     /// The title and the original thread of a card's proposal (the accept
@@ -1676,7 +1788,7 @@ impl Tools {
                 out.push(format!("[{name}] not in cards yet (its files: memory_list)"));
                 continue;
             }
-            let (_, _, cards, _, more) = self.mem.page_cards(scope, &m).await.map_err(|e| e.1)?;
+            let PageCards { cards, more, .. } = self.mem.page_cards(scope, &m).await.map_err(|e| e.1)?;
             let kind = a.kind.as_deref().map(|k| fold(k.trim()));
             let tag = a.tag.as_deref().map(|t| fold(t.trim()));
             let mut n = 0;
@@ -2099,6 +2211,20 @@ mod tests {
         v.push(card("b", Kind::Fait, false, "petit"));
         let (block, _) = render(&CardSet { cards: v, more: 0 }, "à Ana", false, 100);
         assert!(block.contains("- [a] (fait) Titre a\n- [b] (fait) Titre b"), "{block}");
+    }
+
+    #[test]
+    fn budget_gauge() {
+        // The page's gauge says what the prompt does: same cut, same order.
+        let mut v: Vec<Card> = (0..5).map(|i| card(&format!("f{i}"), Kind::Fait, false, &"x".repeat(100))).collect();
+        v.push(card("n", Kind::Note, false, "une note"));
+        let set = CardSet { cards: v, more: 0 };
+        assert_eq!(budget(&set, "", 250), Budget { used: 238, max: 250, legacy: 0, titles: vec!["f2".into(), "f3".into(), "f4".into()] });
+        // A context.md left there counts first (trimmed), then one card fits.
+        assert_eq!(budget(&set, "  ctx  \n", 130), Budget { used: 122, max: 130, legacy: 3, titles: vec!["f1".into(), "f2".into(), "f3".into(), "f4".into()] });
+        // Bigger than the budget: all of it, nothing in full.
+        let b = budget(&set, &"c".repeat(400), 250);
+        assert!(b.used == 250 && b.legacy == 250 && b.titles.len() == 5, "{b:?}");
     }
 
     #[test]
