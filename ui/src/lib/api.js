@@ -31,6 +31,8 @@ export const api = {
   create: (id) => call('PUT', `/threads/${id}`),
   thread: (id) => call('GET', `/threads/${id}`),
   remove: (id) => call('DELETE', `/threads/${id}`),
+  // Full-text search of my messages (agent/src/search.rs): [{thread, title, kind, message, role, at, snippet: [{text, hit}]}].
+  search: (q, limit) => call('GET', `/search?${new URLSearchParams({ q, ...(limit ? { limit } : {}) })}`).then((r) => r.results),
   send: (id, msg) => call('POST', `/threads/${id}/messages`, msg),
   cancel: (id) => call('POST', `/threads/${id}/cancel`),
   answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),

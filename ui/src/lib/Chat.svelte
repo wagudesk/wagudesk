@@ -5,7 +5,7 @@
 </script>
 
 <script>
-  import { onDestroy, onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { goto } from '$app/navigation'
   import { base } from './base.js'
   import { api, listen, size } from './api.js'
@@ -24,7 +24,8 @@
   import Panel from './Panel.svelte'
   import Icon from './Icon.svelte'
 
-  let { id = null } = $props()
+  /** focus: a message's id to show (opened from the search, ?m=…). */
+  let { id = null, focus = null } = $props()
   // The assistant's avatar: its initial on the accent gradient.
   const initial = $derived((app.me?.assistant || 'Wagu').trim().charAt(0).toUpperCase())
 
@@ -87,7 +88,8 @@
       loading = false
       refreshFiles()
       await tick()
-      toBottom(true)
+      // Opened at a message (the search): that one in view instead.
+      if (!focus) toBottom(true)
     } catch (e) {
       loading = false
       if (e.status === 404) missing = true
@@ -237,6 +239,26 @@
     if (atBottom) tick().then(() => toBottom())
   }
 
+  // A message found by the search (?m=…): its turn centred and marked a
+  // moment, the run's steps unfolded if a task's report hid it. Again when
+  // another message of this thread is opened, not on each streamed word.
+  let found = $state(null)
+  $effect(() => {
+    const want = focus
+    if (!want || loading) return
+    untrack(async () => {
+      const t = view.turns.find((x) => (x.role === 'user' ? x.m.id === want : x.parts.some((p) => p.mid === want)))
+      if (!t) return
+      if (t.role === 'assistant' && report) showSteps = true
+      await tick()
+      const el = scroller?.querySelector(`[data-turn="${CSS.escape(t.key)}"]`)
+      if (!el) return
+      el.scrollIntoView({ block: 'center' })
+      found = t.key
+      setTimeout(() => { if (found === t.key) found = null }, 2600)
+    })
+  })
+
   // ---------- what is shown ----------
   // Tool results and gates are shown with their call; a user message made
   // only of tool results is not shown; the assistant's messages in a row
@@ -378,7 +400,7 @@
             {/if}
           {:else if report && !showSteps}
           {:else}
-            <div class="assistant">
+            <div class="assistant" data-turn={turn.key} class:found={found === turn.key}>
               <div class="avatar" aria-hidden="true">{initial}</div>
               <div class="body">
                 {#each blocks(turn.parts) as b (b.key)}
@@ -437,7 +459,7 @@
 {/snippet}
 
 {#snippet user(m, waiting = false)}
-  <div class="user" class:sending={m.sending} class:queued={waiting}>
+  <div class="user" class:sending={m.sending} class:queued={waiting} data-turn={m.id} class:found={found === m.id}>
     {#if m.parts.some((p) => p.type === 'image')}
       <div class="imgs">
         {#each m.parts.filter((p) => p.type === 'image') as p}
@@ -497,6 +519,10 @@
   .with-panel > .foot { grid-column: 1; grid-row: 2; }
   .with-panel > .down { left: calc(50% - 150px); }
 
+  /* A message opened from the search: marked a moment. */
+  .found { border-radius: var(--wg-radius-md); animation: found 2.6s ease both; }
+  @keyframes found { 0%, 60% { box-shadow: 0 0 0 6px var(--accent-soft); background: var(--accent-soft); } 100% { box-shadow: 0 0 0 6px transparent; background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { .found { animation: none; outline: 2px solid var(--accent); outline-offset: 4px; } }
   .user.queued .bubble { background: transparent; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line)); }
   .later { font-size: 12px; color: var(--accent-text); }
   .files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }

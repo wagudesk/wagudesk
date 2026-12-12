@@ -13,11 +13,14 @@
   import { prefs, setPref } from '#lib/prefs.svelte.js'
   import { tasks, count, viewing, notes } from '#lib/tasks.svelte.js'
   import ThreadPeek from '#lib/ThreadPeek.svelte'
+  import Search from '#lib/Search.svelte'
 
   let { children } = $props()
   onMount(boot)
 
   const current = $derived(page.params?.id ?? null)
+  // A search typed in the sidebar: its results instead of the list.
+  let searching = $state(false)
 
   // The conversations (chats) by age: today, yesterday, this week, older.
   // The rest (sub-agents, scheduled and background runs) is in « Activité ».
@@ -113,7 +116,8 @@
         {#if badge.running}<span class="live" aria-label="{badge.running} en cours"></span>{/if}
         {#if badge.waiting + badge.unread}<span class="badge" class:waits={badge.waiting} aria-label="{badge.waiting} en attente, {badge.unread} non lues">{badge.waiting + badge.unread}</span>{/if}
       </a>
-      <nav class="threads" aria-label="Conversations">
+      <Search bind:active={searching} />
+      <nav class="threads" aria-label="Conversations" hidden={searching}>
         {#each groups as [label, list]}
           <div class="group">{label}</div>
           {#each list as t (t.id)}
