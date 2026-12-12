@@ -66,3 +66,9 @@ services:
   backup: &img-backup
     image: ${WGD_IMAGE_BACKUP:-wagudesk/backup:local}
     build: ../stack/backup
+  # vm-runner: runner/Dockerfile (from .)
+  vm-runner: &img-vm-runner
+    image: ${WGD_IMAGE_VM_RUNNER:-wagudesk/vm-runner:local}
+    build:
+      context: ../.
+      dockerfile: runner/Dockerfile

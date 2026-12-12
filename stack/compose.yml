@@ -236,10 +236,44 @@ services:
       PUBLIC_HOSTS: chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
       GIT_URL: http://mcp-git:8000
       INTERNAL_KEY: ${INTERNAL_KEY:-}
+      # The server machine (vm-runner, its own key; empty: none).
+      RUNNER_KEY: ${RUNNER_KEY:-}
+    networks: [default, runner]
     volumes:
       - ${AGENT_DIR:?}:/etc/wgd-agent:ro
       - ${PERSONA_DIR:?}:/etc/wgd/persona:ro
       - attach:/attach
+
+  # The code workspace's machine on the server (runner/, docs/BACKGROUND.md
+  # §6): for the tasks nobody watches. Only when the team has it
+  # (customer.toml [modules] runner: COMPOSE_PROFILES=runner, set by wgd).
+  # It runs code: alone on its own internal network with the agent (its
+  # calls, its VM's image, the VM's network through the agent's WISP and
+  # its egress policy), nothing else reachable; not root, no capability,
+  # read-only but its volume, limited in CPU, memory and processes.
+  vm-runner:
+    <<: *restart
+    extends: { file: images.yml, service: vm-runner }
+    profiles: [runner]
+    depends_on: [agent]
+    environment:
+      RUNNER_AGENT: http://agent:3000
+      RUNNER_KEY: ${RUNNER_KEY:-}
+      RUNNER_IDLE_S: ${RUNNER_IDLE_S:-600}
+      RUNNER_MAX_S: ${RUNNER_MAX_S:-3600}
+      RUNNER_MAX_VMS: ${RUNNER_MAX_VMS:-2}
+      RUNNER_CPUS: ${RUNNER_CPUS:-1}
+      RUNNER_MEMORY_MIB: ${RUNNER_MEMORY_MIB:-1024}
+    volumes:
+      - runner:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    cpus: ${RUNNER_HOST_CPUS:-2}
+    mem_limit: ${RUNNER_HOST_MEMORY:-3g}
+    networks: [runner]
 
   # Sign-in (wgd-auth, or basic auth locally), then the agent
   # (gateway/Caddyfile).
@@ -282,8 +316,12 @@ networks:
     ipam:
       config:
         - subnet: ${SUBNET:-172.30.0.0/24}
+  # The agent and vm-runner only, nothing out (vm-runner above).
+  runner:
+    internal: true
 
 volumes:
   pg: {}
   attach: {}
   pki: {}
+  runner: {}

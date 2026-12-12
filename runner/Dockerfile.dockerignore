@@ -1,0 +1,5 @@
+*
+!runner/package.json
+!runner/bun.lock
+!runner/runner.mjs
+!agent/vm-web/ops.js

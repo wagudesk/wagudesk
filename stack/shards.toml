@@ -78,6 +78,14 @@ bins = ["wgd-auth", "wgd-llm"]
 [other.backup]
 context = "stack/backup"
 
+# The code workspace's machine on the server (runner/, docs/BACKGROUND.md
+# §6): Bun and unkernel, built from the root (it takes the browser frame's
+# agent/vm-web/ops.js too).
+[other.vm-runner]
+context = "."
+dockerfile = "runner/Dockerfile"
+srcs = ["runner/Dockerfile", "runner/Dockerfile.dockerignore", "runner/package.json", "runner/bun.lock", "runner/runner.mjs", "agent/vm-web/ops.js"]
+
 # Built for the server itself, not an image: wgd (wgd-cp and the commands
 # over SSH), `docker build --target host-wgd --output` (cp/src/server.rs).
 [host]

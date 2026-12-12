@@ -265,7 +265,7 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
                         "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
-                        "modules": { "code": cf.modules.code, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns },
+                        "modules": { "code": cf.modules.code, "runner": cf.modules.runner, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns },
                         "monthly_usd": cf.llm.monthly_usd, "superadmin": team::is_superadmin(ctx, by),
                         "sites": crate::sites::list(ctx, id).iter().map(|n| json!({ "name": n, "url": crate::sites::url(ctx, id, n) })).collect::<Vec<_>>(),
                         "sites_max": crate::sites::max(ctx, id), "sites_max_set": cf.sites.max,

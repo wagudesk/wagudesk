@@ -5,7 +5,7 @@
 **lot 3 codé le 2026-12-11** sans les scripts (planificateur, définitions
 `tasks/*.md` en mémoire, « Planifiées » dans « Tâches » :
 `agent/src/schedule.rs`, docs/PROJECT.md §4), **lot 2 codé le 2026-12-11**
-(sous-agents : `agent/src/subtasks.rs`), lot 4 à faire. La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
+(sous-agents : `agent/src/subtasks.rs`), **lot 4 codé le 2026-12-12** (VM serveur : `runner/`, sans les scripts). La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
 « laisser tourner en fond », « background agents », « exécuter un agent via
 bun run (schedules, VM dispo) », « Workspace : mémoire complète, tâches
 passées et récurrentes, scripts, scheduler », « Lot 3 : mémoire » (la part
@@ -206,7 +206,7 @@ démarrage à l'autre une fois `sync` fait.
   seraient incompréhensibles) ; une conversation (`chat`) garde la VM de
   son onglet, comme aujourd'hui (D3 : pas de VM serveur pour
   l'interactif) ; un sous-agent n'a pas d'espace de code (M9).
-- **Service `vm-runner`** (`runner/runner.mjs`, image Node 24 alpine +
+- **Service `vm-runner`** (`runner/runner.mjs`, image Bun 1.3 alpine +
   unkernel + `ops.js` partagé avec le cadre du navigateur) : une
   WebSocket vers l'agent (`/vm/runner`, clé `RUNNER_KEY` à part
   d'`INTERNAL_KEY` : un runner compromis ne fabrique pas de jetons
@@ -225,6 +225,15 @@ démarrage à l'autre une fois `sync` fait.
   éteint par défaut : il coûte du CPU et de la RAM au serveur).
 - **Ensuite** : les `scripts/` des tâches planifiées (un `script:` dans
   l'en-tête : lancé dans la VM serveur sans modèle, la sortie dans le fil).
+- **Fait (2026-12-12)**, testé : `tests/vm-runner.mjs` (18/18, une vraie VM
+  sous Bun : démarrage, fichiers gardés après un arrêt et un redémarrage du
+  runner, tâche de fond, adresse privée refusée, `vm_get`, arrêt au repos,
+  clé exigée sur `/vm/runner` et le WISP), puis la stack locale (image,
+  racine en lecture seule, réseau : l'agent seul joignable, ni mcp-git ni
+  Postgres ni Internet ; une tâche planifiée du vrai modèle a lancé
+  `vm_exec` : Alpine aarch64 démarrée en 1,9 s). Allumé par équipe :
+  `[modules] runner = true` (page superadmin « VM serveur »), éteint
+  partout pour l'instant. Reste : les `scripts/`.
 
 ## 7. Ordre et dépendances
 

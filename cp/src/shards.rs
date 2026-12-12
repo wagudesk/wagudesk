@@ -78,8 +78,15 @@ struct ShardDef {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Other {
-    /// Its own Dockerfile there (from the repo root).
+    /// Its build context (from the repo root), with its own Dockerfile there.
     context: String,
+    /// Another Dockerfile, relative to the context (e.g. a context at the
+    /// root for files of several directories).
+    #[serde(default)]
+    dockerfile: Option<String>,
+    /// What its tag hashes (default: the context).
+    #[serde(default)]
+    srcs: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +107,8 @@ pub struct Image {
     /// Its binaries (empty: another image, `context`).
     pub bins: Vec<String>,
     pub context: Option<String>,
+    /// Its Dockerfile, relative to the context (None: the context's own).
+    pub dockerfile: Option<String>,
     /// The one binary that holds its services (mode shards, single).
     pub multicall: Option<String>,
 }
@@ -172,7 +181,7 @@ pub fn load(root: &Path) -> Result<Shards> {
         }
         srcs.sort();
         srcs.dedup();
-        images.push(Image { env: env_name(&name), name, srcs, services, bins, context: None, multicall });
+        images.push(Image { env: env_name(&name), name, srcs, services, bins, context: None, dockerfile: None, multicall });
     }
     if let Some(b) = f.bin.keys().find(|b| !seen.contains(*b)) {
         bail!("{FILE}: {b} in no shard");
@@ -181,7 +190,8 @@ pub fn load(root: &Path) -> Result<Shards> {
         if images.iter().any(|i| &i.name == name) {
             bail!("{FILE}: {name} twice");
         }
-        images.push(Image { env: env_name(name), name: name.clone(), srcs: vec![o.context.clone()], services: vec![name.clone()], bins: vec![], context: Some(o.context.clone()), multicall: None });
+        let srcs = o.srcs.clone().unwrap_or_else(|| vec![o.context.clone()]);
+        images.push(Image { env: env_name(name), name: name.clone(), srcs, services: vec![name.clone()], bins: vec![], context: Some(o.context.clone()), dockerfile: o.dockerfile.clone(), multicall: None });
     }
     Ok(Shards { images, bins: f.bin, host: f.host, mode: f.mode })
 }
@@ -519,14 +529,17 @@ services:
         for i in &self.images {
             let anchor = format!("img-{}", i.name);
             let build = match &i.context {
-                Some(c) => format!("    build: ../{c}\n"),
+                Some(c) => match &i.dockerfile {
+                    Some(d) => format!("    build:\n      context: ../{c}\n      dockerfile: {d}\n"),
+                    None => format!("    build: ../{c}\n"),
+                },
                 None => format!(
                     "    build:\n      context: ..\n      dockerfile: {DOCKERFILE}\n      target: shard-{}\n      args:\n        PROFILE: ${{WGD_PROFILE:-release}}\n",
                     i.name
                 ),
             };
             let own = i.services.iter().any(|x| x == &i.name);
-            s.push_str(&format!("  # {}: {}\n", i.name, if i.bins.is_empty() { format!("{} (its own Dockerfile)", i.context.as_deref().unwrap_or("")) } else { i.bins.join(", ") }));
+            s.push_str(&format!("  # {}: {}\n", i.name, if i.bins.is_empty() { i.dockerfile.as_ref().map_or_else(|| format!("{} (its own Dockerfile)", i.context.as_deref().unwrap_or("")), |d| format!("{d} (from {})", i.context.as_deref().unwrap_or(""))) } else { i.bins.join(", ") }));
             s.push_str(&format!("  {}: &{anchor}\n    image: ${{{}:-wagudesk/{}:local}}\n{build}", i.name, i.env, i.name));
             if own {
                 if let Some(b) = self.bin_of(&i.name) {
@@ -768,7 +781,9 @@ mod tests {
         assert_eq!(rust[0].bins.len(), sh.bins.len());
         assert_eq!(rust[0].multicall.as_deref(), Some("wagudesk"));
         for svc in crate::images::CUSTOMER.iter().chain(crate::images::AUTH).chain(crate::images::LLM) {
-            assert_eq!(sh.of_service(svc).unwrap().name, "app", "{svc}");
+            // Not Rust (its own Dockerfile, e.g. vm-runner): an image of its own.
+            let i = sh.of_service(svc).unwrap();
+            assert!(i.name == "app" || (i.bins.is_empty() && i.context.is_some()), "{svc}");
         }
         let df = sh.dockerfile(&members(&root()).unwrap());
         // Every part in the one image.
