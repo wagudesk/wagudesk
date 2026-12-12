@@ -1317,8 +1317,10 @@ try {
   check(x.status === 401, `memory page without the gateway's key: 401 (${x.status})`)
 
   // Proposals in the page: admins decide, a member sees her own.
-  const propose = async (text) => {
-    script.push({ tool: 'memory__memory_append', args: { scope: 'team', path: 'assistant/context.md', text } }, { text: 'Proposé.' })
+  // edit: by memory_edit (with AGENT_MEMORY_CARDS memory_append is not listed, lot 6).
+  const propose = async (text, edit) => {
+    const old = edit && repos.workspace.main.files['assistant/context.md'].trimEnd()
+    script.push(edit ? { tool: 'memory__memory_edit', args: { scope: 'team', path: 'assistant/context.md', old, new: `${old}\n${text}` } } : { tool: 'memory__memory_append', args: { scope: 'team', path: 'assistant/context.md', text } }, { text: 'Proposé.' })
     const tt = await turn(T6, { text: 'Propose' }, 'lea')
     return turn(T6, { gate: tt.end?.gates?.[0]?.id, allow: true }, 'lea')
   }
@@ -2369,8 +2371,9 @@ try {
   check(['assistant/notes/fournisseurs.md', 'assistant/context.md'].every((p) => m3Prev?.removed?.includes(p)) && ['assistant/logo.svg', 'assistant/notes/plan.pdf'].every((p) => m3Prev.kept.includes(p)) && !m3Prev.kept.some((p) => /README|assistant\.toml|^sites\//.test(p)), 'migrate dry_run: the files it removes, the ones it leaves (an attachment, an unknown file)', [m3Prev?.removed, m3Prev?.kept])
   x = await call('POST', '/api/v1/memory/team/migrate', 'lea', { dry_run: true })
   check(x.status === 403, `migrate (team) by a member: 403 (${x.status})`)
-  // Refused while a member's proposal touches the context.md.
-  await propose('- Fermé en août (M3-PROP).')
+  // Refused while a member's proposal touches the context.md (memory_edit:
+  // with the flag memory_append is not listed, lot 6).
+  await propose('- Fermé en août (M3-PROP).', true)
   x = await call('POST', '/api/v1/memory/team/migrate', 'ana', { dry_run: true })
   const m3Blocked = x.json?.blocked
   m3Ops = gitOps.length
@@ -2525,7 +2528,7 @@ try {
   const m4text = (p) => p.evaluate(() => document.body.innerText)
   const m4titles = (p) => p.evaluate(() => [...document.querySelectorAll('.ccard .ctitle')].map((e) => e.textContent.trim()))
   // Léa's proposal touches the context.md: the migration waits (said in the preview).
-  await propose('- Fermé en août (M4-PROP).')
+  await propose('- Fermé en août (M4-PROP).', true)
   if (m4UI) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
     m4b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })

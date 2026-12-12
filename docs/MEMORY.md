@@ -1931,6 +1931,10 @@ changement ; déploiement seulement avec accord.
      lagouttedor. Connu : la mémoire perso **vide** d'un membre (dépôt
      sans commit) n'est pas migrée seule ; elle reste en fichiers jusqu'à
      sa première écriture, puis passe en fiches au message suivant.
+   - Tests : `cargo test` (agent 86, wgd 27), `tests/agent.mjs` 624/624
+     (les blocs des lots 3 et 4 proposent par `memory_edit`, le drapeau
+     ôtant `memory_append`), `tests/cp.mjs` (le réglage de bout en bout ;
+     un échec d'avant, « remove … the purge said pending », sans lien).
 
 ### 12.9 Questions tranchées (2026-12-12)
 
