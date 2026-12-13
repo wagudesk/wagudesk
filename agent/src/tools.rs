@@ -57,7 +57,8 @@ pub const DEFAULT_ASK: &[&str] = &[
 
 /// Always asked, whatever the team or AGENT_TOOLS say: a change to the
 /// team's memory (the whole team reads it), an HTTP request that is not a
-/// plain read (it may change something somewhere, or send data away).
+/// plain read (it may change something somewhere, or send data away), a
+/// pull request opened on GitHub (outside, in the team's name).
 pub const ALWAYS_ASK: &[&str] = &[
     "memory_write+scope=team",
     "memory_edit+scope=team",
@@ -70,6 +71,9 @@ pub const ALWAYS_ASK: &[&str] = &[
     "memory_accept",
     "memory_reject",
     "http_fetch+method!=GET",
+    // A pull request on the team's GitHub (github.rs, docs/BACKLOG.md 13):
+    // the user sees the changes, the base and the branch first.
+    "github_pr_open",
 ];
 
 #[derive(Deserialize, Default, Debug)]
@@ -239,7 +243,9 @@ impl Scope {
         let mut base = base;
         if self.sub && server == "agent" {
             let all: Vec<String> = crate::subtasks::PARENT_ONLY.iter().map(|s| s.to_string()).collect();
-            base = crate::builtin::TOOLS.iter().map(|s| s.to_string()).filter(|t| !all.contains(t)).collect();
+            // What the server already lists (no GitHub: without its tools), else all.
+            let from: Vec<String> = if base.is_empty() { crate::builtin::TOOLS.iter().map(|s| s.to_string()).collect() } else { base };
+            base = from.into_iter().filter(|t| !all.contains(t)).collect();
         }
         let Some(want) = self.tools.as_ref().filter(|_| server != "agent") else { return Some(base) };
         if want.iter().any(|w| w == server) {
@@ -302,9 +308,23 @@ impl Source {
         .flatten()
         .map(|(name, url, t)| Server { name: name.into(), url, description: String::new(), headers: HashMap::new(), timeout: Some(t) })
         .collect();
-        let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter());
-        Ok(ExtensionSet::new(owner, None, configs(servers, &bearer, memory_writes))?)
+        // The connectors an admin turned on (connectors.rs): this server's
+        // endpoint for each, never under a name another server has.
+        let taken: Vec<&str> = file.servers.iter().chain(own.iter()).map(|s| s.name.as_str()).collect();
+        let connectors = self.0.connectors.servers(&taken);
+        let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter()).chain(connectors.iter());
+        let mut list = configs(servers, &bearer, memory_writes);
+        // No GitHub access on this server: no pull request tools (github.rs).
+        if self.0.github.is_none() {
+            list = list.into_iter().map(|c| if c.name() == "agent" { only(c, &without_github()) } else { c }).collect();
+        }
+        Ok(ExtensionSet::new(owner, None, list)?)
     }
+}
+
+/// The built-in tools but GitHub's.
+fn without_github() -> Vec<&'static str> {
+    crate::builtin::TOOLS.iter().copied().filter(|t| !crate::github::TOOLS.contains(t)).collect()
 }
 
 /// The servers' configs with the member's bearer (none without one);
@@ -460,6 +480,10 @@ mod tests {
         assert!(asks("http_fetch+method!=GET", "agent__http_fetch", Some(&post)));
         // Another spelling of GET asks too (the safe side).
         assert!(asks("http_fetch+method!=GET", "http_fetch", Some(&args(json!({"method": "get"})))));
+        // Backlog 13: opening a pull request always asks; its status never.
+        assert!(ALWAYS_ASK.iter().any(|r| asks(r, "agent__github_pr_open", Some(&args(json!({"repo": "x", "branch": "y"}))))));
+        assert!(!ALWAYS_ASK.iter().chain(DEFAULT_ASK).any(|r| asks(r, "agent__github_pr_status", None)));
+        assert!(super::without_github().contains(&"list_tools") && !super::without_github().iter().any(|t| t.starts_with("github_")));
     }
 
     #[test]

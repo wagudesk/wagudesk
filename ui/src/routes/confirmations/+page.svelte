@@ -62,7 +62,7 @@
     {:else if data}
       <section>
         <h2>Toujours demandées</h2>
-        <p class="muted">Fixées par wagudesk : la mémoire de l'équipe (que tout le monde lit) et les requêtes web qui ne sont pas une simple lecture.</p>
+        <p class="muted">Fixées par wagudesk : la mémoire de l'équipe (que tout le monde lit), les requêtes web qui ne sont pas une simple lecture et l'ouverture d'une pull request sur GitHub.</p>
         <ul>
           {#each data.always as r}
             {@const t = ruleText(r)}

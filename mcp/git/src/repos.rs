@@ -201,6 +201,19 @@ pub fn glob(pattern: &str, name: &str) -> bool {
     }
 }
 
+/// "owner/name" of a repository on github.com, from its remote URL
+/// (git@github.com:o/n.git, https://github.com/o/n(.git),
+/// ssh://git@github.com/o/n); None: not on github.com.
+pub fn github_of(url: &str) -> Option<String> {
+    let u = url.trim();
+    let rest = u.strip_prefix("git@github.com:").or_else(|| u.strip_prefix("https://github.com/")).or_else(|| u.strip_prefix("ssh://git@github.com/"))?;
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let (o, n) = rest.split_once('/')?;
+    let ok = |s: &str| !s.is_empty() && s.len() <= 100 && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (ok(o) && ok(n)).then(|| format!("{o}/{n}"))
+}
+
 /// A branch name we accept (git's own rules, simplified and stricter).
 pub fn valid_branch(b: &str) -> bool {
     !b.is_empty()
@@ -953,5 +966,21 @@ mod departed_tests {
         assert_eq!(archived_on("ana.git"), None);
         assert_eq!(archived_on("ana-2026-13-10.git"), None);
         assert_eq!(archived_on("2026-12-10.git"), None);
+    }
+}
+
+#[cfg(test)]
+mod github_tests {
+    use super::github_of;
+
+    #[test]
+    fn github_names() {
+        assert_eq!(github_of("git@github.com:wagudesk/ws-atelier.git").as_deref(), Some("wagudesk/ws-atelier"));
+        assert_eq!(github_of("https://github.com/Their-Org/site.git").as_deref(), Some("Their-Org/site"));
+        assert_eq!(github_of("https://github.com/o/n/").as_deref(), Some("o/n"));
+        assert_eq!(github_of("ssh://git@github.com/o/n.js").as_deref(), Some("o/n.js"));
+        for u in ["/tmp/x.git", "https://gitlab.com/o/n", "https://github.com/o", "https://github.com/o/n/x", "git@github.com:../n", "https://github.com.evil/o/n"] {
+            assert_eq!(github_of(u), None, "{u}");
+        }
     }
 }

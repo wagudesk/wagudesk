@@ -5,7 +5,10 @@
   // read them or take part; for a team task an admin may too, on her
   // behalf (`on_behalf`: the runs as the owner, never the admin's own),
   // and the owner sees and may take back what an admin shared; an
-  // invitee sees who shared it, whose runs, and may leave.
+  // invitee sees who shared it, whose runs, and may leave. When a team
+  // task changed owner, the invitations still opening a former owner's
+  // runs are listed by that owner (« ancien propriétaire »): an admin sees
+  // and removes all of them, the former owner hers (`past`).
   // Before an invitation, a warning: the runs, their tool results and the
   // instructions become visible to that person.
   import { goto } from '$app/navigation'
@@ -41,6 +44,21 @@
     if (!confirm(`Retirer l'accès de ${name} à cette tâche ? Ses passages ne lui seront plus visibles, pas même dans sa recherche.`)) return
     await act(() => api.taskUnshare(t.scope, t.path, login))
   }
+  // Invitations still opening a former owner's runs (a team task changed
+  // owner): grouped by that owner; an admin sees all, a former owner hers.
+  const past = $derived.by(() => {
+    const g = []
+    for (const p of s?.past ?? []) {
+      let x = g.find((y) => y.owner === p.owner)
+      if (!x) g.push((x = { owner: p.owner, owner_name: p.owner_name, list: [] }))
+      x.list.push(p)
+    }
+    return g
+  })
+  async function revokePast(p) {
+    if (!confirm(`Retirer l'accès de ${p.name} aux passages au nom de ${p.owner_name} ? Ils ne lui seront plus visibles, pas même dans sa recherche.`)) return
+    await act(() => api.taskUnshare(t.scope, t.path, p.login, undefined, p.owner))
+  }
   async function leave() {
     if (!confirm('Quitter cette tâche ? Vous ne verrez plus ses passages.')) return
     const r = await act(() => api.taskUnshare(t.scope, t.path, app.me.login, t.of))
@@ -48,7 +66,7 @@
   }
 </script>
 
-{#if s && (s.manage || s.mine.length)}
+{#if s && (s.manage || s.mine.length || past.length)}
   <div class="box share" aria-label="Partage de la tâche">
     <h2>Partage</h2>
     {#each s.mine as x (x.owner)}
@@ -94,9 +112,23 @@
           </div>
         {/if}
       {/if}
-    {:else}
+    {:else if s.mine.length}
       <button class="lnk danger" disabled={busy} onclick={leave}>Quitter la tâche</button>
     {/if}
+    {#each past as g (g.owner)}
+      <div class="past" aria-label="Partages des passages au nom de {g.owner_name}">
+        <p class="sub">Passages au nom de <strong>{g.owner === app.me?.login ? 'vous' : g.owner_name}</strong> <span class="tag">ancien propriétaire</span></p>
+        <ul class="people">
+          {#each g.list as p (p.login)}
+            <li>
+              <span class="who">{p.name}<span class="by">&nbsp;· {p.role === 'write' ? 'participer' : 'lire'}{#if p.shared_by !== p.owner} · par {p.shared_by === app.me?.login ? 'vous' : p.shared_by_name}{/if}</span></span>
+              <button class="lnk danger" disabled={busy} onclick={() => revokePast(p)}>Retirer</button>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/each}
+    {#if past.length}<p class="sub hint flow">La tâche a changé de propriétaire : ces partages ouvrent encore ses anciens passages. Retirez-les quand ils ne servent plus.</p>{/if}
     {#if failure}<p class="fail">{failure}</p>{/if}
   </div>
 {/if}
@@ -112,6 +144,8 @@
   .people li { display: flex; align-items: center; gap: 6px; font-size: 13px; min-width: 0; }
   .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
   .by { color: var(--muted); font-size: 12px; }
+  .past { display: grid; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .tag { font-size: 11px; color: var(--faint); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
   select { font: inherit; font-size: 12.5px; padding: 3px 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); min-width: 0; }
   .invite { display: flex; gap: 6px; flex-wrap: wrap; }
   .invite select:first-child { flex: 1 1 120px; }

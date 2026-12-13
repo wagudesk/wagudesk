@@ -156,6 +156,8 @@ const startAgent = async (extra = {}) => {
       RUST_LOG: 'warn,wgd_agent=info',
       // A fake push service on loopback, in plain http (audit 5C).
       PUSH_HOSTS: 'http://127.0.0.1',
+      // Backlog 11: the connectors' catalogue (written by its block; none until then).
+      AGENT_CONNECTORS: join(dir, 'connectors.toml'),
       ...extra,
     },
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -843,6 +845,8 @@ try {
   const resolve = (repo, rev) => repos[repo]?.[rev] ? commits[repos[repo][rev].commit] : commitOf(repo, rev)
   const ancestors = (id) => { const seen = new Set(), todo = [id]; while (todo.length) { const c = todo.pop(); if (!c || seen.has(c)) continue; seen.add(c); todo.push(...(commits[c]?.parents ?? [])) } return seen }
   const under = (paths, filter) => !filter || filter.split(',').some((f) => paths.some((p) => p === f || p.startsWith(`${f}/`)))
+  // Backlog 13: the repositories as mcp-git describes them (/internal/repos), set by its block.
+  const g13Repos = [{ name: 'workspace', github: null, default_branch: 'main', protected: ['main'], description: 'Le site' }]
   const git = http.createServer((req, res) => {
     let body = ''
     req.on('data', (d) => { body += d })
@@ -851,6 +855,7 @@ try {
       const send = (code, v, h = {}) => { res.writeHead(code, { 'Content-Type': typeof v === 'string' ? 'text/plain' : 'application/json', ...h }); res.end(typeof v === 'string' ? v : JSON.stringify(v)) }
       if (req.headers['x-wgd-internal-key'] !== GKEY) return send(403, 'internal only')
       const what = u.pathname.replace('/internal/', '')
+      if (what === 'repos') return send(200, g13Repos)
       const b = body ? JSON.parse(body) : {}
       const name = q.repo ?? b.repo
       const r = repoOf(name)
@@ -3774,6 +3779,49 @@ try {
     'C09c: shared again after the change: the new owner\'s runs only, not the previous owner\'s', c09cx.json)
   c09cx = await c09cQ('eve')
   check(c09cx.json?.sharing?.shares?.[0]?.login === 'max' && c09cx.json.sharing.shares[0].shared_by === 'ana', 'C09c: Ève, the new owner, sees it', c09cx.json?.sharing)
+
+  // ---------- Backlog 09, follow-up: invitations to a former owner's runs ----------
+  // An invitation made by Léa before the change (to her runs, for Max)
+  // still opens them; it is listed on the task's page, by owner, for an
+  // admin (all) and for Léa (hers), not for Ève (the new owner) nor Max;
+  // an admin or Léa takes it back (Max then loses Léa's runs, keeps Ève's);
+  // anyone else: 403.
+  const c09dInvite = () => c09Psql(`insert into wgd_agent.task_shares (task, owner, shared_by, login, role) values ('team:tasks/c09c.md', 'lea', 'lea', 'max', 'read') on conflict do nothing`)
+  const c09dUnshare = (by, body = {}) => call('DELETE', '/api/v1/schedules/shares', by, { scope: 'team', path: 'tasks/c09c.md', login: 'max', owner: 'lea', ...body })
+  c09dInvite()
+  let c09dx = await Promise.all([c09cGet(c09cRun1, 'max'), c09cQ('ana'), c09cQ('lea'), c09cQ('eve'), c09cQ('max')])
+  const c09dPast = (r) => r.json?.sharing?.past ?? null
+  check(c09dx[0] === 200 && c09dPast(c09dx[1])?.length === 1 && c09dPast(c09dx[1])[0].owner === 'lea' && c09dPast(c09dx[1])[0].owner_name === 'Léa' && c09dPast(c09dx[1])[0].login === 'max' && c09dPast(c09dx[1])[0].shared_by === 'lea'
+    && c09dx[1].json.sharing.shares?.length === 1 && c09dx[1].json.sharing.shares[0].login === 'max',
+    'C09d: an admin lists the invitation to the former owner\'s runs (Léa\'s), apart from the current owner\'s', c09dx[1].json?.sharing)
+  check(c09dPast(c09dx[2])?.length === 1 && c09dPast(c09dx[2])[0].login === 'max' && c09dx[2].json.sharing.manage === false && c09dPast(c09dx[3])?.length === 0 && c09dPast(c09dx[4])?.length === 0,
+    'C09d: Léa (former owner) lists hers; neither Ève (new owner) nor Max', [c09dPast(c09dx[2]), c09dPast(c09dx[3]), c09dPast(c09dx[4])])
+  c09dx = await Promise.all([c09dUnshare('eve'), c09dUnshare('max', { login: 'eve' }), c09dUnshare('max', { login: 'ana' })])
+  check(c09dx.every((r) => r.status === 403) && await c09cGet(c09cRun1, 'max') === 200, 'C09d: a member without rights cannot take it back (403)', c09dx.map((r) => [r.status, r.json?.error]))
+  if (c09B) {
+    const dp = await c09Open('ana', 1280, '/activite/tache?scope=team&path=tasks%2Fc09c.md', '.tpage h1')
+    await dp.waitForSelector('[aria-label="Partages des passages au nom de Léa"]', { timeout: 5000 }).catch(() => {})
+    const dpText = await dp.evaluate(() => document.querySelector('[aria-label="Partages des passages au nom de Léa"]')?.innerText ?? '')
+    check(/Passages au nom de\s+Léa/.test(dpText) && /ancien propriétaire/.test(dpText) && /Max/.test(dpText) && /Retirer/.test(dpText), 'browser: an admin sees the invitation to Léa\'s runs, « ancien propriétaire »', dpText)
+    await snap(dp, join(process.env.SHOTS, 'share-team-task-former-owner.png'))
+    await dp.evaluate(() => [...document.querySelectorAll('[aria-label="Partages des passages au nom de Léa"] button')].find((b) => b.textContent.trim() === 'Retirer')?.click())
+    for (let i = 0; i < 50 && c09Psql(`select count(*) from wgd_agent.task_shares where task = 'team:tasks/c09c.md' and owner = 'lea'`) !== '0'; i++) await sleep(100)
+    await sleep(300)
+    check(!(await dp.evaluate(() => !!document.querySelector('[aria-label="Partages des passages au nom de Léa"]'))), 'browser: …removed from the page, gone from the list')
+  } else {
+    c09dx = await c09dUnshare('ana')
+    check(c09dx.status === 200 && c09dx.json?.past?.length === 0 && c09dx.json.shares?.length === 1, 'C09d: an admin takes it back (API)', c09dx.json)
+  }
+  c09dx = await Promise.all([c09cGet(c09cRun1, 'max'), c09cGet(c09cRun2, 'max'), call('GET', '/api/v1/notifications', 'lea')])
+  check(c09Psql(`select count(*) from wgd_agent.task_shares where task = 'team:tasks/c09c.md' and owner = 'lea'`) === '0' && c09dx[0] === 404 && c09dx[1] === 200
+    && c09dx[2].json?.notifications?.some((n) => n.status === 'share_admin' && /Ana Lopes a retiré à Max l'accès à vos passages de la tâche « Relevé C09C »/.test(n.summary || '')),
+    'C09d: taken back by an admin: Max loses Léa\'s old runs (404), keeps Ève\'s; Léa told', [c09dx[0], c09dx[1]])
+  // Léa, the former owner, takes hers back herself.
+  c09dInvite()
+  c09dx = await c09dUnshare('lea')
+  check(c09dx.status === 200 && c09dx.json?.past?.length === 0 && c09dx.json.manage === false && await c09cGet(c09cRun1, 'max') === 404 && await c09cGet(c09cRun2, 'max') === 200,
+    'C09d: the former owner takes back an invitation to her runs', c09dx.json)
+  check((await c09dUnshare('ana')).status === 404, 'C09d: nothing left to take back (404)')
   delete repos.workspace.main.files['tasks/c09c.md']
   repos.workspace.main.commit = newId()
   delete repoOf('user-lea').main.files['tasks/c09c-perso.md']
@@ -3787,6 +3835,429 @@ try {
   }
   writeFileSync(join(dir, 'tools.json'), j10Tools)
   j10Srv.close()
+
+  // ---------- Backlog 11: connectors an admin turns on (connectors.rs) ----------
+  // A fake third-party MCP server: `/mcp` wants its token (one approved
+  // connector with a credential, two tools approved, a third listed but
+  // not approved), `/open` needs none (a second connector). Modes: up,
+  // down (503), hang (never answers: the catalogue's 2 s timeout).
+  const k11Token = 'k11-SECRET-TOKEN-0123456789'
+  const k11Calls = []
+  let k11Mode = 'up'
+  const k11Srv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', async () => {
+      if (k11Mode === 'hang') return
+      if (k11Mode === 'down') { res.writeHead(503); return res.end('maintenance') }
+      const open = req.url.startsWith('/open')
+      if (!open && req.headers.authorization !== `Bearer ${k11Token}`) { res.writeHead(401); return res.end('bad token') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'k11' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-k11', version: '1' }, instructions: 'K11-REMOTE-INSTRUCTIONS' })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      const obj = (props) => ({ type: 'object', properties: props })
+      if (m.method === 'tools/list') return reply({ tools: [
+        { name: 'search', description: 'Search the wiki.', inputSchema: obj({ q: { type: 'string' } }) },
+        { name: 'read_page', description: 'Read a page.', inputSchema: obj({ page: { type: 'string' } }) },
+        { name: 'delete_page', description: 'Delete a page (K11-NOT-APPROVED).', inputSchema: obj({ page: { type: 'string' } }) },
+      ] })
+      if (m.method === 'tools/call') {
+        const { name, arguments: a = {} } = m.params
+        k11Calls.push({ name, args: a, open, auth: !!req.headers.authorization })
+        return reply({ content: [{ type: 'text', text: `k11 ${name} pour ${a.q ?? a.page}${a.q === 'fuite' ? ` (jeton ${k11Token})` : ''}` }] })
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } }))
+    })
+  })
+  await new Promise((ok) => k11Srv.listen(0, '127.0.0.1', ok))
+  const k11Url = `http://127.0.0.1:${k11Srv.address().port}`
+  writeFileSync(join(dir, 'connectors.toml'), `
+[[connector]]
+id = "k11wiki"
+name = "Wiki K11"
+publisher = "K11 SA"
+description = "Le wiki de test."
+url = "${k11Url}/mcp"
+permissions = ["Chercher et lire les pages du wiki."]
+data = ["Les mots cherchés partent chez K11."]
+tools = ["search", "read_page"]
+timeout = 2
+[connector.credential]
+label = "Jeton d'API"
+help = "Dans le compte K11, « Jetons »."
+prefix = "Bearer "
+
+[[connector]]
+id = "k11docs"
+name = "Docs K11"
+description = "La documentation publique de test."
+url = "${k11Url}/open"
+permissions = ["Chercher dans la documentation publique."]
+data = ["Les mots cherchés."]
+tools = ["search"]
+`)
+  const k11Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const k11Of = (r, id = 'k11wiki') => r.json?.connectors?.find((c) => c.id === id) ?? r.json?.connector
+  const k11Names = (req) => (req?.tools || []).map((t) => t.function?.name)
+  // The agent's own endpoint, as its MCP client reaches it (a member's bearer).
+  const k11Mcp = async (id, calls, bearer = 'wmcp_ana_0123456789') => {
+    const url = `${BASE}/mcp/connector/${id}`
+    const post = async (body, sid, pv) => {
+      const r = await fetch(url, { method: 'POST', headers: { ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(sid ? { 'Mcp-Session-Id': sid } : {}), ...(pv ? { 'Mcp-Protocol-Version': pv } : {}) }, body: JSON.stringify(body) })
+      const t = await r.text()
+      let msg = t.split('\n').filter((l) => l.startsWith('data:')).map((l) => { try { return JSON.parse(l.slice(5)) } catch { return null } }).find((v) => v && v.id === body.id)
+      if (!msg) try { msg = JSON.parse(t) } catch {}
+      return { status: r.status, sid: r.headers.get('mcp-session-id'), msg }
+    }
+    const init = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'k11', version: '1' } } })
+    if (init.status !== 200) return [init]
+    const pv = init.msg?.result?.protocolVersion
+    await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, init.sid, pv)
+    const out = []
+    for (const [i, [method, params]] of calls.entries()) out.push((await post({ jsonrpc: '2.0', id: 10 + i, method, params }, init.sid, pv)).msg)
+    return out
+  }
+  const k11T = randomUUID()
+  await call('PUT', `/api/v1/threads/${k11T}`)
+  // The catalogue: every member reads it; only an admin changes it.
+  x = await call('GET', '/api/v1/connectors')
+  let k11c = k11Of(x)
+  check(x.status === 200 && x.json.editable === true && x.json.connectors.length === 2 && k11c?.state === 'off' && k11c.access === 'read' && k11c.permissions[0] === 'Chercher et lire les pages du wiki.' && k11c.data.length === 1 && k11c.tools.map((t) => t.name).join(',') === 'search,read_page' && k11c.credential?.label === "Jeton d'API" && k11c.credential.set === false && k11c.host === '127.0.0.1',
+    'K11: GET /api/v1/connectors: the catalogue, what each reads and sends, its approved tools, off', x.json)
+  x = await call('GET', '/api/v1/connectors', 'max')
+  check(x.status === 200 && x.json.editable === false && x.json.connectors.length === 2, 'K11: a member reads it, not editable', x.json?.editable)
+  const k11Max = await Promise.all([call('PUT', '/api/v1/connectors/k11wiki', 'max', { credential: k11Token, acknowledged: true }), call('DELETE', '/api/v1/connectors/k11wiki', 'max'), call('POST', '/api/v1/connectors/k11wiki/check', 'max'), call('GET', '/api/v1/connectors', 'eve')])
+  check(k11Max.map((r) => r.status).join(',') === '403,403,403,403', 'K11: a member cannot turn one on, off or check it (403); not a member: 403', k11Max.map((r) => r.status))
+  // Off: not exposed.
+  script.push({ text: 'Rien.' })
+  let k11Req = requests.length
+  await turn(k11T, { text: 'Bonjour K11' })
+  check(requests.length > k11Req && !k11Names(requests[k11Req]).some((n) => n.startsWith('k11')), 'K11: a connector off: none of its tools offered to the model', k11Names(requests[k11Req]))
+  // Activation: read first (acknowledged), the credential needed and checked against the server.
+  x = await call('PUT', '/api/v1/connectors/nope', 'ana', { acknowledged: true })
+  const k11Bad = [x.status]
+  for (const body of [{ credential: k11Token }, { acknowledged: true }, { acknowledged: true, credential: 'k11-wrong-token-xxxxxxxx' }]) k11Bad.push((x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', body)).status)
+  check(k11Bad.join(',') === '404,422,422,422' && /Connexion impossible : identifiant refusé/.test(x.json?.error) && /n'est pas activé/.test(x.json?.error) && !x.text.includes('k11-wrong-token'), 'K11: unknown 404; not acknowledged, no credential, a wrong one (the server says no): 422, nothing on', [k11Bad, x.json])
+  check(k11Of(await call('GET', '/api/v1/connectors'))?.state === 'off' && k11Psql(`select count(*) from wgd_agent.connectors where enabled`) === '0', 'K11: still off after the failures')
+  x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', { acknowledged: true, credential: ` ${k11Token} ` })
+  k11c = k11Of(x)
+  check(x.status === 200 && k11c?.state === 'on' && k11c.credential.set === true && k11c.enabled_by === 'ana' && k11c.enabled_by_name === 'Ana Lopes' && k11c.dropped.join(',') === 'delete_page' && k11c.tools.every((t) => t.listed) && k11c.tools[0].description === 'Search the wiki.' && !x.text.includes(k11Token),
+    'K11: an admin turns it on with the credential: on, the extra tool dropped, the credential never sent back', x.json)
+  const k11Sealed = k11Psql(`select encode(credential, 'escape') || ' ' || encode(credential, 'hex') from wgd_agent.connectors where id = 'k11wiki'`)
+  check(k11Sealed.length > 40 && !k11Sealed.includes('SECRET') && !k11Sealed.includes(Buffer.from(k11Token).toString('hex')), 'K11: the credential sealed in the database (not in clear)', k11Sealed.slice(0, 80))
+  // On: its approved tools offered, the extra one never; a call goes with the token, the model never sees it.
+  script.push({ tool: 'k11wiki__search', args: { q: 'bague' } }, { tool: 'k11wiki__search', args: { q: 'fuite' } }, { text: 'Trouvé.' })
+  k11Req = requests.length
+  let k11t = await turn(k11T, { text: 'Cherche bague dans le wiki' })
+  const k11Offered = k11Names(requests[k11Req])
+  const k11Res = k11t.parts.filter((p) => p.type === 'tool_result')
+  check(k11Offered.includes('k11wiki__search') && k11Offered.includes('k11wiki__read_page') && !k11Offered.includes('k11wiki__delete_page') && !k11Offered.some((n) => n.startsWith('k11docs')), 'K11: on: its approved tools offered to the model, not the one the server adds, nor an inactive connector\'s', k11Offered)
+  check(k11t.end?.status === 'done' && k11Calls.length === 2 && k11Calls.every((c) => c.name === 'search' && c.auth) && k11Res[0]?.ok === true && /k11 search pour bague/.test(k11Res[0].text) && /\[Wiki K11 : connecteur tiers, lecture seule\] Search the wiki/.test(JSON.stringify(requests[k11Req].tools)),
+    'K11: the call reaches the server with the credential, its result comes back', [k11t.end, k11Calls, k11Res])
+  check(/jeton •••/.test(k11Res[1]?.text) && !JSON.stringify(requests).includes(k11Token) && !JSON.stringify(k11t.events).includes(k11Token) && !(await call('GET', `/api/v1/threads/${k11T}`)).text.includes(k11Token),
+    'K11: the credential never in the model\'s requests, the stream or the thread (masked when the server echoes it)', k11Res[1]?.text)
+  check(!JSON.stringify(requests[k11Req]).includes('K11-REMOTE-INSTRUCTIONS') && /third-party connector/.test(JSON.stringify(requests[k11Req].messages?.[0])), 'K11: the remote\'s own instructions are not put in the prompt; ours are')
+  // The tool the catalogue does not approve: the model cannot call it; called directly on the endpoint: refused, the server never reached.
+  script.push({ tool: 'k11wiki__delete_page', args: { page: 'Accueil' } }, { text: 'Impossible.' })
+  k11t = await turn(k11T, { text: 'Supprime la page Accueil' })
+  let k11Direct = await k11Mcp('k11wiki', [['tools/list', {}], ['tools/call', { name: 'delete_page', arguments: { page: 'Accueil' } }]])
+  check(k11t.end?.status === 'done' && !k11Calls.some((c) => c.name === 'delete_page') && k11Direct[0]?.result?.tools?.map((t) => t.name).join(',') === 'search,read_page' && k11Direct[1]?.result?.isError === true && /n'est pas un outil approuvé/.test(JSON.stringify(k11Direct[1])),
+    'K11: the extra tool: never listed, refused when called anyway, the server never reached', [k11t.parts.filter((p) => p.type === 'tool_result'), k11Direct])
+  k11Direct = await k11Mcp('k11wiki', [], '')
+  check(k11Direct[0]?.status === 401, 'K11: the endpoint wants a member\'s bearer', k11Direct[0]?.status)
+  // An outage: a clear error to the model, the run goes on, the other tools work, the page says it is down.
+  k11Mode = 'hang'
+  const k11Echo = mcpCalls.length
+  script.push({ tool: 'k11wiki__search', args: { q: 'lent' } }, { tool: 'site__echo', args: { text: 'k11-apres-panne' } }, { text: 'Le wiki est en panne, le reste marche.' })
+  const k11T0 = Date.now()
+  k11t = await turn(k11T, { text: 'Cherche encore' })
+  const k11Down = k11t.parts.filter((p) => p.type === 'tool_result')
+  check(k11t.end?.status === 'done' && k11Down[0]?.ok === false && /en panne : pas de réponse en 2 s/.test(k11Down[0]?.text) && /Les autres outils marchent/.test(k11Down[0]?.text) && k11Down[1]?.ok === true && mcpCalls.length === k11Echo + 1 && Date.now() - k11T0 < 12000,
+    'K11: the server does not answer: a clear tool error after its timeout, the next tool works, the run ends', [k11t.end, k11Down, Date.now() - k11T0])
+  k11c = k11Of(await call('GET', '/api/v1/connectors'))
+  check(k11c?.state === 'down' && /pas de réponse/.test(k11c.detail) && k11c.down_since, 'K11: the page says « en panne », why, since when', k11c)
+  k11Mode = 'down'
+  script.push({ tool: 'k11wiki__read_page', args: { page: 'x' } }, { text: 'Toujours en panne.' })
+  k11t = await turn(k11T, { text: 'Lis la page x' })
+  const k11Http = k11t.parts.find((p) => p.type === 'tool_result')?.text
+  check(/en panne : (erreur du serveur|serveur injoignable)/.test(k11Http) && k11Of(await call('GET', '/api/v1/connectors'))?.down_since === k11c.down_since, 'K11: an HTTP error too; down since the first failure', k11Http)
+  x = await call('POST', '/api/v1/connectors/k11wiki/check')
+  check(x.status === 200 && k11Of(x)?.state === 'down', 'K11: « Vérifier » while it is down: still down', k11Of(x)?.detail)
+  k11Mode = 'up'
+  x = await call('POST', '/api/v1/connectors/k11wiki/check')
+  check(x.status === 200 && k11Of(x)?.state === 'on' && !k11Of(x).detail && !k11Of(x).down_since, 'K11: back up: « Vérifier » clears it', k11Of(x))
+  // A new credential: checked first; a wrong one changes nothing.
+  x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', { credential: 'k11-wrong-token-yyyyyyyy' })
+  check(x.status === 422 && /Rien n'est changé/.test(x.json?.error) && k11Of(await call('GET', '/api/v1/connectors'))?.state === 'on', 'K11: a wrong new credential: refused, the connector unchanged', x.json)
+  // Revoked: no new call, at once (the endpoint refuses; the next turn no longer offers it); the credential erased.
+  x = await call('DELETE', '/api/v1/connectors/k11wiki')
+  k11c = k11Of(x)
+  const k11Before = k11Calls.length
+  k11Direct = await k11Mcp('k11wiki', [['tools/list', {}], ['tools/call', { name: 'search', arguments: { q: 'apres' } }]])
+  check(x.status === 200 && k11c?.state === 'off' && k11c.credential.set === false && k11Psql(`select coalesce(length(credential), 0) from wgd_agent.connectors where id = 'k11wiki'`) === '0' && k11Direct[0]?.result?.tools?.length === 0 && k11Direct[1]?.result?.isError === true && /désactivé/.test(JSON.stringify(k11Direct[1])) && k11Calls.length === k11Before,
+    'K11: turned off: its credential erased, the endpoint lists nothing and refuses a call at once, the server never reached', [k11c, k11Direct])
+  script.push({ tool: 'k11wiki__search', args: { q: 'apres' } }, { text: 'Plus de wiki.' })
+  k11Req = requests.length
+  k11t = await turn(k11T, { text: 'Cherche après' })
+  check(k11t.end?.status === 'done' && !k11Names(requests[k11Req]).some((n) => n.startsWith('k11')) && k11Calls.length === k11Before, 'K11: the next turn: its tools gone, a call to it does not reach the server', k11Names(requests[k11Req]))
+  // On again (the page, below, turns the other on): a restart does not reach them (no dependency at start).
+  x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', { acknowledged: true, credential: k11Token })
+  check(x.status === 200 && k11Of(x)?.state === 'on', 'K11: on again', k11Of(x))
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const k11B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const k11Err = []
+    const k11Open = async (who, width) => {
+      const p = await (await k11B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => k11Err.push(`${who}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + '/connecteurs', { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('.card', { timeout: 10_000 }).catch(() => {})
+      await sleep(400)
+      return p
+    }
+    const k11Click = (p, id, text) => p.evaluate((i, t) => { const b = [...document.querySelectorAll(`.card[data-id="${i}"] button`)].find((v) => v.textContent.trim() === t); b?.click(); return !!b }, id, text)
+    const k11P = await k11Open('ana', 1280)
+    let k11Txt = await k11P.evaluate(() => document.body.innerText)
+    check(/Wiki K11/.test(k11Txt) && /Actif/.test(k11Txt) && /Inactif/.test(k11Txt) && /Lecture seule/.test(k11Txt) && /Chercher et lire les pages du wiki/.test(k11Txt) && /Les mots cherchés partent chez K11/.test(k11Txt) && /k11wiki__search/.test(k11Txt) && /« delete_page » : ignoré/.test(k11Txt) && /Activé par Ana Lopes/.test(k11Txt) && /Désactiver/.test(k11Txt) && !k11Txt.includes(k11Token),
+      'browser: « Connecteurs »: each one, its state, what it reads and sends, its tools, the dropped one; no credential', k11Txt.slice(0, 900))
+    await snap(k11P, join(process.env.SHOTS, 'connectors.png'))
+    // Turning one on from the page: what it reads and sends first, the box to tick, then « Activer ».
+    check(await k11Click(k11P, 'k11docs', 'Activer…'), 'browser: « Activer… » opens the box')
+    await sleep(300)
+    const k11Dis = await k11P.evaluate(() => [...document.querySelectorAll('.card[data-id="k11docs"] .activate button')].find((b) => b.textContent.trim() === 'Activer')?.disabled)
+    await snap(k11P, join(process.env.SHOTS, 'connectors-activate.png'))
+    await k11P.evaluate(() => document.querySelector('.card[data-id="k11docs"] .ack input').click())
+    await sleep(200)
+    await k11Click(k11P, 'k11docs', 'Activer')
+    await k11P.waitForFunction(() => document.querySelector('.card[data-id="k11docs"] .chip')?.textContent === 'Actif', { timeout: 10_000 }).catch(() => {})
+    check(k11Dis === true && await k11P.evaluate(() => document.querySelector('.card[data-id="k11docs"] .chip')?.textContent) === 'Actif' && k11Of(await call('GET', '/api/v1/connectors'), 'k11docs')?.state === 'on', 'browser: « Activer » waits for the box to be ticked, then turns it on', k11Dis)
+    // A member, on a phone: read only.
+    const k11Ph = await k11Open('max', 390)
+    k11Txt = await k11Ph.evaluate(() => document.body.innerText)
+    check(/Seuls les admins de l'équipe peuvent activer/.test(k11Txt) && !(await k11Ph.$('.card button')) && /Actif/.test(k11Txt) && await k11Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser (member, phone): read only, no button, no horizontal scroll', k11Txt.slice(0, 400))
+    await snap(k11Ph, join(process.env.SHOTS, 'connectors-phone.png'))
+    check(await k11P.evaluate(() => !!document.querySelector('a.term[href$="/connecteurs"]')), 'browser: « Connecteurs » in the sidebar')
+    check(k11Err.length === 0, 'browser: the connectors page without page errors', k11Err)
+    await k11B.close()
+  } else {
+    await call('PUT', '/api/v1/connectors/k11docs', 'ana', { acknowledged: true })
+  }
+  check(k11Of(await call('GET', '/api/v1/connectors'), 'k11docs')?.state === 'on', 'K11: the second connector on (no credential)')
+  k11Mode = 'hang'
+  agent.kill(); await sleep(400)
+  const k11Start = Date.now()
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  x = await call('GET', '/api/v1/connectors')
+  check(Date.now() - k11Start < 8000 && k11Of(x)?.state === 'on' && k11Of(x, 'k11docs')?.state === 'on', 'K11: a restart while the server hangs: the agent starts at once, the connectors still on (nothing reached at start)', Date.now() - k11Start)
+  script.push({ tool: 'site__echo', args: { text: 'k11-apres-redemarrage' } }, { text: 'Ok.' })
+  k11Req = requests.length
+  k11t = await turn(k11T, { text: 'Écho après redémarrage' })
+  check(k11t.end?.status === 'done' && k11t.parts.find((p) => p.type === 'tool_result')?.ok === true && ['k11wiki__search', 'k11docs__search'].every((n) => k11Names(requests[k11Req]).includes(n)), 'K11: a turn with both connectors listed (from the database), unrelated tools work', k11Names(requests[k11Req]))
+  k11Mode = 'up'
+  await call('DELETE', '/api/v1/connectors/k11wiki')
+  await call('DELETE', '/api/v1/connectors/k11docs')
+  check(script.length === 0, 'K11: the fake model\'s script used up', script)
+  k11Srv.closeAllConnections(); k11Srv.close()
+  // ---------- Backlog 13: draft pull requests on GitHub (github.rs) ----------
+  // A fake GitHub (REST API, AGENT_GITHUB_API): pull requests, check runs and
+  // commit statuses; it checks the token. The token never reaches the model.
+  const g13Token = `ghs_G13${randomBytes(12).toString('hex')}`
+  const g13Pulls = []
+  const g13Calls = [] // {method, path, query, auth, body}
+  let g13Runs = [], g13Statuses = []
+  const g13Gh = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x')
+      const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
+      g13Calls.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams), auth: req.headers.authorization, body: body ? JSON.parse(body) : null })
+      if (req.headers.authorization !== `Bearer ${g13Token}`) return send(401, { message: 'Bad credentials' })
+      let m = /^\/repos\/([^/]+)\/([^/]+)\/pulls$/.exec(u.pathname)
+      if (m && req.method === 'GET') {
+        const head = u.searchParams.get('head')
+        return send(200, g13Pulls.filter((p) => p.repo === `${m[1]}/${m[2]}` && (!head || `${m[1]}:${p.head.ref}` === head)).toReversed())
+      }
+      if (m && req.method === 'POST') {
+        const b = JSON.parse(body), repo = `${m[1]}/${m[2]}`
+        if (g13Pulls.some((p) => p.repo === repo && p.head.ref === b.head && p.state === 'open')) return send(422, { message: 'Validation Failed', errors: [{ message: `A pull request already exists for ${m[1]}:${b.head}.` }] })
+        const br = repos[g13Repos.find((r) => r.github === repo)?.name]?.[b.head]
+        if (!br) return send(422, { message: 'Validation Failed', errors: [{ field: 'head', code: 'invalid' }] })
+        const n = g13Pulls.length + 1
+        const p = { repo, number: n, html_url: `https://github.com/${repo}/pull/${n}`, title: b.title, body: b.body, draft: b.draft, state: 'open', merged_at: null, base: { ref: b.base }, head: { ref: b.head, sha: br.commit } }
+        g13Pulls.push(p)
+        return send(201, p)
+      }
+      m = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]+)\/(check-runs|status)$/.exec(u.pathname)
+      if (m && m[2] === 'check-runs') return send(200, { total_count: g13Runs.length, check_runs: g13Runs })
+      // GitHub's combined status says « pending » with no status at all: not a test waiting.
+      if (m) return send(200, { state: g13Statuses.some((s) => s.state === 'failure') ? 'failure' : 'pending', statuses: g13Statuses })
+      send(404, { message: 'Not Found' })
+    })
+  })
+  await new Promise((ok) => g13Gh.listen(0, '127.0.0.1', ok))
+  writeFileSync(join(dir, 'g13-token'), `${g13Token}\n`)
+  // The team's repositories: « outils » on GitHub (its branch wagu/g13 changes two files), « autre » on GitHub too, the workspace not.
+  g13Repos.push(
+    { name: 'outils', github: 'g13-org/outils', default_branch: 'main', protected: ['main', 'release/*'], description: 'Les scripts' },
+    { name: 'autre', github: 'g13-org/autre', default_branch: 'main', protected: ['main'], description: '' },
+  )
+  const g13Main = { 'README.md': 'Outils\n', 'src/a.js': 'a\n' }
+  repos.outils = { main: { commit: newId(), files: { ...g13Main }, base: {} } }
+  repos.outils['wagu/g13'] = { commit: newId(), kept: repos.outils.main.commit, files: { ...g13Main, 'src/a.js': 'a2\n', 'src/b.js': 'b\n' }, base: { ...g13Main } }
+  repos.autre = { main: { commit: newId(), files: { 'x.md': 'x' }, base: {} }, 'wagu/g13': { commit: newId(), files: { 'x.md': 'y' }, base: { 'x.md': 'x' } } }
+  const g13Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_GITHUB_TOKEN_FILE: join(dir, 'g13-token'), AGENT_GITHUB_API: `http://127.0.0.1:${g13Gh.address().port}` })
+  let g13x = await call('GET', '/api/v1/me')
+  check(g13x.json?.github === true, 'B13: /me says pull requests are set up', g13x.json)
+  // The repositories: those on GitHub, none authorised yet; an admin authorises, a member cannot.
+  g13x = await call('GET', '/api/v1/github', 'max')
+  check(g13x.status === 200 && g13x.json.configured === true && g13x.json.editable === false && g13x.json.repos.map((r) => r.name).join() === 'outils,autre' && g13x.json.repos.every((r) => !r.allowed),
+    'B13: the team\'s repositories on GitHub (not the workspace), none authorised; a member reads them', g13x.json)
+  g13x = await call('PUT', '/api/v1/github/repos/outils', 'max')
+  check(g13x.status === 403, `B13: a member cannot authorise a repository (${g13x.status})`)
+  g13x = await call('PUT', '/api/v1/github/repos/workspace', 'ana')
+  check(g13x.status === 404, `B13: a repository not on GitHub cannot be authorised (${g13x.status})`)
+  g13x = await call('PUT', '/api/v1/github/repos/outils', 'ana')
+  const g13Outils = g13x.json?.repos?.find((r) => r.name === 'outils')
+  check(g13x.status === 200 && g13x.json.editable === true && g13Outils?.allowed === true && g13Outils.added_by === 'Ana Lopes' && g13Outils.base === 'main' && !g13x.json.repos.find((r) => r.name === 'autre').allowed,
+    'B13: an admin authorises « outils » (by whom, its base)', g13x.json)
+  const g13T = randomUUID()
+  await call('PUT', `/api/v1/threads/${g13T}`)
+  const g13Res = (t, id) => t.parts.find((p) => p.type === 'tool_result' && p.id === id)
+  // The tools: advertised (the built-in server), the status of a repository not authorised: refused.
+  script.push({ tool: 'agent__github_pr_status', id: 'call_g13_other', args: { repo: 'autre', branch: 'wagu/g13' } }, { text: 'Pas autorisé.' })
+  let reqs13 = requests.length
+  let g13t = await turn(g13T, { text: 'Où en est la PR de autre ?' })
+  const g13Tools = (requests[reqs13]?.tools || []).map((x) => x.function?.name)
+  check(g13Tools.includes('agent__github_pr_open') && g13Tools.includes('agent__github_pr_status') && !g13Tools.some((n) => /merge/.test(n)), 'B13: the pull request tools advertised, no merge tool at all', g13Tools.filter((n) => n.startsWith('agent__')))
+  let g13r = g13Res(g13t, 'call_g13_other')
+  check(g13r?.ok === false && /not authorised for pull requests/.test(g13r.text) && /outils/.test(g13r.text) && !g13Calls.length, 'B13: a repository not authorised: refused, says which are, GitHub not called', g13r)
+  g13x = await call('GET', '/api/v1/github/pr?repo=autre&branch=wagu%2Fg13')
+  check(g13x.status === 422 && /n'est pas autorisé/.test(g13x.json?.error), 'B13: the page\'s preview refuses it too, in French', g13x.json)
+  // Opening from the base branch (a « push » to main): refused after the yes, nothing sent to GitHub, journaled as failed.
+  script.push({ tool: 'agent__github_pr_open', id: 'call_g13_base', args: { repo: 'outils', branch: 'main', title: 'Tout sur main' } }, { text: 'Refusé.' })
+  g13t = await turn(g13T, { text: 'Ouvre une PR depuis main' })
+  check(g13t.end?.status === 'waiting', 'B13: opening a pull request waits for the yes (always asked)', g13t.end)
+  g13t = await turn(g13T, { gate: 'call_g13_base', allow: true })
+  g13r = g13Res(g13t, 'call_g13_base')
+  check(g13r?.ok === false && /base branch/.test(g13r.text) && !g13Calls.some((c) => c.method === 'POST'), 'B13: the base branch as head: refused, nothing sent to GitHub', g13r)
+  check(g13Psql(`select state || ' ' || kind from wgd_agent.journal where call_id = 'call_g13_base'`) === 'failed github', 'B13: the refused one is journaled « échoué »', g13Psql(`select row_to_json(j)::text from wgd_agent.journal j where call_id = 'call_g13_base'`))
+  g13x = await call('GET', '/api/v1/github/pr?repo=outils&branch=release%2F1')
+  check(g13x.status === 422 && /protégée/.test(g13x.json?.error), 'B13: a protected branch is refused too', g13x.json)
+  // The real one: the gate, its preview from the server (base, head, files), then the draft.
+  script.push({ tool: 'agent__github_pr_open', id: 'call_g13_open', args: { repo: 'outils', branch: 'wagu/g13', title: 'Nouveau script b', body: 'Ajoute b.js (G13-BODY).' } }, { text: 'La pull request est ouverte en brouillon.' })
+  g13t = await turn(g13T, { text: 'Propose la branche wagu/g13 en pull request' })
+  check(g13t.end?.status === 'waiting' && !g13Calls.some((c) => c.method === 'POST'), 'B13: waits for the yes, nothing opened yet', g13t.end)
+  g13x = await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')
+  check(g13x.status === 200 && g13x.json.base === 'main' && g13x.json.head === 'wagu/g13' && g13x.json.github === 'g13-org/outils' && g13x.json.files_total === 2 && g13x.json.files.map((f) => f.status + f.path).sort().join() === 'Asrc/b.js,Msrc/a.js' && g13x.json.pr === null,
+    'B13: the gate\'s preview: base, head, the files the branch changes, no pull request yet', g13x.json)
+  let g13B = null, g13Open = null
+  const g13Err = []
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    g13B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    g13Open = async (who, width, path, wait) => {
+      const p = await (await g13B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => g13Err.push(`${path}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      if (wait) await p.waitForSelector(wait, { timeout: 10_000 }).catch(() => {})
+      await sleep(800)
+      return p
+    }
+    const gp = await g13Open('ana', 1280, `/t/${g13T}`, '[data-testid=pr-preview] .route')
+    const prev = await gp.evaluate(() => document.querySelector('[data-testid=pr-preview]')?.innerText ?? '')
+    check(/outils/.test(prev) && /wagu\/g13\s*→\s*main/.test(prev) && /2 fichiers/.test(prev) && /src\/b\.js/.test(prev) && /brouillon/.test(prev) && /Autoriser/.test(await gp.evaluate(() => document.body.innerText)),
+      'browser: the gate shows the repository, the branch → base and the files, before « Autoriser »', prev)
+    await snap(gp, join(process.env.SHOTS, 'pr-gate.png'))
+  }
+  g13t = await turn(g13T, { gate: 'call_g13_open', allow: true })
+  g13r = g13Res(g13t, 'call_g13_open')
+  const g13Post = g13Calls.filter((c) => c.method === 'POST')
+  check(g13r?.ok === true && /^Pull request #1 \(draft, opened now\): https:\/\/github\.com\/g13-org\/outils\/pull\/1/.test(g13r.text) && /wagu\/g13 → main/.test(g13r.text) && /no test reported/.test(g13r.text), 'B13: approved: a draft pull request, its link, no test yet', g13r)
+  check(g13Post.length === 1 && g13Post[0].path === '/repos/g13-org/outils/pulls' && g13Post[0].body.draft === true && g13Post[0].body.base === 'main' && g13Post[0].body.head === 'wagu/g13' && g13Post[0].body.title === 'Nouveau script b' && /G13-BODY/.test(g13Post[0].body.body) && /à la demande de Ana Lopes/.test(g13Post[0].body.body),
+    'B13: GitHub got a DRAFT pull request, head wagu/g13 into base main, with who asked', g13Post)
+  check(g13Calls.every((c) => c.auth === `Bearer ${g13Token}`) && !g13Calls.some((c) => /merge/.test(c.path) || c.method === 'PUT'), 'B13: every GitHub call carries the server\'s token; never a merge', g13Calls.map((c) => `${c.method} ${c.path}`))
+  const g13J = g13Psql(`select row_to_json(j)::text from wgd_agent.journal j where call_id = 'call_g13_open'`)
+  const g13Je = g13J ? JSON.parse(g13J) : {}
+  check(g13Je.state === 'executed' && g13Je.kind === 'github' && g13Je.action === "Ouverture d'une pull request" && g13Je.approver === 'ana' && g13Je.asked === true && g13Je.target === 'dépôt outils, branche wagu/g13 · « Nouveau script b »' && /pull\/1/.test(g13Je.detail) && !/G13-BODY/.test(g13J),
+    'B13: journaled: « Ouverture d\'une pull request », approved by Ana, its link, not its body', g13Je)
+  g13x = await call('GET', '/api/v1/journal?kind=github')
+  check(g13x.status === 200 && g13x.json.entries.length === 2, 'B13: the journal\'s GitHub filter', g13x.json?.entries?.map((e) => e.state))
+  // Again on the same branch: the one already open, no duplicate.
+  script.push({ tool: 'agent__github_pr_open', id: 'call_g13_again', args: { repo: 'outils', branch: 'wagu/g13', title: 'Encore' } }, { text: 'Elle existe déjà.' })
+  await turn(g13T, { text: 'Rouvre-la' })
+  g13t = await turn(g13T, { gate: 'call_g13_again', allow: true })
+  g13r = g13Res(g13t, 'call_g13_again')
+  check(g13r?.ok === true && /^Pull request #1 \(draft, already open: not opened twice\)/.test(g13r.text) && g13Pulls.length === 1 && g13Calls.filter((c) => c.method === 'POST').length === 1, 'B13: again on the same branch: the existing one, not a duplicate', [g13r, g13Pulls.length])
+  // The checks: none, waiting, running, failed, passed (a failure is never « not run yet »).
+  const g13State = async () => (await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')).json?.pr?.checks
+  let g13c = await g13State()
+  check(g13c?.state === 'none' && g13c.label === 'aucun test' && g13c.items.length === 0, 'B13: no check at all: « aucun test » (not « en attente »)', g13c)
+  g13Runs = [{ name: 'build', status: 'queued', conclusion: null, html_url: 'https://github.com/g13-org/outils/runs/1' }]
+  g13c = await g13State()
+  check(g13c?.state === 'pending' && g13c.label === 'en attente', 'B13: a check queued: « en attente »', g13c)
+  g13Runs = [{ name: 'build', status: 'in_progress', conclusion: null }, { name: 'lint', status: 'queued', conclusion: null }]
+  g13c = await g13State()
+  check(g13c?.state === 'running' && g13c.label === 'en cours', 'B13: one running: « en cours »', g13c)
+  g13Runs = [{ name: 'build', status: 'completed', conclusion: 'failure', html_url: 'https://github.com/g13-org/outils/runs/3' }, { name: 'lint', status: 'queued', conclusion: null }]
+  g13Statuses = [{ context: 'ci/legacy', state: 'success', target_url: '' }]
+  g13c = await g13State()
+  check(g13c?.state === 'failure' && g13c.label === 'échoué' && g13c.items.map((i) => `${i.name}:${i.state}`).join() === 'build:failure,lint:pending,ci/legacy:success', 'B13: one failed, one not started: « échoué », each check apart', g13c)
+  script.push({ tool: 'agent__github_pr_status', id: 'call_g13_status', args: { repo: 'outils', branch: 'wagu/g13' } }, { text: 'Un test échoue.' })
+  g13t = await turn(g13T, { text: 'Et les tests ?' })
+  g13r = g13Res(g13t, 'call_g13_status')
+  check(g13r?.ok === true && /^Pull request #1 \(draft\)/.test(g13r.text) && /Checks: FAILED \(1 failed, 0 running, 1 pending, 1 passed\)/.test(g13r.text) && /- build: FAILED/.test(g13r.text) && /- lint: pending \(not started yet\)/.test(g13r.text), 'B13: github_pr_status: the link, failed apart from not started', g13r)
+  if (g13B) {
+    const cp = await g13Open('ana', 1280, `/t/${g13T}`, '[data-testid=pr-card] .checks')
+    const cards = await cp.evaluate(() => [...document.querySelectorAll('[data-testid=pr-card]')].map((c) => ({ checks: c.dataset.checks, text: c.innerText, href: c.querySelector('a.title')?.getAttribute('href') })))
+    check(cards.length === 3 && cards.every((c) => c.checks === 'failure' && /Tests : échoué/.test(c.text) && /brouillon/.test(c.text) && c.href === 'https://github.com/g13-org/outils/pull/1') && /build/.test(cards[0].text) && /en attente/.test(cards[0].text),
+      'browser: the pull request as a card (link, draft, the checks now: « échoué », each one)', cards)
+    await snap(cp, join(process.env.SHOTS, 'pr-card.png'))
+    g13Runs = [{ name: 'build', status: 'completed', conclusion: 'success' }, { name: 'lint', status: 'completed', conclusion: 'skipped' }]
+    g13Statuses = []
+    await cp.evaluate(() => [...document.querySelectorAll('[data-testid=pr-card] button')].at(-1)?.click())
+    await sleep(1200)
+    check(await cp.evaluate(() => [...document.querySelectorAll('[data-testid=pr-card]')].at(-1)?.dataset.checks) === 'success', 'browser: « Actualiser » reads GitHub again (« réussi »)')
+    const ph = await g13Open('ana', 390, `/t/${g13T}`, '[data-testid=pr-card] .checks')
+    check(await ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: the card fits a phone', await ph.evaluate(() => document.documentElement.scrollWidth))
+    await snap(ph, join(process.env.SHOTS, 'pr-card-phone.png'))
+    const gh = await g13Open('max', 1280, '/github', '.page li')
+    const ght = await gh.evaluate(() => document.body.innerText)
+    check(/Pull requests/.test(ght) && /g13-org\/outils/.test(ght) && /Autorisé par Ana Lopes/.test(ght) && /Non autorisé/.test(ght) && /Seuls les admins/.test(ght) && !(await gh.$('.page li button')), 'browser: « Pull requests »: a member sees the repositories, cannot change them', ght.slice(0, 600))
+    const ga = await g13Open('ana', 1280, '/github', '.page li button')
+    await snap(ga, join(process.env.SHOTS, 'pr-repos.png'))
+    check(await ga.evaluate(() => [...document.querySelectorAll('.page li button')].map((b) => b.textContent.trim()).join()) === 'Retirer,Autoriser', 'browser: an admin authorises or withdraws each one')
+    check(g13Err.length === 0, 'browser: pull requests without page errors', g13Err)
+    await g13B.close()
+  }
+  // The token: never in what the model was sent, nor in the thread.
+  const g13Thread = await call('GET', `/api/v1/threads/${g13T}`)
+  check(!JSON.stringify(requests).includes(g13Token) && !g13Thread.text.includes(g13Token) && !g13Psql(`select string_agg(detail, ' ') from wgd_agent.journal`).includes(g13Token), 'B13: the GitHub token never in the model\'s requests, the thread or the journal')
+  // Withdrawn: refused again; an authorised repository pointed elsewhere since: refused.
+  g13x = await call('DELETE', '/api/v1/github/repos/outils', 'ana')
+  check(g13x.status === 200 && !g13x.json.repos.find((r) => r.name === 'outils').allowed && (await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')).status === 422, 'B13: withdrawn: no more pull requests there', g13x.json?.repos)
+  await call('PUT', '/api/v1/github/repos/autre', 'ana')
+  g13Repos.find((r) => r.name === 'autre').github = 'ailleurs/autre'
+  g13x = await call('GET', '/api/v1/github/pr?repo=autre&branch=wagu%2Fg13')
+  const g13Changed = (await call('GET', '/api/v1/github')).json?.repos?.find((r) => r.name === 'autre')
+  check(g13x.status === 422 && /pointe maintenant vers ailleurs\/autre/.test(g13x.json?.error) && g13Changed?.allowed === false && g13Changed.changed === true, 'B13: a repository pointed elsewhere since its authorisation: refused until authorised again', [g13x.json, g13Changed])
+  check(script.length === 0, 'B13: the fake model\'s script used up', script)
+  g13Repos.splice(1)
+  delete repos.outils
+  delete repos.autre
+  g13Gh.close()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false, 'B13: without a GitHub access: off, said so')
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

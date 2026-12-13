@@ -42,6 +42,11 @@ export const api = {
   cancel: (id) => call('POST', `/threads/${id}/cancel`),
   answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),
   permissions: () => call('GET', '/permissions'),
+  // Connectors (agent/src/connectors.rs, docs/BACKLOG.md 11): the catalogue, which are on; admins change them.
+  connectors: () => call('GET', '/connectors'),
+  connectorOn: (id, credential, acknowledged) => call('PUT', `/connectors/${encodeURIComponent(id)}`, { credential: credential || null, acknowledged }),
+  connectorOff: (id) => call('DELETE', `/connectors/${encodeURIComponent(id)}`),
+  connectorCheck: (id) => call('POST', `/connectors/${encodeURIComponent(id)}/check`),
   setPermissions: (ask) => call('PUT', '/permissions', { ask }),
   tasks: () => call('GET', '/tasks').then((r) => r.tasks),
   // Notifications (agent/src/notify.rs): {ids} or {all: true}.
@@ -49,6 +54,11 @@ export const api = {
   notificationsRead: (which) => call('POST', '/notifications/read', which),
   // The journal of sensitive actions (agent/src/journal.rs): {kind, state, person, from, to, before}.
   journal: (f = {}) => call('GET', `/journal?${new URLSearchParams(f)}`),
+  // Pull requests on GitHub (agent/src/github.rs, docs/BACKLOG.md 13): the
+  // team's repositories (an admin authorises them), a branch's pull request.
+  github: () => call('GET', '/github'),
+  githubAllow: (name, on) => call(on ? 'PUT' : 'DELETE', `/github/repos/${encodeURIComponent(name)}`),
+  githubPr: (repo, branch) => call('GET', `/github/pr?${new URLSearchParams({ repo, branch })}`),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),
@@ -62,7 +72,7 @@ export const api = {
   scheduleBody: (scope, path, body, expect) => call('POST', '/schedules/body', { scope, path, body, expect }),
   // A whole scheduled task shared (its page and its runs): role "read" or "write".
   taskShare: (scope, path, login, role, acknowledged) => call('PUT', '/schedules/shares', { scope, path, login, role, acknowledged }),
-  taskUnshare: (scope, path, login, of) => call('DELETE', '/schedules/shares', { scope, path, login, of }),
+  taskUnshare: (scope, path, login, of, owner) => call('DELETE', '/schedules/shares', { scope, path, login, of, owner }),
   // Web Push (agent/src/push.rs): the key, this device's subscription, a test.
   push: (endpoint) => call('GET', `/push${endpoint ? `?${new URLSearchParams({ endpoint })}` : ''}`),
   pushSubscribe: (s) => call('POST', '/push/subscribe', s),
