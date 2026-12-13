@@ -13,11 +13,22 @@
 //!   (customers/<id>/git/github.token): an installation token limited to
 //!   these repositories, Contents: write, valid 1 h, renewed every 50 min
 //!   by `wgd serve` in place. No deploy key, no admin right on their side.
-//! - Disconnect: their repositories out of customer.toml, the token gone,
+//! - Draft pull requests (agent/src/github.rs, docs/BACKLOG.md 13): a
+//!   second installation token, for the agent (customers/<id>/agent/
+//!   github.token, AGENT_DIR, 0600 like members.json), limited to the same
+//!   repositories with PR_PERMISSIONS only (no Contents: the agent never
+//!   pushes), renewed with the first one. Written only when the
+//!   installation has been granted all of PR_PERMISSIONS (GET
+//!   /app/installations/<n> `permissions`): otherwise the file is removed,
+//!   which turns the feature off in the agent (no tools, no page), wgd-cp
+//!   says which permissions are missing (stderr, `wgd github <id> token`,
+//!   the team page's `pr` field) rather than handing out a token that
+//!   would only get 403s. Teams without the App (deploy keys): no file.
+//! - Disconnect: their repositories out of customer.toml, the tokens gone,
 //!   the installation deleted. Their repositories are never touched.
 //!
 //! Every change: a commit in customer.toml (author: who acts), then
-//! git.json, the token and mcp-git restarted; a line in the team's history.
+//! git.json, the tokens and mcp-git restarted; a line in the team's history.
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
@@ -30,6 +41,29 @@ use crate::{remote, secrets, team, Ctx, GithubAppCfg};
 
 /// Where mcp-git finds the token (GIT_KEY_DIR, mounted at /etc/wgd-git).
 pub const TOKEN_FILE: &str = "github.token";
+/// Where the agent finds its token (AGENT_DIR, mounted at /etc/wgd-agent;
+/// AGENT_GITHUB_TOKEN_FILE in stack/compose.yml).
+pub const AGENT_TOKEN_FILE: &str = "github.token";
+/// What the agent's token needs (draft pull requests and their checks).
+/// The App must have them, and each installation must have accepted them.
+pub const PR_PERMISSIONS: &[(&str, &str)] = &[("pull_requests", "write"), ("checks", "read"), ("statuses", "read"), ("metadata", "read")];
+
+/// Those of PR_PERMISSIONS the installation was not granted (`granted`:
+/// its `permissions`, e.g. {"contents": "write", "metadata": "read"}),
+/// as "pull_requests: write".
+pub fn missing_pr_permissions(granted: &Value) -> Vec<String> {
+    let rank = |l: &str| match l {
+        "read" => 1,
+        "write" => 2,
+        "admin" => 3,
+        _ => 0,
+    };
+    PR_PERMISSIONS
+        .iter()
+        .filter(|(name, need)| rank(granted.get(*name).and_then(Value::as_str).unwrap_or("")) < rank(need))
+        .map(|(name, need)| format!("{name}: {need}"))
+        .collect()
+}
 /// How often `wgd serve` renews the tokens (they last an hour).
 pub const RENEW_SECS: u64 = 50 * 60;
 
@@ -77,6 +111,20 @@ impl App {
     pub fn account(&self, installation: u64) -> Result<String> {
         let v = self.as_app()?.expect("GET", &format!("/app/installations/{installation}"), None, &[200])?;
         v.pointer("/account/login").and_then(Value::as_str).map(str::to_string).context("GitHub: an installation without account")
+    }
+
+    /// The permissions the installation was granted (accepted by its org).
+    pub fn granted(&self, installation: u64) -> Result<Value> {
+        let v = self.as_app()?.expect("GET", &format!("/app/installations/{installation}"), None, &[200])?;
+        Ok(v.get("permissions").cloned().unwrap_or_else(|| json!({})))
+    }
+
+    /// The agent's token: `repos` only, PR_PERMISSIONS only, 1 h.
+    pub fn pr_token(&self, installation: u64, repos: &[String]) -> Result<String> {
+        let perms: serde_json::Map<String, Value> = PR_PERMISSIONS.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+        let body = json!({ "repositories": repos, "permissions": perms });
+        let v = self.as_app()?.expect("POST", &format!("/app/installations/{installation}/access_tokens"), Some(body), &[201])?;
+        v.get("token").and_then(Value::as_str).map(str::to_string).context("GitHub: no token")
     }
 
     /// An installation token: `repos` only (none: all those it sees,
@@ -291,22 +339,63 @@ pub fn renew(ctx: &Ctx, id: &str) -> Result<bool> {
 /// The last renewal's failure (.data/customers/<id>/), "" when it worked.
 const ERROR_FILE: &str = "github-app.error";
 
+/// The agent's token, as last renewed (.data/customers/<id>/): "on", "off"
+/// (no repository on the team's GitHub) or "missing: <permissions>".
+const PR_STATE_FILE: &str = "github-app-pr.state";
+
+/// The agent's pull requests token as last renewed (see PR_STATE_FILE);
+/// "" when never.
+pub fn pr_state(ctx: &Ctx, id: &str) -> String {
+    std::fs::read_to_string(ctx.cdir(id).join(PR_STATE_FILE)).unwrap_or_default().trim().to_string()
+}
+
 fn renew_inner(ctx: &Ctx, id: &str) -> Result<bool> {
     let cf = ctx.customer_file(id)?;
     let rel = format!("customers/{id}/git/{TOKEN_FILE}");
     let repos = owned(&cf);
-    match cf.github.installation {
+    let git = match cf.github.installation {
         Some(n) if !repos.is_empty() => {
             let tok = App::of(ctx)?.token(n, &repos)?;
             remote::ensure_dir(ctx, &format!("customers/{id}/git"))?;
             remote::put_private(ctx, &rel, &format!("{tok}\n"))?;
-            Ok(true)
+            true
         }
         _ => {
             remote::remove(ctx, &rel)?;
-            Ok(false)
+            false
         }
+    };
+    renew_agent(ctx, id, cf.github.installation.filter(|_| !repos.is_empty()), &repos)?;
+    Ok(git)
+}
+
+/// The agent's token for draft pull requests (customers/<id>/agent/
+/// github.token): written when the installation has PR_PERMISSIONS,
+/// removed otherwise (the agent then has no pull requests at all).
+fn renew_agent(ctx: &Ctx, id: &str, installation: Option<u64>, repos: &[String]) -> Result<()> {
+    let rel = format!("customers/{id}/agent/{AGENT_TOKEN_FILE}");
+    let state = ctx.cdir(id).join(PR_STATE_FILE);
+    let Some(n) = installation else {
+        remote::remove(ctx, &rel)?;
+        let _ = std::fs::write(&state, "off\n");
+        return Ok(());
+    };
+    let app = App::of(ctx)?;
+    let missing = missing_pr_permissions(&app.granted(n)?);
+    if !missing.is_empty() {
+        remote::remove(ctx, &rel)?;
+        let _ = std::fs::write(&state, format!("missing: {}\n", missing.join(", ")));
+        eprintln!(
+            "wgd-cp: {id}: no pull requests: the GitHub App's installation {n} lacks {} (add them to the App's permissions, then accept them on the installation): no token for the agent",
+            missing.join(", ")
+        );
+        return Ok(());
     }
+    let tok = app.pr_token(n, repos)?;
+    remote::ensure_dir(ctx, &format!("customers/{id}/agent"))?;
+    remote::put_private(ctx, &rel, &format!("{tok}\n"))?;
+    let _ = std::fs::write(&state, "on\n");
+    Ok(())
 }
 
 /// `wgd serve`: every team's token, now and every 50 minutes.
@@ -416,12 +505,23 @@ pub fn view(ctx: &Ctx, cf: &crate::CustomerFile) -> Value {
         })
         .collect();
     let error = std::fs::read_to_string(ctx.cdir(&cf.customer.id).join(ERROR_FILE)).unwrap_or_default();
-    json!({ "on": true, "slug": app.slug, "installation": cf.github.installation, "account": cf.github.account, "repos": repos, "error": error.trim() })
+    let pr = pr_state(ctx, &cf.customer.id);
+    json!({ "on": true, "slug": app.slug, "installation": cf.github.installation, "account": cf.github.account, "repos": repos, "error": error.trim(), "pr": pr })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_permissions() {
+        // The mcp-git App as it was: contents only.
+        assert_eq!(missing_pr_permissions(&json!({ "contents": "write", "metadata": "read" })), ["pull_requests: write", "checks: read", "statuses: read"]);
+        // Read is not enough for pull requests; admin or write is.
+        assert_eq!(missing_pr_permissions(&json!({ "pull_requests": "read", "checks": "write", "statuses": "read", "metadata": "read" })), ["pull_requests: write"]);
+        assert!(missing_pr_permissions(&json!({ "pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write" })).is_empty());
+        assert_eq!(missing_pr_permissions(&json!({})).len(), 4);
+    }
 
     const CT: &str = "[customer]\nid = \"acme\"\nname = \"Acme\"\n\n[[git.repos]]\nname = \"tools\"\n";
 

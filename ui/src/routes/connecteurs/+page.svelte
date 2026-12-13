@@ -1,7 +1,8 @@
 <script>
   // Connectors (agent/src/connectors.rs, docs/BACKLOG.md 11): third-party
-  // tools from wagudesk's catalogue, read only. Every member sees which are
-  // on and what they read and send; a team's admin turns them on (after
+  // tools from wagudesk's catalogue, read only. The team's admins only (no
+  // link for members, the API answers them 403: the page then says so):
+  // which are on and what they read and send; an admin turns them on (after
   // reading that) or off. A credential is write only: typed here, never
   // shown back.
   import { onMount } from 'svelte'
@@ -21,7 +22,7 @@
   const when = (t) => t ? new Date(t).toLocaleString('fr-CH', { dateStyle: 'medium', timeStyle: 'short' }) : ''
 
   onMount(async () => {
-    try { data = await api.connectors() } catch (e) { error = e.message }
+    try { data = await api.connectors() } catch (e) { error = e.status === 403 ? "Cette page est réservée aux admins de l'équipe." : e.message }
   })
 
   function put(c) {
@@ -57,7 +58,6 @@
     {#if !data && !error}
       <p class="muted">Chargement…</p>
     {:else if data}
-      {#if !data.editable}<p class="muted">Seuls les admins de l'équipe peuvent activer ou désactiver un connecteur.</p>{/if}
       {#each data.connectors as c (c.id)}
         <section class="card" data-id={c.id}>
           <header>

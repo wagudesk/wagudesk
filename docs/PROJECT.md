@@ -341,13 +341,27 @@ before the switch; the code is the reference).
   and `DELETE /api/v1/github/repos/{name}` (admins), `GET
   /api/v1/github/pr?repo&branch` (the preview and the card). The token:
   `AGENT_GITHUB_TOKEN_FILE` (compose: `/etc/wgd-agent/github.token`, the
-  team's AGENT_DIR; no file when the agent starts: no tools, no page, `me.github`
-  false), read on each call (renewed in place), sent to GitHub only,
-  masked in any error text, never in a tool's answer or the model's
-  context; `AGENT_GITHUB_API` (default `https://api.github.com`; the
-  tests' fake GitHub). Rights it needs on those repositories: Pull
-  requests read and write, Checks read, Commit statuses read (Metadata
-  read).
+  team's AGENT_DIR on the server: `customers/<id>/agent/github.token`);
+  no file, or an empty one: no tools, no page, `me.github` false. The
+  file is looked at on each use, not only at start: written later, the
+  feature turns on without a restart; removed, it turns off. Read on each
+  call (renewed in place), sent to GitHub only, masked in any error text,
+  never in a tool's answer or the model's context; `AGENT_GITHUB_API`
+  (default `https://api.github.com`; the tests' fake GitHub). Rights it
+  needs on those repositories: Pull requests read and write, Checks read,
+  Commit statuses read (Metadata read). **Who writes it**: wgd-cp, from
+  wagudesk's GitHub App (`cp/src/gh_app.rs` `renew_agent`, with mcp-git's
+  token: every 50 min, at deploy, on each change, `wgd github <id>
+  token`): an installation token for the team's repositories on its own
+  GitHub, with exactly those permissions, only when the installation has
+  been granted them; otherwise no file and wgd-cp says which are missing
+  (stderr, `wgd github <id> token`, the team page's `github_app.pr`).
+  Teams on deploy keys (no App installation): no token, no pull
+  requests. **What the operator must do on GitHub** (once): add Pull
+  requests: Read and write, Checks: Read-only, Commit statuses: Read-only
+  to the App's repository permissions; then each team's org or account
+  accepts the new permissions on its installation (docs/CONTROL-PLANE.md
+  §11).
 - **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
   `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
   `threads.follow`; `messages.author`): a conversation's owner invites a
@@ -431,8 +445,9 @@ before the switch; the code is the reference).
   tick that she read it, type the credential if it needs one, « Activer »:
   the server is reached first (with the credential), refused if it does
   not answer or offers none of the approved tools; then « Vérifier »,
-  « Changer … », « Désactiver ». Every member sees the page (which third
-  parties may read what), read only. API: `GET|PUT|DELETE
+  « Changer … », « Désactiver ». Admins only (decided 2026-12-13): a member
+  has no link and gets 403 (their assistant still uses the active
+  connectors). API: `GET|PUT|DELETE
   /api/v1/connectors[/{id}]`, `POST …/{id}/check` (AGENT.md §4).
   - **The assistant's side**: each active connector is one more MCP server
     of the member's set (`Source::set_for`): this agent's own endpoint
@@ -2103,3 +2118,5 @@ Known issues:
 | 2026-12-13 | Shared tasks, former owners (backlog 09): on a team task's page, the invitations to a former owner's runs (still open after an owner change) are listed by that owner, « ancien propriétaire »; an admin sees and takes back all of them, the former owner (still a member) hers, the new owner not (they do not open her runs); taking back settles access as any revocation, the former owner told when it is not her | user choice (2026-12-13 « Oui, lister et retirer »): before, only the invitee could end such an invitation, by leaving; the former owner shared those runs, so she keeps the say on them |
 | 2026-12-13 | Connectors (backlog 11): a catalogue in the repository (`agent/connectors.toml`, built in), read-only entries with an allow-list of tools; an admin turns one on per team after the page showed what it reads and sends; each active one is an endpoint of the agent itself (`/mcp/connector/<id>`) that lists the approved tools from the last check and forwards calls with the credential, sealed in the agent's database with a key from gopass; not journaled | no free install; the allow-list and revocation enforced where every call passes, not trusted to the remote nor to oi-kit's listing; no remote reached at start or per turn, so an outage is a clear tool error and a state on the page, never a blocked run; the credential never in the model's context nor in clear in the backups |
 | 2026-12-13 | Pull requests on GitHub (backlog 13): in the agent (built-in tools `github_pr_open`, always asked and journaled, and `github_pr_status`), not in mcp-git: the agent has the gate, the journal and the page; mcp-git only says which repositories are on GitHub (`/internal/repos`) and the branches. Draft only, base = the default branch, head never the default nor a protected branch, no push and no merge from the agent, the open one found again rather than a duplicate; an admin authorises each repository (its GitHub name kept); the token in a file on the server (`AGENT_GITHUB_TOKEN_FILE`), the API's address configurable (`AGENT_GITHUB_API`, the tests' fake GitHub) | user choice (2026-12-13) of fiche 13; the branches already reach GitHub through mcp-git's mirroring, so the smallest path is a GitHub REST call from where the gate and the journal already are |
+| 2026-12-13 | Connectors page for the team's admins only: `GET /api/v1/connectors` is 403 for members and their sidebar has no « Connecteurs »; their assistant still uses the active connectors | user decision (2026-12-13): which third parties read what is an admin's concern; members do not need the catalogue to benefit from it |
+| 2026-12-13 | The agent's GitHub token for pull requests written and renewed by wgd-cp from wagudesk's GitHub App (`customers/<id>/agent/github.token`, a second installation token next to mcp-git's: same repositories, Pull requests write, Checks, Commit statuses and Metadata read, no Contents), only when the installation was granted those permissions; otherwise no file (the feature stays off) and wgd-cp says which are missing; the agent looks at the file on each use, so it turns on and off without a restart | user decision (2026-12-13); a token missing permissions would only get 403s, a missing file already means « off » in the agent; least privilege: mcp-git's token cannot open pull requests and the agent's cannot push |

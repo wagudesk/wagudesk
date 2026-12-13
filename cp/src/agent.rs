@@ -6,7 +6,10 @@
 //! - tools.json: the stack's MCP servers by their names on its network,
 //!   per module (the code workspace and the memory: the agent's own,
 //!   agent/src/vm, agent/src/memory.rs), and `issues_repo` (wagudesk.toml
-//!   [github] issues_repo: where improvement notes are published).
+//!   [github] issues_repo: where improvement notes are published);
+//! - github.token (on the server only): the GitHub App's token for draft
+//!   pull requests, written and renewed by cp/src/gh_app.rs (`renew_agent`)
+//!   when the team's installation has the permissions; absent otherwise.
 //!
 //! Its env: AGENT_GATEWAY_KEY (gopass <id>/agent-gateway-key, made once:
 //! the gateway adds it, the agent checks it), AGENT_DIR, AGENT_MEMORY_CARDS
