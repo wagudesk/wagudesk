@@ -25,6 +25,16 @@ En prod depuis aujourd'hui :
 - Mémoire en fiches : tout le code ; **wagulu a `memory = "cards"`**,
   lagouttedor reste en fichiers.
 
+## integ/3 (13 décembre)
+
+Au-dessus de `main` : partage (une admin liste et retire les invitations aux
+passages d'un ancien propriétaire), **fiche 11 connecteurs** (catalogue
+`agent/connectors.toml`, page « Connecteurs », lecture seule, jeton chiffré
+en base), **fiche 13 pull requests** (page « Pull requests », PR en brouillon
+après confirmation, état des tests ; jeton dans
+`customers/<id>/agent/github.token`, sans lui la fonction est absente).
+Tests : agent 110, `tests/agent.mjs` 855/855, `tests/git-mcp.mjs` 95/95.
+
 ## À faire par l'utilisateur
 
 1. Chez wagulu : « Mémoire » › « Équipe » › relire l'aperçu › « Passer en
