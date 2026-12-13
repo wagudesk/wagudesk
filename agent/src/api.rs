@@ -58,6 +58,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::search::router(app.clone()))
         .merge(crate::share::router(app.clone()))
         .merge(crate::journal::router(app.clone()))
+        .merge(crate::connectors::router(app.clone()))
         .merge(crate::tasks::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
@@ -90,7 +91,7 @@ fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
 }
 
-fn internal(e: anyhow::Error) -> Response {
+pub(crate) fn internal(e: anyhow::Error) -> Response {
     tracing::error!("{e:#}");
     err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne")
 }

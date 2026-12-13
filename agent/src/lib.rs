@@ -19,11 +19,15 @@
 //! AGENT_SKILLS_DIR (wagudesk's common skills, stack/skills in the image:
 //! memory.rs), AGENT_MEMORY_CARDS (1: the memory read as cards, a team's
 //! opt-in: cards.rs, docs/MEMORY.md §12),
+//! AGENT_CONNECTORS (the connectors' catalogue; default the built-in
+//! agent/connectors.toml), AGENT_SECRETS_KEY (>= 32 chars: seals their
+//! credentials; unset: derived from AGENT_GATEWAY_KEY; connectors.rs),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs).
 
 mod api;
 mod builtin;
+mod connectors;
 mod dunning;
 mod fetch;
 mod files;
@@ -84,6 +88,11 @@ impl<T: Default> Watched<T> {
         Self { path, cache: Mutex::new((None, Arc::new(T::default()))), parse }
     }
 
+    /// A value that never changes (no file).
+    fn fixed(value: T) -> Self {
+        Self { path: None, cache: Mutex::new((None, Arc::new(value))), parse: |_| anyhow::bail!("fixed") }
+    }
+
     pub fn get(&self) -> Arc<T> {
         let Some(path) = &self.path else { return self.cache.lock().unwrap().1.clone() };
         let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -133,6 +142,8 @@ pub struct App {
     pub tasks: tasks::Tasks,
     /// This server's own tool calls in flight, with their thread (tools.rs).
     pub calls: Arc<tools::Calls>,
+    /// The catalogue's connectors and which are on (connectors.rs).
+    pub connectors: connectors::Connectors,
 }
 
 impl App {
@@ -185,6 +196,7 @@ pub async fn main() -> Result<()> {
     let listen = std::env::var("AGENT_LISTEN").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let workspace = vm::Workspace::from_env(&listen).await;
     let db = store::Db::connect(&env("DATABASE_URL")?).await?;
+    let connectors = connectors::Connectors::from_env(&gateway_key, &listen);
     let app = Arc::new(App {
         db,
         gateway_key,
@@ -207,7 +219,11 @@ pub async fn main() -> Result<()> {
         live: Mutex::new(HashMap::new()),
         tasks: tasks::Tasks::from_env(),
         calls: Arc::default(),
+        connectors,
     });
+    // The connectors on: from the database only (no remote reached here).
+    connectors::load(&app).await;
+    connectors::spawn(app.clone());
     // The sensitive actions a restart cut: result unknown (journal.rs).
     if let Err(e) = journal::recover(&app).await {
         tracing::error!("journal recovery: {e:#}");

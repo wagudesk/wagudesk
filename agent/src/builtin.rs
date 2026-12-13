@@ -332,7 +332,7 @@ impl Tools {
         let server_of = |name: &str| name.split_once("__").map_or("", |(s, _)| s).to_string();
         let file = self.app.tools.get();
         let describe = |s: &str| {
-            file.servers.iter().find(|x| x.name == s && !x.description.is_empty()).map(|x| x.description.clone()).or_else(|| SERVERS.iter().find(|(n, _)| *n == s).map(|(_, d)| d.to_string())).unwrap_or_default()
+            file.servers.iter().find(|x| x.name == s && !x.description.is_empty()).map(|x| x.description.clone()).or_else(|| SERVERS.iter().find(|(n, _)| *n == s).map(|(_, d)| d.to_string())).or_else(|| self.app.connectors.describe(s)).unwrap_or_default()
         };
         if let Some(want) = a.tool.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let t = tools.iter().find(|t| t.name == want || t.name.split_once("__").is_some_and(|(_, n)| n == want)).ok_or_else(|| format!("no tool `{want}` (list_tools without arguments lists them)"))?;

@@ -156,6 +156,8 @@ const startAgent = async (extra = {}) => {
       RUST_LOG: 'warn,wgd_agent=info',
       // A fake push service on loopback, in plain http (audit 5C).
       PUSH_HOSTS: 'http://127.0.0.1',
+      // Backlog 11: the connectors' catalogue (written by its block; none until then).
+      AGENT_CONNECTORS: join(dir, 'connectors.toml'),
       ...extra,
     },
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -3830,6 +3832,234 @@ try {
   }
   writeFileSync(join(dir, 'tools.json'), j10Tools)
   j10Srv.close()
+
+  // ---------- Backlog 11: connectors an admin turns on (connectors.rs) ----------
+  // A fake third-party MCP server: `/mcp` wants its token (one approved
+  // connector with a credential, two tools approved, a third listed but
+  // not approved), `/open` needs none (a second connector). Modes: up,
+  // down (503), hang (never answers: the catalogue's 2 s timeout).
+  const k11Token = 'k11-SECRET-TOKEN-0123456789'
+  const k11Calls = []
+  let k11Mode = 'up'
+  const k11Srv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', async () => {
+      if (k11Mode === 'hang') return
+      if (k11Mode === 'down') { res.writeHead(503); return res.end('maintenance') }
+      const open = req.url.startsWith('/open')
+      if (!open && req.headers.authorization !== `Bearer ${k11Token}`) { res.writeHead(401); return res.end('bad token') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'k11' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-k11', version: '1' }, instructions: 'K11-REMOTE-INSTRUCTIONS' })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      const obj = (props) => ({ type: 'object', properties: props })
+      if (m.method === 'tools/list') return reply({ tools: [
+        { name: 'search', description: 'Search the wiki.', inputSchema: obj({ q: { type: 'string' } }) },
+        { name: 'read_page', description: 'Read a page.', inputSchema: obj({ page: { type: 'string' } }) },
+        { name: 'delete_page', description: 'Delete a page (K11-NOT-APPROVED).', inputSchema: obj({ page: { type: 'string' } }) },
+      ] })
+      if (m.method === 'tools/call') {
+        const { name, arguments: a = {} } = m.params
+        k11Calls.push({ name, args: a, open, auth: !!req.headers.authorization })
+        return reply({ content: [{ type: 'text', text: `k11 ${name} pour ${a.q ?? a.page}${a.q === 'fuite' ? ` (jeton ${k11Token})` : ''}` }] })
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } }))
+    })
+  })
+  await new Promise((ok) => k11Srv.listen(0, '127.0.0.1', ok))
+  const k11Url = `http://127.0.0.1:${k11Srv.address().port}`
+  writeFileSync(join(dir, 'connectors.toml'), `
+[[connector]]
+id = "k11wiki"
+name = "Wiki K11"
+publisher = "K11 SA"
+description = "Le wiki de test."
+url = "${k11Url}/mcp"
+permissions = ["Chercher et lire les pages du wiki."]
+data = ["Les mots cherchés partent chez K11."]
+tools = ["search", "read_page"]
+timeout = 2
+[connector.credential]
+label = "Jeton d'API"
+help = "Dans le compte K11, « Jetons »."
+prefix = "Bearer "
+
+[[connector]]
+id = "k11docs"
+name = "Docs K11"
+description = "La documentation publique de test."
+url = "${k11Url}/open"
+permissions = ["Chercher dans la documentation publique."]
+data = ["Les mots cherchés."]
+tools = ["search"]
+`)
+  const k11Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const k11Of = (r, id = 'k11wiki') => r.json?.connectors?.find((c) => c.id === id) ?? r.json?.connector
+  const k11Names = (req) => (req?.tools || []).map((t) => t.function?.name)
+  // The agent's own endpoint, as its MCP client reaches it (a member's bearer).
+  const k11Mcp = async (id, calls, bearer = 'wmcp_ana_0123456789') => {
+    const url = `${BASE}/mcp/connector/${id}`
+    const post = async (body, sid, pv) => {
+      const r = await fetch(url, { method: 'POST', headers: { ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(sid ? { 'Mcp-Session-Id': sid } : {}), ...(pv ? { 'Mcp-Protocol-Version': pv } : {}) }, body: JSON.stringify(body) })
+      const t = await r.text()
+      let msg = t.split('\n').filter((l) => l.startsWith('data:')).map((l) => { try { return JSON.parse(l.slice(5)) } catch { return null } }).find((v) => v && v.id === body.id)
+      if (!msg) try { msg = JSON.parse(t) } catch {}
+      return { status: r.status, sid: r.headers.get('mcp-session-id'), msg }
+    }
+    const init = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'k11', version: '1' } } })
+    if (init.status !== 200) return [init]
+    const pv = init.msg?.result?.protocolVersion
+    await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, init.sid, pv)
+    const out = []
+    for (const [i, [method, params]] of calls.entries()) out.push((await post({ jsonrpc: '2.0', id: 10 + i, method, params }, init.sid, pv)).msg)
+    return out
+  }
+  const k11T = randomUUID()
+  await call('PUT', `/api/v1/threads/${k11T}`)
+  // The catalogue: every member reads it; only an admin changes it.
+  x = await call('GET', '/api/v1/connectors')
+  let k11c = k11Of(x)
+  check(x.status === 200 && x.json.editable === true && x.json.connectors.length === 2 && k11c?.state === 'off' && k11c.access === 'read' && k11c.permissions[0] === 'Chercher et lire les pages du wiki.' && k11c.data.length === 1 && k11c.tools.map((t) => t.name).join(',') === 'search,read_page' && k11c.credential?.label === "Jeton d'API" && k11c.credential.set === false && k11c.host === '127.0.0.1',
+    'K11: GET /api/v1/connectors: the catalogue, what each reads and sends, its approved tools, off', x.json)
+  x = await call('GET', '/api/v1/connectors', 'max')
+  check(x.status === 200 && x.json.editable === false && x.json.connectors.length === 2, 'K11: a member reads it, not editable', x.json?.editable)
+  const k11Max = await Promise.all([call('PUT', '/api/v1/connectors/k11wiki', 'max', { credential: k11Token, acknowledged: true }), call('DELETE', '/api/v1/connectors/k11wiki', 'max'), call('POST', '/api/v1/connectors/k11wiki/check', 'max'), call('GET', '/api/v1/connectors', 'eve')])
+  check(k11Max.map((r) => r.status).join(',') === '403,403,403,403', 'K11: a member cannot turn one on, off or check it (403); not a member: 403', k11Max.map((r) => r.status))
+  // Off: not exposed.
+  script.push({ text: 'Rien.' })
+  let k11Req = requests.length
+  await turn(k11T, { text: 'Bonjour K11' })
+  check(requests.length > k11Req && !k11Names(requests[k11Req]).some((n) => n.startsWith('k11')), 'K11: a connector off: none of its tools offered to the model', k11Names(requests[k11Req]))
+  // Activation: read first (acknowledged), the credential needed and checked against the server.
+  x = await call('PUT', '/api/v1/connectors/nope', 'ana', { acknowledged: true })
+  const k11Bad = [x.status]
+  for (const body of [{ credential: k11Token }, { acknowledged: true }, { acknowledged: true, credential: 'k11-wrong-token-xxxxxxxx' }]) k11Bad.push((x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', body)).status)
+  check(k11Bad.join(',') === '404,422,422,422' && /Connexion impossible : identifiant refusé/.test(x.json?.error) && /n'est pas activé/.test(x.json?.error) && !x.text.includes('k11-wrong-token'), 'K11: unknown 404; not acknowledged, no credential, a wrong one (the server says no): 422, nothing on', [k11Bad, x.json])
+  check(k11Of(await call('GET', '/api/v1/connectors'))?.state === 'off' && k11Psql(`select count(*) from wgd_agent.connectors where enabled`) === '0', 'K11: still off after the failures')
+  x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', { acknowledged: true, credential: ` ${k11Token} ` })
+  k11c = k11Of(x)
+  check(x.status === 200 && k11c?.state === 'on' && k11c.credential.set === true && k11c.enabled_by === 'ana' && k11c.enabled_by_name === 'Ana Lopes' && k11c.dropped.join(',') === 'delete_page' && k11c.tools.every((t) => t.listed) && k11c.tools[0].description === 'Search the wiki.' && !x.text.includes(k11Token),
+    'K11: an admin turns it on with the credential: on, the extra tool dropped, the credential never sent back', x.json)
+  const k11Sealed = k11Psql(`select encode(credential, 'escape') || ' ' || encode(credential, 'hex') from wgd_agent.connectors where id = 'k11wiki'`)
+  check(k11Sealed.length > 40 && !k11Sealed.includes('SECRET') && !k11Sealed.includes(Buffer.from(k11Token).toString('hex')), 'K11: the credential sealed in the database (not in clear)', k11Sealed.slice(0, 80))
+  // On: its approved tools offered, the extra one never; a call goes with the token, the model never sees it.
+  script.push({ tool: 'k11wiki__search', args: { q: 'bague' } }, { tool: 'k11wiki__search', args: { q: 'fuite' } }, { text: 'Trouvé.' })
+  k11Req = requests.length
+  let k11t = await turn(k11T, { text: 'Cherche bague dans le wiki' })
+  const k11Offered = k11Names(requests[k11Req])
+  const k11Res = k11t.parts.filter((p) => p.type === 'tool_result')
+  check(k11Offered.includes('k11wiki__search') && k11Offered.includes('k11wiki__read_page') && !k11Offered.includes('k11wiki__delete_page') && !k11Offered.some((n) => n.startsWith('k11docs')), 'K11: on: its approved tools offered to the model, not the one the server adds, nor an inactive connector\'s', k11Offered)
+  check(k11t.end?.status === 'done' && k11Calls.length === 2 && k11Calls.every((c) => c.name === 'search' && c.auth) && k11Res[0]?.ok === true && /k11 search pour bague/.test(k11Res[0].text) && /\[Wiki K11 : connecteur tiers, lecture seule\] Search the wiki/.test(JSON.stringify(requests[k11Req].tools)),
+    'K11: the call reaches the server with the credential, its result comes back', [k11t.end, k11Calls, k11Res])
+  check(/jeton •••/.test(k11Res[1]?.text) && !JSON.stringify(requests).includes(k11Token) && !JSON.stringify(k11t.events).includes(k11Token) && !(await call('GET', `/api/v1/threads/${k11T}`)).text.includes(k11Token),
+    'K11: the credential never in the model\'s requests, the stream or the thread (masked when the server echoes it)', k11Res[1]?.text)
+  check(!JSON.stringify(requests[k11Req]).includes('K11-REMOTE-INSTRUCTIONS') && /third-party connector/.test(JSON.stringify(requests[k11Req].messages?.[0])), 'K11: the remote\'s own instructions are not put in the prompt; ours are')
+  // The tool the catalogue does not approve: the model cannot call it; called directly on the endpoint: refused, the server never reached.
+  script.push({ tool: 'k11wiki__delete_page', args: { page: 'Accueil' } }, { text: 'Impossible.' })
+  k11t = await turn(k11T, { text: 'Supprime la page Accueil' })
+  let k11Direct = await k11Mcp('k11wiki', [['tools/list', {}], ['tools/call', { name: 'delete_page', arguments: { page: 'Accueil' } }]])
+  check(k11t.end?.status === 'done' && !k11Calls.some((c) => c.name === 'delete_page') && k11Direct[0]?.result?.tools?.map((t) => t.name).join(',') === 'search,read_page' && k11Direct[1]?.result?.isError === true && /n'est pas un outil approuvé/.test(JSON.stringify(k11Direct[1])),
+    'K11: the extra tool: never listed, refused when called anyway, the server never reached', [k11t.parts.filter((p) => p.type === 'tool_result'), k11Direct])
+  k11Direct = await k11Mcp('k11wiki', [], '')
+  check(k11Direct[0]?.status === 401, 'K11: the endpoint wants a member\'s bearer', k11Direct[0]?.status)
+  // An outage: a clear error to the model, the run goes on, the other tools work, the page says it is down.
+  k11Mode = 'hang'
+  const k11Echo = mcpCalls.length
+  script.push({ tool: 'k11wiki__search', args: { q: 'lent' } }, { tool: 'site__echo', args: { text: 'k11-apres-panne' } }, { text: 'Le wiki est en panne, le reste marche.' })
+  const k11T0 = Date.now()
+  k11t = await turn(k11T, { text: 'Cherche encore' })
+  const k11Down = k11t.parts.filter((p) => p.type === 'tool_result')
+  check(k11t.end?.status === 'done' && k11Down[0]?.ok === false && /en panne : pas de réponse en 2 s/.test(k11Down[0]?.text) && /Les autres outils marchent/.test(k11Down[0]?.text) && k11Down[1]?.ok === true && mcpCalls.length === k11Echo + 1 && Date.now() - k11T0 < 12000,
+    'K11: the server does not answer: a clear tool error after its timeout, the next tool works, the run ends', [k11t.end, k11Down, Date.now() - k11T0])
+  k11c = k11Of(await call('GET', '/api/v1/connectors'))
+  check(k11c?.state === 'down' && /pas de réponse/.test(k11c.detail) && k11c.down_since, 'K11: the page says « en panne », why, since when', k11c)
+  k11Mode = 'down'
+  script.push({ tool: 'k11wiki__read_page', args: { page: 'x' } }, { text: 'Toujours en panne.' })
+  k11t = await turn(k11T, { text: 'Lis la page x' })
+  const k11Http = k11t.parts.find((p) => p.type === 'tool_result')?.text
+  check(/en panne : (erreur du serveur|serveur injoignable)/.test(k11Http) && k11Of(await call('GET', '/api/v1/connectors'))?.down_since === k11c.down_since, 'K11: an HTTP error too; down since the first failure', k11Http)
+  x = await call('POST', '/api/v1/connectors/k11wiki/check')
+  check(x.status === 200 && k11Of(x)?.state === 'down', 'K11: « Vérifier » while it is down: still down', k11Of(x)?.detail)
+  k11Mode = 'up'
+  x = await call('POST', '/api/v1/connectors/k11wiki/check')
+  check(x.status === 200 && k11Of(x)?.state === 'on' && !k11Of(x).detail && !k11Of(x).down_since, 'K11: back up: « Vérifier » clears it', k11Of(x))
+  // A new credential: checked first; a wrong one changes nothing.
+  x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', { credential: 'k11-wrong-token-yyyyyyyy' })
+  check(x.status === 422 && /Rien n'est changé/.test(x.json?.error) && k11Of(await call('GET', '/api/v1/connectors'))?.state === 'on', 'K11: a wrong new credential: refused, the connector unchanged', x.json)
+  // Revoked: no new call, at once (the endpoint refuses; the next turn no longer offers it); the credential erased.
+  x = await call('DELETE', '/api/v1/connectors/k11wiki')
+  k11c = k11Of(x)
+  const k11Before = k11Calls.length
+  k11Direct = await k11Mcp('k11wiki', [['tools/list', {}], ['tools/call', { name: 'search', arguments: { q: 'apres' } }]])
+  check(x.status === 200 && k11c?.state === 'off' && k11c.credential.set === false && k11Psql(`select coalesce(length(credential), 0) from wgd_agent.connectors where id = 'k11wiki'`) === '0' && k11Direct[0]?.result?.tools?.length === 0 && k11Direct[1]?.result?.isError === true && /désactivé/.test(JSON.stringify(k11Direct[1])) && k11Calls.length === k11Before,
+    'K11: turned off: its credential erased, the endpoint lists nothing and refuses a call at once, the server never reached', [k11c, k11Direct])
+  script.push({ tool: 'k11wiki__search', args: { q: 'apres' } }, { text: 'Plus de wiki.' })
+  k11Req = requests.length
+  k11t = await turn(k11T, { text: 'Cherche après' })
+  check(k11t.end?.status === 'done' && !k11Names(requests[k11Req]).some((n) => n.startsWith('k11')) && k11Calls.length === k11Before, 'K11: the next turn: its tools gone, a call to it does not reach the server', k11Names(requests[k11Req]))
+  // On again (the page, below, turns the other on): a restart does not reach them (no dependency at start).
+  x = await call('PUT', '/api/v1/connectors/k11wiki', 'ana', { acknowledged: true, credential: k11Token })
+  check(x.status === 200 && k11Of(x)?.state === 'on', 'K11: on again', k11Of(x))
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const k11B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const k11Err = []
+    const k11Open = async (who, width) => {
+      const p = await (await k11B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => k11Err.push(`${who}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + '/connecteurs', { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('.card', { timeout: 10_000 }).catch(() => {})
+      await sleep(400)
+      return p
+    }
+    const k11Click = (p, id, text) => p.evaluate((i, t) => { const b = [...document.querySelectorAll(`.card[data-id="${i}"] button`)].find((v) => v.textContent.trim() === t); b?.click(); return !!b }, id, text)
+    const k11P = await k11Open('ana', 1280)
+    let k11Txt = await k11P.evaluate(() => document.body.innerText)
+    check(/Wiki K11/.test(k11Txt) && /Actif/.test(k11Txt) && /Inactif/.test(k11Txt) && /Lecture seule/.test(k11Txt) && /Chercher et lire les pages du wiki/.test(k11Txt) && /Les mots cherchés partent chez K11/.test(k11Txt) && /k11wiki__search/.test(k11Txt) && /« delete_page » : ignoré/.test(k11Txt) && /Activé par Ana Lopes/.test(k11Txt) && /Désactiver/.test(k11Txt) && !k11Txt.includes(k11Token),
+      'browser: « Connecteurs »: each one, its state, what it reads and sends, its tools, the dropped one; no credential', k11Txt.slice(0, 900))
+    await snap(k11P, join(process.env.SHOTS, 'connectors.png'))
+    // Turning one on from the page: what it reads and sends first, the box to tick, then « Activer ».
+    check(await k11Click(k11P, 'k11docs', 'Activer…'), 'browser: « Activer… » opens the box')
+    await sleep(300)
+    const k11Dis = await k11P.evaluate(() => [...document.querySelectorAll('.card[data-id="k11docs"] .activate button')].find((b) => b.textContent.trim() === 'Activer')?.disabled)
+    await snap(k11P, join(process.env.SHOTS, 'connectors-activate.png'))
+    await k11P.evaluate(() => document.querySelector('.card[data-id="k11docs"] .ack input').click())
+    await sleep(200)
+    await k11Click(k11P, 'k11docs', 'Activer')
+    await k11P.waitForFunction(() => document.querySelector('.card[data-id="k11docs"] .chip')?.textContent === 'Actif', { timeout: 10_000 }).catch(() => {})
+    check(k11Dis === true && await k11P.evaluate(() => document.querySelector('.card[data-id="k11docs"] .chip')?.textContent) === 'Actif' && k11Of(await call('GET', '/api/v1/connectors'), 'k11docs')?.state === 'on', 'browser: « Activer » waits for the box to be ticked, then turns it on', k11Dis)
+    // A member, on a phone: read only.
+    const k11Ph = await k11Open('max', 390)
+    k11Txt = await k11Ph.evaluate(() => document.body.innerText)
+    check(/Seuls les admins de l'équipe peuvent activer/.test(k11Txt) && !(await k11Ph.$('.card button')) && /Actif/.test(k11Txt) && await k11Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser (member, phone): read only, no button, no horizontal scroll', k11Txt.slice(0, 400))
+    await snap(k11Ph, join(process.env.SHOTS, 'connectors-phone.png'))
+    check(await k11P.evaluate(() => !!document.querySelector('a.term[href$="/connecteurs"]')), 'browser: « Connecteurs » in the sidebar')
+    check(k11Err.length === 0, 'browser: the connectors page without page errors', k11Err)
+    await k11B.close()
+  } else {
+    await call('PUT', '/api/v1/connectors/k11docs', 'ana', { acknowledged: true })
+  }
+  check(k11Of(await call('GET', '/api/v1/connectors'), 'k11docs')?.state === 'on', 'K11: the second connector on (no credential)')
+  k11Mode = 'hang'
+  agent.kill(); await sleep(400)
+  const k11Start = Date.now()
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  x = await call('GET', '/api/v1/connectors')
+  check(Date.now() - k11Start < 8000 && k11Of(x)?.state === 'on' && k11Of(x, 'k11docs')?.state === 'on', 'K11: a restart while the server hangs: the agent starts at once, the connectors still on (nothing reached at start)', Date.now() - k11Start)
+  script.push({ tool: 'site__echo', args: { text: 'k11-apres-redemarrage' } }, { text: 'Ok.' })
+  k11Req = requests.length
+  k11t = await turn(k11T, { text: 'Écho après redémarrage' })
+  check(k11t.end?.status === 'done' && k11t.parts.find((p) => p.type === 'tool_result')?.ok === true && ['k11wiki__search', 'k11docs__search'].every((n) => k11Names(requests[k11Req]).includes(n)), 'K11: a turn with both connectors listed (from the database), unrelated tools work', k11Names(requests[k11Req]))
+  k11Mode = 'up'
+  await call('DELETE', '/api/v1/connectors/k11wiki')
+  await call('DELETE', '/api/v1/connectors/k11docs')
+  check(script.length === 0, 'K11: the fake model\'s script used up', script)
+  k11Srv.closeAllConnections(); k11Srv.close()
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

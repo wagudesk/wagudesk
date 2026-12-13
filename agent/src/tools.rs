@@ -302,7 +302,11 @@ impl Source {
         .flatten()
         .map(|(name, url, t)| Server { name: name.into(), url, description: String::new(), headers: HashMap::new(), timeout: Some(t) })
         .collect();
-        let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter());
+        // The connectors an admin turned on (connectors.rs): this server's
+        // endpoint for each, never under a name another server has.
+        let taken: Vec<&str> = file.servers.iter().chain(own.iter()).map(|s| s.name.as_str()).collect();
+        let connectors = self.0.connectors.servers(&taken);
+        let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter()).chain(connectors.iter());
         Ok(ExtensionSet::new(owner, None, configs(servers, &bearer, memory_writes))?)
     }
 }

@@ -42,6 +42,11 @@ export const api = {
   cancel: (id) => call('POST', `/threads/${id}/cancel`),
   answer: (id, call_, allow) => call('POST', `/threads/${id}/gates/${encodeURIComponent(call_)}`, { allow }),
   permissions: () => call('GET', '/permissions'),
+  // Connectors (agent/src/connectors.rs, docs/BACKLOG.md 11): the catalogue, which are on; admins change them.
+  connectors: () => call('GET', '/connectors'),
+  connectorOn: (id, credential, acknowledged) => call('PUT', `/connectors/${encodeURIComponent(id)}`, { credential: credential || null, acknowledged }),
+  connectorOff: (id) => call('DELETE', `/connectors/${encodeURIComponent(id)}`),
+  connectorCheck: (id) => call('POST', `/connectors/${encodeURIComponent(id)}/check`),
   setPermissions: (ask) => call('PUT', '/permissions', { ask }),
   tasks: () => call('GET', '/tasks').then((r) => r.tasks),
   // Notifications (agent/src/notify.rs): {ids} or {all: true}.

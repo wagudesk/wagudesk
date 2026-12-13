@@ -24,7 +24,8 @@ tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64 = "0.22"
-rmcp = { version = "3.13", features = ["server", "macros", "transport-streamable-http-server"] }
+rmcp = { version = "3.13", features = ["server", "macros", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest"] }
+ring = "0.17"
 schemars = "1"
 ipnet = "2"
 bytes = "1"

@@ -1,0 +1,44 @@
+# The catalogue of approved connectors (docs/BACKLOG.md 11, agent/src/connectors.rs).
+#
+# Only what is here can be activated, by a team's admin, from the page
+# « Connecteurs ». Nothing else is ever exposed to the assistant: of the
+# tools a connector's server lists, only those named in `tools` are; any
+# other is dropped (and shown to the admins as « ignoré »).
+#
+# Built into wgd-agent (include_str!): a change here reaches the teams at
+# the next release. AGENT_CONNECTORS=<file> replaces it (tests, a trial).
+#
+# One [[connector]] per remote MCP server (streamable HTTP):
+#   id           a-z, 0-9 (2 to 24, a letter first): the tools are named
+#                <id>__<tool>; never a stack server's name (site, git…)
+#   name, publisher, description   shown on the page (French)
+#   url          the server's MCP endpoint (https; http for loopback only)
+#   access       "read": the only one allowed for now (no write connector)
+#   permissions  what the assistant can do with it, one line each
+#   data         what leaves the team for that server, one line each
+#   tools        the approved tools (the allow-list), by the server's names
+#   timeout      seconds per call (default 30, at most 120)
+#   [connector.credential]  when the server needs one, typed by the admin
+#                (kept encrypted in the agent's database, never shown again,
+#                never in the model's context):
+#     label      the field's label; help: where to get it
+#     header     the HTTP header it goes in (default Authorization)
+#     prefix     put before it (e.g. "Bearer ")
+
+[[connector]]
+id = "deepwiki"
+name = "DeepWiki"
+publisher = "Cognition (deepwiki.com)"
+description = "La documentation des dépôts GitHub publics, rédigée et tenue à jour par DeepWiki : structure d'un projet, explications, réponses aux questions sur son code."
+url = "https://mcp.deepwiki.com/mcp"
+access = "read"
+permissions = [
+  "Lire la table des matières et les pages de documentation d'un dépôt GitHub public.",
+  "Poser une question sur un dépôt GitHub public et lire la réponse.",
+]
+data = [
+  "Le nom du dépôt consulté (owner/repo) et les questions posées par l'assistant partent chez DeepWiki.",
+  "Aucun identifiant, aucun fichier ni aucune donnée de l'équipe n'est envoyé d'office : seulement ce que l'assistant écrit dans la question.",
+]
+tools = ["read_wiki_structure", "read_wiki_contents", "ask_question"]
+timeout = 60

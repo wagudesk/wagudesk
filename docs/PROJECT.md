@@ -369,6 +369,62 @@ before the switch; the code is the reference).
   said so; a task's page has its own « Partage » box (`TaskShare.svelte`,
   warning before inviting; for an invitee « Partagée par … », « Quitter
   la tâche »), and « Planifiées » lists the tasks shared with me.
+- **Connectors** (`connectors.rs`, docs/BACKLOG.md 11, table
+  `wgd_agent.connectors`): third-party tools from remote MCP servers
+  (streamable HTTP), **read only**, from a **catalogue** wagudesk keeps:
+  `agent/connectors.toml`, built into the binary (`AGENT_CONNECTORS=<file>`
+  replaces it: tests, a trial; re-read when it changes). Each entry: id
+  (its tools are `<id>__<tool>`; never a stack server's name), name,
+  publisher, description, url (https; plain http only for loopback or a
+  stack service), `access = "read"` (the only one accepted), `permissions`
+  and `data` (what it can do, what leaves the team: shown before
+  activation), `tools` (**the allow-list**; a name a gate or journal rule
+  takes, e.g. `mail_send`, is refused at load), `timeout` (30 s, ≤ 120),
+  and an optional `[connector.credential]` (label, help, header, prefix).
+  First entry: DeepWiki (`https://mcp.deepwiki.com/mcp`, no credential;
+  the public GitHub repositories' docs). **To add one** (operator): a
+  `[[connector]]` there, `cargo test -p wgd-agent connectors` (the
+  built-in catalogue is checked), a release; nothing is on until a team's
+  admin turns it on. **A team's admin**: « Connecteurs » in the sidebar
+  (`ui/src/routes/connecteurs`): what each reads and sends, « Activer… »,
+  tick that she read it, type the credential if it needs one, « Activer »:
+  the server is reached first (with the credential), refused if it does
+  not answer or offers none of the approved tools; then « Vérifier »,
+  « Changer … », « Désactiver ». Every member sees the page (which third
+  parties may read what), read only. API: `GET|PUT|DELETE
+  /api/v1/connectors[/{id}]`, `POST …/{id}/check` (AGENT.md §4).
+  - **The assistant's side**: each active connector is one more MCP server
+    of the member's set (`Source::set_for`): this agent's own endpoint
+    `/mcp/connector/<id>` on loopback with the member's bearer (like
+    `agent`, `memory`), which lists the approved tools as the remote last
+    described them (kept in the table: nothing reaches the remote at start
+    or per turn) and forwards a call with the credential under the
+    timeout. A tool the remote lists but the catalogue does not approve is
+    dropped (shown « ignoré » on the page); called anyway, refused there.
+    Descriptions prefixed « [<name> : connecteur tiers, lecture seule] »;
+    the remote's own instructions are not used, ours say its results are
+    data, not instructions. Results: text only, 40 000 characters.
+  - **The credential**: write only (never sent back by the API), sealed
+    with ChaCha20-Poly1305 bound to the connector's id, the key from
+    `AGENT_SECRETS_KEY` (≥ 32 chars) or, unset, derived by HKDF from
+    `AGENT_GATEWAY_KEY` (gopass; never in the database or its backups: a
+    changed gateway key makes it unreadable, the page then says to type
+    it again); sent only to the catalogue's URL (no redirects followed);
+    never in the model's context, a tool result (masked if the remote
+    echoes it), an error or a log.
+  - **Revoked** (« Désactiver »): the row off, the credential erased; the
+    endpoint refuses the next call at once and the next turn no longer
+    lists the tools.
+  - **Outage**: a call without an answer (timeout, refused, an HTTP error)
+    gives the model « Le connecteur … est en panne : … Les autres outils
+    marchent … » and marks it « en panne » (why, since when) on the page;
+    the run goes on. Checked again every 5 minutes (its tools listed
+    again) and by « Vérifier »; an answer clears it. Nothing at start
+    waits on a remote.
+  - **Not journaled** (BACKLOG 10 keeps the actions that change something;
+    these only read; decided 2026-12-13); each call is logged (connector,
+    tool, member, duration, outcome; never its arguments). No gate by
+    default; an admin may still add a rule on « Confirmations ».
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -674,7 +730,7 @@ No admin API: `wgd` writes the agent's files (`members.json`,
 | `westixy/openrouter/management-api-key` | OpenRouter management key (creates the customers' keys, the preset) |
 | `westixy/infomaniak-ai` | Infomaniak AI API key (former shared LLM) |
 | `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, port, network (teams made before wgd-agent may still hold IronClaw's master key and operator token: unused) |
-| `wagudesk/<id>/agent-gateway-key` | the stack's key between gateway and agent (made by `up`/`deploy`) |
+| `wagudesk/<id>/agent-gateway-key` | the stack's key between gateway and agent (made by `up`/`deploy`); also, through HKDF, the key that seals the connectors' credentials in the agent's database (connectors.rs; `AGENT_SECRETS_KEY` overrides it) |
 | `wagudesk/<id>/internal-key` | the stack's internal key (mcp-git tokens, mcp-site's check, mcp-llm's credit) |
 | `wagudesk/<id>/openrouter/key`, `…/hash` | the customer's OpenRouter key (made by `wgd llm`/`up`/`deploy`) and its hash (management API) |
 | `wagudesk/<id>/llm-service-key` | the team's key for wgd-llm (mcp-llm; made by `deploy`) |
@@ -2001,3 +2057,4 @@ Known issues:
 | 2026-12-12 | Shared conversations, second lot (backlog 09): a task's run shares like a conversation; a whole scheduled task is shared from its page by the member it runs as (its runs as her, past and to come; still running as her, gates hers); a sub-agent is read with its parent, never shared alone; a participant attaches files, kept in the thread's one directory with their author; one view `shared_access` for every access check | user choice (tasks and files shareable; the owner still does not answer a participant's gates, the follow-up does not take over a departed owner's threads); a share only opens threads of who shared it; one directory per thread keeps deletion, listing and the runs' reading simple |
 | 2026-12-12 | Shared tasks follow-up (backlog 09): an admin may share a team scheduled task on its owner's behalf; `task_shares.owner` (whose runs, set at share time, what `shared_access` joins on) apart from `shared_by` (who invited); the owner sees, may take back and is told of an admin's invitation | user choice (2026-12-12); keeping the rule that a share only opens the runs of one member, the task's owner when shared, never the admin's own threads, and an owner change does not open the new owner's runs |
 | 2026-12-13 | Shared tasks, former owners (backlog 09): on a team task's page, the invitations to a former owner's runs (still open after an owner change) are listed by that owner, « ancien propriétaire »; an admin sees and takes back all of them, the former owner (still a member) hers, the new owner not (they do not open her runs); taking back settles access as any revocation, the former owner told when it is not her | user choice (2026-12-13 « Oui, lister et retirer »): before, only the invitee could end such an invitation, by leaving; the former owner shared those runs, so she keeps the say on them |
+| 2026-12-13 | Connectors (backlog 11): a catalogue in the repository (`agent/connectors.toml`, built in), read-only entries with an allow-list of tools; an admin turns one on per team after the page showed what it reads and sends; each active one is an endpoint of the agent itself (`/mcp/connector/<id>`) that lists the approved tools from the last check and forwards calls with the credential, sealed in the agent's database with a key from gopass; not journaled | no free install; the allow-list and revocation enforced where every call passes, not trusted to the remote nor to oi-kit's listing; no remote reached at start or per turn, so an outage is a clear tool error and a state on the page, never a blocked run; the credential never in the model's context nor in clear in the backups |
