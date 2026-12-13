@@ -7,6 +7,9 @@
 //!   team, and the allow-list of its tools. Checked at load (`Entry::check`):
 //!   read only, ids that are not a stack server's, tool names that no gate
 //!   or journal rule names (a connector never passes for mail_send).
+//! - **The page** (« Connecteurs », `GET /api/v1/connectors`): the team's
+//!   admins only (decided 2026-12-13); a member gets 403 and no link in the
+//!   sidebar, while their assistant uses the active connectors all the same.
 //! - **Activation** (`PUT /api/v1/connectors/{id}`, an admin, after the
 //!   page showed what it reads and sends: `acknowledged`): the server is
 //!   reached first (with the credential when it needs one); refused if it
@@ -788,16 +791,15 @@ fn one(app: &App, id: &str) -> Response {
     }
 }
 
-/// Every member sees the catalogue and what is on (which third parties may
-/// read what); only admins change it.
+/// The catalogue and what is on: the team's admins only (members: 403, no
+/// page; their assistant uses the active connectors all the same).
 async fn list(State(app): St, h: HeaderMap) -> Response {
-    let m = match crate::api::who(&app, &h) {
-        Ok(m) => m,
-        Err(r) => return r,
-    };
+    if let Err(r) = admin(&app, &h) {
+        return r;
+    }
     let cat = app.connectors.catalogue.get();
     let list: Vec<Value> = cat.connector.iter().map(|e| view(&app, e, &app.connectors.row(&e.id))).collect();
-    Json(json!({ "connectors": list, "editable": is_admin(&m) })).into_response()
+    Json(json!({ "connectors": list, "editable": true })).into_response()
 }
 
 fn admin(app: &App, h: &HeaderMap) -> Result<Member, Response> {

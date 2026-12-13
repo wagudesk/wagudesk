@@ -1303,6 +1303,15 @@ fn main() -> Result<()> {
                 GithubCommand::Token => {
                     let on = gh_app::renew(&ctx, &id)?;
                     println!("  {id}: {}", if on { "GitHub token renewed" } else { "no repository on its own GitHub: no token" });
+                    let pr = gh_app::pr_state(&ctx, &id);
+                    println!(
+                        "  {id}: pull requests (the agent's token): {}",
+                        match pr.as_str() {
+                            "on" => "renewed".to_string(),
+                            "off" | "" => "none".to_string(),
+                            m => format!("none, {m} (add them to the App, accept them on the installation)"),
+                        }
+                    );
                     return Ok(());
                 }
                 GithubCommand::Connect { installation } => {

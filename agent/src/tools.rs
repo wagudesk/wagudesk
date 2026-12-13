@@ -315,7 +315,7 @@ impl Source {
         let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter()).chain(connectors.iter());
         let mut list = configs(servers, &bearer, memory_writes);
         // No GitHub access on this server: no pull request tools (github.rs).
-        if self.0.github.is_none() {
+        if crate::github::active(&self.0).is_none() {
             list = list.into_iter().map(|c| if c.name() == "agent" { only(c, &without_github()) } else { c }).collect();
         }
         Ok(ExtensionSet::new(owner, None, list)?)

@@ -144,7 +144,7 @@
       {/if}
       {#if app.me?.memory}<a class="term" class:on={page.url.pathname.endsWith('/memoire')} href="{base}/memoire" title="Ce que l'assistant retient de vous et de l'équipe"><Icon name="brain" size={16} /> <span>Mémoire</span></a>{/if}
       <a class="term" class:on={page.url.pathname.endsWith('/confirmations')} href="{base}/confirmations"><Icon name="shield" size={16} /> <span>Confirmations</span></a>
-      <a class="term" class:on={page.url.pathname.endsWith('/connecteurs')} href="{base}/connecteurs" title="Les outils tiers que l'assistant peut consulter"><Icon name="plug" size={16} /> <span>Connecteurs</span></a>
+      {#if app.me?.role === 'admin' || app.me?.role === 'owner'}<a class="term" class:on={page.url.pathname.endsWith('/connecteurs')} href="{base}/connecteurs" title="Les outils tiers que l'assistant peut consulter"><Icon name="plug" size={16} /> <span>Connecteurs</span></a>{/if}
       {#if app.me?.github}<a class="term" class:on={page.url.pathname.endsWith('/github')} href="{base}/github" title="Les dépôts GitHub où l'assistant peut ouvrir une pull request en brouillon"><Icon name="layers" size={16} /> <span>Pull requests</span></a>{/if}
       {#if app.me?.team_url}<a class="term" href={app.me.team_url}><Icon name="users" size={16} /> <span>Gérer l'équipe</span></a>{/if}
       {#if app.me?.admin_url}<a class="term" href={app.me.admin_url}><Icon name="crown" size={16} /> <span>Administration</span></a>{/if}

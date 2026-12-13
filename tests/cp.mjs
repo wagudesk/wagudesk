@@ -42,7 +42,7 @@ const GITBASE = p('gh')
 const GOOD = 'sk-or-v1-' + 'a'.repeat(40), BAD = 'sk-or-v1-' + 'b'.repeat(40), MK = 'mk-' + randomBytes(6).toString('hex')
 const orCalls = [], ghCalls = [], appCalls = []
 const APP_KEYS = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } })
-const app = { n: 0, tokens: new Map() }
+const app = { n: 0, tokens: new Map(), perms: { contents: 'write', metadata: 'read' } } // perms: what installation 77 was granted
 const gh = { collabs: new Set(["org-bot"]), invites: new Map(), next: 0 }
 const accept = (login) => { for (const [id, l] of gh.invites) if (l === login) { gh.invites.delete(id); gh.collabs.add(l) } }
 const or = http.createServer((req, res) => {
@@ -82,7 +82,8 @@ const or = http.createServer((req, res) => {
       if (!jwtOk()) return send(401, { message: 'A JSON web token could not be decoded' })
       appCalls.push(`${req.method} ${req.url}`)
       if (m[1] !== '77' || app.gone) return send(404, { message: 'Not Found' })
-      if (req.method === 'GET') return send(200, { id: 77, account: { login: 'acme-gh', type: 'Organization' } })
+      if (req.method === 'GET') return send(200, { id: 77, account: { login: 'acme-gh', type: 'Organization' }, permissions: app.perms })
+      if (req.method === 'POST' && Object.entries(JSON.parse(body || '{}').permissions ?? {}).some(([k, v]) => !app.perms[k] || (v === 'write' && app.perms[k] === 'read'))) return send(422, { message: 'The permissions requested are not granted to this application.' })
       if (req.method === 'DELETE') return send(204, {})
       const t = `ghs_${++app.n}`
       app.tokens.set(t, JSON.parse(body || '{}'))
@@ -736,6 +737,10 @@ try {
   check(gj?.url === 'https://github.com/acme-gh/App.git' && gj.token_file === '/etc/wgd-git/github.token' && !gj.key && gj.writers === 'all' && gj.protected.includes('release'), "App: mcp-git's git.json (HTTPS, the token, no key)", JSON.stringify(gj))
   check(/^ghs_\d+$/.test(tok) && (statSync(tokFile).mode & 0o777) === 0o600 && app.tokens.get(tok)?.repositories?.join() === 'App' && app.tokens.get(tok).permissions?.contents === 'write', 'App: the token (0600), for that repository only, contents: write', JSON.stringify([tok, app.tokens.get(tok)]))
   check(readFileSync(p('docker.log'), 'utf8').includes('restart mcp-git'), 'App: mcp-git restarted')
+  // The agent's token for draft pull requests (backlog 13): the installation has Contents only: none written, said so.
+  const prTokFile = join(DIR, 'customers/acme/agent/github.token')
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(!existsSync(prTokFile) && d.cp.github_app.pr === 'missing: pull_requests: write, checks: read, statuses: read' && ![...app.tokens.values()].some((b) => b.permissions?.pull_requests), "App: the installation lacks the pull requests' permissions: no token for the agent, the page says which", JSON.stringify(d.cp.github_app))
   d = (await getJ('/api/team/acme', ANA)).v
   check(d.cp.github_app.repos?.[0]?.repo === 'acme-gh/App' && d.cp.github_app.repos[0].writers === 'all', 'App: the page lists it', JSON.stringify(d.cp.github_app))
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>): the team
@@ -766,6 +771,17 @@ try {
   // The renewal (wgd serve every 50 min; the same as `wgd github … token`).
   r = await laptopAsync(['github', 'acme', 'token', '--remote'])
   check(r.ok && readFileSync(tokFile, 'utf8').trim() !== tok && app.tokens.has(readFileSync(tokFile, 'utf8').trim()), 'App: the token renewed in place', r.out)
+  check(/pull requests \(the agent's token\): none, missing: pull_requests: write, checks: read, statuses: read/.test(r.out) && !existsSync(prTokFile), 'App: `wgd github … token` says the pull requests\' permissions are missing', r.out)
+  // The operator added them to the App and the org accepted them: the next renewal writes the agent's token.
+  app.perms = { contents: 'write', metadata: 'read', pull_requests: 'write', checks: 'read', statuses: 'read' }
+  r = await laptopAsync(['github', 'acme', 'token', '--remote'])
+  const prTok = existsSync(prTokFile) ? readFileSync(prTokFile, 'utf8').trim() : ''
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(r.ok && /pull requests \(the agent's token\): renewed/.test(r.out) && /^ghs_\d+$/.test(prTok) && prTok !== readFileSync(tokFile, 'utf8').trim() && (statSync(prTokFile).mode & 0o777) === 0o600 && d.cp.github_app.pr === 'on' &&
+    app.tokens.get(prTok)?.repositories?.join() === 'App' && JSON.stringify(app.tokens.get(prTok).permissions) === JSON.stringify({ pull_requests: 'write', checks: 'read', statuses: 'read', metadata: 'read' }),
+    "App: permissions granted: the agent's own token (0600, AGENT_DIR), that repository only, pull requests/checks/statuses, no contents", JSON.stringify([r.out, prTok, app.tokens.get(prTok), d.cp.github_app.pr]))
+  r = await laptopAsync(['github', 'acme', 'token', '--remote'])
+  check(r.ok && readFileSync(prTokFile, 'utf8').trim() !== prTok && app.tokens.has(readFileSync(prTokFile, 'utf8').trim()), "App: the agent's token renewed in place too", r.out)
   // The App removed on GitHub's side: the renewal fails, the page says so;
   // back, the next renewal clears it.
   app.gone = true
@@ -778,7 +794,7 @@ try {
   check(r.ok && !d.cp.github_app.error, 'App: back: the error cleared', JSON.stringify(d.cp.github_app))
   res = await act('/api/team/acme/github/remove', ANA, t, { name: 'app' })
   gt = await done()
-  check(gt?.state === 'done' && !existsSync(tokFile) && !gitJson().repos.some((x) => x.name === 'app') && !/owner =/.test(ctoml()), 'App: the repository removed: out of git.json, no token left', JSON.stringify(gt))
+  check(gt?.state === 'done' && !existsSync(tokFile) && !existsSync(prTokFile) && !gitJson().repos.some((x) => x.name === 'app') && !/owner =/.test(ctoml()), "App: the repository removed: out of git.json, no token left (mcp-git's nor the agent's)", JSON.stringify(gt))
   res = await act('/api/team/acme/github/disconnect', ANA, t, {})
   gt = await done()
   check(gt?.state === 'done' && !/installation/.test(ctoml()) && appCalls.includes('DELETE /app/installations/77') && d.cp.github_app.installation == null, 'App: disconnected, the App removed from acme-gh', JSON.stringify({ gt, calls: appCalls }))

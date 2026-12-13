@@ -415,8 +415,27 @@ avec un faux GitHub, `tests/git-mcp.mjs` pour le HTTPS à jeton).
   `customers/<id>/git/github.token`, renouvelé sur place toutes les 50 min
   par `wgd serve` (`wgd github <id> token` à la main). Pas de clé de
   déploiement, aucun droit d'administration chez eux.
-- **Déconnexion** : leurs dépôts sortent de `customer.toml`, le jeton
-  disparaît, l'installation est supprimée. Leurs dépôts ne sont jamais
+- **Pull requests de l'assistant** (2026-12-13, BACKLOG 13,
+  `agent/src/github.rs`) : un **second jeton d'installation**, pour
+  l'agent, dans `customers/<id>/agent/github.token` (son AGENT_DIR, 0600
+  comme `members.json`), limité aux mêmes dépôts et aux seules
+  permissions **Pull requests : write, Checks : read, Commit statuses :
+  read, Metadata : read** (pas Contents : l'agent ne pousse jamais),
+  renouvelé avec celui de mcp-git (toutes les 50 min, au déploiement, à
+  chaque changement, `wgd github <id> token`). wgd-cp lit d'abord les
+  permissions accordées à l'installation (`GET /app/installations/<n>`) :
+  s'il en manque une, **pas de jeton** (le fichier est supprimé), un
+  message clair sur stderr de wgd-cp (« no pull requests: the GitHub App's
+  installation N lacks pull_requests: write, … »), dans la sortie de
+  `wgd github <id> token` et dans le champ `pr` de la page d'équipe
+  (`on`, `off`, `missing: …`). Choix : ne pas activer la fonction plutôt
+  que donner un jeton qui ne recevrait que des 403 ; sans fichier,
+  l'agent n'a ni les outils ni la page « Pull requests ». L'agent regarde
+  le fichier à chaque usage : écrit après son démarrage, la fonction
+  s'allume sans redémarrage ; supprimé, elle s'éteint. Équipes sans l'App
+  (clés de déploiement) : jamais de jeton.
+- **Déconnexion** : leurs dépôts sortent de `customer.toml`, les jetons
+  disparaissent, l'installation est supprimée. Leurs dépôts ne sont jamais
   touchés.
 - **CLI** : `wgd github <id> connect <installation> | disconnect | repos |
   add <nom> [--repo --description --branch --writers --protected] |
@@ -430,9 +449,30 @@ avec un faux GitHub, `tests/git-mcp.mjs` pour le HTTPS à jeton).
   cocher *Request user authorization (OAuth) during installation* et
   *Redirect on update* ;
 - webhook désactivé ;
-- permissions de dépôt : **Contents : Read and write**, Metadata : Read
-  (rien d'autre) ;
+- permissions de dépôt : **Contents : Read and write**, Metadata : Read,
+  et pour les pull requests de l'assistant (BACKLOG 13) **Pull requests :
+  Read and write**, **Checks : Read-only**, **Commit statuses :
+  Read-only** (rien d'autre) ;
 - *Any account* peut l'installer.
+
+**À faire pour les pull requests (2026-12-13), App déjà créée** :
+
+1. github.com → l'org wagudesk → Settings → Developer settings → GitHub
+   Apps → l'App → *Permissions & events* → *Repository permissions* :
+   *Pull requests* → **Read and write**, *Checks* → **Read-only**,
+   *Commit statuses* → **Read-only** (Metadata reste Read-only) ; *Save
+   changes*.
+2. GitHub demande alors à **chaque installation** d'accepter les
+   nouvelles permissions : l'admin de l'org ou du compte de l'équipe va
+   dans Settings → GitHub Apps (ou Integrations → Applications) → l'App →
+   *Configure* → bandeau « … is requesting updated permissions » →
+   **Review request** → **Accept new permissions**. Tant que ce n'est pas
+   fait, wgd-cp n'écrit pas le jeton de l'agent et le dit (`wgd github
+   <id> token`, champ `pr` de la page d'équipe).
+3. Rien à redémarrer : au prochain renouvellement (50 min au plus, ou
+   `wgd github <id> token --remote` tout de suite), le fichier apparaît et
+   l'agent de l'équipe propose les pull requests ; une admin autorise
+   ensuite les dépôts sur la page « Pull requests ».
 
 Puis : générer une clé privée (PEM) et un client secret, les ranger dans
 gopass (`wagudesk/github-app/key`, `wagudesk/github-app/client-secret`)

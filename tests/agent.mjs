@@ -13,7 +13,7 @@ const snap = (p, path) => Promise.race([
   new Promise((_, no) => setTimeout(() => no(new Error("timed out")), 20000)),
 ]).catch((e) => console.log(`screenshot ${path} skipped: ${e.message}`))
 import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -3922,13 +3922,13 @@ tools = ["search"]
   }
   const k11T = randomUUID()
   await call('PUT', `/api/v1/threads/${k11T}`)
-  // The catalogue: every member reads it; only an admin changes it.
+  // The catalogue: the team's admins only (a member: 403).
   x = await call('GET', '/api/v1/connectors')
   let k11c = k11Of(x)
   check(x.status === 200 && x.json.editable === true && x.json.connectors.length === 2 && k11c?.state === 'off' && k11c.access === 'read' && k11c.permissions[0] === 'Chercher et lire les pages du wiki.' && k11c.data.length === 1 && k11c.tools.map((t) => t.name).join(',') === 'search,read_page' && k11c.credential?.label === "Jeton d'API" && k11c.credential.set === false && k11c.host === '127.0.0.1',
     'K11: GET /api/v1/connectors: the catalogue, what each reads and sends, its approved tools, off', x.json)
   x = await call('GET', '/api/v1/connectors', 'max')
-  check(x.status === 200 && x.json.editable === false && x.json.connectors.length === 2, 'K11: a member reads it, not editable', x.json?.editable)
+  check(x.status === 403 && x.json?.error === "réservé aux admins de l'équipe" && !x.json.connectors, 'K11: a member does not read it (403)', x.json)
   const k11Max = await Promise.all([call('PUT', '/api/v1/connectors/k11wiki', 'max', { credential: k11Token, acknowledged: true }), call('DELETE', '/api/v1/connectors/k11wiki', 'max'), call('POST', '/api/v1/connectors/k11wiki/check', 'max'), call('GET', '/api/v1/connectors', 'eve')])
   check(k11Max.map((r) => r.status).join(',') === '403,403,403,403', 'K11: a member cannot turn one on, off or check it (403); not a member: 403', k11Max.map((r) => r.status))
   // Off: not exposed.
@@ -4016,7 +4016,7 @@ tools = ["search"]
       await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
       await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
       await p.goto(BASE + '/connecteurs', { waitUntil: 'domcontentloaded' })
-      await p.waitForSelector('.card', { timeout: 10_000 }).catch(() => {})
+      await p.waitForSelector('.card, .fail', { timeout: 10_000 }).catch(() => {})
       await sleep(400)
       return p
     }
@@ -4036,12 +4036,13 @@ tools = ["search"]
     await k11Click(k11P, 'k11docs', 'Activer')
     await k11P.waitForFunction(() => document.querySelector('.card[data-id="k11docs"] .chip')?.textContent === 'Actif', { timeout: 10_000 }).catch(() => {})
     check(k11Dis === true && await k11P.evaluate(() => document.querySelector('.card[data-id="k11docs"] .chip')?.textContent) === 'Actif' && k11Of(await call('GET', '/api/v1/connectors'), 'k11docs')?.state === 'on', 'browser: « Activer » waits for the box to be ticked, then turns it on', k11Dis)
-    // A member, on a phone: read only.
+    // A member, on a phone: the page is the admins' (403), no connector shown, no link in the sidebar.
     const k11Ph = await k11Open('max', 390)
     k11Txt = await k11Ph.evaluate(() => document.body.innerText)
-    check(/Seuls les admins de l'équipe peuvent activer/.test(k11Txt) && !(await k11Ph.$('.card button')) && /Actif/.test(k11Txt) && await k11Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser (member, phone): read only, no button, no horizontal scroll', k11Txt.slice(0, 400))
+    check(/Cette page est réservée aux admins de l'équipe/.test(k11Txt) && !(await k11Ph.$('.card')) && !/Wiki K11/.test(k11Txt) && await k11Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser (member, phone): 403, reserved to admins, no connector shown, no horizontal scroll', k11Txt.slice(0, 400))
     await snap(k11Ph, join(process.env.SHOTS, 'connectors-phone.png'))
-    check(await k11P.evaluate(() => !!document.querySelector('a.term[href$="/connecteurs"]')), 'browser: « Connecteurs » in the sidebar')
+    check(await k11P.evaluate(() => !!document.querySelector('a.term[href$="/connecteurs"]')), 'browser: « Connecteurs » in the admin\'s sidebar')
+    check(await k11Ph.evaluate(() => !!document.querySelector('a.term[href$="/memoire"], a.term[href$="/confirmations"]') && !document.querySelector('a[href$="/connecteurs"]')), 'browser: no « Connecteurs » in a member\'s sidebar')
     check(k11Err.length === 0, 'browser: the connectors page without page errors', k11Err)
     await k11B.close()
   } else {
@@ -4101,7 +4102,6 @@ tools = ["search"]
     })
   })
   await new Promise((ok) => g13Gh.listen(0, '127.0.0.1', ok))
-  writeFileSync(join(dir, 'g13-token'), `${g13Token}\n`)
   // The team's repositories: « outils » on GitHub (its branch wagu/g13 changes two files), « autre » on GitHub too, the workspace not.
   g13Repos.push(
     { name: 'outils', github: 'g13-org/outils', default_branch: 'main', protected: ['main', 'release/*'], description: 'Les scripts' },
@@ -4113,9 +4113,14 @@ tools = ["search"]
   repos.autre = { main: { commit: newId(), files: { 'x.md': 'x' }, base: {} }, 'wagu/g13': { commit: newId(), files: { 'x.md': 'y' }, base: { 'x.md': 'x' } } }
   const g13Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
   agent.kill(); await sleep(400)
+  // The token file is not there yet when the agent starts (wgd-cp writes it later): off, no restart needed once it is.
+  rmSync(join(dir, 'g13-token'), { force: true })
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_GITHUB_TOKEN_FILE: join(dir, 'g13-token'), AGENT_GITHUB_API: `http://127.0.0.1:${g13Gh.address().port}` })
   let g13x = await call('GET', '/api/v1/me')
-  check(g13x.json?.github === true, 'B13: /me says pull requests are set up', g13x.json)
+  check(g13x.json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false, 'B13: no token file at start: off', g13x.json)
+  writeFileSync(join(dir, 'g13-token'), `${g13Token}\n`)
+  g13x = await call('GET', '/api/v1/me')
+  check(g13x.json?.github === true, 'B13: the token file written after the start: /me says pull requests are set up, without a restart', g13x.json)
   // The repositories: those on GitHub, none authorised yet; an admin authorises, a member cannot.
   g13x = await call('GET', '/api/v1/github', 'max')
   check(g13x.status === 200 && g13x.json.configured === true && g13x.json.editable === false && g13x.json.repos.map((r) => r.name).join() === 'outils,autre' && g13x.json.repos.every((r) => !r.allowed),
@@ -4251,6 +4256,9 @@ tools = ["search"]
   const g13Changed = (await call('GET', '/api/v1/github')).json?.repos?.find((r) => r.name === 'autre')
   check(g13x.status === 422 && /pointe maintenant vers ailleurs\/autre/.test(g13x.json?.error) && g13Changed?.allowed === false && g13Changed.changed === true, 'B13: a repository pointed elsewhere since its authorisation: refused until authorised again', [g13x.json, g13Changed])
   check(script.length === 0, 'B13: the fake model\'s script used up', script)
+  // The token file removed (wgd-cp: the App lost its permissions, the repositories removed): off at once, no restart.
+  rmSync(join(dir, 'g13-token'))
+  check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false && (await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')).status === 409, 'B13: the token file removed: off without a restart')
   g13Repos.splice(1)
   delete repos.outils
   delete repos.autre

@@ -20,11 +20,16 @@
 //! - The token stays here: read from AGENT_GITHUB_TOKEN_FILE on each call
 //!   (renewed in place), sent to GitHub only, never in a tool's answer nor
 //!   in the model's context. compose names `/etc/wgd-agent/github.token`
-//!   (the team's AGENT_DIR on the server); no such file when the agent
-//!   starts: no pull requests at all (no tools, no page). It needs, on the
-//!   team's repositories: Pull requests read and write, Checks and Commit
-//!   statuses read (a fine-grained token, or a GitHub App's installation
-//!   token). AGENT_GITHUB_API: GitHub's REST API (default
+//!   (the team's AGENT_DIR on the server, `customers/<id>/agent/
+//!   github.token`): wgd-cp writes it from wagudesk's GitHub App and renews
+//!   it (cp/src/gh_app.rs `renew_agent`), or the operator puts one there.
+//!   No such file (or an empty one): no pull requests at all (no tools, no
+//!   page, `/me` says `github: false`). Looked at on each use (`on`), not
+//!   only at start: the file written later turns the feature on without a
+//!   restart, removed turns it off. It needs, on the team's repositories:
+//!   Pull requests read and write, Checks and Commit statuses read (a
+//!   fine-grained token, or a GitHub App's installation token).
+//!   AGENT_GITHUB_API: GitHub's REST API (default
 //!   https://api.github.com; the tests' fake GitHub).
 //!
 //! Tools (builtin.rs): `github_pr_open` (the gate always asks, tools.rs
@@ -46,6 +51,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -279,6 +285,8 @@ pub struct Github {
     git: String,
     key: String,
     http: reqwest::Client,
+    /// The token file there at the last look (logs a change once).
+    was_on: AtomicBool,
 }
 
 impl Github {
@@ -286,12 +294,8 @@ impl Github {
     /// and mcp-git (GIT_URL, INTERNAL_KEY): the repositories and branches.
     pub fn from_env() -> Option<Arc<Self>> {
         let token_file = std::env::var("AGENT_GITHUB_TOKEN_FILE").ok().filter(|s| !s.trim().is_empty())?;
-        // compose always names it (/etc/wgd-agent/github.token): no file at
-        // start, no pull requests (the operator puts it there, then restarts).
-        if !std::path::Path::new(&token_file).is_file() {
-            tracing::info!(token_file, "no GitHub token: no pull requests");
-            return None;
-        }
+        // compose always names it (/etc/wgd-agent/github.token); the file
+        // may come later (wgd-cp writes it): `on` looks at each use.
         let git = std::env::var("GIT_URL").ok().filter(|u| !u.is_empty());
         let key = std::env::var("INTERNAL_KEY").ok().filter(|k| k.len() >= 32);
         let (Some(git), Some(key)) = (git, key) else {
@@ -300,10 +304,33 @@ impl Github {
         };
         let api = std::env::var("AGENT_GITHUB_API").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "https://api.github.com".into());
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build().ok()?;
-        tracing::info!(api, "pull requests on GitHub");
-        Some(Arc::new(Self { api: api.trim_end_matches('/').to_string(), token_file: token_file.into(), git: git.trim_end_matches('/').to_string(), key, http }))
+        let g = Self { api: api.trim_end_matches('/').to_string(), token_file: token_file.into(), git: git.trim_end_matches('/').to_string(), key, http, was_on: AtomicBool::new(false) };
+        tracing::info!(api, token_file = %g.token_file.display(), "pull requests on GitHub when the token file is there");
+        g.on();
+        Some(Arc::new(g))
     }
 
+    /// Is the token there now (a file, not empty)? Looked at on each use:
+    /// wgd-cp may write it after the agent started, or remove it.
+    pub fn on(&self) -> bool {
+        let on = std::fs::metadata(&self.token_file).is_ok_and(|m| m.is_file() && m.len() > 0);
+        if self.was_on.swap(on, Ordering::Relaxed) != on {
+            if on {
+                tracing::info!(token_file = %self.token_file.display(), "GitHub token there: pull requests on");
+            } else {
+                tracing::info!(token_file = %self.token_file.display(), "no GitHub token: no pull requests");
+            }
+        }
+        on
+    }
+}
+
+/// The pull requests' access when it is on now (the token file there).
+pub fn active(app: &App) -> Option<&Arc<Github>> {
+    app.github.as_ref().filter(|g| g.on())
+}
+
+impl Github {
     fn token(&self) -> Result<String, Refusal> {
         let t = std::fs::read_to_string(&self.token_file).map(|s| s.trim().to_string()).unwrap_or_default();
         if t.is_empty() {
@@ -588,7 +615,7 @@ fn off() -> String {
 
 /// github_pr_open: after the user's yes (the gate).
 pub async fn tool_open(app: &App, who: &crate::Member, repo: &str, branch: &str, title: &str, body: Option<&str>) -> Result<String, String> {
-    let g = app.github.as_ref().ok_or_else(off)?;
+    let g = active(app).ok_or_else(off)?;
     let title = title.trim();
     if title.is_empty() || title.chars().count() > TITLE_MAX {
         return Err(format!("title: 1 to {TITLE_MAX} characters"));
@@ -618,7 +645,7 @@ pub async fn tool_open(app: &App, who: &crate::Member, repo: &str, branch: &str,
 /// github_pr_status: a branch's pull request and its checks, or what it
 /// would propose; without a repository, those authorised.
 pub async fn tool_status(app: &App, repo: Option<&str>, branch: Option<&str>) -> Result<String, String> {
-    let g = app.github.as_ref().ok_or_else(off)?;
+    let g = active(app).ok_or_else(off)?;
     let repo = repo.map(str::trim).filter(|s| !s.is_empty());
     let Some(repo) = repo else {
         let allowed = Github::allowed(app).await.map_err(|r| r.en)?;
@@ -678,7 +705,7 @@ macro_rules! member {
 /// The team's repositories on GitHub and those authorised.
 async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
     let m = member!(app, h);
-    let Some(g) = &app.github else { return Json(json!({ "configured": false, "editable": false, "repos": [] })).into_response() };
+    let Some(g) = active(&app) else { return Json(json!({ "configured": false, "editable": false, "repos": [] })).into_response() };
     let infos = match g.repos().await {
         Ok(r) => r,
         Err(r) => return err(StatusCode::BAD_GATEWAY, &r.fr),
@@ -711,7 +738,7 @@ async fn allow(State(app): State<Arc<App>>, h: HeaderMap, Path(name): Path<Strin
     if !is_admin(&m) {
         return err(StatusCode::FORBIDDEN, "réservé aux admins de l'équipe");
     }
-    let Some(g) = &app.github else { return err(StatusCode::CONFLICT, "l'accès à GitHub n'est pas installé sur ce serveur") };
+    let Some(g) = active(&app) else { return err(StatusCode::CONFLICT, "l'accès à GitHub n'est pas installé sur ce serveur") };
     let infos = match g.repos().await {
         Ok(r) => r,
         Err(r) => return err(StatusCode::BAD_GATEWAY, &r.fr),
@@ -758,7 +785,7 @@ struct PrQ {
 /// A branch's pull request as the page shows it (the gate's preview, the card).
 async fn pr_view(State(app): State<Arc<App>>, h: HeaderMap, Query(q): Query<PrQ>) -> Response {
     let _m = member!(app, h);
-    let Some(g) = &app.github else { return err(StatusCode::CONFLICT, "l'accès à GitHub n'est pas installé sur ce serveur") };
+    let Some(g) = active(&app) else { return err(StatusCode::CONFLICT, "l'accès à GitHub n'est pas installé sur ce serveur") };
     match g.view(&app, &q.repo, &q.branch).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => err(StatusCode::UNPROCESSABLE_ENTITY, &r.fr),
