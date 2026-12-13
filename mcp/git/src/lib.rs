@@ -781,6 +781,7 @@ async fn serve() -> anyhow::Result<()> {
     let open = axum::Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/internal/token", post(internal::token))
+        .route("/internal/repos", get(internal::repos))
         .route("/internal/{what}", get(internal::get).post(internal::post))
         .route("/r/{repo}/info/refs", get(smart::info_refs))
         .route("/r/{repo}/{svc}", post(smart::service))

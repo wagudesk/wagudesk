@@ -845,6 +845,8 @@ try {
   const resolve = (repo, rev) => repos[repo]?.[rev] ? commits[repos[repo][rev].commit] : commitOf(repo, rev)
   const ancestors = (id) => { const seen = new Set(), todo = [id]; while (todo.length) { const c = todo.pop(); if (!c || seen.has(c)) continue; seen.add(c); todo.push(...(commits[c]?.parents ?? [])) } return seen }
   const under = (paths, filter) => !filter || filter.split(',').some((f) => paths.some((p) => p === f || p.startsWith(`${f}/`)))
+  // Backlog 13: the repositories as mcp-git describes them (/internal/repos), set by its block.
+  const g13Repos = [{ name: 'workspace', github: null, default_branch: 'main', protected: ['main'], description: 'Le site' }]
   const git = http.createServer((req, res) => {
     let body = ''
     req.on('data', (d) => { body += d })
@@ -853,6 +855,7 @@ try {
       const send = (code, v, h = {}) => { res.writeHead(code, { 'Content-Type': typeof v === 'string' ? 'text/plain' : 'application/json', ...h }); res.end(typeof v === 'string' ? v : JSON.stringify(v)) }
       if (req.headers['x-wgd-internal-key'] !== GKEY) return send(403, 'internal only')
       const what = u.pathname.replace('/internal/', '')
+      if (what === 'repos') return send(200, g13Repos)
       const b = body ? JSON.parse(body) : {}
       const name = q.repo ?? b.repo
       const r = repoOf(name)
@@ -4060,6 +4063,201 @@ tools = ["search"]
   await call('DELETE', '/api/v1/connectors/k11docs')
   check(script.length === 0, 'K11: the fake model\'s script used up', script)
   k11Srv.closeAllConnections(); k11Srv.close()
+  // ---------- Backlog 13: draft pull requests on GitHub (github.rs) ----------
+  // A fake GitHub (REST API, AGENT_GITHUB_API): pull requests, check runs and
+  // commit statuses; it checks the token. The token never reaches the model.
+  const g13Token = `ghs_G13${randomBytes(12).toString('hex')}`
+  const g13Pulls = []
+  const g13Calls = [] // {method, path, query, auth, body}
+  let g13Runs = [], g13Statuses = []
+  const g13Gh = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x')
+      const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
+      g13Calls.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams), auth: req.headers.authorization, body: body ? JSON.parse(body) : null })
+      if (req.headers.authorization !== `Bearer ${g13Token}`) return send(401, { message: 'Bad credentials' })
+      let m = /^\/repos\/([^/]+)\/([^/]+)\/pulls$/.exec(u.pathname)
+      if (m && req.method === 'GET') {
+        const head = u.searchParams.get('head')
+        return send(200, g13Pulls.filter((p) => p.repo === `${m[1]}/${m[2]}` && (!head || `${m[1]}:${p.head.ref}` === head)).toReversed())
+      }
+      if (m && req.method === 'POST') {
+        const b = JSON.parse(body), repo = `${m[1]}/${m[2]}`
+        if (g13Pulls.some((p) => p.repo === repo && p.head.ref === b.head && p.state === 'open')) return send(422, { message: 'Validation Failed', errors: [{ message: `A pull request already exists for ${m[1]}:${b.head}.` }] })
+        const br = repos[g13Repos.find((r) => r.github === repo)?.name]?.[b.head]
+        if (!br) return send(422, { message: 'Validation Failed', errors: [{ field: 'head', code: 'invalid' }] })
+        const n = g13Pulls.length + 1
+        const p = { repo, number: n, html_url: `https://github.com/${repo}/pull/${n}`, title: b.title, body: b.body, draft: b.draft, state: 'open', merged_at: null, base: { ref: b.base }, head: { ref: b.head, sha: br.commit } }
+        g13Pulls.push(p)
+        return send(201, p)
+      }
+      m = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]+)\/(check-runs|status)$/.exec(u.pathname)
+      if (m && m[2] === 'check-runs') return send(200, { total_count: g13Runs.length, check_runs: g13Runs })
+      // GitHub's combined status says « pending » with no status at all: not a test waiting.
+      if (m) return send(200, { state: g13Statuses.some((s) => s.state === 'failure') ? 'failure' : 'pending', statuses: g13Statuses })
+      send(404, { message: 'Not Found' })
+    })
+  })
+  await new Promise((ok) => g13Gh.listen(0, '127.0.0.1', ok))
+  writeFileSync(join(dir, 'g13-token'), `${g13Token}\n`)
+  // The team's repositories: « outils » on GitHub (its branch wagu/g13 changes two files), « autre » on GitHub too, the workspace not.
+  g13Repos.push(
+    { name: 'outils', github: 'g13-org/outils', default_branch: 'main', protected: ['main', 'release/*'], description: 'Les scripts' },
+    { name: 'autre', github: 'g13-org/autre', default_branch: 'main', protected: ['main'], description: '' },
+  )
+  const g13Main = { 'README.md': 'Outils\n', 'src/a.js': 'a\n' }
+  repos.outils = { main: { commit: newId(), files: { ...g13Main }, base: {} } }
+  repos.outils['wagu/g13'] = { commit: newId(), kept: repos.outils.main.commit, files: { ...g13Main, 'src/a.js': 'a2\n', 'src/b.js': 'b\n' }, base: { ...g13Main } }
+  repos.autre = { main: { commit: newId(), files: { 'x.md': 'x' }, base: {} }, 'wagu/g13': { commit: newId(), files: { 'x.md': 'y' }, base: { 'x.md': 'x' } } }
+  const g13Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_GITHUB_TOKEN_FILE: join(dir, 'g13-token'), AGENT_GITHUB_API: `http://127.0.0.1:${g13Gh.address().port}` })
+  let g13x = await call('GET', '/api/v1/me')
+  check(g13x.json?.github === true, 'B13: /me says pull requests are set up', g13x.json)
+  // The repositories: those on GitHub, none authorised yet; an admin authorises, a member cannot.
+  g13x = await call('GET', '/api/v1/github', 'max')
+  check(g13x.status === 200 && g13x.json.configured === true && g13x.json.editable === false && g13x.json.repos.map((r) => r.name).join() === 'outils,autre' && g13x.json.repos.every((r) => !r.allowed),
+    'B13: the team\'s repositories on GitHub (not the workspace), none authorised; a member reads them', g13x.json)
+  g13x = await call('PUT', '/api/v1/github/repos/outils', 'max')
+  check(g13x.status === 403, `B13: a member cannot authorise a repository (${g13x.status})`)
+  g13x = await call('PUT', '/api/v1/github/repos/workspace', 'ana')
+  check(g13x.status === 404, `B13: a repository not on GitHub cannot be authorised (${g13x.status})`)
+  g13x = await call('PUT', '/api/v1/github/repos/outils', 'ana')
+  const g13Outils = g13x.json?.repos?.find((r) => r.name === 'outils')
+  check(g13x.status === 200 && g13x.json.editable === true && g13Outils?.allowed === true && g13Outils.added_by === 'Ana Lopes' && g13Outils.base === 'main' && !g13x.json.repos.find((r) => r.name === 'autre').allowed,
+    'B13: an admin authorises « outils » (by whom, its base)', g13x.json)
+  const g13T = randomUUID()
+  await call('PUT', `/api/v1/threads/${g13T}`)
+  const g13Res = (t, id) => t.parts.find((p) => p.type === 'tool_result' && p.id === id)
+  // The tools: advertised (the built-in server), the status of a repository not authorised: refused.
+  script.push({ tool: 'agent__github_pr_status', id: 'call_g13_other', args: { repo: 'autre', branch: 'wagu/g13' } }, { text: 'Pas autorisé.' })
+  let reqs13 = requests.length
+  let g13t = await turn(g13T, { text: 'Où en est la PR de autre ?' })
+  const g13Tools = (requests[reqs13]?.tools || []).map((x) => x.function?.name)
+  check(g13Tools.includes('agent__github_pr_open') && g13Tools.includes('agent__github_pr_status') && !g13Tools.some((n) => /merge/.test(n)), 'B13: the pull request tools advertised, no merge tool at all', g13Tools.filter((n) => n.startsWith('agent__')))
+  let g13r = g13Res(g13t, 'call_g13_other')
+  check(g13r?.ok === false && /not authorised for pull requests/.test(g13r.text) && /outils/.test(g13r.text) && !g13Calls.length, 'B13: a repository not authorised: refused, says which are, GitHub not called', g13r)
+  g13x = await call('GET', '/api/v1/github/pr?repo=autre&branch=wagu%2Fg13')
+  check(g13x.status === 422 && /n'est pas autorisé/.test(g13x.json?.error), 'B13: the page\'s preview refuses it too, in French', g13x.json)
+  // Opening from the base branch (a « push » to main): refused after the yes, nothing sent to GitHub, journaled as failed.
+  script.push({ tool: 'agent__github_pr_open', id: 'call_g13_base', args: { repo: 'outils', branch: 'main', title: 'Tout sur main' } }, { text: 'Refusé.' })
+  g13t = await turn(g13T, { text: 'Ouvre une PR depuis main' })
+  check(g13t.end?.status === 'waiting', 'B13: opening a pull request waits for the yes (always asked)', g13t.end)
+  g13t = await turn(g13T, { gate: 'call_g13_base', allow: true })
+  g13r = g13Res(g13t, 'call_g13_base')
+  check(g13r?.ok === false && /base branch/.test(g13r.text) && !g13Calls.some((c) => c.method === 'POST'), 'B13: the base branch as head: refused, nothing sent to GitHub', g13r)
+  check(g13Psql(`select state || ' ' || kind from wgd_agent.journal where call_id = 'call_g13_base'`) === 'failed github', 'B13: the refused one is journaled « échoué »', g13Psql(`select row_to_json(j)::text from wgd_agent.journal j where call_id = 'call_g13_base'`))
+  g13x = await call('GET', '/api/v1/github/pr?repo=outils&branch=release%2F1')
+  check(g13x.status === 422 && /protégée/.test(g13x.json?.error), 'B13: a protected branch is refused too', g13x.json)
+  // The real one: the gate, its preview from the server (base, head, files), then the draft.
+  script.push({ tool: 'agent__github_pr_open', id: 'call_g13_open', args: { repo: 'outils', branch: 'wagu/g13', title: 'Nouveau script b', body: 'Ajoute b.js (G13-BODY).' } }, { text: 'La pull request est ouverte en brouillon.' })
+  g13t = await turn(g13T, { text: 'Propose la branche wagu/g13 en pull request' })
+  check(g13t.end?.status === 'waiting' && !g13Calls.some((c) => c.method === 'POST'), 'B13: waits for the yes, nothing opened yet', g13t.end)
+  g13x = await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')
+  check(g13x.status === 200 && g13x.json.base === 'main' && g13x.json.head === 'wagu/g13' && g13x.json.github === 'g13-org/outils' && g13x.json.files_total === 2 && g13x.json.files.map((f) => f.status + f.path).sort().join() === 'Asrc/b.js,Msrc/a.js' && g13x.json.pr === null,
+    'B13: the gate\'s preview: base, head, the files the branch changes, no pull request yet', g13x.json)
+  let g13B = null, g13Open = null
+  const g13Err = []
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    g13B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    g13Open = async (who, width, path, wait) => {
+      const p = await (await g13B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => g13Err.push(`${path}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      if (wait) await p.waitForSelector(wait, { timeout: 10_000 }).catch(() => {})
+      await sleep(800)
+      return p
+    }
+    const gp = await g13Open('ana', 1280, `/t/${g13T}`, '[data-testid=pr-preview] .route')
+    const prev = await gp.evaluate(() => document.querySelector('[data-testid=pr-preview]')?.innerText ?? '')
+    check(/outils/.test(prev) && /wagu\/g13\s*→\s*main/.test(prev) && /2 fichiers/.test(prev) && /src\/b\.js/.test(prev) && /brouillon/.test(prev) && /Autoriser/.test(await gp.evaluate(() => document.body.innerText)),
+      'browser: the gate shows the repository, the branch → base and the files, before « Autoriser »', prev)
+    await snap(gp, join(process.env.SHOTS, 'pr-gate.png'))
+  }
+  g13t = await turn(g13T, { gate: 'call_g13_open', allow: true })
+  g13r = g13Res(g13t, 'call_g13_open')
+  const g13Post = g13Calls.filter((c) => c.method === 'POST')
+  check(g13r?.ok === true && /^Pull request #1 \(draft, opened now\): https:\/\/github\.com\/g13-org\/outils\/pull\/1/.test(g13r.text) && /wagu\/g13 → main/.test(g13r.text) && /no test reported/.test(g13r.text), 'B13: approved: a draft pull request, its link, no test yet', g13r)
+  check(g13Post.length === 1 && g13Post[0].path === '/repos/g13-org/outils/pulls' && g13Post[0].body.draft === true && g13Post[0].body.base === 'main' && g13Post[0].body.head === 'wagu/g13' && g13Post[0].body.title === 'Nouveau script b' && /G13-BODY/.test(g13Post[0].body.body) && /à la demande de Ana Lopes/.test(g13Post[0].body.body),
+    'B13: GitHub got a DRAFT pull request, head wagu/g13 into base main, with who asked', g13Post)
+  check(g13Calls.every((c) => c.auth === `Bearer ${g13Token}`) && !g13Calls.some((c) => /merge/.test(c.path) || c.method === 'PUT'), 'B13: every GitHub call carries the server\'s token; never a merge', g13Calls.map((c) => `${c.method} ${c.path}`))
+  const g13J = g13Psql(`select row_to_json(j)::text from wgd_agent.journal j where call_id = 'call_g13_open'`)
+  const g13Je = g13J ? JSON.parse(g13J) : {}
+  check(g13Je.state === 'executed' && g13Je.kind === 'github' && g13Je.action === "Ouverture d'une pull request" && g13Je.approver === 'ana' && g13Je.asked === true && g13Je.target === 'dépôt outils, branche wagu/g13 · « Nouveau script b »' && /pull\/1/.test(g13Je.detail) && !/G13-BODY/.test(g13J),
+    'B13: journaled: « Ouverture d\'une pull request », approved by Ana, its link, not its body', g13Je)
+  g13x = await call('GET', '/api/v1/journal?kind=github')
+  check(g13x.status === 200 && g13x.json.entries.length === 2, 'B13: the journal\'s GitHub filter', g13x.json?.entries?.map((e) => e.state))
+  // Again on the same branch: the one already open, no duplicate.
+  script.push({ tool: 'agent__github_pr_open', id: 'call_g13_again', args: { repo: 'outils', branch: 'wagu/g13', title: 'Encore' } }, { text: 'Elle existe déjà.' })
+  await turn(g13T, { text: 'Rouvre-la' })
+  g13t = await turn(g13T, { gate: 'call_g13_again', allow: true })
+  g13r = g13Res(g13t, 'call_g13_again')
+  check(g13r?.ok === true && /^Pull request #1 \(draft, already open: not opened twice\)/.test(g13r.text) && g13Pulls.length === 1 && g13Calls.filter((c) => c.method === 'POST').length === 1, 'B13: again on the same branch: the existing one, not a duplicate', [g13r, g13Pulls.length])
+  // The checks: none, waiting, running, failed, passed (a failure is never « not run yet »).
+  const g13State = async () => (await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')).json?.pr?.checks
+  let g13c = await g13State()
+  check(g13c?.state === 'none' && g13c.label === 'aucun test' && g13c.items.length === 0, 'B13: no check at all: « aucun test » (not « en attente »)', g13c)
+  g13Runs = [{ name: 'build', status: 'queued', conclusion: null, html_url: 'https://github.com/g13-org/outils/runs/1' }]
+  g13c = await g13State()
+  check(g13c?.state === 'pending' && g13c.label === 'en attente', 'B13: a check queued: « en attente »', g13c)
+  g13Runs = [{ name: 'build', status: 'in_progress', conclusion: null }, { name: 'lint', status: 'queued', conclusion: null }]
+  g13c = await g13State()
+  check(g13c?.state === 'running' && g13c.label === 'en cours', 'B13: one running: « en cours »', g13c)
+  g13Runs = [{ name: 'build', status: 'completed', conclusion: 'failure', html_url: 'https://github.com/g13-org/outils/runs/3' }, { name: 'lint', status: 'queued', conclusion: null }]
+  g13Statuses = [{ context: 'ci/legacy', state: 'success', target_url: '' }]
+  g13c = await g13State()
+  check(g13c?.state === 'failure' && g13c.label === 'échoué' && g13c.items.map((i) => `${i.name}:${i.state}`).join() === 'build:failure,lint:pending,ci/legacy:success', 'B13: one failed, one not started: « échoué », each check apart', g13c)
+  script.push({ tool: 'agent__github_pr_status', id: 'call_g13_status', args: { repo: 'outils', branch: 'wagu/g13' } }, { text: 'Un test échoue.' })
+  g13t = await turn(g13T, { text: 'Et les tests ?' })
+  g13r = g13Res(g13t, 'call_g13_status')
+  check(g13r?.ok === true && /^Pull request #1 \(draft\)/.test(g13r.text) && /Checks: FAILED \(1 failed, 0 running, 1 pending, 1 passed\)/.test(g13r.text) && /- build: FAILED/.test(g13r.text) && /- lint: pending \(not started yet\)/.test(g13r.text), 'B13: github_pr_status: the link, failed apart from not started', g13r)
+  if (g13B) {
+    const cp = await g13Open('ana', 1280, `/t/${g13T}`, '[data-testid=pr-card] .checks')
+    const cards = await cp.evaluate(() => [...document.querySelectorAll('[data-testid=pr-card]')].map((c) => ({ checks: c.dataset.checks, text: c.innerText, href: c.querySelector('a.title')?.getAttribute('href') })))
+    check(cards.length === 3 && cards.every((c) => c.checks === 'failure' && /Tests : échoué/.test(c.text) && /brouillon/.test(c.text) && c.href === 'https://github.com/g13-org/outils/pull/1') && /build/.test(cards[0].text) && /en attente/.test(cards[0].text),
+      'browser: the pull request as a card (link, draft, the checks now: « échoué », each one)', cards)
+    await snap(cp, join(process.env.SHOTS, 'pr-card.png'))
+    g13Runs = [{ name: 'build', status: 'completed', conclusion: 'success' }, { name: 'lint', status: 'completed', conclusion: 'skipped' }]
+    g13Statuses = []
+    await cp.evaluate(() => [...document.querySelectorAll('[data-testid=pr-card] button')].at(-1)?.click())
+    await sleep(1200)
+    check(await cp.evaluate(() => [...document.querySelectorAll('[data-testid=pr-card]')].at(-1)?.dataset.checks) === 'success', 'browser: « Actualiser » reads GitHub again (« réussi »)')
+    const ph = await g13Open('ana', 390, `/t/${g13T}`, '[data-testid=pr-card] .checks')
+    check(await ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: the card fits a phone', await ph.evaluate(() => document.documentElement.scrollWidth))
+    await snap(ph, join(process.env.SHOTS, 'pr-card-phone.png'))
+    const gh = await g13Open('max', 1280, '/github', '.page li')
+    const ght = await gh.evaluate(() => document.body.innerText)
+    check(/Pull requests/.test(ght) && /g13-org\/outils/.test(ght) && /Autorisé par Ana Lopes/.test(ght) && /Non autorisé/.test(ght) && /Seuls les admins/.test(ght) && !(await gh.$('.page li button')), 'browser: « Pull requests »: a member sees the repositories, cannot change them', ght.slice(0, 600))
+    const ga = await g13Open('ana', 1280, '/github', '.page li button')
+    await snap(ga, join(process.env.SHOTS, 'pr-repos.png'))
+    check(await ga.evaluate(() => [...document.querySelectorAll('.page li button')].map((b) => b.textContent.trim()).join()) === 'Retirer,Autoriser', 'browser: an admin authorises or withdraws each one')
+    check(g13Err.length === 0, 'browser: pull requests without page errors', g13Err)
+    await g13B.close()
+  }
+  // The token: never in what the model was sent, nor in the thread.
+  const g13Thread = await call('GET', `/api/v1/threads/${g13T}`)
+  check(!JSON.stringify(requests).includes(g13Token) && !g13Thread.text.includes(g13Token) && !g13Psql(`select string_agg(detail, ' ') from wgd_agent.journal`).includes(g13Token), 'B13: the GitHub token never in the model\'s requests, the thread or the journal')
+  // Withdrawn: refused again; an authorised repository pointed elsewhere since: refused.
+  g13x = await call('DELETE', '/api/v1/github/repos/outils', 'ana')
+  check(g13x.status === 200 && !g13x.json.repos.find((r) => r.name === 'outils').allowed && (await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')).status === 422, 'B13: withdrawn: no more pull requests there', g13x.json?.repos)
+  await call('PUT', '/api/v1/github/repos/autre', 'ana')
+  g13Repos.find((r) => r.name === 'autre').github = 'ailleurs/autre'
+  g13x = await call('GET', '/api/v1/github/pr?repo=autre&branch=wagu%2Fg13')
+  const g13Changed = (await call('GET', '/api/v1/github')).json?.repos?.find((r) => r.name === 'autre')
+  check(g13x.status === 422 && /pointe maintenant vers ailleurs\/autre/.test(g13x.json?.error) && g13Changed?.allowed === false && g13Changed.changed === true, 'B13: a repository pointed elsewhere since its authorisation: refused until authorised again', [g13x.json, g13Changed])
+  check(script.length === 0, 'B13: the fake model\'s script used up', script)
+  g13Repos.splice(1)
+  delete repos.outils
+  delete repos.autre
+  g13Gh.close()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false, 'B13: without a GitHub access: off, said so')
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

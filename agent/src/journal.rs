@@ -1,11 +1,13 @@
 //! The journal of sensitive actions (docs/BACKLOG.md 10): one place that
 //! answers « who asked, who approved, what happened? » for the site's
 //! publications, mail sends, DNS changes, accounting writes, and the
-//! team's model and credit and the web requests that are not plain reads.
+//! team's model and credit and the web requests that are not plain reads,
+//! and the pull requests opened on GitHub (github.rs, docs/BACKLOG.md 13).
 //!
 //! What is journaled (`entry`): a call matching one of the default rules of
-//! the gate (tools::DEFAULT_ASK, the confirming call of the two-call tools)
-//! or a web request other than GET, whatever the team's rules say: a team
+//! the gate (tools::DEFAULT_ASK, the confirming call of the two-call tools),
+//! a web request other than GET or a pull request opened (`github_pr_open`,
+//! « Ouverture d'une pull request »), whatever the team's rules say: a team
 //! that stops asking for a tool still has its calls journaled, « sans
 //! confirmation ». The memory's changes are not: they have their own
 //! history (the page « Mémoire »). A mail draft (`mail_draft`) is
@@ -90,7 +92,7 @@ const TEXT_MAX: usize = 300;
 /// The states. `approved` and `running` are « en cours »; the four others
 /// are where an entry ends.
 pub const STATES: &[&str] = &["approved", "running", "refused", "executed", "failed", "unknown"];
-pub const KINDS: &[&str] = &["site", "mail", "dns", "compta", "llm", "web"];
+pub const KINDS: &[&str] = &["site", "mail", "dns", "compta", "llm", "web", "github"];
 
 /// A journaled call, as it will be read.
 #[derive(Debug, Clone, PartialEq)]
@@ -164,7 +166,7 @@ pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
     let tool = short(name).to_string();
     // A mail draft: nothing is sent and nothing asks, but it lands in a
     // mailbox, maybe one the team shares (journaled since 2026-12-12).
-    if tool != "mail_draft" && !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
+    if tool != "mail_draft" && tool != "github_pr_open" && !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
         return None;
     }
     let a = args;
@@ -244,6 +246,13 @@ pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
             ("llm", "Achat de crédit", t, None)
         }
         "http_fetch" => ("web", "Requête web", format!("{} {}", or("method", "GET").to_uppercase(), host(&or("url", "?"))), None),
+        "github_pr_open" => {
+            let mut t = format!("dépôt {}, branche {}", or("repo", "?"), or("branch", "?"));
+            if let Some(title) = s("title") {
+                t.push_str(&format!(" · « {} »", cut(&title, 80)));
+            }
+            ("github", "Ouverture d'une pull request", t, s("branch"))
+        }
         _ => ("autre", "Action", String::new(), None),
     };
     let action = if kind == "autre" { tool.clone() } else { action.to_string() };
@@ -268,6 +277,8 @@ fn success_prefixes(tool: &str) -> Option<&'static [&'static str]> {
         "compta_close_proposal" => &["closed:"],
         "compta_add_payment" => &["payment recorded:"],
         "llm_use_model" | "llm_add_credit" => &["Done:", "Payment page"],
+        // Opened now, or the one already open (said in the first line).
+        "github_pr_open" => &["Pull request #"],
         // Any answer: the request was made (its HTTP status is in it).
         "http_fetch" => return None,
         _ => &[],
@@ -773,6 +784,20 @@ mod tests {
         assert_eq!(outcome("mail_draft", Ok((false, "?"))).0, "unknown");
         // A send still says « depuis ».
         assert!(entry("mail_send", Some(&a(json!({"account": "compta", "to": ["x@y"], "code": "k"})))).unwrap().target.ends_with("· depuis compta"));
+    }
+
+    #[test]
+    fn pull_requests_are_journaled() {
+        // Backlog 13: always, whatever the team's rules; the body is not kept.
+        let p = entry("agent__github_pr_open", Some(&a(json!({"repo": "outils", "branch": "wagu/x", "title": "Nouvelle page", "body": "CORPS-PR"})))).unwrap();
+        assert_eq!((p.kind, p.tool.as_str(), p.action.as_str()), ("github", "github_pr_open", "Ouverture d'une pull request"));
+        assert_eq!(p.target, "dépôt outils, branche wagu/x · « Nouvelle page »");
+        assert!(!format!("{p:?}").contains("CORPS"));
+        assert!(entry("agent__github_pr_status", Some(&a(json!({"repo": "outils"})))).is_none());
+        let (s, d) = outcome("github_pr_open", Ok((false, "Pull request #7 (draft, opened now): https://github.com/o/r/pull/7\nRepository outils (o/r): wagu/x → main\nChecks: no test reported")));
+        assert_eq!((s, d.as_str()), ("executed", "Pull request #7 (draft, opened now): https://github.com/o/r/pull/7 — Repository outils (o/r): wagu/x → main"));
+        assert_eq!(outcome("github_pr_open", Ok((true, "`main` is the base branch of `outils`"))).0, "failed");
+        assert!(super::KINDS.contains(&"github"));
     }
 
     #[test]

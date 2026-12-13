@@ -386,6 +386,7 @@ impl Db {
         sqlx::raw_sql(crate::notify::SCHEMA).execute(&pool).await.context("notifications schema")?;
         sqlx::raw_sql(crate::journal::SCHEMA).execute(&pool).await.context("journal schema")?;
         sqlx::raw_sql(crate::connectors::SCHEMA).execute(&pool).await.context("connectors schema")?;
+        sqlx::raw_sql(crate::github::SCHEMA).execute(&pool).await.context("github schema")?;
         Ok(Self(pool))
     }
 

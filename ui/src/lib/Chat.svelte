@@ -11,7 +11,8 @@
   import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import { prefs, setPref, narrow } from './prefs.svelte.js'
-  import { toolLabel, isNote, remembered, suggestionId } from './tools.js'
+  import { toolLabel, isNote, remembered, suggestionId, pullRequest } from './tools.js'
+  import PullRequest from './PullRequest.svelte'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
@@ -330,7 +331,7 @@
       const key = p.mid + ':' + i
       if (p.type === 'tool_call' && view.subHidden.has(p.id)) return
       const folds = prefs.tools === 'compact' && (
-        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !suggestionId(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
+        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !suggestionId(p, view.results.get(p.id)) && !pullRequest(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
         (p.type === 'thinking' && p.text.trim()))
       if (!folds) {
         // An empty text between two actions does not split them.
@@ -521,6 +522,8 @@
     <Remembered call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call' && suggestionId(p, view.results.get(p.id))}
     <SkillSuggestion call={p} result={view.results.get(p.id)} id={suggestionId(p, view.results.get(p.id))} live={running} />
+  {:else if p.type === 'tool_call' && pullRequest(p, view.results.get(p.id))}
+    <PullRequest call={p} result={view.results.get(p.id)} pr={pullRequest(p, view.results.get(p.id))} live={running} />
   {:else if p.type === 'tool_call' && view.subGroups.has(p.id)}
     <SubGroup calls={view.subGroups.get(p.id)} />
   {:else if p.type === 'tool_call' && view.subHidden.has(p.id)}

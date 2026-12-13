@@ -31,6 +31,7 @@ const TOOLS = {
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
   list_tools: 'Liste des outils', task_history: 'Tâches passées', conversation_search: 'Recherche dans les conversations', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
   skill_suggest: 'Suggestion de skill',
+  github_pr_open: 'Ouverture d\'une pull request', github_pr_status: 'Suivi d\'une pull request',
   task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
 
@@ -112,3 +113,18 @@ export function suggestionId(call, result) {
   if (!/^(?:agent__)?skill_suggest$/.test(call?.name ?? '') || !result?.ok) return null
   return /^Skill suggestion ([0-9a-f-]{36}) /.exec(result.text || '')?.[1] ?? null
 }
+
+/** A pull request on GitHub (agent/src/github.rs, docs/BACKLOG.md 13):
+ *  github_pr_open or github_pr_status that answered with one (`Pull
+ *  request #<n> …`): {repo, branch, number}; else null (refused, none yet:
+ *  a tool line). */
+export function pullRequest(call, result) {
+  if (!/^(?:agent__)?github_pr_(open|status)$/.test(call?.name ?? '') || !result?.ok) return null
+  const n = /^Pull request #(\d+) /.exec(result.text || '')?.[1]
+  const a = call.args ?? {}
+  if (!n || typeof a.repo !== 'string' || typeof a.branch !== 'string') return null
+  return { repo: a.repo, branch: a.branch, number: Number(n) }
+}
+
+/** Whether a call opens a pull request (its gate shows a preview). */
+export const opensPr = (name) => /^(?:agent__)?github_pr_open$/.test(name ?? '')

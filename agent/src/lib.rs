@@ -23,7 +23,9 @@
 //! agent/connectors.toml), AGENT_SECRETS_KEY (>= 32 chars: seals their
 //! credentials; unset: derived from AGENT_GATEWAY_KEY; connectors.rs),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
-//! never reach besides private ranges: fetch.rs, vm/mod.rs).
+//! never reach besides private ranges: fetch.rs, vm/mod.rs),
+//! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
+//! github.rs, docs/BACKLOG.md 13; unset: none).
 
 mod api;
 mod builtin;
@@ -31,6 +33,7 @@ mod connectors;
 mod dunning;
 mod fetch;
 mod files;
+mod github;
 mod journal;
 mod run;
 mod store;
@@ -144,6 +147,8 @@ pub struct App {
     pub calls: Arc<tools::Calls>,
     /// The catalogue's connectors and which are on (connectors.rs).
     pub connectors: connectors::Connectors,
+    /// Pull requests on GitHub (github.rs), when the server has an access.
+    pub github: Option<Arc<github::Github>>,
 }
 
 impl App {
@@ -220,6 +225,7 @@ pub async fn main() -> Result<()> {
         tasks: tasks::Tasks::from_env(),
         calls: Arc::default(),
         connectors,
+        github: github::Github::from_env(),
     });
     // The connectors on: from the database only (no remote reached here).
     connectors::load(&app).await;

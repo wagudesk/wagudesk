@@ -241,6 +241,10 @@ services:
       # The memory as cards (customer.toml [agent] memory = "cards", set by
       # wgd; docs/MEMORY.md §12); empty: files, as before.
       AGENT_MEMORY_CARDS: ${AGENT_MEMORY_CARDS:-}
+      # Draft pull requests on the team's GitHub (agent/src/github.rs,
+      # docs/BACKLOG.md 13): a token in the team's AGENT_DIR, put there by
+      # the operator (no file when the agent starts: none).
+      AGENT_GITHUB_TOKEN_FILE: /etc/wgd-agent/github.token
     networks: [default, runner]
     volumes:
       - ${AGENT_DIR:?}:/etc/wgd-agent:ro

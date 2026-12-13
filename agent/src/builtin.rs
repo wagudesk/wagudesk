@@ -24,7 +24,11 @@
 //!   (subtasks.rs, docs/BACKGROUND.md §4), not a sub-agent's own;
 //! - skill_suggest: a skill proposed after a task that went well, shown
 //!   as a card its owner decides on (suggest.rs, docs/BACKLOG.md 03);
-//!   writes nothing; not a sub-agent's.
+//!   writes nothing; not a sub-agent's;
+//! - github_pr_open (after the user's yes: tools.rs ALWAYS_ASK) and
+//!   github_pr_status: a branch's draft pull request on GitHub and its
+//!   checks (github.rs, docs/BACKLOG.md 13); listed only when the server
+//!   has a GitHub access.
 
 use crate::fetch::{self, Request};
 use crate::store::HistoryQuery;
@@ -61,7 +65,7 @@ const THREAD_CHARS: usize = 12_000;
 
 /// What each server is for, in one line (tools.json's `description` wins).
 const SERVERS: &[(&str, &str)] = &[
-    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks (and a search in their messages), sub-agents, skill suggestions"),
+    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks (and a search in their messages), sub-agents, skill suggestions, pull requests on GitHub"),
     ("site", "the website's content (pages, products), proposals, preview, publication, images"),
     ("git", "the team's code repositories (the sites' design: repo `workspace`, sites/<site>/)"),
     ("code", "the code workspace: a Linux machine in the user's browser (commands, files, git)"),
@@ -292,8 +296,31 @@ struct CancelArgs {
     id: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct PrOpenArgs {
+    /// The team's repository (its name in repo_list, e.g. "workspace"); it must be authorised for pull requests.
+    repo: String,
+    /// The branch to propose (the head), already holding the changes, e.g. "wagu/new-page". Never the default branch: that is the base.
+    branch: String,
+    /// The pull request's title (the language of the repository's commits; French by default).
+    title: String,
+    /// What it changes and why, for the reviewers (Markdown). A line saying it was opened by the assistant is added.
+    #[serde(default)]
+    body: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PrStatusArgs {
+    /// The team's repository. Default: the list of repositories authorised for pull requests.
+    #[serde(default)]
+    repo: Option<String>,
+    /// The branch (the head of the pull request).
+    #[serde(default)]
+    branch: Option<String>,
+}
+
 /// The built-in tools, by name (tools.rs: what a sub-agent keeps of them).
-pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest"];
+pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status"];
 
 #[derive(Clone)]
 struct Tools {
@@ -562,6 +589,18 @@ impl Tools {
     async fn task_cancel(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<CancelArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         crate::subtasks::cancel(&self.app, &m.login, self.app.calls.thread(&m.login, &meta), &a.id).await
+    }
+
+    #[tool(description = "Open a DRAFT pull request on GitHub from a branch of one of the team's repositories into its default branch, for an external review; or find the one already open from that branch (never a duplicate). The user confirms it first in the page, with the changes, the base and the branch. Only repositories an admin authorised (github_pr_status lists them). Never pushes, never merges: reviewing and merging stay on GitHub, with people. Check first with github_pr_status what the branch would propose.")]
+    async fn github_pr_open(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PrOpenArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        crate::github::tool_open(&self.app, &m, &a.repo, &a.branch, &a.title, a.body.as_deref()).await
+    }
+
+    #[tool(description = "A branch's pull request on GitHub: its link, whether it is a draft, open, merged or closed, and its checks (tests), each one pending (not started), running, passed or failed; « no test » when none reported. Without a pull request yet: what the branch would propose (base, files, commits). Without `repo`: the repositories authorised for pull requests.")]
+    async fn github_pr_status(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PrStatusArgs>) -> Result<String, String> {
+        caller(&parts)?;
+        crate::github::tool_status(&self.app, a.repo.as_deref(), a.branch.as_deref()).await
     }
 }
 

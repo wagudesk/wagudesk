@@ -54,6 +54,11 @@ export const api = {
   notificationsRead: (which) => call('POST', '/notifications/read', which),
   // The journal of sensitive actions (agent/src/journal.rs): {kind, state, person, from, to, before}.
   journal: (f = {}) => call('GET', `/journal?${new URLSearchParams(f)}`),
+  // Pull requests on GitHub (agent/src/github.rs, docs/BACKLOG.md 13): the
+  // team's repositories (an admin authorises them), a branch's pull request.
+  github: () => call('GET', '/github'),
+  githubAllow: (name, on) => call(on ? 'PUT' : 'DELETE', `/github/repos/${encodeURIComponent(name)}`),
+  githubPr: (repo, branch) => call('GET', `/github/pr?${new URLSearchParams({ repo, branch })}`),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),

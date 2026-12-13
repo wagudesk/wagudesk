@@ -22,6 +22,10 @@
 //! POST /internal/revert      {repo, branch, target, who, message} -> {commit}
 //! POST /internal/sync        {repo} -> {note}
 //! POST /internal/token       {who, repos} -> {token, base}
+//! GET  /internal/repos                     -> [{name, github, default_branch, protected, description}]
+//!      (the team's repositories, personal ones apart; github: "owner/name"
+//!      when mirrored on github.com, else null; protected: the default
+//!      branch first. For wgd-agent's pull requests, docs/BACKLOG.md 13)
 
 use crate::repos::{Repos, Who};
 use axum::{
@@ -268,4 +272,27 @@ pub async fn token(State(rs): State<Arc<Repos>>, headers: HeaderMap, Json(b): Js
     }
     let t = rs.issue_token(&who, repos, Duration::from_secs(8 * 3600));
     Json(json!({ "token": t })).into_response()
+}
+
+/// The team's repositories (personal ones apart) and where they live on
+/// GitHub: what wgd-agent may open pull requests on (docs/BACKLOG.md 13).
+pub async fn repos(State(rs): State<Arc<Repos>>, headers: HeaderMap) -> Response {
+    guard!(headers);
+    let list: Vec<Value> = rs
+        .list
+        .iter()
+        .filter(|r| r.cfg.owner.is_none())
+        .map(|r| {
+            let mut protected = vec![r.cfg.default_branch.clone()];
+            protected.extend(r.cfg.protected.iter().filter(|p| **p != r.cfg.default_branch).cloned());
+            json!({
+                "name": r.cfg.name,
+                "github": r.cfg.url.as_deref().and_then(crate::repos::github_of),
+                "default_branch": r.cfg.default_branch,
+                "protected": protected,
+                "description": r.cfg.description,
+            })
+        })
+        .collect();
+    Json(list).into_response()
 }

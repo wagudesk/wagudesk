@@ -407,6 +407,13 @@ try {
   check(i.status === 404, `internal: no such file, 404 (${i.status})`)
   i = await internal('GET', 'files?repo=workspace&path=sites/main/content')
   check(i.status === 200 && JSON.parse(i.text).files.some((f) => f.path.endsWith('.md')), 'internal: the files of a folder', i.text)
+  // Backlog 13: the team's repositories for wgd-agent's pull requests (local "GitHubs" here: no github name).
+  i = await internal('GET', 'repos')
+  const repoList = i.status === 200 ? JSON.parse(i.text) : []
+  check(repoList.map((r) => r.name).join(',') === 'workspace,tools,their' && repoList.every((r) => r.github === null && r.protected[0] === r.default_branch) && !repoList.some((r) => r.name.startsWith('user-')),
+    'internal: repos, without the personal ones, the default branch protected first', i.text)
+  i = await fetch(`${BASE}/internal/repos`)
+  check(i.status === 403, `internal: repos needs the key (${i.status})`)
   i = await internal('GET', 'files?repo=user-..%2Fworkspace')
   check(i.status === 422, `internal: no path trick in a login (${i.status})`, i.text)
 } catch (e) {
