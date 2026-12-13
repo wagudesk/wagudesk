@@ -561,6 +561,13 @@ impl Db {
         Ok(rows.iter().map(|r| Share { login: r.get("login"), role: r.get("role"), shared_by: r.get("shared_by"), at: r.get("created_at") }).collect())
     }
 
+    /// Every invitation of a task, with the owner whose runs it opens (a
+    /// team task changes owner: the one it ran as then), oldest first.
+    pub async fn task_shares_all(&self, task: &str) -> Result<Vec<(String, Share)>> {
+        let rows = sqlx::query("select owner, login, role, shared_by, created_at from wgd_agent.task_shares where task = $1 order by created_at, login").bind(task).fetch_all(&self.0).await?;
+        Ok(rows.iter().map(|r| (r.get("owner"), Share { login: r.get("login"), role: r.get("role"), shared_by: r.get("shared_by"), at: r.get("created_at") })).collect())
+    }
+
     /// How a task is shared with `login`: whose runs each invitation opens
     /// to her, who invited her, the right.
     pub async fn task_shared_to(&self, task: &str, login: &str) -> Result<Vec<TaskInvite>> {

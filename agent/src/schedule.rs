@@ -53,7 +53,9 @@
 //!      member whose own task it is, when shared with me)
 //! PUT  /api/v1/schedules/shares {scope, path, login, role, acknowledged}
 //!      (the member it runs as: shares its runs, docs/BACKLOG.md 09)
-//! DELETE /api/v1/schedules/shares {scope, path, login, of?} (she, or herself)
+//! DELETE /api/v1/schedules/shares {scope, path, login, of?, owner?} (she, or
+//!      herself; `owner`: an invitation to a former owner's runs, taken back
+//!      by an admin or that former owner)
 
 use crate::memory::Scope;
 use crate::{App, Member};
@@ -1265,14 +1267,40 @@ fn may_share(m: &Member, d: &Def) -> bool {
     (d.owner == m.login && may_run(m, d)) || (d.repo_login.is_none() && is_admin(m))
 }
 
+/// May `m` see and take back the invitations of `d` to the runs that ran
+/// as `owner`? Its current owner's: whoever may share it (may_share). A
+/// former owner's (a team task changed owner; they still open her past
+/// runs, docs/BACKLOG.md 09): an admin, and that former owner herself
+/// (still a member: she shared them). Never on another member's own task.
+fn may_unshare_for(m: &Member, d: &Def, owner: &str) -> bool {
+    if owner == d.owner {
+        return may_share(m, d);
+    }
+    d.repo_login.is_none() && (is_admin(m) || owner == m.login)
+}
+
 /// A task's sharing as `m` sees it on its page: for whoever may share it
 /// (may_share), the invitations to its owner's runs (each with who made
 /// it: she or an admin) and the members one may invite (`manage`;
 /// `on_behalf`: an admin sharing another's runs); for an invitee, who
-/// shared it with her, whose runs, and how (`mine`).
+/// shared it with her, whose runs, and how (`mine`); `past`: the
+/// invitations still opening a former owner's runs (a team task changed
+/// owner), for whoever may take them back (may_unshare_for: an admin, all
+/// of them; a former owner, hers), each with that owner.
 async fn task_sharing(app: &App, m: &Member, d: &Def, shared: &[crate::store::TaskInvite]) -> anyhow::Result<Value> {
     let name = |l: &str| crate::api::name_of(app, l);
     let manage = may_share(m, d);
+    let past: Vec<Value> = if d.repo_login.is_none() {
+        app.db
+            .task_shares_all(&d.key())
+            .await?
+            .iter()
+            .filter(|(o, _)| *o != d.owner && may_unshare_for(m, d, o))
+            .map(|(o, s)| json!({ "owner": o, "owner_name": name(o), "login": s.login, "name": name(&s.login), "role": s.role, "at": s.at, "shared_by": s.shared_by, "shared_by_name": name(&s.shared_by) }))
+            .collect()
+    } else {
+        vec![]
+    };
     let (shares, members) = if manage {
         let s = app.db.task_shares(&d.key(), &d.owner).await?;
         let members: Vec<Value> = app
@@ -1292,7 +1320,7 @@ async fn task_sharing(app: &App, m: &Member, d: &Def, shared: &[crate::store::Ta
         .filter(|i| i.owner != m.login)
         .map(|i| json!({ "shared_by": i.shared_by, "shared_by_name": name(&i.shared_by), "owner": i.owner, "owner_name": name(&i.owner), "role": i.role.as_str() }))
         .collect();
-    Ok(json!({ "manage": manage, "on_behalf": manage && d.owner != m.login, "shares": shares, "members": members, "mine": mine, "owner": d.owner, "owner_name": name(&d.owner) }))
+    Ok(json!({ "manage": manage, "on_behalf": manage && d.owner != m.login, "shares": shares, "past": past, "members": members, "mine": mine, "owner": d.owner, "owner_name": name(&d.owner) }))
 }
 
 /// A task's key in parts: (scope, the member whose own task it is, path).
@@ -1323,6 +1351,10 @@ struct TaskShareReq {
     /// Leaving another member's own task: whose.
     #[serde(default)]
     of: Option<String>,
+    /// Taking an invitation back: the owner whose runs it opens, when not
+    /// the task's current one (a team task changed owner; may_unshare_for).
+    #[serde(default)]
+    owner: Option<String>,
 }
 
 impl TaskShareReq {
@@ -1443,11 +1475,16 @@ async fn unshare_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<T
         };
         (key, None, None)
     } else {
-        let d = match sharable_def(&app, &m, &r).await {
+        let d = match def_of(&app, &m, &r.which()).await {
             Ok(d) => d,
             Err(r) => return r,
         };
-        (d.key(), Some(d.owner.clone()), Some(d))
+        // Whose runs the invitation opens: the current owner's, or a former one's.
+        let owner = r.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()).unwrap_or(&d.owner).to_string();
+        if !may_unshare_for(&m, &d, &owner) {
+            return err(StatusCode::FORBIDDEN, "seuls la personne au nom de qui la tâche tourne et, pour une tâche d'équipe, les admins (et un ancien propriétaire, pour ses passages) retirent un partage");
+        }
+        (d.key(), Some(owner), Some(d))
     };
     let threads = match app.db.task_unshare(&key, owner.as_deref(), &r.login).await {
         Ok(Some(t)) => t,
@@ -1456,11 +1493,14 @@ async fn unshare_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<T
     };
     tracing::info!(task = key, by = m.login, login = r.login, runs = threads.len(), "task share taken back");
     crate::share::settle(&app, &threads, &r.login, &m.login).await;
-    // An admin took back an invitation to another's runs: she is told.
-    if let Some(d) = d.as_ref().filter(|d| d.owner != m.login) {
-        if let Some(t) = last_run_as(&app, &key, &d.owner).await {
-            let what = format!("{} a retiré à {} l'accès à vos passages de la tâche « {} »", crate::api::name_of(&app, &m.login), crate::api::name_of(&app, &r.login), d.title);
-            crate::notify::tell(&app, &d.owner, t, Uuid::new_v4(), "share_admin", Some(&format!("⏰ {}", d.title)), "scheduled", Some(&what)).await;
+    // An admin took back an invitation to another's runs: she is told
+    // (a former owner too, while still a member).
+    if let (Some(d), Some(o)) = (d.as_ref(), owner.as_deref().filter(|o| *o != m.login)) {
+        if app.members.get().iter().any(|x| x.login == o) {
+            if let Some(t) = last_run_as(&app, &key, o).await {
+                let what = format!("{} a retiré à {} l'accès à vos passages de la tâche « {} »", crate::api::name_of(&app, &m.login), crate::api::name_of(&app, &r.login), d.title);
+                crate::notify::tell(&app, o, t, Uuid::new_v4(), "share_admin", Some(&format!("⏰ {}", d.title)), "scheduled", Some(&what)).await;
+            }
         }
     }
     app.tasks.send_to(&r.login, "threads", json!({ "task": key, "revoked": true }));

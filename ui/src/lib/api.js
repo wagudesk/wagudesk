@@ -62,7 +62,7 @@ export const api = {
   scheduleBody: (scope, path, body, expect) => call('POST', '/schedules/body', { scope, path, body, expect }),
   // A whole scheduled task shared (its page and its runs): role "read" or "write".
   taskShare: (scope, path, login, role, acknowledged) => call('PUT', '/schedules/shares', { scope, path, login, role, acknowledged }),
-  taskUnshare: (scope, path, login, of) => call('DELETE', '/schedules/shares', { scope, path, login, of }),
+  taskUnshare: (scope, path, login, of, owner) => call('DELETE', '/schedules/shares', { scope, path, login, of, owner }),
   // Web Push (agent/src/push.rs): the key, this device's subscription, a test.
   push: (endpoint) => call('GET', `/push${endpoint ? `?${new URLSearchParams({ endpoint })}` : ''}`),
   pushSubscribe: (s) => call('POST', '/push/subscribe', s),

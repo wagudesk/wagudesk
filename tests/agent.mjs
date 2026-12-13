@@ -3774,6 +3774,49 @@ try {
     'C09c: shared again after the change: the new owner\'s runs only, not the previous owner\'s', c09cx.json)
   c09cx = await c09cQ('eve')
   check(c09cx.json?.sharing?.shares?.[0]?.login === 'max' && c09cx.json.sharing.shares[0].shared_by === 'ana', 'C09c: Ève, the new owner, sees it', c09cx.json?.sharing)
+
+  // ---------- Backlog 09, follow-up: invitations to a former owner's runs ----------
+  // An invitation made by Léa before the change (to her runs, for Max)
+  // still opens them; it is listed on the task's page, by owner, for an
+  // admin (all) and for Léa (hers), not for Ève (the new owner) nor Max;
+  // an admin or Léa takes it back (Max then loses Léa's runs, keeps Ève's);
+  // anyone else: 403.
+  const c09dInvite = () => c09Psql(`insert into wgd_agent.task_shares (task, owner, shared_by, login, role) values ('team:tasks/c09c.md', 'lea', 'lea', 'max', 'read') on conflict do nothing`)
+  const c09dUnshare = (by, body = {}) => call('DELETE', '/api/v1/schedules/shares', by, { scope: 'team', path: 'tasks/c09c.md', login: 'max', owner: 'lea', ...body })
+  c09dInvite()
+  let c09dx = await Promise.all([c09cGet(c09cRun1, 'max'), c09cQ('ana'), c09cQ('lea'), c09cQ('eve'), c09cQ('max')])
+  const c09dPast = (r) => r.json?.sharing?.past ?? null
+  check(c09dx[0] === 200 && c09dPast(c09dx[1])?.length === 1 && c09dPast(c09dx[1])[0].owner === 'lea' && c09dPast(c09dx[1])[0].owner_name === 'Léa' && c09dPast(c09dx[1])[0].login === 'max' && c09dPast(c09dx[1])[0].shared_by === 'lea'
+    && c09dx[1].json.sharing.shares?.length === 1 && c09dx[1].json.sharing.shares[0].login === 'max',
+    'C09d: an admin lists the invitation to the former owner\'s runs (Léa\'s), apart from the current owner\'s', c09dx[1].json?.sharing)
+  check(c09dPast(c09dx[2])?.length === 1 && c09dPast(c09dx[2])[0].login === 'max' && c09dx[2].json.sharing.manage === false && c09dPast(c09dx[3])?.length === 0 && c09dPast(c09dx[4])?.length === 0,
+    'C09d: Léa (former owner) lists hers; neither Ève (new owner) nor Max', [c09dPast(c09dx[2]), c09dPast(c09dx[3]), c09dPast(c09dx[4])])
+  c09dx = await Promise.all([c09dUnshare('eve'), c09dUnshare('max', { login: 'eve' }), c09dUnshare('max', { login: 'ana' })])
+  check(c09dx.every((r) => r.status === 403) && await c09cGet(c09cRun1, 'max') === 200, 'C09d: a member without rights cannot take it back (403)', c09dx.map((r) => [r.status, r.json?.error]))
+  if (c09B) {
+    const dp = await c09Open('ana', 1280, '/activite/tache?scope=team&path=tasks%2Fc09c.md', '.tpage h1')
+    await dp.waitForSelector('[aria-label="Partages des passages au nom de Léa"]', { timeout: 5000 }).catch(() => {})
+    const dpText = await dp.evaluate(() => document.querySelector('[aria-label="Partages des passages au nom de Léa"]')?.innerText ?? '')
+    check(/Passages au nom de\s+Léa/.test(dpText) && /ancien propriétaire/.test(dpText) && /Max/.test(dpText) && /Retirer/.test(dpText), 'browser: an admin sees the invitation to Léa\'s runs, « ancien propriétaire »', dpText)
+    await snap(dp, join(process.env.SHOTS, 'share-team-task-former-owner.png'))
+    await dp.evaluate(() => [...document.querySelectorAll('[aria-label="Partages des passages au nom de Léa"] button')].find((b) => b.textContent.trim() === 'Retirer')?.click())
+    for (let i = 0; i < 50 && c09Psql(`select count(*) from wgd_agent.task_shares where task = 'team:tasks/c09c.md' and owner = 'lea'`) !== '0'; i++) await sleep(100)
+    await sleep(300)
+    check(!(await dp.evaluate(() => !!document.querySelector('[aria-label="Partages des passages au nom de Léa"]'))), 'browser: …removed from the page, gone from the list')
+  } else {
+    c09dx = await c09dUnshare('ana')
+    check(c09dx.status === 200 && c09dx.json?.past?.length === 0 && c09dx.json.shares?.length === 1, 'C09d: an admin takes it back (API)', c09dx.json)
+  }
+  c09dx = await Promise.all([c09cGet(c09cRun1, 'max'), c09cGet(c09cRun2, 'max'), call('GET', '/api/v1/notifications', 'lea')])
+  check(c09Psql(`select count(*) from wgd_agent.task_shares where task = 'team:tasks/c09c.md' and owner = 'lea'`) === '0' && c09dx[0] === 404 && c09dx[1] === 200
+    && c09dx[2].json?.notifications?.some((n) => n.status === 'share_admin' && /Ana Lopes a retiré à Max l'accès à vos passages de la tâche « Relevé C09C »/.test(n.summary || '')),
+    'C09d: taken back by an admin: Max loses Léa\'s old runs (404), keeps Ève\'s; Léa told', [c09dx[0], c09dx[1]])
+  // Léa, the former owner, takes hers back herself.
+  c09dInvite()
+  c09dx = await c09dUnshare('lea')
+  check(c09dx.status === 200 && c09dx.json?.past?.length === 0 && c09dx.json.manage === false && await c09cGet(c09cRun1, 'max') === 404 && await c09cGet(c09cRun2, 'max') === 200,
+    'C09d: the former owner takes back an invitation to her runs', c09dx.json)
+  check((await c09dUnshare('ana')).status === 404, 'C09d: nothing left to take back (404)')
   delete repos.workspace.main.files['tasks/c09c.md']
   repos.workspace.main.commit = newId()
   delete repoOf('user-lea').main.files['tasks/c09c-perso.md']

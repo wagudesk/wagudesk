@@ -319,7 +319,11 @@ before the switch; the code is the reference).
   invited; `owner`: whose runs, set at share time — never the admin's
   own threads; an owner change does not open the new owner's runs; the
   owner sees and may take back an admin's invitation, and is told,
-  status `share_admin`): its instructions and every run of it that ran
+  status `share_admin`; after an owner change, the invitations still
+  opening a former owner's runs are listed on the page, `sharing.past`,
+  by that owner, « ancien propriétaire »: an admin sees and takes back
+  all of them, the former owner, still a member, hers; `DELETE` with
+  `owner`, settled like any revocation): its instructions and every run of it that ran
   as `owner`, past and to come; `PUT|DELETE /api/v1/schedules/shares`, `GET
   /schedules/task?…&of=<her>` for an invitee, `GET /schedules` lists it
   with `of`, `shared`). The task keeps running as its owner (her rights,
@@ -1996,3 +2000,4 @@ Known issues:
 | 2026-12-12 | Journal follow-ups (backlog 10, user decisions): mail drafts journaled (« Brouillon de mail », no gate; the reminders' drafts of 04 as « Brouillon de relance », requester the task's owner); a CSV export (`/api/v1/journal.csv`, same filters and rules, `;`, BOM, formula cells prefixed with `'`); a member reads what concerns her: hers, her threads', a thread shared with her while it is, a team task she is in charge of now; 365 days kept | a draft lands in a mailbox others read, worth tracing though nothing is sent; an export the accountant opens in a French spreadsheet without running anything; an invitee already sees the thread's tool calls, and the person in charge of a team task answers for it, but a private conversation stays private |
 | 2026-12-12 | Shared conversations, second lot (backlog 09): a task's run shares like a conversation; a whole scheduled task is shared from its page by the member it runs as (its runs as her, past and to come; still running as her, gates hers); a sub-agent is read with its parent, never shared alone; a participant attaches files, kept in the thread's one directory with their author; one view `shared_access` for every access check | user choice (tasks and files shareable; the owner still does not answer a participant's gates, the follow-up does not take over a departed owner's threads); a share only opens threads of who shared it; one directory per thread keeps deletion, listing and the runs' reading simple |
 | 2026-12-12 | Shared tasks follow-up (backlog 09): an admin may share a team scheduled task on its owner's behalf; `task_shares.owner` (whose runs, set at share time, what `shared_access` joins on) apart from `shared_by` (who invited); the owner sees, may take back and is told of an admin's invitation | user choice (2026-12-12); keeping the rule that a share only opens the runs of one member, the task's owner when shared, never the admin's own threads, and an owner change does not open the new owner's runs |
+| 2026-12-13 | Shared tasks, former owners (backlog 09): on a team task's page, the invitations to a former owner's runs (still open after an owner change) are listed by that owner, « ancien propriétaire »; an admin sees and takes back all of them, the former owner (still a member) hers, the new owner not (they do not open her runs); taking back settles access as any revocation, the former owner told when it is not her | user choice (2026-12-13 « Oui, lister et retirer »): before, only the invitee could end such an invitation, by leaving; the former owner shared those runs, so she keeps the say on them |
