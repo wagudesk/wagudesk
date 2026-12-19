@@ -1257,5 +1257,43 @@ pub fn media(cfg: &Cfg, site: Option<&str>, proposal: Option<&str>, path: &str) 
             return Ok((cand, fs::read(p)?));
         }
     }
-    bail!("no file `{r}` in the site (images are under static/, e.g. /images/photo.jpg)")
+    bail!(
+        "no file `{r}` in the site (images are under static/, e.g. /images/photo.jpg). image_read also reads a chat attachment by its path \
+         /workspace/attachments/… and a public photo on the web by its full address (https://…)"
+    )
+}
+
+/// A photo added to a proposal (photo_upload, GitHub issue #29): the bytes
+/// of an image (photos::sniff gave its extension) as
+/// static/images/<name>.<ext> of the proposal's site, a free name (`-2`…
+/// when taken); one commit, checked like any. The path for the pages back.
+pub fn add_image(cfg: &Cfg, who: &Who, id: &str, name: &str, ext: &str, bytes: &[u8]) -> Result<String> {
+    if bytes.len() as u64 > MAX_MEDIA {
+        bail!(
+            "image too large ({:.1} MB, the site takes {} MB at most): ask for a smaller version of the photo",
+            bytes.len() as f64 / (1 << 20) as f64,
+            MAX_MEDIA >> 20
+        );
+    }
+    let p = get(cfg, id)?;
+    let at = head(cfg, Some(&p.id))?;
+    let site = site_at(cfg, &at, &p.site)?;
+    let base = match slugify(name) {
+        s if s.is_empty() => "photo".to_string(),
+        s => s,
+    };
+    let rel = (1..100)
+        .map(|n| if n == 1 { format!("static/images/{base}.{ext}") } else { format!("static/images/{base}-{n}.{ext}") })
+        .find(|r| !site.join(r).exists())
+        .ok_or_else(|| anyhow!("too many images named `{base}`: choose another name"))?;
+    cfg.git
+        .commit_bytes(&branch(&p.id), &at, &who.author(), &format!("Add {rel}"), &format!("{}{rel}", site_prefix(&p.site)), bytes)
+        .map_err(|e| anyhow!("nothing was saved: {e:#}"))?;
+    let url = rel.trim_start_matches("static");
+    Ok(format!(
+        "added `{rel}` ({} KB) to proposal `{}`; the site still builds. In the pages, use the path {url} (e.g. piece_upsert set image: \"{url}\", \
+         or in a text: ![description]({url})). Not visible yet: proposal_preview shows it.",
+        bytes.len().div_ceil(1024),
+        p.id
+    ))
 }

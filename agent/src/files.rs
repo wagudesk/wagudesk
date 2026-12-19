@@ -87,6 +87,20 @@ pub async fn resolve(app: &App, login: &str, path: &str) -> Option<PathBuf> {
     f.is_file().then_some(f)
 }
 
+/// Before mcp-site's photo_upload runs (it copies a chat attachment into
+/// the site, GitHub issue #29; it reads every thread's directory): the
+/// attachment must be one this member may open (`resolve`). Some(reason):
+/// refused, the call is not made.
+pub async fn photo_check(app: &App, login: &str, args: Option<&serde_json::Map<String, Value>>) -> Option<String> {
+    let path = args.and_then(|a| a.get("attachment")).and_then(Value::as_str).unwrap_or_default();
+    match resolve(app, login, path).await {
+        Some(_) => None,
+        None => Some(format!(
+            "no such attachment for you: `{path}` (a file attached in a conversation you can open, by its path /workspace/attachments/<thread>/<file> as given in the conversation)"
+        )),
+    }
+}
+
 /// A file's id as kept on disk: one plain name, nothing hidden.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 160 && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))

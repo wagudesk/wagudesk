@@ -11,14 +11,55 @@
 # change that breaks the build is refused), the Hugo lock, rights, history,
 # revert, batches; several sites (a second one, boutique, from cp/site-basic:
 # a proposal per site, its own live folder, the check keeps a proposal on
-# its site, a site removed on main). Needs hugo, git, jq, curl.
+# its site, a site removed on main); photos (GitHub #29, #2): photo_upload
+# of a chat attachment into a proposal, image_read of a site photo and of a
+# web address (a fake vision model and web server, node). Needs hugo, git,
+# jq, curl, node.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 src=$(cd "${1:?workspace clone}" && pwd)
 bin=${2:-$here/target/release/mcp-site}
 gbin=${3:-$here/target/release/mcp-git}
 t=$(mktemp -d)
-trap 'kill $pid $gpid 2>/dev/null || true; rm -rf "$t"' EXIT
+trap 'kill $pid $gpid $fpid 2>/dev/null || true; rm -rf "$t"' EXIT
+
+# A fake vision model (answers "VU <mime> <bytes>") and web server (images,
+# a page, a 404, an image too large), for image_read.
+cat >"$t/fake.mjs" <<'JS'
+import http from 'node:http'
+const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(64, 7)])
+const s = http.createServer((req, res) => {
+  let body = ''
+  req.on('data', (d) => { body += d })
+  req.on('end', () => {
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      const url = JSON.parse(body).messages[1].content[1].image_url.url
+      const [, mime, data] = /^data:([^;]+);base64,(.*)$/.exec(url)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ choices: [{ message: { content: `VU ${mime} ${Buffer.from(data, 'base64').length}` } }] }))
+    }
+    if (req.url === '/img.png') { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png) }
+    if (req.url === '/moved') { res.writeHead(302, { Location: '/img.png' }); return res.end() }
+    if (req.url === '/page.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<img src="/img.png">') }
+    if (req.url === '/big.jpg') { res.writeHead(200, { 'Content-Type': 'image/jpeg' }); return res.end(Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), Buffer.alloc(11 << 20)])) }
+    res.writeHead(404); res.end()
+  })
+})
+s.listen(0, '127.0.0.1', () => console.log(s.address().port))
+JS
+node "$t/fake.mjs" >"$t/fake.port" &
+fpid=$!
+for _ in $(seq 50); do [ -s "$t/fake.port" ] && break; sleep 0.1; done
+fport=$(cat "$t/fake.port")
+# Chat attachments as wgd-agent keeps them (files.rs): dana's thread.
+TH=$(cat /proc/sys/kernel/random/uuid)
+AT="$t/attach/tenants/wgd/users/dana/attachments/$TH"
+mkdir -p "$AT"
+{ printf '\xff\xd8\xff\xe0'; head -c 3000 /dev/urandom; } >"$AT/1a2b3c4d-Bague_Louise.jpg"
+{ printf '\x89PNG\r\n\x1a\n'; head -c 500 /dev/urandom; } >"$AT/5e6f7a8b-capture.png"
+printf '<svg xmlns="http://www.w3.org/2000/svg"></svg>' >"$AT/0a0b0c0d-faux.jpg"
+{ printf '\x00\x00\x00\x18ftypheic'; head -c 100 /dev/urandom; } >"$AT/0e0f1011-iphone.heic"
+{ printf '\xff\xd8\xff\xe0'; head -c $((6 << 20)) /dev/zero; } >"$AT/12131415-lourde.jpg"
 
 git clone -q "$src" "$t/seed"
 # A second site, as `wgd site <id> add boutique` makes it.
@@ -44,6 +85,7 @@ LISTEN=127.0.0.1:$gport GIT_CONFIG_FILE=$t/etc/git.json MCP_USERS_FILE=$t/etc/us
 gpid=$!
 LISTEN=127.0.0.1:$port MCP_USERS_FILE=$t/etc/users.json WORK_DIR=$t/work WWW_DIR=$t/www GIT_URL=http://127.0.0.1:$gport INTERNAL_KEY=$KEY \
   HUGO_LOCK=$here/mcp/site/hugo-lock.toml SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn \
+  ATTACH_ROOT=$t/attach LLM_API_KEY=test-key LLM_BASE_URL=http://127.0.0.1:$fport/v1 VISION_MODEL=fake IMAGE_FETCH_ALLOW_PRIVATE=1 \
   "$bin" &
 pid=$!
 for _ in $(seq 50); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && curl -sf "http://127.0.0.1:$gport/health" >/dev/null && break; sleep 0.1; done
@@ -215,6 +257,47 @@ r=$(gcall member src_apply "$(jq -nc --arg b "$BB" '{branch:$b,changes:[{path:"s
 check "src_apply: delete a partial and its use together" "$r" '(.isError | not) and (.text | test("deleted: sites/main/layouts/_partials/promo.html"))'
 r=$(call member proposal_preview "$(jq -nc --arg p "$B" '{proposal:$p}')"); check "batch proposal previews" "$r" '.isError | not'
 call member proposal_discard "$(jq -nc --arg p "$B" '{proposal:$p}')" >/dev/null
+
+# ---- photos (GitHub #29, #2): a chat attachment into a proposal, image_read
+att() { echo "/workspace/attachments/$TH/$1"; }
+r=$(call member proposal_start '{"title":"Photos atelier"}'); PH=$(text "$r" | sed -n 's/^proposal `\([^`]*\)`.*/\1/p')
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" --arg a "$(att 1a2b3c4d-Bague_Louise.jpg)" '{proposal:$p,attachment:$a}')")
+check "photo_upload: the attachment under static/images/, the path for the pages" "$r" '(.isError | not) and (.text | test("static/images/bague-louise.jpg")) and (.text | test("use the path /images/bague-louise.jpg"))'
+check "  the same bytes in the proposal's branch" "{}" "$(git -C "$G" show "wagu/$PH:sites/main/static/images/bague-louise.jpg" | cmp -s - "$AT/1a2b3c4d-Bague_Louise.jpg" && echo true || echo false)"
+check "  authored by the member, main untouched" "{}" "$(git -C "$G" log -1 --format=%an "wagu/$PH" | grep -qx dana && ! git -C "$G" cat-file -e main:sites/main/static/images/bague-louise.jpg 2>/dev/null && echo true || echo false)"
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" --arg a "$(att 1a2b3c4d-Bague_Louise.jpg)" '{proposal:$p,attachment:$a}')")
+check "photo_upload: a name taken -> -2" "$r" '.text | test("static/images/bague-louise-2.jpg")'
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" --arg a "$(att 5e6f7a8b-capture.png)" '{proposal:$p,attachment:$a,name:"Atelier été.jpg"}')")
+check "photo_upload: a chosen name, the extension from the content" "$r" '.text | test("static/images/atelier-ete.png")'
+h0=$(git -C "$G" rev-parse "wagu/$PH")
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" --arg a "$(att 0a0b0c0d-faux.jpg)" '{proposal:$p,attachment:$a}')")
+check "photo_upload: not an image by its content (svg named .jpg) refused" "$r" '.isError and (.text | test("not an image"))'
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" --arg a "$(att 0e0f1011-iphone.heic)" '{proposal:$p,attachment:$a}')")
+check "photo_upload: HEIC refused with advice" "$r" '.isError and (.text | test("JPEG"))'
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" --arg a "$(att 12131415-lourde.jpg)" '{proposal:$p,attachment:$a}')")
+check "photo_upload: over 5 MB refused" "$r" '.isError and (.text | test("too large"))'
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" '{proposal:$p,attachment:"/etc/passwd"}')")
+check "photo_upload: not an attachment path refused" "$r" '.isError and (.text | test("not a chat attachment"))'
+r=$(call member photo_upload "$(jq -nc --arg p "$PH" --arg a "/workspace/attachments/$TH/../../../../etc/passwd" '{proposal:$p,attachment:$a}')")
+check "photo_upload: .. refused" "$r" '.isError and (.text | test("invalid"))'
+r=$(call member photo_upload "$(jq -nc --arg a "$(att 1a2b3c4d-Bague_Louise.jpg)" '{proposal:"nope",attachment:$a}')")
+check "photo_upload: unknown proposal refused" "$r" '.isError and (.text | test("unknown proposal"))'
+check "  nothing saved by the refusals" "{}" "$( [ "$(git -C "$G" rev-parse "wagu/$PH")" = "$h0" ] && echo true || echo false)"
+r=$(call member piece_upsert "$(jq -nc --arg p "$PH" '{proposal:$p,collection:"bague-en-or",slug:"louise",set:{image:"/images/bague-louise.jpg"}}')")
+r=$(call member proposal_preview "$(jq -nc --arg p "$PH" '{proposal:$p}')"); tk=$(text "$r" | grep -o 'preview.test/[0-9a-f]*' | head -1 | cut -d/ -f2)
+check "preview: the photo served and used by the piece" "$r" '(.isError | not) and (.text | test("static/images/bague-louise.jpg"))'
+check "  in the preview build" "{}" "$(cmp -s "$t/www/preview/$tk/images/bague-louise.jpg" "$AT/1a2b3c4d-Bague_Louise.jpg" && grep -q 'src=/images/bague-louise.jpg' "$t/www/preview/$tk/creations/bague-en-or/louise/index.html" && echo true || echo false)"
+r=$(call member image_read "$(jq -nc --arg p "$PH" '{path:"static/images/bague-louise.jpg",proposal:$p}')")
+check "image_read: a site photo by its static/ path (in a proposal)" "$r" "(.isError | not) and (.text == \"VU image/jpeg $(stat -c %s "$AT/1a2b3c4d-Bague_Louise.jpg")\")"
+r=$(call member image_read "$(jq -nc --arg p "$PH" '{path:"/images/atelier-ete.png",proposal:$p}')"); check "image_read: by its /images/ path" "$r" '.text | test("^VU image/png")'
+r=$(call member image_read '{"path":"static/images/bague-louise.jpg"}'); check "image_read: not on the live site yet, the alternatives said" "$r" '.isError and (.text | test("no file")) and (.text | test("https://"))'
+r=$(call member image_read "$(jq -nc --arg u "http://127.0.0.1:$fport/img.png" '{path:$u}')"); check "image_read: a web address" "$r" '(.isError | not) and (.text == "VU image/png 72")'
+r=$(call member image_read "$(jq -nc --arg u "http://127.0.0.1:$fport/moved" '{path:$u}')"); check "image_read: a redirect followed" "$r" '.text == "VU image/png 72"'
+r=$(call member image_read "$(jq -nc --arg u "http://127.0.0.1:$fport/page.html" '{path:$u}')"); check "image_read: a web page refused, the alternatives said" "$r" '.isError and (.text | test("not an image")) and (.text | test("attachments"))'
+r=$(call member image_read "$(jq -nc --arg u "http://127.0.0.1:$fport/big.jpg" '{path:$u}')"); check "image_read: a web image over 10 MB refused" "$r" '.isError and (.text | test("too large"))'
+r=$(call member image_read "$(jq -nc --arg u "http://127.0.0.1:$fport/none.jpg" '{path:$u}')"); check "image_read: HTTP 404 said" "$r" '.isError and (.text | test("HTTP 404"))'
+r=$(call member image_read '{"path":"ftp://example.com/x.jpg"}'); check "image_read: other schemes refused" "$r" '.isError and (.text | test("nothing else"))'
+call member proposal_discard "$(jq -nc --arg p "$PH" '{proposal:$p}')" >/dev/null
 
 # ---- several sites
 r=$(call admin site_overview '{}'); check "overview lists the sites" "$r" '(.text | test("boutique: https://boutique-site.test/")) and (.text | test("main: https://site.test/"))'
