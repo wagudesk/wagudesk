@@ -95,6 +95,8 @@ export const api = {
   telegramCode: () => call('POST', '/telegram/code', {}),
   telegramSet: (s) => call('PUT', '/telegram', s),
   telegramUnlink: () => call('DELETE', '/telegram'),
+  // Devices (agent/src/mqtt.rs, docs/BACKLOG.md 23): the broker, its topics, the last messages (admins).
+  mqtt: () => call('GET', '/mqtt'),
   serverVm: () => call('GET', '/vm/server'),
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
   // Its background commands (agent/src/vm/jobs.rs).

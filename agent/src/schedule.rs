@@ -17,6 +17,10 @@
 //! event: facture-echue     (optional: a business event, watched without
 //! mailbox: compta           the model, dunning.rs; the body is then the
 //! subject: Rappel …         drafts' text)
+//! event: mqtt:capteurs/porte (instead of schedule: a message on that MQTT
+//! action: notify             topic starts it, mqtt.rs; notify (the body is
+//! payload: ouverte|fermee     the notification) or assistant; payload: the
+//!                             contents expected, else any text)
 //! ---
 //! Ce que l'assistant fait, comme on le lui écrirait.
 //! ```
@@ -344,6 +348,8 @@ pub fn local_utc(at: NaiveDateTime, tz: Tz) -> Result<DateTime<Utc>, String> {
 pub enum When {
     Cron(Cron),
     Once(NaiveDateTime),
+    /// No clock: a device's message starts it (`event: mqtt:<topic>`, mqtt.rs).
+    Event,
 }
 
 /// A task definition, as read from the memory.
@@ -372,6 +378,10 @@ pub struct Def {
     pub mailbox: Option<String>,
     /// The drafts' subject (`subject:`), with the same {fields} as the body.
     pub subject: Option<String>,
+    /// An MQTT event's `action:` (mqtt.rs): notify (None) or assistant.
+    pub action: Option<String>,
+    /// An MQTT event's `payload:`, the contents it expects (empty: any text).
+    pub payload: Vec<String>,
 }
 
 impl Def {
@@ -388,6 +398,7 @@ impl Def {
         match &self.when {
             When::Cron(c) => c.next_after(t, self.tz),
             When::Once(a) => self.tz.from_local_datetime(a).single().map(|u| u.with_timezone(&Utc)).filter(|u| *u > t),
+            When::Event => None,
         }
     }
 
@@ -396,6 +407,7 @@ impl Def {
         match &self.when {
             When::Cron(c) => c.src.clone(),
             When::Once(a) => format!("at {}", a.format("%Y-%m-%d %H:%M")),
+            When::Event => format!("event: {}", self.event.as_deref().unwrap_or_default()),
         }
     }
 
@@ -405,13 +417,14 @@ impl Def {
         match &self.when {
             When::Cron(c) => c.describe(),
             When::Once(a) => once_fr(*a),
+            When::Event => format!("à chaque message sur {}", crate::mqtt::topic_of(self).unwrap_or_default()),
         }
     }
 
     pub fn once(&self) -> Option<NaiveDateTime> {
         match &self.when {
             When::Once(a) => Some(*a),
-            When::Cron(_) => None,
+            When::Cron(_) | When::Event => None,
         }
     }
 
@@ -426,7 +439,7 @@ impl Def {
     pub fn notes(&self, now: DateTime<Utc>) -> Vec<String> {
         match &self.when {
             When::Cron(c) => c.dst_notes(self.tz, now),
-            When::Once(_) => vec![],
+            When::Once(_) | When::Event => vec![],
         }
     }
 }
@@ -470,6 +483,7 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
     };
     let (mut schedule, mut owner, mut title, mut enabled, mut max_turns, mut at, mut zone) = (None, None, None, true, None, None, None);
     let (mut event, mut mailbox, mut subject, mut model) = (None, None, None, None);
+    let (mut action, mut payload) = (None, Vec::new());
     for f in crate::memory::cards::fields(head) {
         let (k, v) = f.map_err(|line| format!("{path}: {line:?} is not `key: value`"))?;
         let v = v.trim();
@@ -490,11 +504,21 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
                 max_turns = Some(v.parse::<u32>().ok().filter(|n| (1..=MAX_TURNS_CAP).contains(n)).ok_or_else(|| format!("{path}: max_turns from 1 to {MAX_TURNS_CAP}"))?)
             }
             "event" => {
+                if let Some(t) = v.strip_prefix("mqtt:") {
+                    crate::mqtt::check_filter(t.trim()).map_err(|e| format!("{path}: event: mqtt:{t}: {e}"))?;
+                    event = Some(format!("mqtt:{}", t.trim()));
+                    continue;
+                }
                 if !crate::dunning::EVENTS.contains(&v) {
-                    return Err(format!("{path}: event: {v:?} is not an event wagudesk watches ({})", crate::dunning::EVENTS.join(", ")));
+                    return Err(format!("{path}: event: {v:?} is not an event wagudesk watches ({}, mqtt:<topic>)", crate::dunning::EVENTS.join(", ")));
                 }
                 event = Some(v.to_string());
             }
+            "action" => match v {
+                "notify" | "assistant" => action = Some(v.to_string()),
+                _ => return Err(format!("{path}: action: notify (a notification, no model) or assistant (a run of the assistant)")),
+            },
+            "payload" => payload = v.split('|').map(str::trim).filter(|x| !x.is_empty()).map(|x| x.chars().take(100).collect()).collect(),
             "mailbox" => mailbox = Some(v.to_string()).filter(|x| !x.is_empty()),
             "subject" => subject = Some(v.to_string()).filter(|x| !x.is_empty()),
             "model" if v.is_empty() => {}
@@ -504,11 +528,14 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
                 }
                 model = Some(v.to_ascii_lowercase());
             }
-            other => return Err(format!("{path}: unknown key {other:?} (schedule, at, tz, owner, title, enabled, max_turns, model, event, mailbox, subject)")),
+            other => return Err(format!("{path}: unknown key {other:?} (schedule, at, tz, owner, title, enabled, max_turns, model, event, mailbox, subject, action, payload)")),
         }
     }
     let (tz_set, tz) = (zone.is_some(), zone.unwrap_or_else(tz));
+    let mqtt = event.as_deref().is_some_and(|e| e.starts_with("mqtt:"));
     let when = match (schedule, at) {
+        (None, None) if mqtt => When::Event,
+        (_, _) if mqtt => return Err(format!("{path}: an MQTT event starts the task: no schedule nor at")),
         (Some(c), None) => When::Cron(c),
         (None, Some(a)) => {
             local_utc(a, tz).map_err(|e| format!("{path}: {e}"))?;
@@ -517,8 +544,11 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         (Some(_), Some(_)) => return Err(format!("{path}: schedule (recurring) or at (once), not both")),
         (None, None) => return Err(format!("{path}: no schedule (e.g. `schedule: 0 8 * * 1`, Mondays at 8:00, or `at: 2026-12-18 09:00`, once)")),
     };
-    if event.is_none() && (mailbox.is_some() || subject.is_some()) {
+    if (event.is_none() || mqtt) && (mailbox.is_some() || subject.is_some()) {
         return Err(format!("{path}: mailbox and subject go with an event (e.g. `event: facture-echue`)"));
+    }
+    if !mqtt && (action.is_some() || !payload.is_empty()) {
+        return Err(format!("{path}: action and payload go with an MQTT event (`event: mqtt:<topic>`)"));
     }
     if body.is_empty() {
         return Err(format!("{path}: no instructions after the header"));
@@ -549,6 +579,8 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         event,
         mailbox,
         subject,
+        action: action.filter(|a| a != "notify"),
+        payload,
     })
 }
 
@@ -566,6 +598,14 @@ pub fn check_write(path: &str, text: &str, before: Option<&str>, repo_login: Opt
         let had = before.and_then(|b| parse(path, b, repo_login).ok()).and_then(|b| b.model);
         if had.as_ref() != Some(m) {
             crate::models::get().check(m).map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
+    // An MQTT event: the module on and its topic allowed (one kept as it
+    // was stays, even if the list changed: it is then only ignored).
+    if let Some(t) = crate::mqtt::topic_of(&d) {
+        let had = before.and_then(|b| parse(path, b, repo_login).ok()).and_then(|b| b.event);
+        if had.as_ref() != d.event.as_ref() {
+            crate::mqtt::check_task_topic(t).map_err(|e| format!("{path}: {e}"))?;
         }
     }
     check_fresh(path, text, before, repo_login, Utc::now())
@@ -694,6 +734,7 @@ pub fn index_line(path: &str, text: &str, repo_login: Option<&str>, whose: &str,
                 "coupée".to_string()
             } else {
                 match (d.next_after(now), d.once()) {
+                    _ if d.when == When::Event => d.describe(),
                     (Some(n), _) => format!("prochaine : {}", when_fr(n, d.tz)),
                     (None, Some(_)) => "passée".into(),
                     (None, None) => "jamais".into(),
@@ -710,7 +751,7 @@ pub fn index_line(path: &str, text: &str, repo_login: Option<&str>, whose: &str,
 // ------------------------------------------------------------- scheduler
 
 /// The definitions now: the team's, then each member's.
-async fn all_defs(app: &App) -> Vec<Result<Def, (String, Option<String>, String)>> {
+pub(crate) async fn all_defs(app: &App) -> Vec<Result<Def, (String, Option<String>, String)>> {
     let Some(mem) = app.memory.clone() else { return vec![] };
     let mut out = Vec::new();
     match mem.task_files(None).await {
@@ -755,6 +796,11 @@ impl std::error::Error for Busy {}
 /// Starts a run of `d` (trigger: schedule, manual) once for `due`; None:
 /// already started for it; Err(Busy): a run of it still going.
 pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) -> anyhow::Result<Option<Uuid>> {
+    start_with(app, d, due, trigger, None).await
+}
+
+/// start(), for an MQTT event with the message that started it (mqtt.rs).
+pub async fn start_with(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str, received: Option<&crate::mqtt::Received>) -> anyhow::Result<Option<Uuid>> {
     if !app.members.get().iter().any(|m| m.login == d.owner) {
         anyhow::bail!("{} n'est plus membre de l'équipe", d.owner);
     }
@@ -804,7 +850,10 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
         None => "la mémoire de l'équipe".to_string(),
     };
     let how = if trigger == "manual" { "lancée à la main".to_string() } else { format!("planifiée `{}`", d.src()) };
+    let mqtt = crate::mqtt::topic_of(d).is_some();
     let text = match &d.event {
+        // A device's message (mqtt.rs): what came, as data.
+        Some(_) if mqtt => crate::mqtt::opening(d, &whose, received),
         // Watched by wgd-agent itself (dunning.rs): no model, no credit.
         Some(_) => format!(
             "Tâche « {} » ({whose} : {}, {how}) : relance des factures échues. Wagudesk lit la comptabilité et prépare lui-même un brouillon de premier rappel par facture, sans l'assistant ; rien n'est envoyé.",
@@ -821,6 +870,12 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
     let live = app.live(thread);
     if let Some(cancel) = live.start() {
         match d.event {
+            Some(_) if mqtt && !crate::mqtt::assistant(d) => {
+                tokio::spawn(crate::mqtt::run_notify(app.clone(), thread, d.clone(), received.cloned(), live, cancel, trigger));
+            }
+            Some(_) if mqtt => {
+                tokio::spawn(crate::run::run_task(app.clone(), thread, d.owner.clone(), live, cancel, trigger));
+            }
             Some(_) => {
                 tokio::spawn(crate::dunning::run(app.clone(), thread, d.clone(), live, cancel, trigger));
             }
@@ -1026,12 +1081,12 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
                     "scope": scope, "of": of, "path": d.path, "title": d.title, "schedule_text": d.describe(), "owner": d.owner, "enabled": d.enabled,
                     "max_turns": d.max_turns, "model": model_json(&d), "next": next, "next_text": next.map(|n| when_fr(n, d.tz)),
                     "tz": d.tz.name(), "tz_set": d.tz_set, "notes": d.notes(now),
-                    "schedule": match &d.when { When::Cron(c) => Some(c.src.clone()), When::Once(_) => None },
+                    "schedule": match &d.when { When::Cron(c) => Some(c.src.clone()), When::Once(_) | When::Event => None },
                     "at": d.once().map(|a| a.format("%Y-%m-%d %H:%M").to_string()),
                     // A one-off whose time went (it stays, its run in the history).
                     "passed": d.once().is_some() && d.next_after(now).is_none(),
                     "owner_member": app.members.get().iter().any(|x| x.login == d.owner),
-                    "event": d.event, "mailbox": d.mailbox, "shared": shared,
+                    "event": d.event, "mailbox": d.mailbox, "action": d.action, "payload": d.payload, "shared": shared,
                     "last": last, "can_run": see, "can_toggle": of.is_none() && (scope == "me" || is_admin(&m)),
                 }))
             }
@@ -1293,6 +1348,8 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         "once": d.once().is_some(), "passed": d.once().is_some() && d.next_after(now).is_none(), "notes": d.notes(now),
         "next": next, "runs": runs, "can_run": see, "can_toggle": of.is_none() && (q.scope == "me" || is_admin(&m)), "edit": edit,
         "history": see || !shared.is_empty(), "sharing": sharing,
+        "event": d.event, "action": d.action, "payload": d.payload,
+        "cooldown_s": crate::mqtt::config().map(|c| c.cooldown.as_secs()),
     }))
     .into_response()
 }

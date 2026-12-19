@@ -500,6 +500,35 @@ before the switch; the code is the reference).
   `show ID`, `follow ID`, `answer ID APPEL oui|non`, `stop ID`; exit 3
   when a confirmation waits. **Editors (IDE)**: what works already and
   what is missing, docs/BACKLOG.md 19 « Intégration IDE ».
+- **Devices, MQTT** (`mqtt.rs`, docs/BACKLOG.md 23; table
+  `wgd_agent.mqtt_log`: one line per minute, topic, task and outcome,
+  with a count and a cut sample, 30 days): a team's module, off by
+  default (`customer.toml [modules] mqtt` and `[mqtt] url =
+  "mqtts://broker:8883"`, `username`, `topics = ["capteurs/porte",
+  "capteurs/+/temp"]`, by hand; the password: `wgd team-secret <id> set
+  mqtt` or the team page's « Secrets », gopass `<id>/mqtt-password`). wgd
+  gives `AGENT_MQTT_URL`, `AGENT_MQTT_USERNAME`, `AGENT_MQTT_TOPICS`
+  (customer.env) and `MQTT_PASSWORD` (secrets.env → `AGENT_MQTT_PASSWORD`)
+  only with the module on; empty: no MQTT, `GET /api/v1/mqtt` says `on:
+  false`. **Read only**: MQTT 3.1.1, CONNECT, SUBSCRIBE (QoS 0, a clean
+  session), PINGREQ; no PUBLISH is ever built. `mqtt://` only to this
+  machine or the stack's network, else `mqtts://` (TLS, the system's
+  roots). A task listens with `event: mqtt:<topic>` (a topic or filter
+  within the listed ones, checked at the write; no `schedule`/`at`),
+  `action: notify` (default: no model, its body filled with {sujet},
+  {message}, {heure} is the owner's notification) or `action:
+  assistant` (a run with the owner's rights; the message, cut to 200
+  characters, backticks neutralised, quoted between `<message-appareil>`
+  tags as data never to obey), `payload: a|b` (the contents expected).
+  Unexpected (topic not listed, binary, over 1 KiB, control characters,
+  content outside `payload:`): ignored, noted, nothing started. No
+  burst: `AGENT_MQTT_COOLDOWN_S` (600) between two starts of a task (from
+  `schedule_runs`, trigger `mqtt`), never while its run goes on;
+  `AGENT_MQTT_PER_MIN` (30) messages a minute; a retained value is never
+  an event. `GET /api/v1/mqtt` (the team's admins; 403 otherwise): the
+  broker's address (never a credential), topics, connection, the last 50
+  log lines; shown on « Connecteurs ». The assistant learns the header
+  keys from its memory notes only when the module is on.
 - **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
   `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
   `threads.follow`; `messages.author`): a conversation's owner invites a
@@ -1080,7 +1109,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —, voice — dictation in the chat, backlog 20, off by default —, routines — docs/BACKLOG.md 18 —, api — the members' personal API tokens, §4 « Accès API »), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —, voice — dictation in the chat, backlog 20, off by default —, routines — docs/BACKLOG.md 18 —, api — the members' personal API tokens, §4 « Accès API » —, mqtt — the team's broker, read only, `[mqtt] url, username, topics` by hand, docs/BACKLOG.md 23 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1100,7 +1129,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
-| `team-secret <id> set\|remove <mail <account>\|dns\|compta\|telegram> [--remote] [--by]` | the same secrets (and the Dolibarr key, the Telegram bot's token: gopass `<id>/telegram-bot-token`, given only with `[modules] telegram`), write only, as the team page sets them (docs/CONTROL-PLANE.md §9): kept, then with `--remote` secrets.env rewritten and only the service that uses it recreated (mcp-mail, mcp-dns, mcp-compta, agent); the value as it was if that fails; recorded in the team's history |
+| `team-secret <id> set\|remove <mail <account>\|dns\|compta\|telegram\|mqtt> [--remote] [--by]` | the same secrets (and the Dolibarr key, the Telegram bot's token: gopass `<id>/telegram-bot-token`, given only with `[modules] telegram`; the MQTT broker's password: `<id>/mqtt-password`, only with `[modules] mqtt`), write only, as the team page sets them (docs/CONTROL-PLANE.md §9): kept, then with `--remote` secrets.env rewritten and only the service that uses it recreated (mcp-mail, mcp-dns, mcp-compta, agent); the value as it was if that fails; recorded in the team's history |
 | `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
 | `stripe-setup` | payments for extra AI credit: Stripe event destination (API v2, thin events, Checkout Sessions) to `https://auth.<domain>/stripe/events`, its signing secret into gopass `wagudesk/stripe-webhook` (once; then `auth up --remote`) |
 | `backup install` | backups on the server (below): timer, S3 keys and each deployed team's public key in `/etc/wagudesk-backup`, tools image; checks the bucket (run by `deploy` when `[backup] enabled`) |

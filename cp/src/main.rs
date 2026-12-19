@@ -238,7 +238,7 @@ enum Command {
     },
     /// `wgd team-secret`: one of the team's own secrets, write only (cp/src/team.rs): `set
     /// <kind> [account]` (the value on stdin) or `remove <kind> [account]`;
-    /// kind: mail (a [[mail.accounts]] id), dns, compta, telegram (the bot's token). The service that
+    /// kind: mail (a [[mail.accounts]] id), dns, compta, telegram (the bot's token), mqtt (the broker's password). The service that
     /// uses it is recreated (--remote).
     #[command(name = "team-secret")]
     Secret {
@@ -390,7 +390,7 @@ enum TeamCommand {
     Set {
         #[arg(long)]
         name: Option<String>,
-        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, browser, procedures, telegram, voice, routines, api); repeat.
+        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, browser, procedures, telegram, voice, routines, api, mqtt); repeat.
         #[arg(long = "module")]
         modules: Vec<String>,
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
@@ -722,6 +722,9 @@ pub struct CustomerFile {
     /// [browser] sites: the interactive browser's (with [modules] browser).
     #[serde(default)]
     pub browser: BrowserSettings,
+    /// [mqtt]: the team's broker (with [modules] mqtt).
+    #[serde(default)]
+    pub mqtt: MqttSettings,
 }
 /// customer.toml [agent] (only what wgd passes on to wgd-agent).
 #[derive(Deserialize, Default)]
@@ -847,7 +850,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, browser: false, procedures: false, telegram: false, voice: false, routines: false, api: false }
+        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, browser: false, procedures: false, telegram: false, voice: false, routines: false, api: false, mqtt: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -907,6 +910,25 @@ pub struct Modules {
     /// in there. Off unless `browser = true` (and sites listed).
     #[serde(default)]
     pub browser: bool,
+    /// Devices (agent/src/mqtt.rs, docs/BACKLOG.md 23): the team's MQTT
+    /// broker, read only, the topics of [mqtt] topics; a message there
+    /// becomes a notification or a task. Off unless `mqtt = true` (and
+    /// [mqtt] url and topics); its password: `wgd team-secret <id> set mqtt`.
+    #[serde(default)]
+    pub mqtt: bool,
+}
+/// customer.toml [mqtt]: the team's broker ("mqtts://broker.example.ch:8883"),
+/// its user, the topics the agent subscribes to (MQTT filters, listed by
+/// hand). The password is a team secret, never here.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct MqttSettings {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub topics: Vec<String>,
 }
 /// customer.toml [browser]: the sites the interactive browser may open,
 /// "portail.example.ch" (that host) or "*.example.ch" (its subdomains).
@@ -1075,6 +1097,7 @@ impl Ctx {
         }
         c = c.env("DNS_TOKEN", token);
         c = c.env("TELEGRAM_BOT_TOKEN", self.telegram_token(id));
+        c = c.env("MQTT_PASSWORD", self.mqtt_password(id));
         for (k, v) in self.auth_env(id, false)? {
             c = c.env(k, v);
         }

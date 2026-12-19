@@ -198,7 +198,7 @@
               {#if s.shared}<span class="whose shared" title="Partagée avec vous"><Icon name="users" size={12} /> partagée par {s.shared.by_name} · {s.shared.role === 'write' ? 'participation' : 'lecture'}</span>{/if}
             </div>
             <div class="meta">
-              <span class="when" title={s.schedule ? `cron : ${s.schedule}` : `at : ${s.at}`}>{s.schedule_text ?? s.schedule}{#if s.tz && s.tz !== tz}{' '}<span class="zone">({s.tz})</span>{/if}</span>
+              <span class="when" title={s.schedule ? `cron : ${s.schedule}` : s.at ? `at : ${s.at}` : `event : ${s.event}`}>{s.schedule_text ?? s.schedule}{#if s.tz && s.tz !== tz}{' '}<span class="zone">({s.tz})</span>{/if}</span>
               {#if s.enabled && s.next}<span>prochaine : {s.tz && s.tz !== tz ? `${s.next_text} (${s.tz})` : day(s.next)}</span>{/if}
               {#if !s.owner_member}<span class="warn">{s.owner} n'est plus dans l'équipe</span>{/if}
               {#if s.last}
@@ -271,7 +271,7 @@
                 {/if}
                 {#if s.can_toggle}
                   <button class="btn ghost small" disabled={busy === key(s)} onclick={() => toggle(s)}>{s.enabled ? 'Couper' : 'Réactiver'}</button>
-                  <button class="btn ghost small" disabled={busy === key(s)} onclick={() => edit(s)}><Icon name="clock" size={13} /> Modifier l'horaire</button>
+                  {#if !s.event?.startsWith('mqtt:')}<button class="btn ghost small" disabled={busy === key(s)} onclick={() => edit(s)}><Icon name="clock" size={13} /> Modifier l'horaire</button>{/if}
                 {/if}
               </div>
             {/if}

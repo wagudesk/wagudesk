@@ -531,6 +531,23 @@ try {
   r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { telegram: false } })
   task = await waitTask(r.v?.task, BOSS_E)
   check(task.state === 'done' && /^TELEGRAM_BOT_TOKEN=$/m.test(readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')), 'telegram: the module off: no token for the agent (kept in the vault)', JSON.stringify(task).slice(-300))
+  // Devices, MQTT (docs/BACKLOG.md 23): a module off by default; the broker's password a team secret, given to the agent only with the module on.
+  const i23Pw = `I23-${randomBytes(8).toString('hex')}`
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'mqtt', value: i23Pw })
+  check(r.status === 422 && /no such secret/.test(r.v.error) && /^MQTT_PASSWORD=$/m.test(readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')), 'mqtt: module off, no secret slot, no password for the agent', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { mqtt: true } })
+  task = await waitTask(r.v?.task, BOSS_E)
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(task.state === 'done' && /mqtt = true/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)) && r.v.modules?.mqtt === true && slotOf(r.v, 'mqtt')?.set === false
+    && /^AGENT_MQTT_URL=$/m.test(readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')), 'mqtt: the module on by a commit, its password expected; no [mqtt] url yet: still off for the agent', JSON.stringify({ m: r.v.modules, s: r.v.secrets }))
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'mqtt', value: i23Pw })
+  task = await waitTask(r.v?.task)
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(task.state === 'done' && readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8').includes(`MQTT_PASSWORD=${i23Pw}\n`) && slotOf(r.v, 'mqtt')?.set === true && !JSON.stringify(r.v).includes(i23Pw) && !serveErr.includes(i23Pw),
+    'mqtt: the password set by an admin: secrets.env, its value nowhere else', JSON.stringify(task).slice(-300))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { mqtt: false } })
+  task = await waitTask(r.v?.task, BOSS_E)
+  check(task.state === 'done' && /^MQTT_PASSWORD=$/m.test(readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')), 'mqtt: the module off: no password for the agent (kept in the vault)', JSON.stringify(task).slice(-300))
 
   // The team's sites (cp/src/sites.rs): the limit set by a superadmin, a
   // site added by an admin (the basic template committed, built, served by

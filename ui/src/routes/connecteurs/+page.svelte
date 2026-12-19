@@ -8,6 +8,7 @@
   import { onMount } from 'svelte'
   import { api } from '#lib/api.js'
   import Icon from '#lib/Icon.svelte'
+  import MqttStatus from '#lib/MqttStatus.svelte'
 
   let data = $state(null)
   let error = $state('')
@@ -129,6 +130,7 @@
       {:else}
         <p class="muted">Aucun connecteur dans le catalogue pour l'instant.</p>
       {/each}
+      <MqttStatus />
       <p class="muted small">Le catalogue est tenu par wagudesk : un connecteur qui n'y est pas ne peut pas être ajouté ici. Les appels ne vont pas au journal des actions sensibles (ils ne font que lire).</p>
     {/if}
   </div>

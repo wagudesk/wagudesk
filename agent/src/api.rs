@@ -65,6 +65,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::skill_catalog::router(app.clone()))
         .merge(crate::telegram::router(app.clone()))
         .merge(crate::voice::router(app.clone()))
+        .merge(crate::mqtt::router(app.clone()))
         .merge(crate::tokens::router(app.clone()))
         .merge(crate::tasks::router(app.clone()));
     let r = match ui {

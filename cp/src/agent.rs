@@ -23,6 +23,10 @@
 //! given only with customer.toml [modules] telegram; empty: no Telegram.
 //! AGENT_API_TOKENS (customer.toml [modules] api: on, else off; the
 //! members' personal API tokens, docs/BACKLOG.md 19).
+//! AGENT_MQTT_URL, AGENT_MQTT_USERNAME, AGENT_MQTT_TOPICS (customer.toml
+//! [mqtt], with [modules] mqtt) and MQTT_PASSWORD (secrets.env: `wgd
+//! team-secret <id> set mqtt`, gopass <id>/mqtt-password): the team's
+//! broker, read only (agent/src/mqtt.rs); empty: no MQTT.
 
 use crate::util::{secret_get, secret_put, random_hex, write_private_replace};
 use crate::Ctx;
@@ -46,6 +50,7 @@ impl Ctx {
                 k
             }
         };
+        let mqtt = self.mqtt(id)?;
         Ok(vec![
             ("AGENT_GATEWAY_KEY", key),
             ("AGENT_DIR", self.agent_dir(id).display().to_string()),
@@ -53,7 +58,30 @@ impl Ctx {
             ("AGENT_BROWSER_SITES", self.browser_sites(id)?),
             ("AGENT_SKILLS", self.skills(id)?.env().into()),
             ("AGENT_API_TOKENS", if self.api_tokens(id)? { "on" } else { "off" }.into()),
+            ("AGENT_MQTT_URL", mqtt.0),
+            ("AGENT_MQTT_USERNAME", mqtt.1),
+            ("AGENT_MQTT_TOPICS", mqtt.2),
         ])
+    }
+
+    /// AGENT_MQTT_URL, _USERNAME, _TOPICS: customer.toml [mqtt] when
+    /// [modules] mqtt is on, else empty (agent/src/mqtt.rs: off).
+    pub fn mqtt(&self, id: &str) -> Result<(String, String, String)> {
+        if !self.ws(id).join("customer.toml").exists() {
+            return Ok(Default::default());
+        }
+        let cf = self.customer_file(id)?;
+        Ok(mqtt_env(cf.modules.mqtt, &cf.mqtt))
+    }
+
+    /// The broker's password when [modules] mqtt is on and it is set; else
+    /// empty.
+    pub fn mqtt_password(&self, id: &str) -> String {
+        let on = self.customer_file(id).is_ok_and(|cf| cf.modules.mqtt);
+        if !on {
+            return String::new();
+        }
+        secret_get(&self.secret(id, "mqtt-password")).unwrap_or_default().trim().to_string()
     }
 
     /// AGENT_BROWSER_SITES: customer.toml [browser] sites when [modules]
@@ -182,8 +210,25 @@ pub fn browser_env(on: bool, sites: &[String]) -> String {
     sites.iter().map(|s| s.trim()).filter(|s| !s.is_empty() && !s.contains(',')).collect::<Vec<_>>().join(",")
 }
 
+/// The broker as the agent reads it: off, no address or no topic: all empty.
+pub fn mqtt_env(on: bool, s: &crate::MqttSettings) -> (String, String, String) {
+    let topics = s.topics.iter().map(|t| t.trim()).filter(|t| !t.is_empty() && !t.contains(',')).collect::<Vec<_>>().join(",");
+    if !on || s.url.trim().is_empty() || topics.is_empty() {
+        return Default::default();
+    }
+    (s.url.trim().to_string(), s.username.trim().to_string(), topics)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mqtt_flag() {
+        let s = crate::MqttSettings { url: " mqtts://broker.example.ch ".into(), username: "wgd".into(), topics: vec!["capteurs/porte".into(), " capteurs/+/temp ".into(), "a,b".into()] };
+        assert_eq!(super::mqtt_env(true, &s), ("mqtts://broker.example.ch".into(), "wgd".into(), "capteurs/porte,capteurs/+/temp".into()));
+        assert_eq!(super::mqtt_env(false, &s), Default::default());
+        assert_eq!(super::mqtt_env(true, &crate::MqttSettings { topics: vec![], ..s }), Default::default());
+    }
+
     #[test]
     fn browser_flag() {
         let sites = vec!["portail.example.ch".to_string(), " *.intra.example ".to_string(), String::new()];

@@ -283,6 +283,14 @@ services:
       # empty: no Telegram. Long polling, outgoing only. The links it sends
       # point to the chat page.
       AGENT_TELEGRAM_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      # Devices (agent/src/mqtt.rs, docs/BACKLOG.md 23): the team's MQTT
+      # broker and the topics listed by hand (customer.toml [modules] mqtt
+      # and [mqtt], set by wgd), its password (`wgd team-secret <id> set
+      # mqtt`; secrets.env on the server); empty: off. Read only, outgoing.
+      AGENT_MQTT_URL: ${AGENT_MQTT_URL:-}
+      AGENT_MQTT_USERNAME: ${AGENT_MQTT_USERNAME:-}
+      AGENT_MQTT_TOPICS: ${AGENT_MQTT_TOPICS:-}
+      AGENT_MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       AGENT_PUBLIC_URL: https://chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
     networks: [default, runner]
     volumes:
