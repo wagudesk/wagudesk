@@ -37,7 +37,23 @@ impl Ctx {
                 k
             }
         };
-        Ok(vec![("AGENT_GATEWAY_KEY", key), ("AGENT_DIR", self.agent_dir(id).display().to_string()), ("AGENT_MEMORY_CARDS", memory_env(self.memory(id)?).into())])
+        Ok(vec![
+            ("AGENT_GATEWAY_KEY", key),
+            ("AGENT_DIR", self.agent_dir(id).display().to_string()),
+            ("AGENT_MEMORY_CARDS", memory_env(self.memory(id)?).into()),
+            ("AGENT_BROWSER_SITES", self.browser_sites(id)?),
+        ])
+    }
+
+    /// AGENT_BROWSER_SITES: customer.toml [browser] sites when [modules]
+    /// browser is on (comma-separated), else empty: the interactive browser
+    /// off (agent/src/browser.rs, docs/BACKLOG.md 12).
+    pub fn browser_sites(&self, id: &str) -> Result<String> {
+        if !self.ws(id).join("customer.toml").exists() {
+            return Ok(String::new());
+        }
+        let cf = self.customer_file(id)?;
+        Ok(browser_env(cf.modules.browser, &cf.browser.sites))
     }
 
     /// customer.toml [agent] memory (files when there is no workspace yet;
@@ -111,8 +127,24 @@ pub fn memory_env(m: crate::MemoryMode) -> &'static str {
     }
 }
 
+/// The allowed sites as the agent reads them: off, or none listed: empty.
+pub fn browser_env(on: bool, sites: &[String]) -> String {
+    if !on {
+        return String::new();
+    }
+    sites.iter().map(|s| s.trim()).filter(|s| !s.is_empty() && !s.contains(',')).collect::<Vec<_>>().join(",")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_flag() {
+        let sites = vec!["portail.example.ch".to_string(), " *.intra.example ".to_string(), String::new()];
+        assert_eq!(super::browser_env(true, &sites), "portail.example.ch,*.intra.example");
+        assert_eq!(super::browser_env(false, &sites), "");
+        assert_eq!(super::browser_env(true, &[]), "");
+    }
+
     #[test]
     fn memory_flag() {
         assert_eq!(super::memory_env(crate::MemoryMode::Cards), "cards");

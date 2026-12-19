@@ -372,6 +372,20 @@ pub async fn start(app: &App, thread: Uuid, call: &str, owner: &str, e: &Entry) 
     }
 }
 
+/// An action the person did herself in the page, after its confirmation
+/// there (browser.rs: a form she sends): asked for and approved by her.
+pub async fn approve(app: &App, thread: Uuid, call: &str, who: &str) {
+    let r = sqlx::query("update wgd_agent.journal set approver = $3, asked = true, decided_at = now() where thread_id = $1 and call_id = $2")
+        .bind(thread)
+        .bind(call)
+        .bind(who)
+        .execute(app.db.pool())
+        .await;
+    if let Err(err) = r {
+        tracing::warn!(%thread, call, "journal: {err:#}");
+    }
+}
+
 /// The call ended: how (`outcome`).
 pub async fn end(app: &App, thread: Uuid, call: &str, state: &str, detail: &str) {
     let r = sqlx::query("update wgd_agent.journal set state = $3, detail = $4, ended_at = now() where thread_id = $1 and call_id = $2")

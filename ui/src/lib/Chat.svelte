@@ -11,8 +11,9 @@
   import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import { prefs, setPref, narrow } from './prefs.svelte.js'
-  import { toolLabel, isNote, remembered, suggestionId, pullRequest } from './tools.js'
+  import { toolLabel, isNote, remembered, suggestionId, pullRequest, isBrowser } from './tools.js'
   import PullRequest from './PullRequest.svelte'
+  import BrowserCard from './BrowserCard.svelte'
   import Markdown from './Markdown.svelte'
   import Tool from './Tool.svelte'
   import Improvement from './Improvement.svelte'
@@ -322,6 +323,14 @@
     return { turns, results, gateOf, subGroups, subHidden }
   })
 
+  // The interactive browser (agent/src/browser.rs, docs/BACKLOG.md 12):
+  // its card under the conversation's last browser call.
+  const lastBrowser = $derived.by(() => {
+    let last = null
+    for (const t of view.turns) if (t.role === 'assistant') for (const p of t.parts) if (p.type === 'tool_call' && isBrowser(p.name)) last = p.id
+    return last
+  })
+
   // An assistant turn's parts as shown: one each, or in compact mode the
   // actions and reflections in a row folded into one line (a call waiting
   // for a yes and an improvement card stay out, in view).
@@ -331,7 +340,7 @@
       const key = p.mid + ':' + i
       if (p.type === 'tool_call' && view.subHidden.has(p.id)) return
       const folds = prefs.tools === 'compact' && (
-        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !suggestionId(p, view.results.get(p.id)) && !pullRequest(p, view.results.get(p.id)) && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
+        (p.type === 'tool_call' && !isNote(p.name) && !remembered(p, view.results.get(p.id)) && !suggestionId(p, view.results.get(p.id)) && !pullRequest(p, view.results.get(p.id)) && p.id !== lastBrowser && !view.subGroups.has(p.id) && !(view.gateOf.get(p.id)?.answer === null && !view.results.get(p.id))) ||
         (p.type === 'thinking' && p.text.trim()))
       if (!folds) {
         // An empty text between two actions does not split them.
@@ -524,6 +533,9 @@
     <SkillSuggestion call={p} result={view.results.get(p.id)} id={suggestionId(p, view.results.get(p.id))} live={running} />
   {:else if p.type === 'tool_call' && pullRequest(p, view.results.get(p.id))}
     <PullRequest call={p} result={view.results.get(p.id)} pr={pullRequest(p, view.results.get(p.id))} live={running} />
+  {:else if p.type === 'tool_call' && p.id === lastBrowser}
+    <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={canAnswer ? answer : null} />
+    <BrowserCard thread={id} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call' && view.subGroups.has(p.id)}
     <SubGroup calls={view.subGroups.get(p.id)} />
   {:else if p.type === 'tool_call' && view.subHidden.has(p.id)}

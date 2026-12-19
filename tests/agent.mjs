@@ -4267,6 +4267,184 @@ tools = ["search"]
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
   check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false, 'B13: without a GitHub access: off, said so')
 
+  // ---------- Backlog 12: the interactive browser (browser.rs) ----------
+  // A fake portal on loopback: a home page, a sign-in form (a hidden token,
+  // a password), invoices behind the session cookie, a payment form.
+  check((await call('GET', '/api/v1/me')).json?.browser === false && (await call('GET', `/api/v1/browser/${randomUUID()}`)).status === 404, 'I14: off by default (no module): /me says so, no API')
+  const i14Pw = `S3CRET-${randomBytes(4).toString('hex')}`
+  const i14Posts = [] // the bodies the portal received
+  const i14Cookies = [] // {path, cookie}
+  const i14Sids = new Set()
+  const i14Portal = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x')
+      const sid = /(?:^|; )sid=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
+      i14Cookies.push({ path: u.pathname, cookie: req.headers.cookie ?? '' })
+      const html = (title, inner) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(`<!doctype html><html><head><title>${title}</title></head><body>${inner}</body></html>`) }
+      if (u.pathname === '/') return html('Portail F12', `<h1>Portail fournisseurs</h1><p><a href="/factures">Mes factures</a> · <a href="/login">Connexion</a> · <a href="http://localhost:${i14Portal.address().port}/x">Ailleurs</a></p>`)
+      if (u.pathname === '/login' && req.method === 'GET') return html('Connexion F12', '<form method="post" action="/login"><input type="hidden" name="csrf" value="CSRF-F12"><label for="e">Adresse e-mail</label><input id="e" name="email" type="email"><label for="p">Mot de passe</label><input id="p" name="pw" type="password"><button type="submit">Se connecter</button></form>')
+      if (u.pathname === '/login' && req.method === 'POST') {
+        const f = new URLSearchParams(body)
+        i14Posts.push(Object.fromEntries(f))
+        if (f.get('csrf') === 'CSRF-F12' && f.get('email') === 'ana-f12@atelier.example' && f.get('pw') === i14Pw) {
+          const s = randomBytes(8).toString('hex')
+          i14Sids.add(s)
+          res.writeHead(303, { Location: '/factures', 'Set-Cookie': `sid=${s}; Path=/; HttpOnly` })
+          return res.end()
+        }
+        return html('Connexion F12', '<p>Identifiants incorrects.</p>')
+      }
+      if (u.pathname === '/factures') {
+        if (!i14Sids.has(sid)) { res.writeHead(302, { Location: '/login' }); return res.end() }
+        return html('Factures F12', '<ul><li>Facture F12-001 : 120 CHF</li></ul><a href="/pay">Payer</a>')
+      }
+      if (u.pathname === '/pay') return html('Paiement F12', '<form method="post" action="/pay"><input name="cardnumber"><input name="cvc"><button>Payer</button></form>')
+      res.writeHead(404); res.end('no')
+    })
+  })
+  await new Promise((ok) => i14Portal.listen(0, '127.0.0.1', ok))
+  const i14Home = `http://127.0.0.1:${i14Portal.address().port}/`
+  const i14Env = { GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_BROWSER_SITES: '127.0.0.1', AGENT_HTTP_ALLOW_PRIVATE: '1' }
+  agent.kill(); await sleep(400)
+  await startAgent(i14Env)
+  const i14Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  check((await call('GET', '/api/v1/me')).json?.browser === true, 'I14: the module on (allowed sites): /me says so')
+  const i14T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i14T}`)
+  const i14Res = (t, id) => t.parts.find((p) => p.type === 'tool_result' && p.id === id)
+  // The assistant opens the home page, follows a link, is refused another site.
+  script.push({ tool: 'browser__browser_open', id: 'call_i14_home', args: { url: i14Home } }, { tool: 'browser__browser_open', id: 'call_i14_login', args: { link: 2 } }, { tool: 'browser__browser_open', id: 'call_i14_out', args: { url: `http://localhost:${i14Portal.address().port}/x` } }, { text: 'Il faut se connecter.' })
+  let i14Req = requests.length
+  let i14t = await turn(i14T, { text: 'Regarde mes factures sur le portail' })
+  const i14Tools = (requests[i14Req]?.tools || []).map((x) => x.function?.name).filter((n) => n.startsWith('browser__')).sort()
+  check(i14Tools.join() === 'browser__browser_close,browser__browser_handover,browser__browser_open', 'I14: the browser tools advertised, none that sends a form', i14Tools)
+  let i14r = i14Res(i14t, 'call_i14_home')
+  check(i14r?.ok === true && /Page: Portail F12/.test(i14r.text) && /Mes factures \[#1\]/.test(i14r.text) && /Connexion \[#2\]/.test(i14r.text) && /closes in \d+ min if unused/.test(i14r.text), 'I14: browser_open: the page as text, its links numbered, the session\'s end', i14r)
+  i14r = i14Res(i14t, 'call_i14_login')
+  check(i14r?.ok === true && /form 1: POST 127\.0\.0\.1\/login \(sign-in\): email \(email, « Adresse e-mail »\), pw \(password, « Mot de passe »\)/.test(i14r.text) && !/CSRF-F12|csrf/.test(i14r.text) && /you never send a form/.test(i14r.text), 'I14: a link followed: the sign-in form described by its fields, no hidden value', i14r)
+  i14r = i14Res(i14t, 'call_i14_out')
+  check(i14r?.ok === false && /localhost is not one of the sites allowed/.test(i14r.text), 'I14: a site not allowed: refused', i14r)
+  // The hand-over: the assistant stops; a browser call after it is refused.
+  script.push({ tool: 'browser__browser_handover', id: 'call_i14_hand', args: { reason: 'Connectez-vous au portail F12, puis rendez-moi la main.' } }, { tool: 'browser__browser_open', id: 'call_i14_during', args: { link: 1 } }, { text: 'À vous.' })
+  i14t = await turn(i14T, { text: 'Connecte-toi' })
+  check(i14Res(i14t, 'call_i14_hand')?.ok === true && /End your answer now/.test(i14Res(i14t, 'call_i14_hand').text), 'I14: browser_handover: the person has it, the assistant told to end its answer', i14Res(i14t, 'call_i14_hand'))
+  i14r = i14Res(i14t, 'call_i14_during')
+  check(i14r?.ok === false && /taken control of the browser/.test(i14r.text), 'I14: while the person has the control, the assistant\'s browser calls are refused', i14r)
+  let i14v = await call('GET', `/api/v1/browser/${i14T}`)
+  const i14Form = i14v.json?.session?.page?.forms?.[0]
+  check(i14v.status === 200 && i14v.json.session.control === 'person' && /Connectez-vous au portail F12/.test(i14v.json.session.reason) && i14Form?.login === true && i14Form.fields.map((f) => `${f.name}:${f.kind}`).join() === 'email:email,pw:password' && !JSON.stringify(i14v.json).includes('CSRF-F12'),
+    'I14: the page shows the session (the person has it, why), the form without its hidden token', i14v.json?.session)
+  check(/sans action/.test(i14v.json?.rule) && /effacés/.test(i14v.json?.rule) && /jamais sur disque/.test(i14v.json?.rule) && i14v.json.session.expires_at, 'I14: the rule of the session\'s end is given to the page', i14v.json?.rule)
+  // The person signs in: refused without her yes; with it, sent to the portal only.
+  i14v = await call('POST', `/api/v1/browser/${i14T}/submit`, 'ana', { form: 0, values: { email: 'ana-f12@atelier.example', pw: i14Pw } })
+  check(i14v.status === 400 && i14Posts.length === 0, `I14: a form not confirmed: not sent (${i14v.status})`)
+  i14v = await call('POST', `/api/v1/browser/${i14T}/submit`, 'max', { form: 0, values: { email: 'x', pw: 'y' }, confirmed: true })
+  check(i14v.status === 404 && i14Posts.length === 0, `I14: another member cannot act in my conversation's browser (${i14v.status})`)
+  i14v = await call('POST', `/api/v1/browser/${i14T}/submit`, 'ana', { form: 0, values: { email: 'ana-f12@atelier.example', pw: i14Pw }, button: 0, confirmed: true })
+  check(i14v.status === 200 && i14v.json.session.page.title === 'Factures F12' && /F12-001/.test(i14v.json.session.page.text) && i14Posts.at(-1)?.pw === i14Pw && i14Posts.at(-1)?.csrf === 'CSRF-F12',
+    'I14: confirmed: the form sent (with the page\'s hidden token), signed in, the redirect followed', [i14v.status, i14v.json?.session?.page?.title, i14Posts.length])
+  const i14J = JSON.parse(i14Psql(`select row_to_json(j)::text from wgd_agent.journal j where tool = 'browser_form' and thread_id = '${i14T}'`) || '{}')
+  check(i14J.kind === 'web' && i14J.action === "Envoi d'un formulaire (navigateur)" && i14J.target === 'POST 127.0.0.1 · connexion' && i14J.requester === 'ana' && i14J.approver === 'ana' && i14J.asked === true && i14J.state === 'executed' && /HTTP 200/.test(i14J.detail),
+    'I14: journaled: the form sent by Ana, confirmed by her, its site and result', i14J)
+  // Back to the assistant: it reads where she left it; never what she typed.
+  check((await call('POST', `/api/v1/browser/${i14T}/control`, 'ana', { take: false })).json?.session?.control === 'assistant', 'I14: the person gives the control back')
+  script.push({ tool: 'browser__browser_open', id: 'call_i14_after', args: {} }, { tool: 'browser__browser_open', id: 'call_i14_pay', args: { link: 1 } }, { text: 'Une facture de 120 CHF.' })
+  i14t = await turn(i14T, { text: 'C\'est fait' })
+  i14r = i14Res(i14t, 'call_i14_after')
+  check(i14r?.ok === true && /Facture F12-001 : 120 CHF/.test(i14r.text), 'I14: given back: the assistant reads the page she left (signed in)', i14r)
+  const i14All = JSON.stringify(requests) + (await call('GET', `/api/v1/threads/${i14T}`)).text + i14Psql('select string_agg(coalesce(target, \'\') || coalesce(detail, \'\'), \' \') from wgd_agent.journal')
+  check(!i14All.includes(i14Pw) && !i14All.includes('ana-f12@atelier.example') && !i14All.includes('CSRF-F12'), 'I14: what she typed is nowhere: not sent to the model, not in the thread, not in the journal')
+  // A payment form: refused even to the person.
+  await call('POST', `/api/v1/browser/${i14T}/control`, 'ana', { take: true })
+  i14v = await call('POST', `/api/v1/browser/${i14T}/submit`, 'ana', { form: 0, values: { cardnumber: '4111111111111111', cvc: '123' }, confirmed: true })
+  check(i14v.status === 422 && /paiement/i.test(i14v.json?.error) && !i14Posts.some((p) => p.cardnumber), 'I14: a payment form: never sent from here', i14v.json)
+  await call('POST', `/api/v1/browser/${i14T}/control`, 'ana', { take: false })
+  // Isolation: another conversation of hers, another member: no session, no cookie.
+  const i14T2 = randomUUID()
+  await call('PUT', `/api/v1/threads/${i14T2}`)
+  check((await call('GET', `/api/v1/browser/${i14T2}`)).json?.session === null, 'I14: another conversation of hers: no session')
+  script.push({ tool: 'browser__browser_open', id: 'call_i14_other', args: { url: `${i14Home}factures` } }, { text: 'Pas connecté ici.' })
+  i14t = await turn(i14T2, { text: 'Mes factures ?' })
+  i14r = i14Res(i14t, 'call_i14_other')
+  check(i14r?.ok === true && /Page: Connexion F12/.test(i14r.text) && !/F12-001/.test(i14r.text), 'I14: in another conversation, the portal\'s cookie is not there (back to the sign-in)', i14r)
+  check((await call('GET', `/api/v1/browser/${i14T}`, 'max')).status === 404, 'I14: another member does not see my conversation\'s browser')
+  const i14M = randomUUID()
+  await call('PUT', `/api/v1/threads/${i14M}`, 'max')
+  await call('POST', `/api/v1/browser/${i14M}/control`, 'max', { take: true })
+  i14v = await call('POST', `/api/v1/browser/${i14M}/open`, 'max', { url: `${i14Home}factures` })
+  check(i14v.status === 200 && i14v.json.session.page.title === 'Connexion F12', 'I14: another member, her own session: not signed in (no shared cookie)', i14v.json?.session?.page?.title)
+  const i14Signed = i14Cookies.filter((c) => /sid=/.test(c.cookie)).length
+  check(i14Signed === 2, `I14: the session cookie sent only in the signed-in conversation (${i14Signed} requests)`, i14Cookies)
+  check((await call('POST', `/api/v1/browser/${i14M}/open`, 'max', { url: `http://localhost:${i14Portal.address().port}/` })).status === 422, 'I14: the person too: only the allowed sites')
+  // The UI: the card under the last browser call, the window, the yes before sending.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i14B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i14Err = []
+    const i14Open = async (who, width, path, wait) => {
+      const p = await (await i14B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => i14Err.push(`${path}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      if (wait) await p.waitForSelector(wait, { timeout: 10_000 }).catch(() => {})
+      await sleep(800)
+      return p
+    }
+    // The session back at the sign-in page, the person holding it.
+    await call('POST', `/api/v1/browser/${i14T}/control`, 'ana', { take: true })
+    await call('POST', `/api/v1/browser/${i14T}/open`, 'ana', { url: `${i14Home}login` })
+    const bp = await i14Open('ana', 1280, `/t/${i14T}`, '[data-testid=browser-card]')
+    const cards = await bp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-card]')].map((c) => ({ control: c.dataset.control, text: c.innerText })))
+    check(cards.length === 1 && cards[0].control === 'person' && /Navigateur/i.test(cards[0].text) && /vous avez la main/.test(cards[0].text) && /effacés/.test(cards[0].text), 'browser: one card « Navigateur » under the last browser call, who has the control', cards)
+    await bp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-card] button')].find((b) => /Ouvrir le navigateur/.test(b.textContent))?.click())
+    await bp.waitForSelector('[data-testid=browser-window] [data-testid=browser-form] input[type=password]', { timeout: 5000 }).catch(() => {})
+    const win = await bp.evaluate(() => document.querySelector('[data-testid=browser-window]')?.innerText ?? '')
+    check(/Connexion F12/.test(win) && /Rendre la main à l'assistant/.test(win) && /sans action/.test(win) && /L'assistant est arrêté/.test(win), 'browser: the window shows the page, the rule, and that the assistant is stopped', win.slice(0, 800))
+    await bp.type('[data-testid=browser-form] input[type=email]', 'ana-f12@atelier.example')
+    await bp.type('[data-testid=browser-form] input[type=password]', i14Pw)
+    await bp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-form] button')].find((b) => /Se connecter/.test(b.textContent))?.click())
+    await bp.waitForSelector('[data-testid=browser-confirm]', { timeout: 5000 }).catch(() => {})
+    const conf = await bp.evaluate(() => document.querySelector('[data-testid=browser-confirm]')?.innerText ?? '')
+    const posts = i14Posts.length
+    check(/Envoyer ce formulaire à 127\.0\.0\.1/.test(conf) && /••••/.test(conf) && !conf.includes(i14Pw) && /ana-f12@atelier\.example/.test(conf), 'browser: before sending, the yes asked: the site, the fields, the password masked', conf)
+    await snap(bp, join(process.env.SHOTS, 'browser-confirm.png'))
+    await bp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-confirm] button')].find((b) => b.textContent.trim() === 'Envoyer')?.click())
+    await sleep(1500)
+    const after = await bp.evaluate(() => document.querySelector('[data-testid=browser-page]')?.innerText ?? '')
+    check(i14Posts.length === posts + 1 && /F12-001/.test(after) && !(await bp.evaluate((pw) => document.body.innerHTML.includes(pw), i14Pw)), 'browser: sent after the yes, signed in, the password no longer in the page', after)
+    await snap(bp, join(process.env.SHOTS, 'browser-window.png'))
+    const ph = await i14Open('ana', 390, `/t/${i14T}`, '[data-testid=browser-card]')
+    await ph.evaluate(() => [...document.querySelectorAll('[data-testid=browser-card] button')].find((b) => /Ouvrir le navigateur/.test(b.textContent))?.click())
+    await sleep(600)
+    check(await ph.evaluate(() => !!document.querySelector('[data-testid=browser-window]') && document.documentElement.scrollWidth <= 390), 'browser: the window fits a phone', await ph.evaluate(() => document.documentElement.scrollWidth))
+    await snap(ph, join(process.env.SHOTS, 'browser-phone.png'))
+    check(i14Err.length === 0, 'browser: the browser card without page errors', i14Err)
+    await i14B.close()
+    await call('POST', `/api/v1/browser/${i14T}/control`, 'ana', { take: false })
+  }
+  // Closed: deleted; the next visit starts signed out.
+  i14v = await call('DELETE', `/api/v1/browser/${i14T}`)
+  check(i14v.status === 200 && i14v.json.session === null, 'I14: closed by the person: the session is gone')
+  script.push({ tool: 'browser__browser_open', id: 'call_i14_closed', args: { url: `${i14Home}factures` } }, { text: 'Déconnecté.' })
+  i14t = await turn(i14T, { text: 'Encore ?' })
+  check(/Page: Connexion F12/.test(i14Res(i14t, 'call_i14_closed')?.text || ''), 'I14: after closing, its cookies are gone (signed out)', i14Res(i14t, 'call_i14_closed'))
+  // Expiry: a short rule; the session is deleted after it, and said so.
+  agent.kill(); await sleep(400)
+  await startAgent({ ...i14Env, AGENT_BROWSER_IDLE: '2' })
+  check((await call('GET', `/api/v1/browser/${i14T}`)).json?.session === null, 'I14: a restart deletes the sessions (memory only)')
+  await call('POST', `/api/v1/browser/${i14T}/control`, 'ana', { take: true })
+  i14v = await call('POST', `/api/v1/browser/${i14T}/open`, 'ana', { url: i14Home })
+  check(i14v.json?.session?.page?.title === 'Portail F12' && /2 secondes sans action/.test(i14v.json?.rule), 'I14: the rule shown follows the setting', i14v.json?.rule)
+  await sleep(2600)
+  check((await call('GET', `/api/v1/browser/${i14T}`)).json?.session === null, 'I14: after the idle time: expired, deleted')
+  check(script.length === 0, 'I14: the fake model\'s script used up', script)
+  i14Portal.closeAllConnections(); i14Portal.close()
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.

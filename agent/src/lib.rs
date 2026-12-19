@@ -25,9 +25,12 @@
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs),
 //! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
-//! github.rs, docs/BACKLOG.md 13; unset: none).
+//! github.rs, docs/BACKLOG.md 13; unset: none), AGENT_BROWSER_SITES (the
+//! interactive browser's allowed sites, browser.rs, docs/BACKLOG.md 12;
+//! unset: none; AGENT_BROWSER_IDLE and AGENT_BROWSER_MAX, seconds: tests).
 
 mod api;
+mod browser;
 mod builtin;
 mod connectors;
 mod dunning;
@@ -149,6 +152,8 @@ pub struct App {
     pub connectors: connectors::Connectors,
     /// Pull requests on GitHub (github.rs), when the server has an access.
     pub github: Option<Arc<github::Github>>,
+    /// The interactive browser (browser.rs), when the team has the module.
+    pub browser: Option<Arc<browser::Browser>>,
 }
 
 impl App {
@@ -226,6 +231,7 @@ pub async fn main() -> Result<()> {
         calls: Arc::default(),
         connectors,
         github: github::Github::from_env(),
+        browser: browser::Browser::from_env(&listen),
     });
     // The connectors on: from the database only (no remote reached here).
     connectors::load(&app).await;

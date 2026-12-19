@@ -245,6 +245,10 @@ services:
       # The memory as cards (customer.toml [agent] memory = "cards", set by
       # wgd; docs/MEMORY.md §12); empty: files, as before.
       AGENT_MEMORY_CARDS: ${AGENT_MEMORY_CARDS:-}
+      # The interactive browser (agent/src/browser.rs, docs/BACKLOG.md 12):
+      # the allowed sites (customer.toml [modules] browser + [browser]
+      # sites, set by wgd); empty: off.
+      AGENT_BROWSER_SITES: ${AGENT_BROWSER_SITES:-}
       # Draft pull requests on the team's GitHub (agent/src/github.rs,
       # docs/BACKLOG.md 13): a token in the team's AGENT_DIR, written and
       # renewed by wgd-cp from the GitHub App (cp/src/gh_app.rs), or put
