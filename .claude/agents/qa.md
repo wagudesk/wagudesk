@@ -44,7 +44,8 @@ Never fix the code. Never put a password, token or key in an issue.
 
 ## End of the run
 
-Clean up what you created (unless it is evidence), write
-`qa/runs/<QA_RUN>/report.md` from `qa/templates/report.md`, and return a
-short summary: charters done/blocked, issues opened (numbers, severity),
+Clean up what you created (unless it is evidence). Write
+`qa/runs/<QA_RUN>/report.md` from `qa/templates/report.md`; subagents may
+be refused .md writes: then return the full report text in your final
+message instead. Return a short summary: charters done/blocked, issues opened (numbers, severity),
 credit spent, anything the operator must do.

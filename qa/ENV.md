@@ -24,7 +24,10 @@ an issue, a log or a screenshot.
 ## Modules (customer.toml of `qa`)
 
 On: site, code, runner, runner_chat, browser, telegram, voice, routines,
-api, mqtt, trajectories, shot. Memory: cards. Monthly AI allowance: $10
+api, mqtt, trajectories, shot. **But** the browser stays off without
+`[browser] sites` (none yet: `/me.browser` is false), and the skills
+catalogue needs `[agent] skills` (not set): both block parts of charters
+07 and 09 until the operator sets them and redeploys `qa`. Memory: cards. Monthly AI allowance: $10
 (OpenRouter key « wagudesk qa »).
 
 Off, so not testable yet (needs a test account from the operator):
@@ -54,3 +57,13 @@ at the start and end of a run and write both in the report.
   (`WGD_URL=https://chat-qa.desk.wagu.lu WGD_TOKEN=…`).
 - Reset: none automatic. Clean what you made (threads, tasks, tokens,
   cards, site pages) at the end of each charter unless it is evidence.
+
+## Parallel runs (lessons of 2026-12-19)
+
+- Testers sharing `qa-admin` disturb each other: the browser VM bridge goes
+  to the last signed-in tab (charter 05 blocked), other testers task
+  toasts land on your page. Run 05 alone, or with its own account.
+- Use narrow selectors for destructive clicks: a `button.del` once deleted
+  another tester conversation.
+- Never change team settings, secrets or members during a parallel run
+  (containers are recreated).
