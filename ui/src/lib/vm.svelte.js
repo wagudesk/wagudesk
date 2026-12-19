@@ -12,6 +12,7 @@
 // one takes it back.
 
 import { base } from './base.js'
+import { api } from './api.js'
 
 export const BASE = `${base}/vm/`
 export const STATES = { off: 'Éteint', booting: 'Démarrage…', ready: 'Prêt', error: 'Erreur' }
@@ -22,7 +23,17 @@ export const vm = $state({
   open: false, // the drawer
   state: 'off',
   text: '',
+  // The machine of the conversation on screen (docs/BACKGROUND.md §6b):
+  // 'tab' (this browser's, above) or 'server' (the member's on the server,
+  // when the team may: app.me.server_chat), with what /api/v1/vm/host said.
+  host: 'tab',
+  choice: null,
+  // The server machine's console frame (server.html), once shown.
+  srv: { src: null, gen: 0, state: 'off', text: '' },
 })
+
+/** The machine the drawer shows: this browser's or the server's. */
+export const cur = () => (vm.host === 'server' ? vm.srv : vm)
 
 let frame = null // the iframe (Terminal.svelte)
 let waiter = null // until the current frame is ready
@@ -71,13 +82,49 @@ export function stop() {
 }
 
 export function show(on) {
-  if (on && !vm.src) start()
+  if (on && vm.host === 'server') openServer()
+  else if (on && !vm.src) start()
   vm.open = on
   saveUi()
 }
 
+/** The server machine's console in the drawer (the shell lives on the server). */
+export function openServer() {
+  if (vm.srv.src) return
+  vm.srv.gen++
+  vm.srv.state = 'booting'
+  vm.srv.text = 'Machine serveur : connexion…'
+  vm.srv.src = BASE + 'server.html'
+}
+
+/** The machine of the conversation `thread` (null: a new one), from the agent. */
+export async function loadHost(thread) {
+  try {
+    const c = await api.vmHost(thread)
+    vm.choice = { ...c, threadId: thread ?? null }
+    vm.host = c.host
+    if (vm.open) show(true)
+  } catch {
+    vm.choice = null
+    vm.host = 'tab'
+  }
+}
+
+/**
+ * Choose the machine: of the conversation `thread` (its owner), or, with
+ * none on screen or `asDefault`, the member's default for her conversations.
+ */
+export async function chooseHost(thread, host, asDefault = false) {
+  const c = await api.setVmHost(asDefault || !thread ? { host } : { thread, host })
+  if (asDefault && thread) return loadHost(thread)
+  vm.choice = { ...c, threadId: thread ?? null }
+  vm.host = c.host
+  if (vm.open) show(true)
+}
+
 /** The page's own operations on the machine (Editor.svelte: ls, open, write). */
 export function vmCall(op, args) {
+  if (vm.host === 'server') return api.serverVmOp(op, args).then((r) => r.result)
   if (!vm.src) return Promise.reject(new Error('La machine est éteinte.'))
   return frameCall(op, args)
 }
@@ -164,12 +211,22 @@ function connect() {
 /** Terminal.svelte's iframe, or null. */
 export function setFrame(el) { frame = el }
 
+let srvFrame = null
+/** Terminal.svelte's iframe of the server console, or null. */
+export function setServerFrame(el) { srvFrame = el }
+
 /** Once, when /me says the team has the module. */
 export function initVm() {
   if (started) return
   started = true
   addEventListener('message', (e) => {
-    if (e.origin !== location.origin || !vm.src || !frame || e.source !== frame.contentWindow) return
+    if (e.origin !== location.origin) return
+    if (srvFrame && e.source === srvFrame.contentWindow && e.data?.type === 'wgd-vm-server') {
+      vm.srv.state = e.data.state
+      vm.srv.text = e.data.text || ''
+      return
+    }
+    if (!vm.src || !frame || e.source !== frame.contentWindow) return
     const d = e.data
     if (d?.type === 'wgd-vm') {
       onAlive?.()

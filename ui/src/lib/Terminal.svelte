@@ -4,9 +4,34 @@
   // only made again when the machine (re)starts. Two tabs: the terminal (the
   // frame) and the files (Editor.svelte, over the frame, loaded on first
   // use); the machine's size (Réglages: next start).
-  import { vm, STATES, start, show, setFrame, vmLimits, loadVmConfig, saveVmConfig } from './vm.svelte.js'
+  import { vm, cur, STATES, start, show, setFrame, setServerFrame, openServer, loadHost, chooseHost, vmLimits, loadVmConfig, saveVmConfig } from './vm.svelte.js'
   import { app } from './state.svelte.js'
+  import { tasks } from './tasks.svelte.js'
+  import { api } from './api.js'
   import Icon from './Icon.svelte'
+
+  // The machine of the conversation on screen (docs/BACKGROUND.md §6b):
+  // this browser's or the server's, when the team may choose.
+  $effect(() => {
+    const t = tasks.viewing
+    if (app.me?.server_chat) loadHost(t)
+  })
+  const choice = $derived(vm.choice?.available ? vm.choice : null)
+  const server = $derived(vm.host === 'server')
+  let hostError = $state('')
+  async function pick(h) {
+    if (!choice || h === vm.host) return
+    hostError = ''
+    try { await chooseHost(choice.threadId, h) } catch (e) { hostError = e.message }
+  }
+  async function pickDefault(h) {
+    hostError = ''
+    try { await chooseHost(choice?.threadId, h, true) } catch (e) { hostError = e.message }
+  }
+  const pickTitle = $derived(!choice ? '' : choice.fixed ? 'Une tâche planifiée ou de fond utilise toujours la machine serveur'
+    : !choice.can_change ? 'Seule la personne à qui est la conversation choisit sa machine'
+    : choice.threadId ? 'La machine de cette conversation (les fichiers ne passent pas de l\'une à l\'autre : par git)'
+    : 'La machine des nouvelles conversations (votre choix par défaut)')
 
   let tab = $state('term')
   let editor = $state(null) // Editor.svelte, imported when first shown
@@ -64,7 +89,16 @@
     if (e.key === 'ArrowDown') { e.preventDefault(); set(height - step) }
   }
 
-  function reset() {
+  async function reset() {
+    if (server) {
+      if (!confirm('Réinitialiser la machine serveur ?\n\nTout ce qu\'elle contient (fichiers, paquets installés) est effacé du serveur, et elle repart de l\'image de base. Le travail poussé sur git n\'est pas touché.')) return
+      try {
+        await api.serverVmReset()
+        vm.srv.src = null
+        openServer()
+      } catch (e) { hostError = e.message }
+      return
+    }
     if (!confirm('Réinitialiser la machine ?\n\nTout ce qu\'elle contient (fichiers, paquets installés) est effacé de ce navigateur, et elle repart de l\'image de base. Le travail poussé sur git n\'est pas touché.')) return
     start(true)
   }
@@ -72,6 +106,10 @@
   function frame(el) {
     setFrame(el)
     return () => setFrame(null)
+  }
+  function srvFrame(el) {
+    setServerFrame(el)
+    return () => setServerFrame(null)
   }
 </script>
 
@@ -86,8 +124,14 @@
       <button role="tab" aria-selected={tab === 'term'} class:on={tab === 'term'} onclick={() => showTab('term')}><Icon name="terminal" size={15} /> <span>Terminal</span></button>
       <button role="tab" aria-selected={tab === 'files'} class:on={tab === 'files'} onclick={() => showTab('files')}><Icon name="file" size={15} /> <span>Fichiers</span></button>
     </div>
-    <span class="state" data-state={vm.state}><span class="dot"></span>{vm.text || STATES[vm.state] || ''}</span>
-    <button class="reset" title="Taille de la machine : processeurs, mémoire, disque" aria-expanded={!!settings} onclick={openSettings}>
+    {#if choice}
+      <div class="host" role="radiogroup" aria-label="Machine" title={pickTitle}>
+        <button role="radio" aria-checked={!server} class:on={!server} disabled={!choice.can_change} onclick={() => pick('tab')}><Icon name="globe" size={14} /> <span>Navigateur</span></button>
+        <button role="radio" aria-checked={server} class:on={server} disabled={!choice.can_change} onclick={() => pick('server')}><Icon name="server" size={14} /> <span>Serveur</span></button>
+      </div>
+    {/if}
+    <span class="state" data-state={cur().state}><span class="dot"></span>{hostError || cur().text || STATES[cur().state] || ''}</span>
+    <button class="reset" title={server ? 'La machine serveur, et votre machine par défaut' : 'Taille de la machine : processeurs, mémoire, disque'} aria-expanded={!!settings} onclick={openSettings}>
       <Icon name="sliders" size={14} /> <span>Réglages</span>
     </button>
     <button class="ghost" title="Effacer la machine (fichiers, paquets installés) et repartir de l'image de base" onclick={reset}>
@@ -97,6 +141,18 @@
   </div>
   {#if settings}
     <form class="settings" onsubmit={(e) => { e.preventDefault(); saveSettings(false) }}>
+      {#if choice}
+        <label>Par défaut, mes conversations
+          <select value={choice.default} onchange={(e) => pickDefault(e.currentTarget.value)}>
+            <option value="tab">Navigateur</option>
+            <option value="server">Serveur</option>
+          </select>
+        </label>
+      {/if}
+      {#if server}
+        <p>La machine serveur a une taille fixe, réglée pour l'équipe. Ses fichiers restent sur le serveur, à part de ceux de ce navigateur : passez de l'une à l'autre par git. Elle s'arrête après quelques minutes sans activité ; le shell ouvert ici reste tant qu'elle tourne.</p>
+        <div class="actions"><button type="button" class="btn ghost" onclick={() => (settings = null)}>Fermer</button></div>
+      {:else}
       <label>Processeurs
         <select bind:value={settings.cpus}>{#each CPUS as n}<option value={n}>{n}</option>{/each}</select>
       </label>
@@ -112,19 +168,35 @@
         {#if vm.src}<button type="button" class="btn ghost" onclick={() => saveSettings(true)} title="Les fichiers sont gardés ; les programmes en cours s'arrêtent">Enregistrer et redémarrer</button>{/if}
         <button type="button" class="btn ghost" onclick={() => (settings = null)}>Annuler</button>
       </div>
+      {/if}
     </form>
   {/if}
-  {#if vm.src}
-    <div class="body">
-      {#key vm.gen}
-        <iframe src={vm.src} title="Espace de code" {@attach frame} class:under={tab === 'files'}></iframe>
-      {/key}
-      {#if tab === 'files' && editor}{@const Editor = editor}<Editor />{/if}
+  {#if cur().src || vm.src}
+    <!-- Both machines stay in the layout once started (the browser's runs in
+         its frame); the drawer shows the one of the conversation. -->
+    <div class="body" class:gone={!cur().src}>
+      {#if vm.src}
+        {#key vm.gen}
+          <iframe src={vm.src} title="Espace de code" {@attach frame} class:under={tab === 'files' || server} class:away={server}></iframe>
+        {/key}
+      {/if}
+      {#if vm.srv.src}
+        {#key vm.srv.gen}
+          <iframe src={vm.srv.src} title="Machine serveur" {@attach srvFrame} class:under={tab === 'files' || !server} class:away={!server}></iframe>
+        {/key}
+      {/if}
+      {#if tab === 'files' && editor}{@const Editor = editor}{#key vm.host}<Editor />{/key}{/if}
     </div>
-  {:else}
+  {/if}
+  {#if !cur().src}
     <div class="off">
-      <p>La machine est éteinte. Ses fichiers sont gardés dans ce navigateur.</p>
-      <button class="btn" onclick={() => start()}>Démarrer</button>
+      {#if server}
+        <p>La machine serveur de cette conversation. Ses fichiers sont gardés sur le serveur.</p>
+        <button class="btn" onclick={() => openServer()}>Ouvrir la console</button>
+      {:else}
+        <p>La machine est éteinte. Ses fichiers sont gardés dans ce navigateur.</p>
+        <button class="btn" onclick={() => start()}>Démarrer</button>
+      {/if}
     </div>
   {/if}
 </section>
@@ -169,7 +241,15 @@
   iframe { flex: 1; width: 100%; min-height: 0; border: 0; display: block; }
   /* Under the editor: still there (the machine runs in it), not in the way. */
   iframe.under { visibility: hidden; }
+  /* The other machine's frame: kept running, out of the layout. */
+  iframe.away { position: absolute; inset: 0; }
+  .body.gone { display: none; }
+  .host { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--wg-code-bg); box-shadow: inset 0 0 0 1px var(--wg-code-line); flex: none; }
+  .host button { height: 24px; padding: 0 8px; border-radius: 7px; }
+  .host button.on { background: var(--wg-surface); color: var(--wg-text); }
+  .host button:disabled { cursor: default; opacity: .7; }
+  .host button:disabled:not(.on):hover { background: transparent; color: var(--wg-code-note); }
   .off { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--wg-code-note); font-size: 14px; padding: 16px; text-align: center; }
   .off p { margin: 0; }
-  @media (max-width: 640px) { .reset span, .ghost span, .tabs span { display: none; } }
+  @media (max-width: 640px) { .reset span, .ghost span, .tabs span, .host span { display: none; } }
 </style>

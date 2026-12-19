@@ -387,7 +387,7 @@ enum TeamCommand {
     Set {
         #[arg(long)]
         name: Option<String>,
-        /// <module>=on|off (code, runner, mail, compta, dns); repeat.
+        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns); repeat.
         #[arg(long = "module")]
         modules: Vec<String>,
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
@@ -812,7 +812,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, runner: false, compta: false, mail: false, dns: false }
+        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -827,6 +827,12 @@ pub struct Modules {
     /// memory. Off unless `runner = true` (and `code` on).
     #[serde(default)]
     pub runner: bool,
+    /// The server machine in conversations too, as each member or
+    /// conversation chooses (docs/BACKGROUND.md §6b): the server's CPU and
+    /// memory for interactive work. Off unless `runner_chat = true` (with
+    /// `runner` and `code`).
+    #[serde(default)]
+    pub runner_chat: bool,
     /// Accounting: the customer's Dolibarr through mcp-compta.
     #[serde(default)]
     pub compta: bool,
@@ -1008,11 +1014,14 @@ impl Ctx {
     /// mcp-git's tokens, mcp-llm's credit; gopass <id>/internal-key, made once);
     /// with [modules] runner (and code): RUNNER_KEY (the vm-runner's and the
     /// agent's only, apart from INTERNAL_KEY: gopass <id>/runner-key, made
-    /// once) and COMPOSE_PROFILES=runner (the vm-runner service); else empty.
+    /// once) and COMPOSE_PROFILES=runner (the vm-runner service); else empty;
+    /// VM_SERVER_CHAT=on with [modules] runner_chat too (conversations may
+    /// use the server machine).
     fn vm_env(&self, id: &str) -> Result<Vec<(&'static str, String)>> {
         let cf = self.customer_file(id).ok();
         let on = cf.as_ref().map(|cf| cf.modules.code).unwrap_or(true);
         let runner = on && cf.as_ref().is_some_and(|cf| cf.modules.runner);
+        let chat = runner && cf.as_ref().is_some_and(|cf| cf.modules.runner_chat);
         let gw = read_env_var(&self.env_file(id), "GATEWAY_IP")?;
         let (net, _) = gw.rsplit_once('.').ok_or_else(|| anyhow!("GATEWAY_IP {gw:?}"))?;
         let made_once = |name: &str| -> Result<String> {
@@ -1035,6 +1044,8 @@ impl Ctx {
             ("INTERNAL_KEY", internal),
             ("RUNNER_KEY", runner_key),
             ("COMPOSE_PROFILES", if runner { "runner" } else { "" }.into()),
+            // Conversations may use the server machine (docs/BACKGROUND.md §6b).
+            ("VM_SERVER_CHAT", if chat { "on" } else { "off" }.into()),
         ])
     }
     /// Accounting (mcp-compta): COMPTA_IP (.14 of the customer's network) and,

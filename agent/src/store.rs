@@ -271,6 +271,15 @@ create table if not exists wgd_agent.thread_files (
   created_at timestamptz not null default now(),
   primary key (thread_id, id)
 );
+-- The code workspace's machine (docs/BACKGROUND.md §6b), when the team may
+-- use the server one in conversations: a conversation's choice ('tab' or
+-- 'server'; null: its owner's default), and each member's default.
+alter table wgd_agent.threads add column if not exists vm_host text;
+create table if not exists wgd_agent.member_prefs (
+  login text primary key,
+  vm_host text,
+  updated_at timestamptz not null default now()
+);
 "#;
 
 const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary, parent";
@@ -529,6 +538,48 @@ impl Db {
         sqlx::query("delete from wgd_agent.notifications where thread_id = $1 and login = $2").bind(id).bind(login).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(r.rows_affected() > 0)
+    }
+
+    /// The workspace's machine for a call of `login` in `thread`
+    /// (docs/BACKGROUND.md §6b): the thread's kind, its own choice and its
+    /// owner's default (`login`'s when the thread is unknown).
+    pub async fn vm_choice(&self, thread: Option<Uuid>, login: &str) -> Result<(Option<String>, Option<String>, Option<String>)> {
+        let r = sqlx::query(
+            "select t.kind, t.vm_host, p.vm_host as pref
+               from (select $2::text as login) me
+               left join wgd_agent.threads t on t.id = $1
+               left join wgd_agent.member_prefs p on p.login = coalesce(t.owner, me.login)",
+        )
+        .bind(thread)
+        .bind(login)
+        .fetch_one(&self.0)
+        .await?;
+        Ok((r.get("kind"), r.get("vm_host"), r.get("pref")))
+    }
+
+    /// A conversation's machine (None: its owner's default); false when
+    /// `owner` has no such conversation.
+    pub async fn set_thread_vm_host(&self, id: Uuid, owner: &str, host: Option<&str>) -> Result<bool> {
+        let r = sqlx::query("update wgd_agent.threads set vm_host = $3 where id = $1 and owner = $2 and kind = 'chat'")
+            .bind(id)
+            .bind(owner)
+            .bind(host)
+            .execute(&self.0)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// A member's default machine for her conversations (None: the browser).
+    pub async fn set_default_vm_host(&self, login: &str, host: Option<&str>) -> Result<()> {
+        sqlx::query(
+            "insert into wgd_agent.member_prefs (login, vm_host) values ($1, $2)
+             on conflict (login) do update set vm_host = excluded.vm_host, updated_at = now()",
+        )
+        .bind(login)
+        .bind(host)
+        .execute(&self.0)
+        .await?;
+        Ok(())
     }
 
     /// Who follows the thread up (None: its owner).

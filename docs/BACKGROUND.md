@@ -282,6 +282,52 @@ démarrage à l'autre une fois `sync` fait.
   `[modules] runner = true` (page superadmin « VM serveur »), éteint
   partout pour l'instant. Reste : les `scripts/`.
 
+## 6b. VM du navigateur ou VM serveur, au choix (décidé le 2026-12-19)
+
+Revient sur D3 pour les équipes qui le veulent : une conversation peut
+utiliser la VM serveur au lieu de celle du navigateur, et changer à
+volonté.
+
+- **Option du superadmin** : `[modules] runner_chat = true` (page
+  superadmin « VM serveur dans les conversations », `wgd team <id> set
+  --module runner_chat=on`). Exige `runner` (et `code`). Éteinte par
+  défaut : c'est le CPU et la RAM du serveur pour de l'interactif. wgd-cp
+  la passe à l'agent (`AGENT_VM_SERVER_CHAT=on`).
+- **Qui choisit** : chaque membre a une machine par défaut pour ses
+  conversations (« Navigateur » sauf choix contraire,
+  `wgd_agent.member_prefs.vm_host`) ; chaque conversation peut la changer
+  (`wgd_agent.threads.vm_host`, vide : le défaut du membre), par le
+  sélecteur du tiroir Terminal, à tout moment. Tâches planifiées et de
+  fond : toujours le serveur, comme avant. Sans l'option : toujours le
+  navigateur, les deux réglages sont ignorés.
+- **Disques séparés**, rien n'est copié : chaque machine garde ses
+  fichiers, on passe de l'une à l'autre par git (et `vm_put`/`vm_get`).
+  Après un changement, le premier appel `vm_*` de la conversation commence
+  par une note au modèle (« cette conversation est passée sur la machine
+  serveur : autres fichiers… »).
+- **Terminal** : le tiroir montre la machine de la conversation. Serveur :
+  une page de cadre à part (`/vm/server.html`, le même xterm) reliée à
+  `/vm/server/console` (WebSocket, membre connecté, même origine) ;
+  l'agent relaie vers le runner sur sa WebSocket (`pty_open`, `pty_in`,
+  `pty_resize`, `pty_close` ; `pty_out` en retour, base64). Un shell par
+  membre sur sa machine serveur, gardé quand on ferme le tiroir ; les 64
+  derniers Kio d'écran sont rejoués à la réouverture. Onglet « Fichiers » :
+  les mêmes opérations, par `POST /api/v1/vm/server/op` (lecture, liste,
+  écriture, état git seulement). « Réglages » : la taille du serveur est
+  fixe (affichée) ; « Réinitialiser » efface le disque serveur.
+- **Arrêt au repos** : une console ouverte où l'on tape compte comme une
+  activité ; `RUNNER_MAX_S` ne s'applique qu'aux machines sans console.
+  `RUNNER_MAX_VMS` (2 par défaut) reste le plafond : au-delà, le tiroir et
+  l'outil le disent clairement.
+- **Fait (2026-12-19, branche `feat/vm-switch`)**, testé :
+  `tests/vm-runner.mjs` 55/55 (une vraie VM sous Bun : conversation sur
+  le serveur, note au modèle une seule fois après un changement, défaut du
+  membre, refus pour une tâche planifiée ou une conversation inconnue,
+  « Fichiers » par `/vm/server/op`, console : frappe, taille, écran rejoué,
+  nouveau shell, refus d'une autre origine ; puis le tiroir dans Chromium
+  avec `XTERM_DIR`), `cargo test` (agent 112, wgd 28), `tests/agent.mjs`
+  858/858.
+
 ## 7. Ordre et dépendances
 
 1. **Lot 1** (runs durables, état, prévenir, UI Tâches) : utile tout de
@@ -301,7 +347,7 @@ panneau latéral (ergonomie du chat), `vm_exec_background`, `vm_put`,
 |---|---|---|
 | D1 | prévenir hors de l'interface | in-app d'abord ; puis Web Push (PWA, déjà un manifest) ; mail via mcp-mail en option par tâche |
 | D2 | un gate dans une tâche sans personne | toujours attendre et prévenir ; plus tard, une liste d'actions pré-approuvées par tâche planifiée (écrite par une admin) |
-| D3 | VM des tâches de fond | VM serveur à part, disque à part, échange par git et vm_put/get ; pas de VM serveur pour l'interactif (coût) |
+| D3 | VM des tâches de fond | VM serveur à part, disque à part, échange par git et vm_put/get ; pas de VM serveur pour l'interactif (coût) ; **revu le 2026-12-19 (§6b)** : au choix par conversation si le superadmin donne `runner_chat` à l'équipe |
 | D4 | limites | 2 runs de fond en même temps par équipe, 5 sous-agents par run, tours max par tâche, réglables par équipe ; **pas de plafond en prix par tâche pour l'instant** (seul le crédit de l'équipe arrête) |
 | D5 | où vivent les tâches planifiées | en mémoire git (`tasks/*.md`), pas en base : historique, revue, l'agent peut les écrire |
 | D6 | qui crée une tâche d'équipe | les admins (gate, comme la mémoire d'équipe) ; un membre propose, une admin accepte |

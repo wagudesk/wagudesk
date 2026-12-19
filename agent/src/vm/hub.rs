@@ -136,7 +136,7 @@ impl Hub {
     }
 }
 
-pub const NO_RUNNER: &str = "This task runs without the user's page, and the team has no server machine (vm-runner, module `runner`): the code workspace cannot be used here. Do the task without it, or say what needs the user's page open.";
+pub const NO_RUNNER: &str = "This call uses the server machine, and it is not available (the team has no vm-runner, module `runner`, or it is restarting): the code workspace cannot be used here now. In a task nobody watches, do it without the workspace, or say what needs it. In a conversation, the user can switch it back to their browser's machine (the Terminal drawer's selector).";
 
 /// The server's machines (vm-runner, docs/BACKGROUND.md §6): one WebSocket
 /// for the stack, its calls multiplexed by login. The same frames as a
@@ -147,6 +147,8 @@ pub struct Runner {
     /// Per login: the last state its machine reported.
     states: Mutex<HashMap<String, (String, String)>>,
     next: AtomicU64,
+    /// Per login: the pages showing its console.
+    consoles: Consoles,
 }
 
 impl Runner {
@@ -225,6 +227,13 @@ impl Runner {
                 if let Some(login) = v["login"].as_str() {
                     let s = (v["state"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string());
                     self.states.lock().unwrap().insert(login.to_string(), s);
+                    self.to_consoles(login, &v);
+                }
+                continue;
+            }
+            if v["event"] == "pty_out" || v["event"] == "pty_end" {
+                if let Some(login) = v["login"].as_str() {
+                    self.to_consoles(login, &v);
                 }
                 continue;
             }
@@ -239,7 +248,114 @@ impl Runner {
         let mut c = self.conn.lock().unwrap();
         if c.as_ref().map(|(i, _, _)| *i) == Some(conn_id) {
             *c = None;
+            drop(c);
+            // Its shells are gone with it: the pages are told.
+            let gone = json!({ "event": "pty_end", "text": "la machine serveur a redémarré" }).to_string();
+            for subs in self.consoles.lock().unwrap().values() {
+                for (_, tx) in subs {
+                    let _ = tx.send(Message::Text(gone.clone().into()));
+                }
+            }
         }
         tracing::info!(conn_id, "vm-runner gone");
+    }
+}
+
+/// The pages showing a member's server console (docs/BACKGROUND.md §6b).
+type Consoles = Mutex<HashMap<String, Vec<(u64, mpsc::UnboundedSender<Message>)>>>;
+
+impl Runner {
+    /// One frame to the runner (a console event); false without one.
+    fn send(&self, v: Value) -> bool {
+        let c = self.conn.lock().unwrap();
+        c.as_ref().is_some_and(|(_, tx, _)| tx.send(Message::Text(v.to_string().into())).is_ok())
+    }
+
+    /// A runner event for `login`'s console pages (pty_out, pty_end, state).
+    fn to_consoles(&self, login: &str, v: &Value) {
+        let mut v = v.clone();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("login");
+        }
+        let text = v.to_string();
+        let mut c = self.consoles.lock().unwrap();
+        if let Some(subs) = c.get_mut(login) {
+            subs.retain(|(_, tx)| tx.send(Message::Text(text.clone().into())).is_ok());
+        }
+    }
+
+    /// Serve one page's console of `login`'s server machine until it goes:
+    /// its keys and size to the runner, the screen back.
+    /// Page -> agent: {"t": "in", "data": base64} | {"t": "resize", "cols", "rows"}.
+    /// Agent -> page: the runner's events, without `login`.
+    pub async fn console(self: Arc<Self>, login: String, socket: WebSocket, cols: u16, rows: u16) {
+        let (mut sink, mut stream) = socket.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.consoles.lock().unwrap().entry(login.clone()).or_default().push((id, tx.clone()));
+        if let Some((state, text)) = self.status(&login) {
+            let _ = tx.send(Message::Text(json!({ "event": "state", "state": state, "text": text }).to_string().into()));
+        }
+        if !self.send(json!({ "event": "pty_open", "login": login, "cols": cols, "rows": rows })) {
+            let _ = tx.send(Message::Text(json!({ "event": "pty_end", "text": "la machine serveur n'est pas joignable (vm-runner absent ou en redémarrage)" }).to_string().into()));
+        }
+        tracing::info!(login, id, "server console opened");
+        let writer = tokio::spawn(async move {
+            while let Some(m) = rx.recv().await {
+                let close = matches!(m, Message::Close(_));
+                if sink.send(m).await.is_err() || close {
+                    break;
+                }
+            }
+        });
+        let keepalive = {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(25)).await;
+                    if tx.send(Message::Ping(Vec::new().into())).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        while let Some(Ok(msg)) = stream.next().await {
+            let text = match msg {
+                Message::Text(t) => t,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+            match v["t"].as_str() {
+                Some("in") => {
+                    let data = v["data"].as_str().unwrap_or("");
+                    if !data.is_empty() && data.len() <= 64 * 1024 {
+                        self.send(json!({ "event": "pty_in", "login": login, "data": data }));
+                    }
+                }
+                Some("resize") => {
+                    let n = |k: &str, lo: u64, hi: u64| v[k].as_u64().unwrap_or(lo).clamp(lo, hi);
+                    self.send(json!({ "event": "pty_resize", "login": login, "cols": n("cols", 20, 500), "rows": n("rows", 5, 200) }));
+                }
+                Some("open") => {
+                    // Again, after the shell ended (Entrée in the page).
+                    let n = |k: &str, lo: u64, hi: u64| v[k].as_u64().unwrap_or(lo).clamp(lo, hi);
+                    if !self.send(json!({ "event": "pty_open", "login": login, "cols": n("cols", 20, 500), "rows": n("rows", 5, 200) })) {
+                        let _ = tx.send(Message::Text(json!({ "event": "pty_end", "text": "la machine serveur n'est pas joignable" }).to_string().into()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        keepalive.abort();
+        writer.abort();
+        let mut c = self.consoles.lock().unwrap();
+        if let Some(subs) = c.get_mut(&login) {
+            subs.retain(|(i, _)| *i != id);
+            if subs.is_empty() {
+                c.remove(&login);
+            }
+        }
+        tracing::info!(login, id, "server console closed");
     }
 }

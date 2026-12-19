@@ -80,6 +80,11 @@ export const api = {
   pushTest: () => call('POST', '/push/test', {}),
   serverVm: () => call('GET', '/vm/server'),
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
+  // The machine of a conversation, browser or server (docs/BACKGROUND.md §6b).
+  vmHost: (thread) => call('GET', `/vm/host${thread ? `?thread=${encodeURIComponent(thread)}` : ''}`),
+  setVmHost: (body) => call('PUT', '/vm/host', body),
+  // The « Fichiers » tab on the server machine.
+  serverVmOp: (op, args) => call('POST', '/vm/server/op', { op, args }),
   // The page « Mémoire » (agent/src/memory_api.rs): scope "me" or "team".
   memoryFiles: (s) => call('GET', `/memory/${s}/files`),
   // rev: a commit of its history instead of main (a card's old version).

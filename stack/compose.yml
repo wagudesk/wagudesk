@@ -238,6 +238,10 @@ services:
       INTERNAL_KEY: ${INTERNAL_KEY:-}
       # The server machine (vm-runner, its own key; empty: none).
       RUNNER_KEY: ${RUNNER_KEY:-}
+      # Conversations may use the server machine too, as each member or
+      # conversation chooses (customer.toml [modules] runner_chat;
+      # docs/BACKGROUND.md §6b).
+      AGENT_VM_SERVER_CHAT: ${VM_SERVER_CHAT:-off}
       # The memory as cards (customer.toml [agent] memory = "cards", set by
       # wgd; docs/MEMORY.md §12); empty: files, as before.
       AGENT_MEMORY_CARDS: ${AGENT_MEMORY_CARDS:-}
