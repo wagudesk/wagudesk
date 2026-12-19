@@ -90,7 +90,7 @@ const TAG_MAX: usize = 40;
 /// folder's how-to.
 const RESERVED: [&str; 3] = ["skill", "tache", "readme"];
 /// Where a card may come from (`source:`, set by the server).
-const SOURCES: [&str; 6] = ["conversation", "tache", "page", "migration", "github", "espace-de-code"];
+const SOURCES: [&str; 7] = ["conversation", "tache", "page", "migration", "github", "espace-de-code", "import"];
 /// The header's keys this module knows, in the order they are written.
 const KNOWN: [&str; 8] = ["kind", "title", "tags", "pin", "source", "thread", "created", "updated"];
 
@@ -765,7 +765,7 @@ pub(crate) fn search_name(scope: &str, path: &str) -> String {
 }
 
 /// Today in the team's zone: a card's `created` and `updated`.
-fn today() -> String {
+pub(crate) fn today() -> String {
     chrono::Utc::now().with_timezone(&crate::schedule::tz()).format("%Y-%m-%d").to_string()
 }
 
@@ -795,7 +795,7 @@ fn set_key(text: &str, key: &str, value: Option<&str>) -> Result<String, String>
 }
 
 /// A skill's SKILL.md: its name (the folder), its description, its steps.
-fn skill_text(name: &str, description: &str, body: &str) -> Result<String, String> {
+pub(crate) fn skill_text(name: &str, description: &str, body: &str) -> Result<String, String> {
     let d = description.trim();
     if d.is_empty() || d.contains(['\n', '\r']) || d.chars().count() > 300 {
         return Err("a skill needs fields.description: one line (at most 300 characters) saying when to use it".into());
@@ -865,7 +865,7 @@ const FR: &str = "fr: ";
 
 /// A card as the page's editor may write it, said in French for people
 /// (`validate` speaks to the model).
-fn page_check(c: &Card) -> Result<(), String> {
+pub(crate) fn page_check(c: &Card) -> Result<(), String> {
     let title = c.title.trim();
     if title.is_empty() {
         return Err("Il faut un titre.".into());
@@ -1429,7 +1429,7 @@ fn joined(lines: &[&str]) -> String {
     lines[start..end].join("\n").trim_end().to_string()
 }
 
-fn piece(lead: &str, title: &str, body: String) -> Piece {
+pub(crate) fn piece(lead: &str, title: &str, body: String) -> Piece {
     let title = if title.trim().is_empty() { title_of(&body) } else { title.chars().take(TITLE_MAX).collect::<String>().trim().to_string() };
     let kind = if body.chars().count() > SHORT_ADVISED {
         Kind::Note

@@ -33,6 +33,11 @@
 //! POST /api/v1/memory/{scope}/migrate/undo {} -> {how: revert|rewrite, commit, message}
 //!      (« Revenir aux fichiers »; a member's own memory then holds
 //!      `.fiches-annule`: not migrated again by itself)
+//! POST /api/v1/memory/{scope}/import {dry_run: true, files:[{path, text?, size?, skip?}]}
+//!      -> {commit, format, label, items:[{n, from, kind, title, body, name, description, dropped, tags, status: new|same|conflict, selected, existing}], refused:[{path, reason}], ignored:[{path, reason}]}
+//!      {dry_run: false, expect, format, items:[{kind, title, body, name?, description?, tags?, replace?}]} -> {commit, added, replaced, message}
+//!      (import from another assistant, docs/BACKLOG.md 16, memory/import.rs:
+//!      one's own memory, the team's by an admin; one commit `Wagu-Import`)
 //! GET  /api/v1/memory/proposals              -> {proposals:[{login, branch, card, head, mine, files, log, diff}], can_decide}
 //!      (card: the card's id for a card's proposal `wagu/fiche-<login>/<id>`, else null;
 //!      a card's proposal also has change, same, conflict, main, before,
@@ -49,6 +54,7 @@
 //! site cannot send one through the gateway's cookie.
 
 use crate::memory::cards::{PageCardReq, PageWrite};
+use crate::memory::import::ImportReq;
 use crate::memory::{Memory, PageError, Scope, Trace};
 use crate::{App, Member};
 use axum::{
@@ -64,6 +70,9 @@ use std::sync::Arc;
 
 type St = State<Arc<App>>;
 
+/// An import's request: the export's text (import::TEXT_MAX) in JSON.
+const IMPORT_BODY_MAX: usize = 2 * crate::memory::import::TEXT_MAX;
+
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/api/v1/memory/proposals", get(proposals))
@@ -77,6 +86,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/memory/{scope}/cards/{*rest}", post(card_action))
         .route("/api/v1/memory/{scope}/migrate", post(migrate))
         .route("/api/v1/memory/{scope}/migrate/undo", post(unmigrate))
+        .route("/api/v1/memory/{scope}/import", post(import).layer(axum::extract::DefaultBodyLimit::max(IMPORT_BODY_MAX)))
         .with_state(app)
 }
 
@@ -447,6 +457,23 @@ async fn unmigrate(State(app): St, Path(scope): Path<String>, h: HeaderMap, Json
             tracing::info!(login = m.login, scope = ?scope, "memory back to files");
             Json(v).into_response()
         }
+        Err(e) => page(e),
+    }
+}
+
+/// POST /api/v1/memory/{scope}/import (docs/BACKLOG.md 16): the preview of
+/// another assistant's export (`dry_run`, the files the page read: nothing
+/// written), or the cards picked, one commit `Wagu-Import` on main as the
+/// preview read it (`expect`). One's own memory, the team's by an admin; a
+/// memory in cards (AGENT_MEMORY_CARDS).
+async fn import(State(app): St, Path(scope): Path<String>, h: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (m, mem, scope) = open!(app, h, Some(&scope));
+    if !crate::memory::cards::enabled() {
+        return err(StatusCode::NOT_FOUND, "la mémoire en fiches n'est pas activée pour cette équipe");
+    }
+    let Ok(req) = serde_json::from_value::<ImportReq>(body) else { return err(StatusCode::BAD_REQUEST, "dry_run, files [{path, text?, size?, skip?}] ; ou expect, format, items [{kind, title, body, name?, description?, tags?, replace?}]") };
+    match mem.page_import(scope, &m, req).await {
+        Ok(v) => Json(v).into_response(),
         Err(e) => page(e),
     }
 }

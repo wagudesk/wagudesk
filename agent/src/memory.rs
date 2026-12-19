@@ -80,6 +80,9 @@ use std::time::{Duration, Instant};
 /// child module, it uses this one's client and helpers.
 #[path = "cards.rs"]
 pub(crate) mod cards;
+/// Import from another assistant (docs/BACKLOG.md 16): a child module too.
+#[path = "import.rs"]
+pub(crate) mod import;
 
 /// Skills and notes read per repository (their titles, for the indexes).
 const SKILLS_MAX: usize = 60;

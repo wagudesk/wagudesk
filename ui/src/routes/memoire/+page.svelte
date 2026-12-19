@@ -25,6 +25,7 @@
   import { api, size } from '#lib/api.js'
   import Icon from '#lib/Icon.svelte'
   import Markdown from '#lib/Markdown.svelte'
+  import MemoryImport from '#lib/MemoryImport.svelte'
 
   const scope = $derived(page.url.searchParams.get('scope') === 'team' ? 'team' : 'me')
   const sel = $derived(page.url.searchParams.get('path') || '')
@@ -164,7 +165,18 @@
   function clearFilters() { q = ''; kindF = ''; tagF = ''; pinF = false; brokenF = false }
   const excerpt = (c) => (c.body || '').replace(/[#*_`>[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)
   const kio = (n) => `${(n / 1024).toFixed(1).replace('.', ',').replace(/,0$/, '')} Ko`
-  const SOURCE = { conversation: 'une conversation', tache: 'une tâche', page: 'la page Mémoire', migration: 'le passage en fiches', main: 'à la main' }
+  const SOURCE = { conversation: 'une conversation', tache: 'une tâche', page: 'la page Mémoire', migration: 'le passage en fiches', import: 'un autre assistant (import)', main: 'à la main' }
+
+  // Import from another assistant (docs/BACKLOG.md 16): one's own memory,
+  // the team's by an admin (MemoryImport.svelte).
+  let importing = $state(null)
+  const canImport = $derived(scope === 'me' || !!data?.can_undo)
+  async function imported(message) {
+    const s = importing
+    importing = null
+    notice = message
+    await loadFiles(s)
+  }
 
   // The card read: its text (the header left out: shown as fields), its
   // history, an old version shown on demand.
@@ -698,11 +710,15 @@
     {#if !data && !error}
       <p class="muted">Chargement…</p>
     {:else if data && showCards}
+      {#if importing === scope}
+        <MemoryImport {scope} onclose={() => (importing = null)} ondone={imported} />
+      {/if}
       <section class="cards" class:reading={!!card || !!editing} aria-label="Fiches">
         <div class="cbar">
           <div class="cnew">
             <input class="search" type="search" placeholder="Chercher dans les titres et les textes" aria-label="Chercher une fiche" bind:value={q} />
             <button class="btn newcard" disabled={busy} onclick={startNew}><Icon name="plus" size={15} /> Nouvelle fiche</button>
+            {#if canImport && importing !== scope}<button class="btn ghost importer" disabled={busy} onclick={() => { notice = ''; importing = scope }}><Icon name="folder" size={15} /> Importer</button>{/if}
           </div>
           <div class="filters" role="group" aria-label="Genre">
             <button class="filter" class:on={!kindF} aria-pressed={!kindF} onclick={() => (kindF = '')}>Toutes ({all.length})</button>
@@ -1064,8 +1080,8 @@
   .cfoot code { font: 12px var(--mono); }
   .link { border: 0; background: none; color: var(--accent-text); font: inherit; cursor: pointer; padding: 0; text-decoration: underline; }
   /* The editor (lot 5). */
-  .cnew { display: flex; gap: 8px; align-items: center; }
-  .cnew .search { flex: 1; min-width: 0; }
+  .cnew { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .cnew .search { flex: 1 1 220px; min-width: 0; }
   .newcard { flex: none; height: 38px; white-space: nowrap; }
   .ract { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
   .ract .btn.sm { margin-left: 0; }

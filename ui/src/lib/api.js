@@ -109,6 +109,8 @@ export const api = {
   memoryUnmigrate: (s) => call('POST', `/memory/${s}/migrate/undo`, {}),
   // The preview (dry_run), then the one commit at the previewed commit (expect).
   memoryMigrate: (s, body) => call('POST', `/memory/${s}/migrate`, body),
+  // Import from another assistant (docs/BACKLOG.md 16): the preview (dry_run, files) or the cards picked.
+  memoryImport: (s, body) => call('POST', `/memory/${s}/import`, body),
   // « Revenir à cette version » of a card (its id may hold a /): {status, message}.
   memoryRestore: (s, id, commit, expect) => call('POST', `/memory/${s}/cards/${id.split('/').map(encodeURIComponent).join('/')}/restore`, { commit, expect }),
   // The cards' editor (§12.6, lot 5): {status: saved|proposed|unchanged, message, id}.
