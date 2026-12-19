@@ -21,7 +21,7 @@
 // RUNNER_KEY), RUNNER_DATA (/data), RUNNER_IDLE_S (600), RUNNER_MAX_S
 // (3600), RUNNER_MAX_VMS (2), RUNNER_CPUS (1), RUNNER_MEMORY_MIB (1024).
 import { createKernel, bundledBoot, createImageFromKwsparse, bundledKernelUrl } from 'unkernel/node'
-import { createOps, cut } from './ops.js'
+import { createOps, cut, SYSTEM_SETUP } from './ops.js'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, createWriteStream, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -102,7 +102,7 @@ async function boot(login) {
     catch (e) { if (i > 300) throw e; await new Promise((r) => setTimeout(r, 200)) }
   }
   // Written data reaches the disk within ~2 s; a sync at every stop.
-  await kernel.exec('/bin/sh', ['-c', 'sysctl -qw vm.dirty_expire_centisecs=200 vm.dirty_writeback_centisecs=100 2>/dev/null; true'], AS_ROOT)
+  await kernel.exec('/bin/sh', ['-c', 'sysctl -qw vm.dirty_expire_centisecs=200 vm.dirty_writeback_centisecs=100 2>/dev/null; ' + SYSTEM_SETUP], AS_ROOT)
   await kernel.exec(BASH, ['-c', `mkdir -p ${WORK}`], AS_USER)
   const df = await run(kernel, 'df -m / | tail -n 1', [], { as: AS_ROOT, cwd: '/' }).catch(() => null)
   const diskMiB = Number(df?.out?.trim().split(/\s+/)[1]) || 0

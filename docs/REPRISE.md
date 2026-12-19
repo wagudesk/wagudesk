@@ -93,3 +93,8 @@ CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh wagulu esteban
   branche : vérifier la base (`git log -1`) en premier.
 - La VM de l'espace de code est Alpine (BusyBox) ; une écriture vide sans
   stdin bloquait (corrigé dans `ops.js`).
+- L'aarch64 émulé (unkernel) fausse le code ARM accéléré d'OpenSSL : `apk`
+  voyait « BAD signature » et « package integrity error » sur la VM serveur.
+  `OPENSSL_armcap=0` partout (`ops.js` : environnement de chaque commande,
+  `/etc/profile.d`, une règle doas pour `sudo`, qui est doas-sudo-shim) ;
+  vérifié par `tests/vm-runner.mjs` (`sudo apk update`, paquet installé).
