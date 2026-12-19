@@ -240,6 +240,8 @@ pub async fn main() -> Result<()> {
     }
     // Scheduled tasks and the departed members' threads (schedule.rs).
     schedule::spawn(app.clone());
+    // The server machine's background commands: their end told (vm/jobs.rs).
+    vm::jobs::spawn(app.clone());
     // Shared threads: the members gone lose their invitations (share.rs).
     share::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");

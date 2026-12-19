@@ -80,6 +80,10 @@ export const api = {
   pushTest: () => call('POST', '/push/test', {}),
   serverVm: () => call('GET', '/vm/server'),
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
+  // Its background commands (agent/src/vm/jobs.rs).
+  serverJobs: () => call('GET', '/vm/jobs'),
+  serverJob: (id) => call('GET', `/vm/jobs/${id}`),
+  serverJobStop: (id) => call('POST', `/vm/jobs/${id}/stop`, {}),
   // The machine of a conversation, browser or server (docs/BACKGROUND.md §6b).
   vmHost: (thread) => call('GET', `/vm/host${thread ? `?thread=${encodeURIComponent(thread)}` : ''}`),
   setVmHost: (body) => call('PUT', '/vm/host', body),

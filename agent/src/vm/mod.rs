@@ -24,6 +24,7 @@
 pub(crate) mod files;
 mod gitlink;
 mod hub;
+pub(crate) mod jobs;
 pub(crate) mod policy;
 mod wisp;
 
@@ -210,6 +211,7 @@ const FRAME_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 /// The workspace's routes (none when it is off).
 pub fn router(app: Arc<App>) -> Router {
     let Some(ws) = app.vm.clone() else { return Router::new() };
+    let app_jobs = app.clone();
     use axum::http::{HeaderName, HeaderValue};
     use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
     let header = |name: &'static str, value: &'static str| SetResponseHeaderLayer::overriding(HeaderName::from_static(name), HeaderValue::from_static(value));
@@ -243,7 +245,7 @@ pub fn router(app: Arc<App>) -> Router {
         // The frame's policy: everything from here; WebAssembly (unkernel's
         // JIT) and its blob: workers; embedded by the chat page only.
         .layer(header("content-security-policy", FRAME_CSP));
-    mcp.merge(page).merge(server)
+    mcp.merge(page).merge(server).merge(jobs::router(app_jobs))
 }
 
 /// The bearer of a member (the one wgd gives them for the MCP servers): the
@@ -696,16 +698,30 @@ impl Tools {
         ))
     }
 
-    #[tool(description = "Start a long command in the code workspace without waiting for it (builds, test suites): it runs in the background (bash -c, as `user`), its output (stdout and stderr) goes to a file, and you get a job id at once. Check it later with vm_job (state, exit code, the last lines; with `filter`, only the lines that match). Stopped after `timeout_s`. Background jobs end if the user reloads the chat page.")]
+    #[tool(description = "Start a long command in the code workspace without waiting for it (builds, test suites): it runs in the background (bash -c, as `user`), its output (stdout and stderr) goes to a file, and you get a job id at once. Check it later with vm_job (state, exit code, the last lines; with `filter`, only the lines that match). Stopped after `timeout_s`. On the machine in the user's browser, background jobs end if the page is reloaded or closed; on the server machine (a task, or a conversation the user switched to it) they go on with the page closed, within the machine's maximum age, and the user is notified when they end.")]
     async fn vm_exec_background(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<BgArgs>) -> Result<String, String> {
         let t = a.timeout_s.unwrap_or(300).clamp(1, 3600);
         if a.description.chars().count() > 200 || a.filter.as_deref().is_some_and(|f| f.len() > 500) {
             return Err("description: 200 characters at most; filter: 500".into());
         }
+        let c = caller(&parts)?;
         let id = format!("j{}", &Uuid::new_v4().simple().to_string()[..8]);
         let args = json!({ "id": id, "description": a.description, "command": a.command, "outpath": a.outpath, "timeoutS": t, "filter": a.filter, "cwd": a.cwd });
-        let out = self.call(&parts, &meta, "bg", args, Duration::from_secs(45)).await?;
-        Ok(format!("{out}\nCheck it with vm_job(id: \"{id}\")."))
+        tracing::info!(login = c.login, op = "bg", "vm call");
+        let (host, thread) = self.host(&c.login, &meta).await;
+        let note = thread.and_then(|th| self.ws.note_switch(th, host)).unwrap_or("");
+        let out = self.route_on(host, &c.login, "bg", args, Duration::from_secs(45)).await.map_err(|e| format!("{note}{e}"))?;
+        if host == Host::Server {
+            // The runner says the timeout it kept (its machine's age, RUNNER_MAX_S).
+            let kept = out["timeout_s"].as_u64().unwrap_or(t);
+            jobs::started(&self.app, &c.login, &id, thread, &a.description, &a.command, kept).await;
+            let text = out["text"].as_str().map_or_else(|| text(out.clone()), str::to_string);
+            return Ok(format!(
+                "{note}{text}\nIt runs on the server machine: it goes on if the user closes the page (until its timeout, {kept} s), they are notified when it ends and see it in Activité (Machine serveur), where its log is kept {} days.\nCheck it with vm_job(id: \"{id}\").",
+                jobs::KEEP_DAYS
+            ));
+        }
+        Ok(format!("{note}{}\nCheck it with vm_job(id: \"{id}\").", text(out)))
     }
 
     #[tool(description = "A background job of the code workspace (vm_exec_background): its state (running, finished with its exit code, timed out) and the last lines of its output (only those matching its filter, or `filter` here). `stop: true` stops it. Without `id`: the list of jobs.")]

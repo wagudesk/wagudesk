@@ -8,6 +8,8 @@
 //   agent -> runner  {"id": n, "login": "...", "op": "use|exec|read|...", "args": {...}}
 //   runner -> agent  {"id": n, "ok": true, "result": ...} | {"id": n, "ok": false, "error": "..."}
 //   runner -> agent  {"event": "state", "login": "...", "state": "booting|ready|error|off", "text": "..."}
+//   runner -> agent  {"event": "job", "login": "...", "id": "j…", "state": "done|failed|timeout|stopped|lost",
+//                     "exit": n, "seconds": n, "output": "its last 64 KiB", "text": "why (lost)"}
 //
 // One machine per member, booted at their first call, on a disk file of
 // their own (DATA/disks/<login>.img: made from unkernel's bundled template,
@@ -16,6 +18,12 @@
 // at most MAX_VMS at once. Written data reaches the disk within ~2 s, and
 // on every stop (sync). Its network: the agent's WISP (the same egress
 // policy as the browsers'), nothing else.
+//
+// Background commands (vm_exec_background, docs/BACKLOG.md 17): their
+// timeout shortened to what the machine has left before MAX_S; their end
+// told to the agent (the `job` event, within ~10 s), or their loss when the
+// machine stops first; their folders (~/.wgd/jobs/<id>, the default log in
+// it) deleted after JOBS_DAYS.
 //
 // env: RUNNER_AGENT (http://agent:3000), RUNNER_KEY (the agent's
 // RUNNER_KEY), RUNNER_DATA (/data), RUNNER_IDLE_S (600), RUNNER_MAX_S
@@ -37,6 +45,9 @@ const MAX_S = num('RUNNER_MAX_S', 3600)
 const MAX_VMS = num('RUNNER_MAX_VMS', 2)
 const CPUS = num('RUNNER_CPUS', 1)
 const MEMORY_MIB = num('RUNNER_MEMORY_MIB', 1024)
+// The agent shows the same (agent/src/vm/jobs.rs KEEP_DAYS).
+const JOBS_DAYS = 14
+const JOB_OUTPUT = 64 * 1024
 const WS = AGENT.replace(/^http/, 'ws')
 const LOGIN = /^[A-Za-z0-9._-]{1,64}$/
 const log = (...a) => console.log(new Date().toISOString(), ...a)
@@ -116,7 +127,7 @@ async function machine(login) {
   let m = vms.get(login)
   if (!m) {
     if (vms.size >= MAX_VMS) throw new Error(`the server's machines are all in use (${MAX_VMS} at once): try again in a few minutes`)
-    m = { kernel: null, booting: null, last: Date.now(), busy: 0, started: Date.now(), info: null }
+    m = { kernel: null, booting: null, last: Date.now(), busy: 0, started: Date.now(), info: null, jobs: new Set() }
     vms.set(login, m)
     m.booting = boot(login).then((b) => { m.kernel = b.kernel; m.info = b.info; return m }).catch((e) => {
       vms.delete(login)
@@ -133,6 +144,10 @@ async function stop(login, why) {
   vms.delete(login)
   try {
     const k = m.kernel ?? (await m.booting.catch(() => null))?.kernel
+    // The jobs that ended meanwhile told as such; the others are lost.
+    if (k && m.jobs.size) await jobsCheck(login, m, k).catch(() => {})
+    for (const id of m.jobs) send({ event: 'job', login, id, state: 'lost', text: why })
+    m.jobs.clear()
     if (k) {
       await k.exec('/bin/sh', ['-c', 'sync'], { ...AS_ROOT, timeout: 30_000 }).catch(() => {})
       await k.stop?.()
@@ -148,6 +163,41 @@ async function jobsRunning(kernel) {
   const r = await run(kernel, 'for j in "$HOME"/.wgd/jobs/*; do [ -d "$j" ] && [ ! -f "$j/exit" ] && kill -0 "$(cat "$j/wpid" 2>/dev/null)" 2>/dev/null && echo run; done; true', [], { timeoutMs: 20_000 }).catch(() => null)
   return !!r?.out?.includes('run')
 }
+
+// The tracked jobs that ended: "<id> <exit> <seconds> <stopped 0|1> <timeout>", or "<id> gone".
+const JOBS_DONE = `for id in "$@"; do j=$HOME/.wgd/jobs/$id
+  if [ -f "$j/exit" ]; then s=$(cat "$j/start" 2>/dev/null || echo 0); e=$(cat "$j/end" 2>/dev/null || echo "$s")
+    printf '%s %s %s %s %s\\n' "$id" "$(cat "$j/exit")" "$((e - s))" "$([ -f "$j/stopped" ] && echo 1 || echo 0)" "$(cat "$j/timeout" 2>/dev/null || echo 0)"
+  elif ! kill -0 "$(cat "$j/wpid" 2>/dev/null)" 2>/dev/null; then echo "$id gone"; fi
+done; true`
+
+/** The agent told of the jobs of `m` that ended (kept until it can be told). */
+async function jobsCheck(login, m, kernel) {
+  if (!m.jobs.size || m.checking || ws?.readyState !== 1) return
+  m.checking = true
+  try {
+    const r = await run(kernel, JOBS_DONE, [...m.jobs], { timeoutMs: 20_000 })
+    for (const line of r.out.split('\n').filter(Boolean)) {
+      const [id, a, b, c, d] = line.trim().split(/\s+/)
+      if (!m.jobs.has(id)) continue
+      let e
+      if (a === 'gone') e = { state: 'lost', text: 'its process is gone' }
+      else {
+        const [exit, seconds, stopped, timeout] = [Number(a), Number(b), c === '1', Number(d)]
+        const state = stopped ? 'stopped' : exit === 124 || (exit >= 128 && seconds >= timeout) ? 'timeout' : exit === 0 ? 'done' : 'failed'
+        const out = await run(kernel, `tail -c ${JOB_OUTPUT} -- "$(cat "$HOME/.wgd/jobs/$1/out")" 2>&1`, [id], { timeoutMs: 20_000 }).catch(() => null)
+        e = { state, exit, seconds, output: out?.out ?? '' }
+      }
+      if (ws?.readyState !== 1) break
+      send({ event: 'job', login, id, ...e })
+      m.jobs.delete(id)
+    }
+  } finally { m.checking = false }
+}
+
+setInterval(() => {
+  for (const [login, m] of vms) if (m.kernel && m.jobs.size) void jobsCheck(login, m, m.kernel).catch((e) => log(login, 'jobs:', e?.message ?? e))
+}, 10_000).unref()
 
 // ---------- the member's console (docs/BACKGROUND.md §6b) ----------
 // One shell per member on her machine, kept while the drawer is closed;
@@ -241,6 +291,19 @@ const ops = {
     return lines.join('\n')
   },
   ...fileOps,
+  /** A background command: its timeout within what the machine has left (MAX_S); then watched (jobsCheck). */
+  async bg(kernel, args, m) {
+    const left = Math.floor(MAX_S - (Date.now() - m.started) / 1000) - 30
+    if (left < 60) throw new Error(`the server machine reaches its maximum age (${MAX_S} s after it started) in ${Math.max(0, left + 30)} s: stop it (vm_stop), then start the job again on a fresh one (its files are kept)`)
+    const asked = Math.max(1, Number(args.timeoutS) || 300)
+    const timeoutS = Math.min(asked, left)
+    // Folders of jobs older than JOBS_DAYS: gone (their default log with them).
+    await run(kernel, 'find "$HOME/.wgd/jobs" -mindepth 1 -maxdepth 1 -type d -mtime +"$1" -exec rm -rf {} + 2>/dev/null; true', [String(JOBS_DAYS)], { timeoutMs: 20_000 }).catch(() => {})
+    let text = await fileOps.bg(kernel, { ...args, timeoutS })
+    m.jobs.add(args.id)
+    if (timeoutS < asked) text += `\nNOTE: timeout shortened from ${asked} s to ${timeoutS} s: this server machine stops at its maximum age (${MAX_S} s after it started).`
+    return { text, timeout_s: timeoutS }
+  },
 }
 
 async function handle({ id, login, op, args }) {
@@ -254,7 +317,7 @@ async function handle({ id, login, op, args }) {
       try { const st = statSync(join(DATA, 'disks', `${login}.img`)); disk = { size: st.size, used: st.blocks * 512 } } catch {}
       let jobs = ''
       if (m?.kernel) jobs = await fileOps.job(m.kernel, {}).catch(() => '')
-      return reply(id, { ok: true, result: { state: !m ? 'off' : m.kernel ? 'ready' : 'booting', disk, jobs, idle_s: IDLE_S, last: m ? new Date(m.last).toISOString() : null } })
+      return reply(id, { ok: true, result: { state: !m ? 'off' : m.kernel ? 'ready' : 'booting', disk, jobs, idle_s: IDLE_S, max_s: MAX_S, jobs_days: JOBS_DAYS, started: m ? new Date(m.started).toISOString() : null, last: m ? new Date(m.last).toISOString() : null } })
     }
     if (op === 'reset') {
       await stop(login, 'reset')
@@ -302,6 +365,8 @@ function connect() {
 async function shutdown() {
   log('stopping')
   await Promise.all([...vms.keys()].map((l) => stop(l, 'runner stopping')))
+  // The last events (jobs lost) out to the agent first.
+  await new Promise((r) => setTimeout(r, 300))
   process.exit(0)
 }
 process.on('SIGTERM', shutdown)

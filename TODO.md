@@ -97,7 +97,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 14. Modèle par tâche ou sous-agent, fournisseur de secours (M–L) — existe : modèle de l'équipe, BYOK
 - [ ] 15. Catalogue et import de skills (M–L)
 - [ ] 16. Import depuis un autre assistant (M)
-- [ ] 17. Exécution persistante hors du navigateur (L) — la VM serveur existe (lot 4, 2026-12-12) pour les tâches planifiées et de fond, et dans les conversations au choix (§6b, 2026-12-19) ; manque : lancer un job depuis le chat sans tâche, journaux et conservation affichés
+- [x] 17. Exécution persistante hors du navigateur (L) — fait 2026-12-19 (feat/issue-19-jobs) : un `vm_exec_background` sur la machine serveur (tâche, ou conversation passée sur le serveur avec `runner_chat`) continue page fermée ; durée limitée par `RUNNER_MAX_S`, arrêt, sortie, journal et conservation (14 jours) dans « Activité › Planifiées › Machine serveur », notification à la fin (docs/BACKLOG.md 17)
 - [ ] 18. Actions composées sans le modèle (L)
 - [ ] 19. API et CLI de pilotage, IDE (M–L)
 - [ ] 20. Voix et transcription (M)

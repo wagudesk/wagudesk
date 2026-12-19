@@ -644,6 +644,9 @@ try {
   await startAgent({ AGENT_VM: 'on', AGENT_VM_DIR: vmDir, AGENT_ATTACH_DIR: join(dir, 'attach'), GIT_URL: `http://127.0.0.1:${vmGitSrv.address().port}`, INTERNAL_KEY: VKEY })
   x = await call('GET', '/api/v1/me')
   check(x.json.code === true, 'me: code workspace on', x.json)
+  // Backlog 17: no server machine (no RUNNER_KEY): no server jobs either.
+  const i19Jobs = await call('GET', '/api/v1/vm/jobs')
+  check(i19Jobs.status === 404 && x.json.server_vm === false, `i19: GET /vm/jobs without a server machine: 404 (${i19Jobs.status})`)
   let r = await fetch(`${BASE}/vm/frame.html`)
   check(r.status === 200 && (await r.text()).includes('FRAME') && /wasm-unsafe-eval/.test(r.headers.get('content-security-policy') || '') && r.headers.get('cross-origin-embedder-policy') === 'require-corp',
     'frame served with its own CSP, cross-origin isolated', [r.status, r.headers.get('content-security-policy')])
