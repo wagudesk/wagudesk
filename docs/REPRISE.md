@@ -2,49 +2,50 @@
 
 Ce fichier sert à reprendre sans relire la conversation.
 
-## État
+## État (19 décembre 2026, soir)
 
-Tout est **mergé dans `main` (`37344be`), poussé et déployé**. Aucune
-branche en dehors de `main`, aucun worktree (ménage du 19 décembre ;
-`feat/llm-byok`, remplacée par `wgd byok set-endpoint`, supprimée).
-Tests au dernier passage : agent 110, `tests/agent.mjs` 855/855,
-`tests/git-mcp.mjs` 95/95, `tests/cp.mjs` 164/164, `tests/vm-ops.mjs` 27/27.
+Tout est **mergé dans `main` (`0492973`), poussé et déployé** (6 releases
+dans la journée, toutes vertes). Plus aucune issue GitHub ouverte. Aucune
+branche hors de `main`, aucun worktree. Derniers tests (integ/8) :
+`tests/agent.mjs` 1175/1175, `tests/cp.mjs` 190/190, `tests/git-mcp.mjs`
+95/95, `tests/vm-runner.mjs` 65/65 (76 avec Chromium), `tests/shot.mjs`
+26/26, `tests/site-tools.sh` sans échec ; cargo vert.
 
-En prod :
-- UI-3 de l'audit : « Activité », page par tâche, compte rendu, sous-agent à
-  côté, éditeur complet (7C), notifications Web Push (« Sur cet appareil »).
-- Fiches 03 (skill proposé), 04 (relance de facture échue en brouillon, sans
-  modèle), 05 (tâche ponctuelle `at:`, fuseau `tz:`), 08 (recherche plein
-  texte, `conversation_search`).
-- Fiche 09 : conversations, fils de tâches et tâches planifiées partagés ;
-  une admin liste et retire les invitations, anciens propriétaires compris.
-- Fiche 10 : journal des actions sensibles, export CSV, 365 jours.
-- **Fiche 11 connecteurs** : catalogue `agent/connectors.toml`, page
-  « Connecteurs » pour les admins seulement, lecture seule.
-- **Fiche 13 pull requests** : PR en brouillon après confirmation, état des
-  tests ; jeton de l'agent écrit par wgd-cp depuis l'App GitHub
-  (`cp/src/gh_app.rs`), sans lui la fonction est absente.
-- Mémoire en fiches : tout le code ; **wagulu est passé en fiches**,
-  lagouttedor reste en fichiers.
+Fait aujourd'hui (détails : docs/BACKLOG.md, docs/PROJECT.md) :
+- **VM navigateur ou serveur au choix** par conversation (docs/BACKGROUND.md
+  §6b, module `runner_chat`), console serveur dans le tiroir.
+- **Bug corrigé** : `apk` « BAD signature » sur l'aarch64 émulé
+  (`OPENSSL_armcap=0`, voir Pièges).
+- Pull requests : Checks devenu facultatif (l'App n'a que Commit statuses).
+- Issues #1 à #29 toutes fermées : photos du chat vers le site et
+  `image_read` par adresse web (#29, #2), `page_check` et captures
+  `page_screenshot` (#3), sources `src/` (#4), procédures (#8), Telegram
+  (#9), navigateur sans JavaScript (#14), modèle par tâche et secours (#16),
+  catalogue de skills (#17), import d'un autre assistant (#18), jobs serveur
+  (#19), routines (#20), jetons API et `scripts/wgd-chat` (#21), dictée (#22),
+  PWA téléphone (#23), point d'accès vérifié et docs/SELF-HOSTING.md (#24),
+  MQTT (#25), export de trajectoires (#26).
+- **Tous éteints par défaut par équipe** (`[modules]` de customer.toml ou
+  page superadmin) : runner_chat, browser, procedures, telegram, voice,
+  routines, api, mqtt, trajectories, shot ; `[agent] skills`.
 
-## Issues GitHub ouvertes
+## À décider / faire par l'utilisateur
 
-- P1 : #28 mémoire en fiches (wagulu migré : à fermer), #14
-  navigateur interactif (12), #9 messagerie (07, Telegram le moment venu),
-  #8 procédures en plusieurs étapes (06).
-- P2 : #16 à #26 (fiches 14 à 24).
-- Notes de l'assistant : #2 `image_read` par adresse web, #3 audit en
-  lecture seule du rendu publié, #4 sources `.svelte` dans les propositions.
-
-## À faire par l'utilisateur
-
-1. wagulu est en fiches : essai réel (`tests/run-persona.sh wagulu <login>`)
-   quelques jours, puis lagouttedor avec son accord (`wgd team lagouttedor set
-   --memory cards --remote`). Retour arrière : docs/PROJECT.md §11b.
-2. Essai des notifications sur téléphone (iPhone : WaguDesk sur l'écran
-   d'accueil d'abord).
-3. Fiche 04 en vrai : une boîte avec un dossier Brouillons, une tâche
-   `event: facture-echue` ; attention aux échéances stockées à minuit local.
+1. Allumer les modules voulus par équipe, puis les essayer en vrai.
+2. **Captures (#3)** : installer le service partagé wgd-shot sur le serveur
+   (docs/deploy.md « Page screenshots ») : pas fait, attend ton accord.
+3. **Pull requests** : connecter le GitHub de l'équipe (installer l'App sur
+   son org, `wgd github <id> connect`, `add` des dépôts) : wagulu n'a aucun
+   dépôt sur son GitHub aujourd'hui.
+4. **wagulu** : depuis #24, son point d'accès compte comme le sien (coûts par
+   tâche plus affichés, jetons comptés) ; `wgd byok wagulu set-endpoint` de
+   nouveau ferait passer les vérifications (outils, images).
+5. Permissions trop larges du jeton/App GitHub (administration, secrets,
+   création de dépôts) : à réduire (voir la conversation du 19).
+6. Choix par défaut pris par les agents, à confirmer : listés dans chaque
+   fiche de docs/BACKLOG.md (« choix par défaut, à confirmer »).
+7. Toujours : wagulu en fiches à essayer, puis lagouttedor ; notifications sur
+   téléphone ; fiche 04 en vrai.
 
 ## Prochaines tâches
 
@@ -98,3 +99,13 @@ CHROMIUM=… PUPPETEER=… tests/workspace-browser.sh wagulu esteban
   `OPENSSL_armcap=0` partout (`ops.js` : environnement de chaque commande,
   `/etc/profile.d`, une règle doas pour `sudo`, qui est doas-sudo-shim) ;
   vérifié par `tests/vm-runner.mjs` (`sudo apk update`, paquet installé).
+- Intégrer des branches en parallèle : `git add -A` dans un worktree qui a
+  un lien `ui/node_modules` l'a commité (corrigé, `.gitignore` couvre les
+  liens). Vérifier `git status` après chaque merge (un merge en conflit non
+  commité est passé une fois). `tests/agent.mjs` : ne pas résoudre ses
+  conflits à la main (des blocs se découpent) ; repartir d'une version saine
+  et y insérer les blocs entiers, ou `git merge-file`.
+- Chaque worktree a son `target/` (5 à 14 Go) : le disque s'est rempli une
+  fois ; effacer le `target/` d'un worktree fini.
+- Tests avec Chromium : `env -u LD_LIBRARY_PATH` (sinon glibc incompatible) ;
+  `tests/shot.mjs` veut aussi `openssl`, `tests/cp.mjs` `age` et `rsync`.
