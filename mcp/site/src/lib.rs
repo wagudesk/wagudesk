@@ -13,6 +13,7 @@
 //! every site of main into a new live release), `mcp-site sites` (their
 //! names, one per line).
 
+mod audit;
 mod gitapi;
 mod internal;
 mod repo;
@@ -234,6 +235,17 @@ struct HistoryArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct PageCheckArgs {
+    /// Which of the team's sites (default "main").
+    #[serde(default)]
+    site: Option<String>,
+    /// The page on that site: a path ("/", "/a-propos/", "/css/main.css",
+    /// a query allowed) or its full address on the site. Default "/".
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RevertArgs {
     /// Commit of the change to undo, as listed by site_history.
     commit: String,
@@ -378,6 +390,26 @@ impl Site {
     #[tool(description = "The last changes published on a live website (who, when, what), to find one to undo.")]
     async fn site_history(&self, Parameters(a): Parameters<HistoryArgs>) -> Result<String, String> {
         op(|c| repo::history(c, a.site.as_deref()))
+    }
+
+    #[tool(description = "Check a page of one of the team's live websites as visitors get it: HTTP status, every response header (Content-Security-Policy, cache, content type, redirects…) and size. Read only, no proposal needed; the team's own sites only (not previews, not other addresses). It does not render the page: no screenshot.")]
+    async fn page_check(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<PageCheckArgs>) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let site = a.site.unwrap_or_else(|| repo::MAIN.to_string());
+        // The site must exist on main (its address comes from SITE_URL).
+        let base = op(|cfg| {
+            if !repo::valid_site(&site) || !repo::sites(cfg)?.contains(&site) {
+                anyhow::bail!("no site `{site}` (site_overview lists the team's sites)");
+            }
+            Ok(cfg.site_url(&site))
+        })?;
+        let url = audit::page_url(&base, a.path.as_deref().unwrap_or("/")).map_err(|e| format!("{e:#}"))?;
+        tracing::info!(login = %c.login, %url, "page_check");
+        let connect = std::env::var("SITE_CONNECT").ok();
+        tokio::task::spawn_blocking(move || audit::check(&url, connect.as_deref()))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))
     }
 
     #[tool(description = "Prepare a proposal that undoes a past publication (commit from site_history). It is previewed and published like any proposal.")]

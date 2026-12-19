@@ -53,6 +53,7 @@
   - [x] Mail, DNS, compta : `wgd team-secret`, page d'équipe, coffre (pas sops) — testé en local (`tests/cp.mjs`), sur main, à installer
   - [ ] Hébergement : rien ne lit ce secret aujourd'hui (pas de déploiement vers un hébergement externe)
   - [ ] D3 avant les sauvegardes en ligne : `migrate` a mis `<id>/age` (clé des sauvegardes) dans le coffre du serveur (docs/CONTROL-PLANE.md §9)
+- [ ] Notes de l'assistant sur le site (issues #3, #4) — codé le 2026-12-19, branche `feat/issue-3-4-site` (docs/PROJECT.md §11) : outil `page_check` de mcp-site (statut et en-têtes HTTP d'une page des sites de l'équipe seulement, lecture seule, sans proposition ; pas de capture : trop lourd pour 1,9 Gio) ; sources front-end (`.svelte`, `.vue`, `.ts`, `.scss`…) acceptées dans `sites/<site>/src/`, jamais publié. Reste : essayer `page_check` en prod (le conteneur joint le Caddy de l'hôte par l'adresse publique ; sinon `SITE_CONNECT`)
 - [ ] Ajouter un site — codé (2026-12-11) : mcp-site multi-site, `wgd site <id> add|remove|list`, carte « Sites », limite par équipe (docs/CONTROL-PLANE.md §12.2) ; dans main, déployé avec les releases du 2026-12-12/13 ; reste : domaine propre (plus tard)
 - [x] BYOK pour le service LLM (cache la pastille de crédit IA) — wgd byok, pages, wgd-cp installé
 - [x] Ajouter ou retirer des membres, changer les rôles — wgd member, pages, wgd-cp installé (essayé en prod : ajout puis retrait)

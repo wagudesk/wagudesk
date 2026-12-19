@@ -1102,6 +1102,7 @@ or an admin.
 | `proposal_discard proposal` | its author or an admin; remove the branch (also on GitHub), the preview |
 | `site_history` | the last 15 changes of `main` (first parent: one per publication) |
 | `publication_revert commit` | a new proposal whose commit undoes a publication (mcp-git: `merge-tree` against its first parent; checked); previewed and published like any other |
+| `page_check [site] [path]` | issue #3 (`audit.rs`): a page of one of the team's **live** sites as visitors get it: `GET`, HTTP status, every response header (`Set-Cookie` values hidden), body size (read up to 4 MiB), time; read only, anyone, no proposal, not journaled (public data). The address is built from `SITE_URL` (`site` must exist on main; `path` = a path of that site, query allowed, or a full address starting with the site's): never another host, not the previews. No redirect followed (the `Location` is shown). Reached **by the public name, like a visitor**: on the server the containers reach the host's Caddy through its public address (the hairpin the hosted MCP calls used until 2026-12-10); `SITE_CONNECT=host:port` (compose, empty by default) connects there instead, keeping the name (Host, SNI). Locally (`*.localhost`) it does not reach the local edge: the error says so |
 
 Paths: content tools take the paths of `site_overview` (`a-propos.md`,
 `creations/collier`), resolved inside `content/`. Errors are tool results
@@ -1115,11 +1116,41 @@ with `isError`, worded for the model to act on.
   path is outside `sites/main/`, under `config/`, `themes/`, `public/`,
   `resources/`, hidden, `go.mod`/`package.json`, not a site file type
   (text: html, css, js, md, toml, yaml, json, svg, xml, txt…, ≤ 256 KiB;
-  media: png, jpg, webp, avif, gif, ico, woff(2), pdf, ≤ 5 MiB), when the
+  media: png, jpg, webp, avif, gif, ico, woff(2), pdf, ≤ 5 MiB; front-end
+  sources, below), `node_modules` at any depth, when the
   archive holds a symbolic link, when `hugo.toml` breaks its rules (below),
   or when the site does not build (Hugo's error with `file:line`;
   `--logLevel error`, not `--quiet`, which hides errors). Before mcp-git, a
   broken change was saved and reported; now it is refused.
+- **No screenshot** (issue #3, not done): rendering a page needs a
+  headless browser (Chromium: ~250 MB more in the mcp-site image, 150 to
+  400 MB of RAM per page while it renders, more for a big page) in every
+  stack, on a server with 1.9 GiB for all of them. What it would take: one
+  shared renderer per server (not per stack), started on demand, one page
+  at a time, with a memory cap (cgroup) and a timeout, reaching only the
+  teams' site names (same rule as `page_check`), the image written to the
+  thread's files for the model (`image_read`); or a bigger server. Until
+  then the rendering is seen in the person's browser (preview link, live
+  site).
+- **Front-end sources** (issue #4, `SOURCE_EXT`/`SOURCE_DIR` in
+  `repo.rs`): `.svelte`, `.vue`, `.ts`, `.tsx`, `.jsx`, `.mts`, `.cts`,
+  `.cjs`, `.scss`, `.sass`, `.less`, `.astro` are accepted **only under the
+  site's `src/`** (`sites/<site>/src/…`, text limit 256 KiB), refused
+  anywhere else (`assets/`, `static/`, `layouts/`, `content/`: a file in a
+  page bundle would be copied to the site). Hugo neither reads nor
+  publishes `src/`: it is not one of the standard directories the Hugo lock
+  pins, and mounts cannot be changed. What is published is checked as
+  before. **The bundle**: nothing is compiled on the server (no npm, no
+  `package.json` at the site's root, no `node_modules`). Compile in the code
+  workspace (the VM, §11c) or on a computer, with the output in the site,
+  e.g. `src/` holds `main.ts`, `App.svelte` and a `package.json` (allowed
+  there), and `npx vite build --outDir ../assets/js/app --emptyOutDir`
+  (or `esbuild src/main.ts --bundle --minify --outfile=assets/js/app.js`)
+  writes the bundle; a template loads it like the theme's script
+  (`resources.Get "js/app.js" | minify | fingerprint`, SRI, `defer`; the
+  site's CSP refuses inline scripts and other hosts). Commit the sources and
+  the bundle together (one push or one `src_apply`): the check builds Hugo
+  with the bundle only. A bundle under `static/js/` is served as is.
 - **Hugo lock** (`mcp/site/hugo-lock.toml`, in the image): merged by
   mcp-site over the site's `hugo.toml` (recursive, keys without case, lock
   wins) into a temp config for every build: standard directories only, no
@@ -1149,7 +1180,7 @@ with `isError`, worded for the model to act on.
 - **CLI for `wgd`** (`docker exec … mcp-site`): `build-live` (main from
   mcp-git into a new live release).
 - Test: `tests/site-tools.sh <workspace clone>` (both binaries, mcp-git
-  seeded from a throwaway copy, admin and member over MCP, 78 checks, no
+  seeded from a throwaway copy, admin and member over MCP, 109 checks, no
   stack needed): content, design through mcp-git's tools (checked), build
   errors refused, paths outside the site refused, the Hugo lock (getenv,
   remote resources, hugo.toml keys), rights, `proposal_list`, history and
@@ -1885,7 +1916,7 @@ Kept for the decisions it explains:
 | Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, `/v2/` redirects, one chat turn with the model | 15/15 (2026-12-10, wgd-agent, a fake model: `tests/fake-llm.mjs`; passwords from P1/P2 when the stack's secrets are not in gopass) |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
-| Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches; several sites (a proposal per site, live-<name>, the check, a site removed on main) | 100/100 |
+| Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches; several sites (a proposal per site, live-<name>, the check, a site removed on main); front-end sources in `src/` only (issue #4), `page_check` limits (issue #3) | 109/109 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=$PWD/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained; an absolute path: the hooks run it from the repository) | §11a: tools, rules, internal API (log by path with trailers, diff, literal paths, merge of a given commit, branch-delete with expect, no secret in a personal repository: tools and pushes), git over HTTP + hooks, check, sync, `repos` (backlog 13) | 95/95 (2026-12-13) |
 | Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password form (wrong password, by email, too many tries, no form token), screenshots (`SHOTS`), basic auth back after | 39/39 |

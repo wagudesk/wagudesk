@@ -138,6 +138,18 @@ r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"customer.
 for bad in "sites/main/config/_default/hugo.toml" "sites/main/.htaccess" "sites/main/themes/x/layouts/a.html" "sites/main/static/run.sh"; do
   r=$(gcall member file_write "$(jq -nc --arg b "$B_D" --arg p "$bad" '{branch:$b,path:$p,content:"x"}')"); check "refused: $bad" "$r" '.isError and (.text | test("refused"))'
 done
+# Issue #4: front-end sources in the site's src/ (never published), not elsewhere.
+r=$(gcall member file_write "$(jq -nc --arg b "$B_D" '{branch:$b,path:"sites/main/src/Carousel.svelte",content:"<script>let i = 0</script>\n<button on:click={() => i++}>{i}</button>\n"}')")
+check "src/*.svelte accepted (not published)" "$r" '.isError | not'
+for bad in "sites/main/assets/js/Carousel.svelte" "sites/main/static/js/app.ts" "sites/main/layouts/x.vue" "sites/main/src/node_modules/a/index.js"; do
+  r=$(gcall member file_write "$(jq -nc --arg b "$B_D" --arg p "$bad" '{branch:$b,path:$p,content:"x"}')"); check "refused: $bad" "$r" '.isError and (.text | test("refused"))'
+done
+r=$(call member proposal_preview "$(jq -nc --arg p "$D" '{proposal:$p}')"); ptok=$(text "$r" | grep -o 'https://preview.test/[0-9a-f]*/' | head -1 | cut -d/ -f4)
+check "src/ is not in the build" "{}" "$( [ -n "$ptok" ] && [ -f "$t/www/preview/$ptok/index.html" ] && ! find "$t/www/preview/$ptok" -name '*.svelte' | grep -q . && [ ! -e "$t/www/preview/$ptok/src" ] && echo true || echo false)"
+# Issue #3: page_check reads the team's own sites only (here unreachable: no edge).
+r=$(call member page_check '{"path":"https://evil.example/"}'); check "page_check: another address refused" "$r" '.isError and (.text | test("own sites only"))'
+r=$(call member page_check '{"site":"nope"}'); check "page_check: unknown site refused" "$r" '.isError and (.text | test("no site"))'
+r=$(call member page_check '{"path":"/a-propos/"}'); check "page_check: the site's address, by its public name" "$r" '.isError and (.text | test("https://site.test/a-propos/ could not be reached"))'
 CSS=$(show main:sites/main/assets/css/main.css)
 css=$(grep -v '^\s*$' <<<"$CSS" | while IFS= read -r l; do [ "$(grep -cF -- "$l" <<<"$CSS")" = 1 ] && { printf '%s' "$l"; break; }; done)
 r=$(gcall member file_replace "$(jq -nc --arg b "$B_D" --arg o "$css" '{branch:$b,path:"sites/main/assets/css/main.css",old:$o,new:($o + "\n/* refonte */"),message:"Refonte CSS"}')")

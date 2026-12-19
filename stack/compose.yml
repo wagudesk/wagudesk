@@ -67,6 +67,10 @@ services:
       # Site editor: live site and preview addresses (the public edge).
       SITE_URL: https://${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
       PREVIEW_URL: https://preview-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}/
+      # page_check reaches the sites by their public names (the edge);
+      # host:port to connect to instead, if the server's own address is
+      # not reachable from its containers (unset: public DNS).
+      SITE_CONNECT: ${SITE_CONNECT:-}
       # The code (workspace repository) is mcp-git's: reads, commits,
       # merges through its internal API; it calls /internal/check here.
       GIT_URL: http://mcp-git:8000
