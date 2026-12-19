@@ -405,6 +405,7 @@ impl Db {
         sqlx::raw_sql(crate::procedure::SCHEMA).execute(&pool).await.context("procedures schema")?;
         sqlx::raw_sql(crate::telegram::SCHEMA).execute(&pool).await.context("telegram schema")?;
         sqlx::raw_sql(crate::vm::jobs::SCHEMA).execute(&pool).await.context("vm jobs schema")?;
+        sqlx::raw_sql(crate::tokens::SCHEMA).execute(&pool).await.context("tokens schema")?;
         Ok(Self(pool))
     }
 

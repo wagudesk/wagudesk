@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# wgd-chat: a small terminal client for a wagudesk chat, with a member's
+# personal API token (the chat's page « Accès API »; agent/src/tokens.rs,
+# docs/PROJECT.md « Accès API »). It does what the member can do in her own
+# conversations: send, follow the answer, answer a confirmation, stop.
+#
+#   export WGD_URL=https://chat-<team>.desk.example  WGD_TOKEN=wgdp_…
+#   wgd-chat send "Quelles factures sont échues ?"      # a new conversation
+#   wgd-chat send -t <thread> "Et pour janvier ?"        # the same one
+#   wgd-chat answer <thread> <call> oui|non             # a confirmation
+#   wgd-chat help
+#
+# Needs bash, curl and jq. The token never appears on a command line (ps):
+# curl reads its header from a pipe.
+# Exit: 0 done, 1 error, 3 a confirmation waits for your answer.
+set -euo pipefail
+
+die() { printf 'wgd-chat: %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 est nécessaire"; }
+
+usage() {
+  cat <<'EOF'
+wgd-chat : vos conversations wagudesk dans un terminal.
+
+Réglages (variables d'environnement) :
+  WGD_URL     l'adresse du chat, ex. https://chat-equipe.desk.example
+  WGD_TOKEN   votre jeton personnel (wgdp_…, page « Accès API » du chat)
+
+Commandes :
+  me                         qui je suis pour le chat
+  threads                    mes conversations (id, état, titre)
+  tasks                      mes tâches (en cours, en attente, finies)
+  new                        crée une conversation, affiche son id
+  send [-t ID] TEXTE         envoie un message (nouvelle conversation sans -t)
+                             et affiche la réponse au fil de l'eau
+  show ID                    la conversation et ses confirmations en attente
+  follow ID                  suit la réponse en cours
+  answer ID APPEL oui|non    répond à une confirmation, puis suit la suite
+  stop ID                    arrête la réponse en cours
+
+Code de sortie : 0 fini, 1 erreur, 3 une confirmation attend votre réponse.
+EOF
+}
+
+case "${1:-help}" in help | -h | --help) usage; exit 0 ;; esac
+need curl
+need jq
+[ -n "${WGD_URL:-}" ] || die "WGD_URL : l'adresse du chat"
+[ -n "${WGD_TOKEN:-}" ] || die "WGD_TOKEN : votre jeton personnel (page « Accès API »)"
+case "$WGD_TOKEN" in wgdp_*) ;; *) die "WGD_TOKEN : un jeton wgdp_… de la page « Accès API »" ;; esac
+BASE="${WGD_URL%/}/api/v1"
+
+auth() { printf 'Authorization: Bearer %s\n' "$WGD_TOKEN"; }
+
+# api METHOD PATH [JSON]: the answer's body; its error on stderr (exit 1).
+api() {
+  local out code body args
+  args=(-sS -X "$1" -H 'Content-Type: application/json' -H 'Accept: application/json' -w '\n%{http_code}')
+  if [ $# -ge 3 ]; then args+=(--data-binary "$3"); fi
+  out=$(curl "${args[@]}" -H @<(auth) "$BASE$2") || die "le chat ne répond pas ($WGD_URL)"
+  code=${out##*$'\n'}
+  body=${out%$'\n'*}
+  if [ "$code" -ge 400 ]; then
+    die "$(jq -r '.error // empty' <<<"$body" 2>/dev/null || true) (HTTP $code)"
+  fi
+  printf '%s' "$body"
+}
+
+uuid() {
+  if [ -r /proc/sys/kernel/random/uuid ]; then cat /proc/sys/kernel/random/uuid
+  elif command -v uuidgen >/dev/null; then uuidgen | tr 'A-Z' 'a-z'
+  else die "pas de générateur d'UUID (uuidgen)"; fi
+}
+
+# A message as the terminal shows it: the assistant's text, its tool calls
+# and their results, the confirmations it asks for.
+SHOW='
+  def line: (. // "") | split("\n")[0] | .[0:200];
+  .role as $r | .parts[]? |
+  if .type == "text" and $r == "assistant" then .text
+  elif .type == "tool_call" then "  → \(.name)"
+  elif .type == "tool_result" then "  ← \(if .ok then "ok" else "erreur" end) : \(.text | line)"
+  elif .type == "gate" then "  ? À confirmer : \(.name) \(.args // {} | tojson | .[0:300])\n    → wgd-chat answer \($T) \(.id) oui|non"
+  elif .type == "error" then "  ! \(.text)"
+  else empty end'
+
+show_msg() { jq -r --arg T "$1" "$SHOW"; }
+
+count() { api GET "/threads/$1" | jq '.messages | length'; }
+
+# follow THREAD N0: the run's messages as they come (SSE), until it ends;
+# then whatever came before the stream was open (messages after the N0th).
+follow() {
+  local t=$1 n0=$2 seen=" " ev="" data="" line status="" first=1 pid
+  exec 3< <(exec curl -sSN -H @<(auth) -H 'Accept: text/event-stream' "$BASE/threads/$t/events")
+  pid=$!
+  while :; do
+    # Running now: the stream says so at once; nothing within 3 s: it ended.
+    if [ $first = 1 ]; then
+      IFS= read -r -t 3 -u 3 line || { status=ended; break; }
+    else
+      IFS= read -r -u 3 line || break
+    fi
+    line=${line%$'\r'}
+    case "$line" in
+      'event:'*) ev=${line#event:}; ev=${ev# } ;;
+      'data:'*) data=${line#data:}; data=${data# } ;;
+      '')
+        [ -z "$ev" ] && continue
+        first=0
+        case "$ev" in
+          message)
+            seen+="$(jq -r '.id' <<<"$data") "
+            show_msg "$t" <<<"$data"
+            ;;
+          run)
+            status=$(jq -r '.status' <<<"$data")
+            [ "$status" != running ] && break
+            ;;
+          revoked) status=revoked; break ;;
+        esac
+        ev="" data=""
+        ;;
+    esac
+  done
+  exec 3<&-
+  kill "$pid" 2>/dev/null || true
+  # What the stream did not show (said before it was open), then the state.
+  local th
+  th=$(api GET "/threads/$t")
+  jq -c --argjson n "$n0" '.messages[$n:][]' <<<"$th" | while IFS= read -r m; do
+    case "$seen" in *" $(jq -r '.id' <<<"$m") "*) ;; *) show_msg "$t" <<<"$m" ;; esac
+  done
+  if [ "$(jq '.gates | length' <<<"$th")" -gt 0 ]; then
+    printf '\n%s\n' "Une confirmation attend votre réponse (wgd-chat answer $t <appel> oui|non)." >&2
+    return 3
+  fi
+  case "$status" in
+    failed) printf '\n%s\n' "Échec de la réponse." >&2; return 1 ;;
+    cancelled) printf '\n%s\n' "Réponse arrêtée." >&2 ;;
+    revoked) printf '\n%s\n' "Vous n'avez plus accès à cette conversation." >&2; return 1 ;;
+  esac
+  return 0
+}
+
+cmd=$1; shift
+case "$cmd" in
+  me) api GET /me | jq '{login, name, email, role, team, assistant}' ;;
+  threads)
+    api GET /threads | jq -r '.threads[] | "\(.id)  \(if .running then "en cours" else (.status // "-") end)  \(.title // "Sans titre")\(if .shared_by then "  (partagée par \(.shared_by_name))" else "" end)"'
+    ;;
+  tasks)
+    api GET /tasks | jq -r '.tasks[] | "\(.id)  \(.status)  \(.title // "Sans titre")\(if .summary then "\n    \(.summary)" else "" end)"'
+    ;;
+  new)
+    t=$(uuid); api PUT "/threads/$t" >/dev/null; echo "$t"
+    ;;
+  send)
+    t=""
+    if [ "${1:-}" = -t ]; then t=${2:?-t ID}; shift 2; fi
+    text="$*"
+    [ -n "$text" ] || die "send : le texte du message"
+    if [ -z "$t" ]; then t=$(uuid); api PUT "/threads/$t" >/dev/null; printf 'Conversation %s\n' "$t" >&2; fi
+    n0=$(count "$t")
+    api POST "/threads/$t/messages" "$(jq -n --arg id "$(uuid)" --arg text "$text" '{id: $id, text: $text}')" >/dev/null
+    follow "$t" "$n0" || exit $?
+    ;;
+  show)
+    t=${1:?show ID}
+    th=$(api GET "/threads/$t")
+    jq -r '"\(.thread.title // "Sans titre") · \(if .running then "en cours" else (.thread.status // "-") end)"' <<<"$th"
+    jq -c '.messages[]' <<<"$th" | while IFS= read -r m; do
+      if [ "$(jq -r '.role' <<<"$m")" = user ] && [ "$(jq '[.parts[] | select(.type == "text")] | length' <<<"$m")" -gt 0 ]; then
+        jq -r '"\n> " + ([.parts[] | select(.type == "text") | .text] | join("\n> "))' <<<"$m"
+      else
+        show_msg "$t" <<<"$m"
+      fi
+    done
+    if [ "$(jq '.gates | length' <<<"$th")" -gt 0 ]; then exit 3; fi
+    ;;
+  follow)
+    t=${1:?follow ID}
+    follow "$t" "$(count "$t")" || exit $?
+    ;;
+  answer)
+    t=${1:?answer ID APPEL oui|non}; c=${2:?answer ID APPEL oui|non}
+    case "${3:-}" in oui | yes | o | y) allow=true ;; non | no | n) allow=false ;; *) die "answer : oui ou non" ;; esac
+    n0=$(count "$t")
+    api POST "/threads/$t/gates/$(jq -rn --arg c "$c" '$c | @uri')" "{\"allow\": $allow}" >/dev/null
+    follow "$t" "$n0" || exit $?
+    ;;
+  stop)
+    t=${1:?stop ID}
+    api POST "/threads/$t/cancel" | jq -r 'if .cancelled then "Arrêtée." else "Rien en cours." end'
+    ;;
+  *) usage >&2; exit 1 ;;
+esac

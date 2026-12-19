@@ -1,6 +1,7 @@
 //! The journal of sensitive actions (docs/BACKLOG.md 10): one place that
 //! answers « who asked, who approved, what happened? » for the site's
-//! publications, mail sends, DNS changes, accounting writes, and the
+//! publications, mail sends, DNS changes, accounting writes, the personal
+//! API tokens made and revoked (tokens.rs, kind `api`), and the
 //! team's model and credit and the web requests that are not plain reads,
 //! and the pull requests opened on GitHub (github.rs, docs/BACKLOG.md 13).
 //!
@@ -92,7 +93,7 @@ const TEXT_MAX: usize = 300;
 /// The states. `approved` and `running` are « en cours »; the four others
 /// are where an entry ends.
 pub const STATES: &[&str] = &["approved", "running", "refused", "executed", "failed", "unknown"];
-pub const KINDS: &[&str] = &["site", "mail", "dns", "compta", "llm", "web", "github"];
+pub const KINDS: &[&str] = &["site", "mail", "dns", "compta", "llm", "web", "github", "api"];
 
 /// A journaled call, as it will be read.
 #[derive(Debug, Clone, PartialEq)]
@@ -362,6 +363,33 @@ pub async fn decide(app: &App, thread: Uuid, call: &str, name: &str, args: Optio
     let (state, detail) = if allow { ("approved", None) } else { ("refused", why) };
     if let Err(err) = upsert(app, thread, call, requester, &e, state, Some(who), true, detail, false).await {
         tracing::warn!(%thread, call, "journal: {err:#}");
+    }
+}
+
+/// An action outside any conversation (tokens.rs: a personal API token
+/// made or revoked, origin `page`): done at once, no thread. `approver`:
+/// who did it (None: wagudesk itself, e.g. for a member gone).
+#[allow(clippy::too_many_arguments)]
+pub async fn note(app: &App, kind: &str, tool: &str, action: &str, target: &str, reference: &str, requester: &str, approver: Option<&str>, detail: Option<&str>) {
+    let r = sqlx::query(
+        "insert into wgd_agent.journal (id, thread_id, call_id, kind, tool, action, target, reference, requester, origin, approver, asked, state, detail, decided_at, started_at, ended_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'page', $10, false, 'executed', $11, now(), now(), now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::nil())
+    .bind(format!("{tool}:{}", Uuid::new_v4()))
+    .bind(kind)
+    .bind(tool)
+    .bind(action)
+    .bind(masked(&cut(target, TEXT_MAX)))
+    .bind(masked(&cut(reference, 120)))
+    .bind(requester)
+    .bind(approver)
+    .bind(detail)
+    .execute(app.db.pool())
+    .await;
+    if let Err(err) = r {
+        tracing::warn!(tool, requester, "journal: {err:#}");
     }
 }
 
@@ -668,6 +696,7 @@ fn kind_fr(k: &str) -> &str {
         "compta" => "Comptabilité",
         "llm" => "Modèle et crédit",
         "web" => "Requête web",
+        "api" => "Accès API",
         o => o,
     }
 }
@@ -690,6 +719,7 @@ fn origin_fr(o: &str) -> &str {
         "background" => "tâche de fond",
         "scheduled" => "tâche planifiée",
         "sub" => "sous-agent",
+        "page" => "depuis la page",
         o => o,
     }
 }
@@ -744,6 +774,7 @@ async fn csv_route(State(app): State<Arc<App>>, h: HeaderMap, q: Result<Query<Fi
             Some(_) => who(approver),
             None if state == "refused" => String::new(),
             None if r.get::<String, _>("tool") == "mail_draft" => "aucune confirmation (brouillon, rien n'est envoyé)".into(),
+            None if r.get::<String, _>("kind") == "api" => "automatique".into(),
             None => "sans confirmation (règles de l'équipe)".into(),
         };
         let thread = if opens(r, &m.login) { r.get::<Option<String>, _>("thread_title").unwrap_or_default() } else { String::new() };

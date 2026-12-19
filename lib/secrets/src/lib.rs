@@ -29,6 +29,8 @@ pub fn secret(text: &str) -> Option<&'static str> {
         ("xapp-", 10),
         ("AIza", 30),
         ("wmcp_", 16),
+        // wagudesk personal API tokens (agent/src/tokens.rs).
+        ("wgdp_", 16),
     ];
     let key_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     for w in text.split(|c: char| !key_char(c)) {

@@ -21,6 +21,8 @@
 //! TELEGRAM_BOT_TOKEN (secrets.env on the server): the team's bot
 //! (`wgd team-secret <id> set telegram`, gopass <id>/telegram-bot-token),
 //! given only with customer.toml [modules] telegram; empty: no Telegram.
+//! AGENT_API_TOKENS (customer.toml [modules] api: on, else off; the
+//! members' personal API tokens, docs/BACKLOG.md 19).
 
 use crate::util::{secret_get, secret_put, random_hex, write_private_replace};
 use crate::Ctx;
@@ -50,6 +52,7 @@ impl Ctx {
             ("AGENT_MEMORY_CARDS", memory_env(self.memory(id)?).into()),
             ("AGENT_BROWSER_SITES", self.browser_sites(id)?),
             ("AGENT_SKILLS", self.skills(id)?.env().into()),
+            ("AGENT_API_TOKENS", if self.api_tokens(id)? { "on" } else { "off" }.into()),
         ])
     }
 
@@ -80,6 +83,14 @@ impl Ctx {
             return String::new();
         }
         secret_get(&self.secret(id, "telegram-bot-token")).unwrap_or_default().trim().to_string()
+
+    /// customer.toml [modules] api: the members' personal API tokens
+    /// (agent/src/tokens.rs); off when there is no workspace yet.
+    pub fn api_tokens(&self, id: &str) -> Result<bool> {
+        if !self.ws(id).join("customer.toml").exists() {
+            return Ok(false);
+        }
+        Ok(self.customer_file(id)?.modules.api)
     }
 
     /// customer.toml [agent] memory (files when there is no workspace yet;
@@ -201,5 +212,14 @@ mod tests {
         let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nmemory = \"cards\"\nskills = \"import\"\n").unwrap();
         assert_eq!(cf.agent.skills.env(), "import");
         assert!(toml::from_str::<crate::CustomerFile>("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nskills = \"on\"\n").is_err());
+    fn api_module() {
+        // Personal API tokens: off unless [modules] api = true.
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n").unwrap();
+        assert!(!cf.modules.api);
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[modules]\napi = true\n").unwrap();
+        assert!(cf.modules.api && cf.modules.code);
+        assert!(crate::team::MODULES.contains(&"api"));
+        let s = crate::team::Settings { modules: vec![("api".into(), true)], ..Default::default() };
+        assert!(crate::team::edit_settings("[customer]\nid = \"x\"\nname = \"X\"\n", &s).unwrap().contains("api = true"));
     }
 }

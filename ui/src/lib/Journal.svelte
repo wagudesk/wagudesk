@@ -14,12 +14,12 @@
   import { api } from './api.js'
   import Icon from './Icon.svelte'
 
-  const KINDS = [['', 'Tous les types'], ['site', 'Site'], ['mail', 'Mail'], ['dns', 'DNS'], ['compta', 'Comptabilité'], ['llm', 'Modèle et crédit'], ['web', 'Requêtes web'], ['github', 'GitHub']]
+  const KINDS = [['', 'Tous les types'], ['site', 'Site'], ['mail', 'Mail'], ['dns', 'DNS'], ['compta', 'Comptabilité'], ['llm', 'Modèle et crédit'], ['web', 'Requêtes web'], ['github', 'GitHub'], ['api', 'Accès API']]
   const STATES = [['', 'Tous les états'], ['executed', 'Exécuté'], ['failed', 'Échoué'], ['unknown', 'Résultat inconnu'], ['refused', 'Refusé'], ['pending', 'En cours']]
   const STATE = { executed: 'Exécuté', failed: 'Échoué', unknown: 'Résultat inconnu', refused: 'Refusé', approved: 'Approuvé, pas encore lancé', running: 'En cours' }
   const ICON = { executed: 'check', failed: 'alert', unknown: 'info', refused: 'x', approved: 'clock', running: 'clock' }
   const KIND = Object.fromEntries(KINDS.slice(1))
-  const ORIGIN = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent', procedure: 'procédure' }
+  const ORIGIN = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent', procedure: 'procédure', page: 'depuis la page' }
 
   const q = (k) => page.url.searchParams.get(k) ?? ''
   let kind = $state(q('type'))
@@ -131,7 +131,7 @@
           <dl>
             <div><dt>Date</dt><dd>{date(e.at)}</dd></div>
             <div><dt>Demandé par</dt><dd>{who(e.requester)}{#if e.origin !== 'chat'} · {ORIGIN[e.origin] ?? e.origin}{/if}</dd></div>
-            <div><dt>{e.state === 'refused' ? 'Refusé par' : 'Approuvé par'}</dt><dd>{#if e.approver}{who(e.approver)}{:else if e.state === 'refused'}—{:else if e.tool === 'mail_draft'}<span class="muted">aucune confirmation (brouillon, rien n'est envoyé)</span>{:else}<span class="muted">sans confirmation (règles de l'équipe)</span>{/if}</dd></div>
+            <div><dt>{e.state === 'refused' ? 'Refusé par' : 'Approuvé par'}</dt><dd>{#if e.approver}{who(e.approver)}{:else if e.state === 'refused'}—{:else if e.tool === 'mail_draft'}<span class="muted">aucune confirmation (brouillon, rien n'est envoyé)</span>{:else if e.kind === 'api'}<span class="muted">automatique</span>{:else}<span class="muted">sans confirmation (règles de l'équipe)</span>{/if}</dd></div>
             <div><dt>Type</dt><dd>{KIND[e.kind] ?? e.kind}{#if e.reference}{` · ${e.reference}`}{/if}</dd></div>
           </dl>
           {#if e.detail}<div class="detail">{e.detail}</div>{/if}

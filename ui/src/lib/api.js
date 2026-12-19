@@ -67,6 +67,10 @@ export const api = {
   browserOpen: (t, target) => call('POST', `/browser/${t}/open`, target),
   browserSubmit: (t, form, values, button) => call('POST', `/browser/${t}/submit`, { form, values, button, confirmed: true }),
   browserClose: (t) => call('DELETE', `/browser/${t}`),
+  // Personal API tokens (agent/src/tokens.rs, docs/BACKLOG.md 19): mine; a new one is shown once.
+  tokens: () => call('GET', '/tokens'),
+  tokenCreate: (name, days) => call('POST', '/tokens', { name, days }),
+  tokenRevoke: (id) => call('DELETE', `/tokens/${encodeURIComponent(id)}`),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),
