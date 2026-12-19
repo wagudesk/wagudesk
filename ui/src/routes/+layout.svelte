@@ -101,6 +101,7 @@
     if (p.endsWith('/github')) return 'Pull requests'
     if (p.endsWith('/skills')) return 'Skills'
     if (p.endsWith('/acces-api')) return 'Accès API'
+    if (p.endsWith('/evaluation')) return 'Évaluation'
     if (p.endsWith('/memoire')) return 'Mémoire'
     return 'Nouvelle conversation'
   })
@@ -162,6 +163,7 @@
       <a class="term" class:on={page.url.pathname.endsWith('/confirmations')} href="{base}/confirmations"><Icon name="shield" size={16} /> <span>Confirmations</span></a>
       {#if app.me?.role === 'admin' || app.me?.role === 'owner'}<a class="term" class:on={page.url.pathname.endsWith('/connecteurs')} href="{base}/connecteurs" title="Les outils tiers que l'assistant peut consulter"><Icon name="plug" size={16} /> <span>Connecteurs</span></a>{/if}
       {#if app.me?.skills}<a class="term" class:on={page.url.pathname.endsWith('/skills')} href="{base}/skills" title="Des méthodes prêtes à l'emploi, relues avant d'entrer dans la mémoire"><Icon name="spark" size={16} /> <span>Skills</span></a>{/if}
+      {#if app.me?.trajectories}<a class="term" class:on={page.url.pathname.endsWith('/evaluation')} href="{base}/evaluation" title="Exporter des conversations choisies, relues et masquées, pour comparer des modèles"><Icon name="down" size={16} /> <span>Évaluation</span></a>{/if}
       {#if app.me?.github}<a class="term" class:on={page.url.pathname.endsWith('/github')} href="{base}/github" title="Les dépôts GitHub où l'assistant peut ouvrir une pull request en brouillon"><Icon name="layers" size={16} /> <span>Pull requests</span></a>{/if}
       {#if app.me?.api_tokens}<a class="term" class:on={page.url.pathname.endsWith('/acces-api')} href="{base}/acces-api" title="Vos jetons personnels pour piloter vos conversations depuis un terminal ou un script"><Icon name="lock" size={16} /> <span>Accès API</span></a>{/if}
       {#if app.me?.team_url}<a class="term" href={app.me.team_url}><Icon name="users" size={16} /> <span>Gérer l'équipe</span></a>{/if}

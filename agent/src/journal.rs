@@ -15,6 +15,9 @@
 //! journaled too, « Brouillon de mail »: nothing is sent and nothing asks,
 //! « exécuté » once saved; the reminders' drafts (dunning.rs, without the
 //! model) as « Brouillon de relance », asked by the task's owner.
+//! An export of conversations as trajectories (trajectory.rs,
+//! docs/BACKLOG.md 24): « Export de trajectoires », one entry per
+//! conversation, asked and approved by who exported (her consent).
 //!
 //! Hooked where every call passes, not per tool:
 //! - the gate's answer (api.rs `gate`, `close_gates`): « refusé », or
@@ -93,7 +96,7 @@ const TEXT_MAX: usize = 300;
 /// The states. `approved` and `running` are « en cours »; the four others
 /// are where an entry ends.
 pub const STATES: &[&str] = &["approved", "running", "refused", "executed", "failed", "unknown"];
-pub const KINDS: &[&str] = &["site", "mail", "dns", "compta", "llm", "web", "github", "api"];
+pub const KINDS: &[&str] = &["site", "mail", "dns", "compta", "llm", "web", "github", "api", "export"];
 
 /// A journaled call, as it will be read.
 #[derive(Debug, Clone, PartialEq)]
@@ -319,7 +322,7 @@ pub fn outcome(tool: &str, result: Result<(bool, &str), (i32, &str)>) -> (&'stat
 
 /// Insert or update the entry of (thread, call): its details on insert,
 /// and what `set` says either way.
-async fn upsert(app: &App, thread: Uuid, call: &str, requester: &str, e: &Entry, state: &str, approver: Option<&str>, asked: bool, detail: Option<&str>, started: bool) -> anyhow::Result<()> {
+pub(crate) async fn upsert(app: &App, thread: Uuid, call: &str, requester: &str, e: &Entry, state: &str, approver: Option<&str>, asked: bool, detail: Option<&str>, started: bool) -> anyhow::Result<()> {
     sqlx::query(
         "insert into wgd_agent.journal (id, thread_id, call_id, kind, tool, action, target, reference, requester, origin, approver, asked, state, detail, decided_at, started_at)
          select $1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce(t.kind, 'chat'), $10, $11, $12, $13,
@@ -697,6 +700,7 @@ fn kind_fr(k: &str) -> &str {
         "llm" => "Modèle et crédit",
         "web" => "Requête web",
         "api" => "Accès API",
+        "export" => "Export de conversations",
         o => o,
     }
 }

@@ -44,7 +44,8 @@
 //! (voice.rs, docs/BACKLOG.md 20; unset: off). AGENT_MQTT_URL, AGENT_MQTT_TOPICS,
 //! AGENT_MQTT_USERNAME, AGENT_MQTT_PASSWORD (the team's broker, read only,
 //! docs/BACKLOG.md 23: mqtt.rs; unset: no MQTT), AGENT_MQTT_COOLDOWN_S and
-//! AGENT_MQTT_PER_MIN (its limits).
+//! AGENT_MQTT_PER_MIN (its limits). `wgd-agent replay <corpus.jsonl>`: trajectories
+//! replayed with simulated tools (trajectory.rs, docs/BACKLOG.md 24).
 
 mod api;
 mod browser;
@@ -75,6 +76,7 @@ mod subtasks;
 mod routine;
 mod suggest;
 mod telegram;
+mod trajectory;
 mod view;
 mod vm;
 mod voice;
@@ -205,13 +207,14 @@ fn openrouter_host(base: &str) -> Option<String> {
     base.trim_end_matches('/').strip_suffix("/api/v1").map(str::to_string)
 }
 
-#[tokio::main]
-pub async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
-    let gateway_key = env("AGENT_GATEWAY_KEY")?;
-    if gateway_key.len() < 32 {
-        bail!("AGENT_GATEWAY_KEY: at least 32 characters");
-    }
+/// The model from LLM_* (the server, and `wgd-agent replay`: trajectory.rs).
+pub(crate) fn llm_from_env() -> Result<(Arc<dyn Provider>, ModelConfig)> {
+    let (_, provider, model) = llm()?;
+    Ok((provider, model))
+}
+
+/// LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, LLM_PARAMS, LLM_VISION.
+fn llm() -> Result<(String, Arc<dyn Provider>, ModelConfig)> {
     let params: Option<HashMap<String, serde_json::Value>> = match std::env::var("LLM_PARAMS").ok().filter(|s| !s.trim().is_empty()) {
         Some(s) => Some(serde_json::from_str(&s).context("LLM_PARAMS: a JSON object")?),
         None => None,
@@ -235,6 +238,22 @@ pub async fn main() -> Result<()> {
     if let Ok(v) = std::env::var("LLM_VISION") {
         model = model.with_vision_support(matches!(v.trim(), "1" | "true" | "yes"));
     }
+    Ok((host, provider, model))
+}
+
+#[tokio::main]
+pub async fn main() -> Result<()> {
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    // A corpus of trajectories replayed, tools simulated (docs/BACKLOG.md 24).
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("replay") {
+        return trajectory::replay_main(&args[2..]).await;
+    }
+    let gateway_key = env("AGENT_GATEWAY_KEY")?;
+    if gateway_key.len() < 32 {
+        bail!("AGENT_GATEWAY_KEY: at least 32 characters");
+    }
+    let (host, provider, model) = llm()?;
     let listen = std::env::var("AGENT_LISTEN").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let workspace = vm::Workspace::from_env(&listen).await;
     let db = store::Db::connect(&env("DATABASE_URL")?).await?;

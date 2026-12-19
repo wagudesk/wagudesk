@@ -59,6 +59,10 @@ export const api = {
   github: () => call('GET', '/github'),
   githubAllow: (name, on) => call(on ? 'PUT' : 'DELETE', `/github/repos/${encodeURIComponent(name)}`),
   githubPr: (repo, branch) => call('GET', `/github/pr?${new URLSearchParams({ repo, branch })}`),
+  // Trajectories for the evaluation of models (agent/src/trajectory.rs, docs/BACKLOG.md 24):
+  // the conversations I may export; a preview (nothing written) and its digest.
+  trajectories: () => call('GET', '/trajectories'),
+  trajectoriesPreview: (choice) => call('POST', '/trajectories/preview', choice),
   // The interactive browser (agent/src/browser.rs, docs/BACKLOG.md 12): my
   // session in a conversation; take or give back the control; as the person,
   // open a link or an address, send a form (after her yes).

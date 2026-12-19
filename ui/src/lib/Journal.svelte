@@ -14,7 +14,7 @@
   import { api } from './api.js'
   import Icon from './Icon.svelte'
 
-  const KINDS = [['', 'Tous les types'], ['site', 'Site'], ['mail', 'Mail'], ['dns', 'DNS'], ['compta', 'Comptabilité'], ['llm', 'Modèle et crédit'], ['web', 'Requêtes web'], ['github', 'GitHub'], ['api', 'Accès API']]
+  const KINDS = [['', 'Tous les types'], ['site', 'Site'], ['mail', 'Mail'], ['dns', 'DNS'], ['compta', 'Comptabilité'], ['llm', 'Modèle et crédit'], ['web', 'Requêtes web'], ['github', 'GitHub'], ['api', 'Accès API'], ['export', 'Exports de conversations']]
   const STATES = [['', 'Tous les états'], ['executed', 'Exécuté'], ['failed', 'Échoué'], ['unknown', 'Résultat inconnu'], ['refused', 'Refusé'], ['pending', 'En cours']]
   const STATE = { executed: 'Exécuté', failed: 'Échoué', unknown: 'Résultat inconnu', refused: 'Refusé', approved: 'Approuvé, pas encore lancé', running: 'En cours' }
   const ICON = { executed: 'check', failed: 'alert', unknown: 'info', refused: 'x', approved: 'clock', running: 'clock' }

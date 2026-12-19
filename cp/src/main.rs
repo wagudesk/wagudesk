@@ -390,7 +390,7 @@ enum TeamCommand {
     Set {
         #[arg(long)]
         name: Option<String>,
-        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, browser, procedures, telegram, voice, routines, api, mqtt); repeat.
+        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, browser, procedures, telegram, voice, routines, api, mqtt, trajectories); repeat.
         #[arg(long = "module")]
         modules: Vec<String>,
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
@@ -850,7 +850,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, browser: false, procedures: false, telegram: false, voice: false, routines: false, api: false, mqtt: false }
+        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, browser: false, procedures: false, telegram: false, voice: false, routines: false, api: false, mqtt: false, trajectories: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -910,6 +910,12 @@ pub struct Modules {
     /// in there. Off unless `browser = true` (and sites listed).
     #[serde(default)]
     pub browser: bool,
+    /// The export of conversations as trajectories for the evaluation of
+    /// models (agent/src/trajectory.rs, docs/BACKLOG.md 24): reviewed,
+    /// masked, downloaded by the person, journaled. Off unless
+    /// `trajectories = true`.
+    #[serde(default)]
+    pub trajectories: bool,
     /// Devices (agent/src/mqtt.rs, docs/BACKLOG.md 23): the team's MQTT
     /// broker, read only, the topics of [mqtt] topics; a message there
     /// becomes a notification or a task. Off unless `mqtt = true` (and

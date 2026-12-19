@@ -18,6 +18,7 @@
     ['routines', 'Routines', 'des suites de lectures (compta, mail, DNS, site…) écrites une fois et faites sans le modèle entre les étapes, avec les droits et les confirmations de la personne'],
     ['api', 'Accès API', 'chaque membre peut créer un jeton personnel pour piloter ses conversations depuis un terminal ou un script (page « Accès API » du chat)'],
     ['mqtt', 'Appareils (MQTT)', 'le broker MQTT de l\'équipe, en lecture seule : un message d\'un appareil devient une notification ou une tâche (adresse et sujets : customer.toml [mqtt] ; mot de passe : « Secrets »)'],
+    ['trajectories', 'Export pour l\'évaluation', 'chacun peut télécharger des conversations choisies, relues et masquées, pour comparer des modèles (noté au journal)'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)
