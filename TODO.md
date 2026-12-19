@@ -101,7 +101,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [x] 18. Actions composées sans le modèle (L) — fait le 2026-12-19 (branche feat/issue-20-actions) : routines en lecture seule, catalogue `agent/routines.toml` (versionné) et `assistant/routines.toml` de l'équipe, `routine_list` / `routine_run`, sans le modèle entre les étapes, droits de la personne, mêmes confirmations et même journal, arrêt net à la première erreur ou limite (aucun fichier) ; éteint par défaut (`[modules] routines`)
 - [ ] 19. API et CLI de pilotage, IDE (M–L)
 - [x] 20. Voix et transcription (M) — dictée dans le champ de saisie, transcription à relire avant envoi, audio non gardé, module `voice` éteint par défaut (2026-12-19, #22) ; reste : essai réel, réponses audio hors MVP
-- [ ] 21. Application native (L) — existe : manifeste PWA
+- [x] 21. Application native (L) — fait le 2026-12-19 (branche feat/issue-23-app, pas mergée) : la PWA du chat, sans application de magasin (choix par défaut, à confirmer) ; installation (manifeste, icônes, écran de démarrage Android), page « Hors connexion », partage depuis Android (Web Share Target) vers un brouillon de nouvelle conversation, rien d’envoyé sans la personne ; « Prendre une photo » sur téléphone, rien demandé au chargement. iPhone : pas de partage vers WaguDesk (Safari). Reste un essai sur un vrai téléphone. Détail : docs/BACKLOG.md 21
 - [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
 - [ ] 23. Matériel et MQTT (L)
 - [ ] 24. Export de trajectoires pour l'évaluation (M–L) — existe : faux modèle scripté des tests

@@ -14,9 +14,12 @@
   import { tasks, count, viewing, notes } from '#lib/tasks.svelte.js'
   import ThreadPeek from '#lib/ThreadPeek.svelte'
   import Search from '#lib/Search.svelte'
+  import Offline from '#lib/Offline.svelte'
+  import { registerWorker } from '#lib/device.js'
 
   let { children } = $props()
   onMount(boot)
+  onMount(registerWorker)
 
   const current = $derived(page.params?.id ?? null)
   // A search typed in the sidebar: its results instead of the list.
@@ -173,6 +176,7 @@
         {#if current}<button class="icon" class:on={prefs.panel} aria-label="Infos de la conversation" title="Infos de la conversation" aria-pressed={prefs.panel} onclick={() => setPref('panel', !prefs.panel)}><Icon name="panel" /></button>{/if}
         <a class="icon only-mobile" href="{base}/" aria-label="Nouvelle conversation"><Icon name="plus" /></a>
       </header>
+      <Offline />
       {@render children()}
       {#if app.me?.code}<Terminal />{/if}
     </main>
