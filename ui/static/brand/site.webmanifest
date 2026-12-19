@@ -1,7 +1,12 @@
 {
+  "id": "/",
   "name": "WaguDesk",
   "short_name": "WaguDesk",
+  "description": "L'assistant de votre équipe.",
+  "lang": "fr",
+  "dir": "ltr",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#2E3440",
   "theme_color": "#2E3440",
@@ -11,5 +16,33 @@
     { "src": "/brand/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
     { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-  ]
+  ],
+  "share_target": {
+    "action": "/partage",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "files",
+          "accept": [
+            "image/*",
+            "application/pdf",
+            "text/*",
+            ".pdf", ".txt", ".csv", ".md",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.oasis.opendocument.text",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            ".doc", ".docx", ".xls", ".xlsx", ".odt", ".ods"
+          ]
+        }
+      ]
+    }
+  }
 }

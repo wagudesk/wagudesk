@@ -606,6 +606,28 @@ Design notes for what the chat page does beyond messages.
   owner and invitees (images, PDF, plain text shown; anything else downloaded as
   `application/octet-stream`, `nosniff`, CSP `sandbox`). Deleting the
   thread deletes its directory.
+- **On a phone (backlog 21, issue #23, 2026-12-19)**: the chat stays a PWA
+  (no store app). `ui/static/brand/site.webmanifest`: standalone, `id`,
+  `scope` and `start_url` `/`, 512 px icons (any and maskable), dark
+  background (Android's splash), and a `share_target` (`POST /partage`,
+  multipart: `title`, `text`, `url`, `files`: images, PDF, text, office
+  files). One service worker for the scope, `push-sw.js`, now registered at
+  every load (`ui/src/lib/device.js`; it asks no permission) and importing
+  `app-sw.js`: (1) navigations go to the network first; a network error
+  gives a « Hors connexion » page built in the worker (nothing cached: the
+  page is behind the sign-in); (2) `POST /partage` is read by the worker,
+  kept in the browser's IndexedDB (`wagudesk-share`, a day at most, 10
+  files), and answered `303` to `/?partage=<key>`: the new-conversation
+  page takes it out (read once) and puts it in the input as a draft (the
+  text, title and link once each; photos and files through the composer's
+  usual checks), with « Rien n'est envoyé ». Nothing reaches the server
+  or the model until the person sends. The agent answers `POST /partage`
+  itself only when the worker did not run: `303` to `./?partage=erreur`,
+  the body not read (the page says to share again). With the page open, a
+  band says « Hors connexion » (`Offline.svelte`). On a touch screen the
+  composer has « Prendre une photo » (`<input capture>`: the phone's
+  camera, asked for when pressed only). iPhone: no share target (Safari
+  has no Web Share Target), see docs/BACKLOG.md 21.
 - **Path convention for tools** (vm_put, vm_get…): a tool receives the
   model's path `/workspace/attachments/<thread>/<id>` and turns it into
   the file with `files::resolve(app, login, path)`: only a thread the

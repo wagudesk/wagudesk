@@ -77,7 +77,13 @@ fn static_files(dir: std::path::PathBuf) -> Router {
     let immutable = Router::new()
         .nest_service("/_app/immutable", ServeDir::new(dir.join("_app/immutable")))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable")));
+    // Shared from a phone (Web Share Target, docs/BACKLOG.md 21): the
+    // page's service worker keeps it in the browser. Here only when it did
+    // not run: nothing is read or kept, the page says to share again.
+    let shared = axum::routing::post(|| async { (StatusCode::SEE_OTHER, [(header::LOCATION, "./?partage=erreur")]) })
+        .fallback_service(index.clone());
     let rest = Router::new()
+        .route("/partage", shared)
         .fallback_service(ServeDir::new(&dir).fallback(index))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")));
     // Cross-origin isolated: the code workspace (mcp-vm's frame) gets

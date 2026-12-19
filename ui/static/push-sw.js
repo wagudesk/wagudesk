@@ -1,9 +1,11 @@
 // WaguDesk's notifications on this device (audit 5C, agent/src/push.rs): a
 // push shows a notification (the task's title and its state, never its
 // outcome); a tap opens its thread, in a WaguDesk window already open if
-// there is one. No fetch handler: the page loads as without it. Active at
-// once and controlling the open pages (a page it doesn't control cannot be
-// navigated: a new window then).
+// there is one. Active at once and controlling the open pages (a page it
+// doesn't control cannot be navigated: a new window then). Registered by
+// every page load (ui/src/lib/device.js), with app-sw.js: the offline page
+// and sharing from the phone (Web Share Target).
+importScripts('app-sw.js')
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))
 

@@ -4603,6 +4603,167 @@ tools = ["search"]
     await browser.close()
     log('screenshots in', process.env.SHOTS)
   }
+  // ---------- Backlog 21 (#23): WaguDesk installed on a phone ----------
+  // The manifest (installable, a share target), the service worker
+  // (offline page, the share kept in the browser), a share as a draft that
+  // nothing sends by itself, no permission asked at load.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  if (process.env.AGENT_UI_DIR) {
+    const i23Man = await (await fetch(`${BASE}/brand/site.webmanifest`)).json().catch(() => ({}))
+    const i23St = i23Man.share_target ?? {}
+    check(i23Man.display === 'standalone' && i23Man.start_url === '/' && i23Man.scope === '/' && i23Man.icons?.some((i) => i.sizes === '512x512' && i.purpose === 'maskable') && i23Man.icons?.some((i) => i.sizes === '512x512' && i.purpose === 'any') && i23Man.background_color,
+      '#23: the manifest: standalone, start and scope, 512 icons (any and maskable), a splash colour', i23Man)
+    check(i23St.action === '/partage' && i23St.method === 'POST' && i23St.enctype === 'multipart/form-data' && i23St.params?.text === 'text' && i23St.params?.files?.[0]?.accept?.includes('image/*') && i23St.params.files[0].accept.includes('application/pdf'),
+      '#23: the manifest: a share target (POST, photos and files, text)', i23St)
+    const i23Sw = await (await fetch(`${BASE}/push-sw.js`)).text()
+    const i23App = await fetch(`${BASE}/app-sw.js`)
+    const i23AppText = await i23App.text()
+    check(/importScripts\('app-sw\.js'\)/.test(i23Sw) && i23App.status === 200 && /javascript/.test(i23App.headers.get('content-type') || '') && /Hors connexion/.test(i23AppText) && /addEventListener\('fetch'/.test(i23AppText),
+      '#23: one service worker: push-sw.js imports app-sw.js (offline page, share)', i23App.status)
+    // Without the service worker (not installed yet): the share is not read, the page says so.
+    const i23Raw = await fetch(`${BASE}/partage`, { method: 'POST', body: new FormData(), redirect: 'manual' })
+    check(i23Raw.status === 303 && i23Raw.headers.get('location') === './?partage=erreur', '#23: POST /partage reaching the server: 303 to « share again », nothing kept', [i23Raw.status, i23Raw.headers.get('location')])
+    const i23Get = await fetch(`${BASE}/partage`)
+    check(i23Get.status === 200 && /<html/.test(await i23Get.text()), '#23: GET /partage: the page, as any other path', i23Get.status)
+  }
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i23B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i23Errors = []
+    try {
+      const i23Ctx = await i23B.createBrowserContext()
+      // Every permission refused (camera, microphone, notifications, place): the chat works the same.
+      await i23Ctx.overridePermissions(BASE, [])
+      const i23P = await i23Ctx.newPage()
+      i23P.on('pageerror', (e) => i23Errors.push(e.message))
+      await i23P.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await i23P.emulate({ viewport: { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true }, userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0 Mobile Safari/537.36' })
+      // What the page asks of the device, counted.
+      await i23P.evaluateOnNewDocument(() => {
+        window.__asked = []
+        const wrap = (o, k, name) => { if (o && o[k]) { const f = o[k].bind(o); o[k] = (...a) => { window.__asked.push(name); return f(...a) } } }
+        wrap(window.Notification, 'requestPermission', 'notifications')
+        wrap(navigator.mediaDevices, 'getUserMedia', 'camera')
+        wrap(navigator.geolocation, 'getCurrentPosition', 'place')
+        wrap(navigator.geolocation, 'watchPosition', 'place')
+      })
+      await i23P.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
+      const i23Ready = await i23P.evaluate(async () => {
+        const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((ok) => setTimeout(() => ok(null), 10000))])
+        return reg ? reg.active?.scriptURL ?? '' : ''
+      })
+      // Reloaded: the page now under its service worker.
+      await i23P.reload({ waitUntil: 'domcontentloaded' })
+      await sleep(1500)
+      const i23Load = await i23P.evaluate(() => ({ controlled: !!navigator.serviceWorker.controller, asked: window.__asked, camera: !!document.querySelector('.composer input[type=file][capture]'), cameraBtn: !!document.querySelector('.composer button[aria-label="Prendre une photo"]') }))
+      check(/\/push-sw\.js$/.test(i23Ready) && i23Load.controlled && i23Load.asked.length === 0, '#23: the service worker registered at load, nothing asked of the device', [i23Ready, i23Load])
+      check(i23Load.camera && i23Load.cameraBtn, '#23: on a phone, « Prendre une photo » (the camera opened only when pressed)', i23Load)
+      await snap(i23P, join(process.env.SHOTS, 'i23-phone-new.png'))
+
+      // A share from the phone: a photo, a PDF, a text with its link.
+      const i23Threads0 = (await call('GET', '/api/v1/threads')).json.length
+      const i23Req0 = requests.length
+      await Promise.all([
+        i23P.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+        i23P.evaluate(() => {
+          const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
+          const dt = new DataTransfer()
+          dt.items.add(new File([png], 'vitrine.png', { type: 'image/png' }))
+          dt.items.add(new File(['%PDF-1.4 devis'], 'devis.pdf', { type: 'application/pdf' }))
+          const f = document.createElement('form')
+          f.method = 'POST'; f.action = '/partage'; f.enctype = 'multipart/form-data'
+          for (const [k, v] of [['title', 'Vitrine'], ['text', 'Regarde la vitrine I23-SHARE https://exemple.fr/vitrine'], ['url', 'https://exemple.fr/vitrine']]) {
+            const i = document.createElement('input'); i.name = k; i.value = v; f.append(i)
+          }
+          const i = document.createElement('input'); i.type = 'file'; i.name = 'files'; i.multiple = true; i.files = dt.files; f.append(i)
+          document.body.append(f)
+          f.submit()
+        }),
+      ])
+      await i23P.waitForSelector('.composer .thumb img', { timeout: 10_000 }).catch(() => {})
+      await sleep(1500)
+      const i23Draft = await i23P.evaluate(() => ({
+        url: location.pathname + location.search,
+        text: document.querySelector('.composer textarea')?.value ?? '',
+        images: document.querySelectorAll('.composer .thumb img').length,
+        files: [...document.querySelectorAll('.composer .chip .fname')].map((e) => e.textContent),
+        banner: document.querySelector('.shared')?.innerText ?? '',
+      }))
+      check(i23Draft.text === 'Vitrine\nRegarde la vitrine I23-SHARE https://exemple.fr/vitrine' && i23Draft.images === 1 && i23Draft.files.join() === 'devis.pdf',
+        '#23: the share opens a new conversation, its text (the link once), the photo and the file in the input', i23Draft)
+      check(/Rien n'est envoyé/.test(i23Draft.banner) && i23Draft.url === '/', '#23: the draft says nothing is sent; the address loses the key', i23Draft)
+      const i23Threads1 = (await call('GET', '/api/v1/threads')).json.length
+      check(i23Threads1 === i23Threads0 && requests.length === i23Req0, '#23: opening the draft sends nothing (no thread, no request to the model)', [i23Threads0, i23Threads1, requests.length - i23Req0])
+      await snap(i23P, join(process.env.SHOTS, 'i23-share-draft.png'))
+
+      // Read once: a reload starts empty.
+      await i23P.goto(`${BASE}/?partage=${encodeURIComponent('cle-inconnue')}`, { waitUntil: 'domcontentloaded' })
+      await sleep(1500)
+      const i23Again = await i23P.evaluate(() => ({ text: document.querySelector('.composer textarea')?.value ?? '', banner: document.querySelector('.shared')?.innerText ?? '' }))
+      check(i23Again.text === '' && /pas pu être lu/.test(i23Again.banner), '#23: a share already read (or unknown): « share again », an empty input', i23Again)
+
+      // Sent by the person: then it goes (the text, the photo to the model, the file kept).
+      await i23P.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
+      await sleep(800)
+      await Promise.all([
+        i23P.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+        i23P.evaluate(() => {
+          const dt = new DataTransfer()
+          dt.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))], 'photo.png', { type: 'image/png' }))
+          const f = document.createElement('form')
+          f.method = 'POST'; f.action = '/partage'; f.enctype = 'multipart/form-data'
+          const t = document.createElement('input'); t.name = 'text'; t.value = 'Envoie I23-SENT'; f.append(t)
+          const i = document.createElement('input'); i.type = 'file'; i.name = 'files'; i.files = dt.files; f.append(i)
+          document.body.append(f)
+          f.submit()
+        }),
+      ])
+      await i23P.waitForSelector('.composer .thumb img', { timeout: 10_000 }).catch(() => {})
+      await sleep(800)
+      await i23P.evaluate(() => document.querySelector('.composer button.go')?.click())
+      for (let i = 0; i < 50 && !requests.slice(i23Req0).some((r) => JSON.stringify(r.messages).includes('I23-SENT')); i++) await sleep(200)
+      const i23Sent = requests.slice(i23Req0).find((r) => JSON.stringify(r.messages).includes('I23-SENT'))
+      const i23User = i23Sent?.messages?.filter((m) => m.role === 'user').at(-1)
+      check(i23Sent && JSON.stringify(i23User).includes('image') && /\/t\/[0-9a-f-]{36}$/.test(i23P.url()), '#23: sent by the person: a new thread, the text and the photo to the model', [i23P.url(), JSON.stringify(i23User ?? {}).slice(0, 300)])
+      await sleep(1500)
+
+      // The connection lost with the page open: a band says so.
+      await i23P.setOfflineMode(true)
+      await sleep(500)
+      const i23Band = await i23P.evaluate(() => document.querySelector('.offline')?.innerText ?? '')
+      check(/Hors connexion/.test(i23Band), '#23: offline with the page open: « Hors connexion » in a band', i23Band)
+      await snap(i23P, join(process.env.SHOTS, 'i23-offline-band.png'))
+      await i23P.setOfflineMode(false)
+      await sleep(300)
+      check(await i23P.evaluate(() => !document.querySelector('.offline')), '#23: back online: the band goes')
+
+      // Opened without a connection: the service worker's page, not the browser's error.
+      const i23SwT = await i23B.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/push-sw.js'), { timeout: 10_000 }).catch(() => null)
+      const i23SwCdp = await i23SwT?.createCDPSession()
+      await i23SwCdp?.send('Network.enable')
+      await i23SwCdp?.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+      await i23P.setOfflineMode(true)
+      await i23P.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' }).catch(() => {})
+      await sleep(500)
+      const i23Off = await i23P.evaluate(() => ({ title: document.title, text: document.body.innerText })).catch((e) => ({ error: String(e) }))
+      check(/Hors connexion/.test(i23Off.text || '') && /rien n'est perdu/.test(i23Off.text || '') && /Réessayer/.test(i23Off.text || ''), '#23: opened offline: « Hors connexion » and « Réessayer », not a broken page', i23Off)
+      await snap(i23P, join(process.env.SHOTS, 'i23-offline-page.png'))
+      await i23SwCdp?.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+      await i23P.setOfflineMode(false)
+
+      // A computer: no camera button (the attach button stays).
+      const i23Desk = await (await i23B.createBrowserContext()).newPage()
+      await i23Desk.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await i23Desk.setViewport({ width: 1280, height: 900 })
+      await i23Desk.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
+      await sleep(1500)
+      check(await i23Desk.evaluate(() => !document.querySelector('.composer button[aria-label="Prendre une photo"]') && !!document.querySelector('.composer button[aria-label="Joindre un fichier"]')), '#23: on a computer: no camera button, « Joindre » as before')
+      check(i23Errors.length === 0, '#23: no page errors', i23Errors)
+    } finally {
+      await i23B.close()
+    }
+  }
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

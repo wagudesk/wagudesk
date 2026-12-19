@@ -2,17 +2,25 @@
   // What the user writes: text (Enter sends, Shift+Enter a new line), images
   // and other files (button, paste, drop), and Stop while the assistant
   // answers. Sent while it answers: read at its next step ("maintenant").
+  import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
   import Claw from './Claw.svelte'
   import { readImage, size, IMAGE_TYPES, IMAGES_MAX, IMAGE_MAX, FILES_MAX } from './api.js'
 
-  let { running = false, waiting = false, images: allowImages = false, files: allowFiles = false, fileMax = 20 << 20, onsend, onstop, autofocus = false } = $props()
+  // draft: what the phone shared ({text, files}, device.js), put in the
+  // input once, never sent by itself.
+  let { running = false, waiting = false, images: allowImages = false, files: allowFiles = false, fileMax = 20 << 20, draft = null, onsend, onstop, autofocus = false } = $props()
   let text = $state('')
   let images = $state([])
   let files = $state([])
   let note = $state('')
   let area = $state()
   let file = $state()
+  let camera = $state()
+  // A phone: a button for its camera (asked by the phone when pressed, never
+  // before; refused, the rest works as before).
+  const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+  let drafted = null
   let dragging = $state(false)
   let claw = $state(null)
   const OLD = /iron\s?claw/i
@@ -29,6 +37,14 @@
   const attach = $derived(allowImages || allowFiles)
 
   $effect(() => { if (autofocus) area?.focus() })
+  $effect(() => {
+    if (!draft || draft === drafted) return
+    drafted = draft
+    untrack(() => {
+      if (draft.text) text = draft.text
+      if (draft.files?.length) add(draft.files)
+    })
+  })
   $effect(() => {
     text
     if (!area) return
@@ -105,6 +121,10 @@
     {#if attach}
       <button class="icon" aria-label={allowFiles ? 'Joindre un fichier' : 'Joindre une image'} title={allowFiles ? 'Joindre un fichier ou une image' : 'Joindre une image'} onclick={() => file.click()}><Icon name={allowFiles ? 'clip' : 'image'} /></button>
     {:else}<span class="pad"></span>{/if}
+    {#if attach && touch}
+      <button class="icon" aria-label="Prendre une photo" title="Prendre une photo" onclick={() => camera.click()}><Icon name="camera" /></button>
+      <input bind:this={camera} type="file" accept="image/*" capture="environment" hidden onchange={(e) => { add([...e.currentTarget.files]); e.currentTarget.value = '' }} />
+    {/if}
     <input bind:this={file} type="file" accept={allowFiles ? undefined : IMAGE_TYPES.join(',')} multiple hidden onchange={(e) => { add([...e.currentTarget.files]); e.currentTarget.value = '' }} />
     <textarea bind:this={area} bind:value={text} rows="1" placeholder={running ? 'Ajoutez une précision…' : 'Écrivez à Wagu…'} aria-label="Message" {onkeydown} {onpaste}></textarea>
     {#if running}

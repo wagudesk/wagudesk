@@ -101,7 +101,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 18. Actions composées sans le modèle (L)
 - [ ] 19. API et CLI de pilotage, IDE (M–L)
 - [ ] 20. Voix et transcription (M)
-- [ ] 21. Application native (L) — existe : manifeste PWA
+- [x] 21. Application native (L) — fait le 2026-12-19 (branche feat/issue-23-app, pas mergée) : la PWA du chat, sans application de magasin (choix par défaut, à confirmer) ; installation (manifeste, icônes, écran de démarrage Android), page « Hors connexion », partage depuis Android (Web Share Target) vers un brouillon de nouvelle conversation, rien d’envoyé sans la personne ; « Prendre une photo » sur téléphone, rien demandé au chargement. iPhone : pas de partage vers WaguDesk (Safari). Reste un essai sur un vrai téléphone. Détail : docs/BACKLOG.md 21
 - [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
 - [ ] 23. Matériel et MQTT (L)
 - [ ] 24. Export de trajectoires pour l'évaluation (M–L) — existe : faux modèle scripté des tests

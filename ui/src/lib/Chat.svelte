@@ -25,8 +25,10 @@
   import Panel from './Panel.svelte'
   import Icon from './Icon.svelte'
 
-  /** focus: a message's id to show (opened from the search, ?m=…). */
-  let { id = null, focus = null } = $props()
+  /** focus: a message's id to show (opened from the search, ?m=…).
+   *  draft: what the phone shared to WaguDesk (device.js), in the input of a
+   *  new conversation, not sent: {text, files}, or {lost: true}. */
+  let { id = null, focus = null, draft = null } = $props()
   // The assistant's avatar: its initial on the accent gradient.
   const initial = $derived((app.me?.assistant || 'Wagu').trim().charAt(0).toUpperCase())
 
@@ -404,11 +406,16 @@
     <div class="empty">
       <img src="{base}/brand/icon.svg" alt="" width="56" height="56" />
       <h1>Bonjour{app.me?.name ? ` ${app.me.name.split(' ')[0]}` : ''}, que fait-on aujourd'hui ?</h1>
+      {#if !draft}
       <div class="sugg">
         {#each SUGGESTIONS as s}<button onclick={() => send({ text: s, images: [] })}>{s}</button>{/each}
       </div>
+      {/if}
     </div>
-    <div class="foot"><Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
+    <div class="foot">
+      {#if draft?.lost}<div class="shared lost" role="status"><Icon name="alert" size={15} /> Le partage n'a pas pu être lu. Partagez-le à nouveau depuis votre téléphone.</div>
+      {:else if draft}<div class="shared" role="status"><Icon name="info" size={15} /> Reçu depuis votre téléphone. Rien n'est envoyé : relisez, retirez ce qui ne doit pas partir, puis envoyez.</div>{/if}
+      <Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} draft={app.me && !draft?.lost ? draft : null} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
   {:else}
     <div class="scroll" bind:this={scroller} {onscroll}>
       <div class="col">
@@ -620,6 +627,9 @@
   .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; }
   .empty h1 { font: 600 26px/1.25 var(--title); margin: 0; letter-spacing: -.01em; max-width: 560px; }
   .empty p { margin: 0; color: var(--muted); }
+  .shared { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; padding: 9px 12px; border: 1px solid var(--wg-line-2); border-radius: var(--wg-radius-md); background: var(--wg-surface); color: var(--wg-muted); font-size: 13.5px; text-align: left; }
+  .shared :global(svg) { flex: none; margin-top: 2px; color: var(--wg-accent-3); }
+  .shared.lost :global(svg) { color: var(--wg-error); }
   .sugg { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 640px; margin-top: 6px; }
   .sugg button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 7px 14px; cursor: pointer; font-size: 14px; color: var(--muted); }
   .sugg button:hover { border-color: var(--accent); color: var(--ink); }
