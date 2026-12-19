@@ -339,7 +339,7 @@ pub fn is_superadmin(ctx: &Ctx, email: &str) -> bool {
 }
 
 /// The modules a superadmin turns on or off (customer.toml [modules]).
-pub const MODULES: [&str; 9] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "browser", "procedures", "telegram"];
+pub const MODULES: [&str; 10] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "browser", "procedures", "telegram", "mqtt"];
 /// The highest monthly AI allowance (customer.toml [llm] monthly_usd).
 pub const MAX_MONTHLY_USD: f64 = 1000.0;
 
@@ -617,13 +617,17 @@ pub fn slots(ctx: &Ctx, id: &str) -> Result<Vec<Slot>> {
     if cf.modules.telegram {
         v.push(Slot { kind: "telegram", account: String::new(), label: "Bot Telegram".into(), owner: String::new(), path: ctx.secret(id, "telegram-bot-token"), service: "agent" });
     }
+    if cf.modules.mqtt {
+        let label = if cf.mqtt.url.is_empty() { "Broker MQTT".to_string() } else { cf.mqtt.url.clone() };
+        v.push(Slot { kind: "mqtt", account: String::new(), label, owner: String::new(), path: ctx.secret(id, "mqtt-password"), service: "agent" });
+    }
     Ok(v)
 }
 
 /// The slot `kind` (`account` for a mailbox), or why not.
 pub fn slot(ctx: &Ctx, id: &str, kind: &str, account: &str) -> Result<Slot> {
-    if !["mail", "dns", "compta", "telegram"].contains(&kind) {
-        bail!("secret kind: mail, dns, compta or telegram");
+    if !["mail", "dns", "compta", "telegram", "mqtt"].contains(&kind) {
+        bail!("secret kind: mail, dns, compta, telegram or mqtt");
     }
     slots(ctx, id)?
         .into_iter()

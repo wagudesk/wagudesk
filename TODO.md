@@ -103,7 +103,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 20. Voix et transcription (M)
 - [ ] 21. Application native (L) — existe : manifeste PWA
 - [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
-- [ ] 23. Matériel et MQTT (L)
+- [x] 23. Matériel et MQTT (L) — fait le 2026-12-19, pas encore déployé (branche feat/issue-25-mqtt, agent/src/mqtt.rs) : module d'équipe éteint par défaut, broker de l'équipe en lecture seule (le client ne publie jamais), sujets listés à la main, mot de passe en secret d'équipe ; une tâche `event: mqtt:<sujet>` notifie sans modèle (`action: notify`) ou lance l'assistant (`action: assistant`, message donné comme donnée) ; inattendu ignoré et noté ; pas de rafale (10 min par tâche, 30 messages/min, valeurs conservées ignorées) ; page « Connecteurs » pour les admins. Reste : un client pilote, essai réel avec un vrai broker (TLS)
 - [ ] 24. Export de trajectoires pour l'évaluation (M–L) — existe : faux modèle scripté des tests
 
 Premier lot recommandé : 01 + 02, puis 03 à l'essai, puis le pilote 04 ; 06 si le pilote montre des étapes perdues.

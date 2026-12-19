@@ -36,7 +36,10 @@
 //! agent/skills.toml): skill_catalog.rs, docs/BACKLOG.md 15. AGENT_TELEGRAM_TOKEN
 //! (the team's bot, docs/BACKLOG.md 07: telegram.rs; unset: no Telegram),
 //! AGENT_TELEGRAM_API, AGENT_PUBLIC_URL (the chat page's address, for the
-//! links Telegram gets).
+//! links Telegram gets). AGENT_MQTT_URL, AGENT_MQTT_TOPICS,
+//! AGENT_MQTT_USERNAME, AGENT_MQTT_PASSWORD (the team's broker, read only,
+//! docs/BACKLOG.md 23: mqtt.rs; unset: no MQTT), AGENT_MQTT_COOLDOWN_S and
+//! AGENT_MQTT_PER_MIN (its limits).
 
 mod api;
 mod browser;
@@ -54,6 +57,7 @@ mod tools;
 mod memory;
 mod memory_api;
 mod models;
+mod mqtt;
 mod notify;
 mod procedure;
 mod push;
@@ -266,6 +270,8 @@ pub async fn main() -> Result<()> {
     share::spawn(app.clone());
     // Telegram: long polling, when the module is on (telegram.rs).
     telegram::spawn(app.clone());
+    // MQTT: the team's broker, read only, when the module is on (mqtt.rs).
+    mqtt::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

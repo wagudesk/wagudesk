@@ -387,13 +387,15 @@ pub(crate) struct Secrets {
 fn secrets_env(ctx: &Ctx, id: &str, s: &Secrets) -> Result<String> {
     let key = ctx.llm_key(id)?;
     Ok(format!(
-        "LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={}\nDNS_TOKEN={}\nWGD_LLM_KEY={}\nTELEGRAM_BOT_TOKEN={}\n",
+        "LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={}\nDNS_TOKEN={}\nWGD_LLM_KEY={}\nTELEGRAM_BOT_TOKEN={}\nMQTT_PASSWORD={}\n",
         s.doli_key.clone().unwrap_or_default(),
         s.accounts,
         s.dns_token,
         s.llm_service_key,
         // The agent's Telegram bot ([modules] telegram), read here: no field to pass.
-        ctx.telegram_token(id)
+        ctx.telegram_token(id),
+        // The broker's password ([modules] mqtt), the same way.
+        ctx.mqtt_password(id)
     ))
 }
 

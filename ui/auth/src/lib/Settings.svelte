@@ -14,6 +14,7 @@
     ['browser', 'Navigateur', 'l\'assistant lit les portails de customer.toml [browser] sites ; la personne se connecte elle-même'],
     ['procedures', 'Procédures', 'relance d\'une facture en plusieurs étapes, envoyée seulement après l\'accord de la personne (exige « Mail » et « Compta »)'],
     ['telegram', 'Telegram', 'le bot de l\'équipe : parler à l\'assistant et recevoir ses notifications dans Telegram (jeton : « Secrets »)'],
+    ['mqtt', 'Appareils (MQTT)', 'le broker MQTT de l\'équipe, en lecture seule : un message d\'un appareil devient une notification ou une tâche (adresse et sujets : customer.toml [mqtt] ; mot de passe : « Secrets »)'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

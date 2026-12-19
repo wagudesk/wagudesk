@@ -48,7 +48,7 @@
   }
 
   const STATUS = { queued: 'en file', running: 'en cours', waiting: 'à confirmer', done: 'finie', failed: 'échec', cancelled: 'annulée', interrupted: 'interrompue' }
-  const TRIGGER = { schedule: 'prévu', manual: 'à la main' }
+  const TRIGGER = { schedule: 'prévu', manual: 'à la main', mqtt: 'message d\'un appareil' }
   const money = (n) => (n > 0.0005 ? `${n.toFixed(3).replace('.', ',')} $` : '—')
   // Rounded first, then split (119.6 s: « 2 min 00 », not « 1 min 60 »).
   const dur = (x) => {
@@ -101,8 +101,10 @@
         {/if}
       </div>
       <div class="box">
-        <h2>{t.once ? 'Passage prévu' : 'Prochains passages'}</h2>
-        {#if t.next.length}
+        <h2>{t.event?.startsWith('mqtt:') ? 'Quand elle se lance' : t.once ? 'Passage prévu' : 'Prochains passages'}</h2>
+        {#if t.event?.startsWith('mqtt:')}
+          <p class="hint mqtt">À chaque message d'un appareil sur le sujet <code>{t.event.slice(5)}</code>{t.payload?.length ? ` dont le contenu est ${t.payload.map((p) => `« ${p} »`).join(' ou ')}` : ''}{t.cooldown_s ? `, au plus une fois toutes les ${Math.ceil(t.cooldown_s / 60)} min` : ''}. {t.action === 'assistant' ? 'L\'assistant fait alors la tâche (chaque passage utilise du crédit) ; le message reçu lui est donné comme une donnée, jamais comme une consigne.' : 'Wagudesk envoie alors la notification ci-contre à la personne responsable, sans l\'assistant ni crédit.'} Rien n'est jamais envoyé aux appareils.</p>
+        {:else if t.next.length}
           <ul class="next">{#each t.next as n (n.at)}<li>{n.text}</li>{/each}</ul>
           <p class="hint">Heure locale de {t.tz}{t.tz_set ? '' : ' (celle de l\'équipe)'}. {t.once ? 'Une seule fois : elle reste ensuite dans l\'historique.' : ''} Chaque passage utilise du crédit.</p>
         {:else if t.passed}<p class="hint">Une seule fois, c'est passé : son passage est dans l'historique ci-dessous (une date manquée de plus de 10 minutes, serveur arrêté, n'est pas rattrapée).</p>

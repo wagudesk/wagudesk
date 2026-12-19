@@ -404,6 +404,7 @@ impl Db {
         sqlx::raw_sql(crate::github::SCHEMA).execute(&pool).await.context("github schema")?;
         sqlx::raw_sql(crate::procedure::SCHEMA).execute(&pool).await.context("procedures schema")?;
         sqlx::raw_sql(crate::telegram::SCHEMA).execute(&pool).await.context("telegram schema")?;
+        sqlx::raw_sql(crate::mqtt::SCHEMA).execute(&pool).await.context("mqtt schema")?;
         Ok(Self(pool))
     }
 
