@@ -182,6 +182,18 @@ try {
   // Its network: the agent's WISP and its egress policy (no private address).
   t = await task('scheduled', 'F', [{ tool: 'code__vm_exec', args: { command: `wget -q -T 5 -O- http://10.255.255.1/; echo exit=$?`, timeout_s: 30 } }], 120_000)
   check(t.results[0]?.ok && /exit=[1-9]/.test(t.results[0]?.text || '') && !/\nok\b/.test(t.results[0]?.text || ''), 'the server machine cannot reach a private address (the agent\'s WISP policy)', t.results)
+  // apk on the emulated aarch64 (OpenSSL's ARM paths gave « BAD signature »,
+  // 2026-12-19): the index refreshed with its signatures checked, as `user`
+  // through sudo and in a login shell, and a package installed on demand.
+  t = await task('scheduled', 'P', [
+    { tool: 'code__vm_exec', args: { command: 'sudo sh -c \'echo sudo-env=$OPENSSL_armcap; whoami\'; sudo apk update 2>&1 | tail -3; echo apk-rc=${PIPESTATUS[0]}', timeout_s: 300 } },
+    { tool: 'code__vm_exec', args: { command: 'bash -lc "sudo apk update -q >/dev/null 2>&1; echo login-rc=\\$?"', timeout_s: 300 } },
+    { tool: 'code__vm_use', args: { packages: ['jq'] } },
+    { tool: 'code__vm_exec', args: { command: 'echo \'{"a":42}\' | jq .a' } },
+  ], 600_000)
+  check(t.results[0]?.ok && /sudo-env=0\nroot/.test(t.results[0].text) && /apk-rc=0/.test(t.results[0].text) && !/BAD signature/.test(t.results[0].text) && /OK: \d+ distinct packages/.test(t.results[0].text), 'sudo apk update: both repositories, signatures checked, no « BAD signature »', t.results[0])
+  check(t.results[1]?.ok && /login-rc=0/.test(t.results[1].text), 'sudo apk update from a login shell (the console\'s) too', t.results[1])
+  check(t.results[2]?.ok && /installed: jq/.test(t.results[2].text) && t.results[3]?.ok && /\b42\b/.test(t.results[3].text), 'vm_use with a package: installed on demand, it runs', t.results.slice(2))
   // A conversation still uses the page, even with a runner.
   t = await task('chat', 'G', [{ tool: 'code__vm_exec', args: { command: 'true' } }])
   check(t.results[0]?.ok === false && /chat page/.test(t.results[0]?.text || ''), 'a conversation uses the page by default, even with the option (§6b)', t.results)

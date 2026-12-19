@@ -103,10 +103,23 @@ fi`
 const LS = `cd -- "$1" || exit 2
 for f in * .[!.]* ..?*; do [ -e "$f" ] || [ -L "$f" ] || continue; stat -c '%F/%s/%n' -- "$f"; done`
 
+// OpenSSL's ARM-accelerated code computes wrong results on the emulated
+// aarch64 (unkernel): signatures fail to verify (apk: « BAD signature »,
+// « package integrity error »; seen 2026-12-19 on the server's machines).
+// Its portable code is used instead: in every command's environment, for
+// login shells, and through `sudo` (the image's is doas-sudo-shim: doas
+// resets the environment, so a later doas rule sets it again; the last
+// matching rule wins, and wgd-*.conf sorts after the image's kw-user.conf).
+// SYSTEM_SETUP runs as root at each boot.
+const OPENSSL = { OPENSSL_armcap: '0' }
+export const SYSTEM_SETUP =
+  "printf '%s\\n' 'export OPENSSL_armcap=0' > /etc/profile.d/wgd-openssl.sh; " +
+  "if [ -d /etc/doas.d ]; then printf '%s\\n' 'permit nopass setenv { OPENSSL_armcap=0 } user' > /etc/doas.d/wgd-openssl.conf && chmod 400 /etc/doas.d/wgd-openssl.conf; fi; true"
+
 export function createOps({ home = '/home/user' } = {}) {
   const WORK = `${home}/work`
-  const AS_USER = { user: 'user', env: { PATH, HOME: home, TERM: 'xterm-256color', LANG: 'C.UTF-8' } }
-  const AS_ROOT = { user: 'root', env: { PATH, HOME: '/root' } }
+  const AS_USER = { user: 'user', env: { PATH, HOME: home, TERM: 'xterm-256color', LANG: 'C.UTF-8', ...OPENSSL } }
+  const AS_ROOT = { user: 'root', env: { PATH, HOME: '/root', ...OPENSSL } }
 
   /** A bash script with positional arguments. input: a string or bytes; binary: stdout as bytes. */
   async function run(kernel, script, args = [], { as = AS_USER, cwd, input, timeoutMs = 120_000, merge = false, binary = false } = {}) {

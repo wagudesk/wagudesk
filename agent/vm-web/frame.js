@@ -20,7 +20,7 @@
 // it depends on this device), checked again here (vmConfig), used at boot.
 import * as unkernel from './unkernel/web.mjs'
 import { Terminal } from './xterm/xterm.mjs'
-import { createOps, cut } from './ops.js'
+import { createOps, cut, SYSTEM_SETUP } from './ops.js'
 
 const BASE = new URL('.', import.meta.url)
 const IMAGE_PATH = new URL('alpine-dev.erofs', BASE).href
@@ -159,7 +159,8 @@ async function boot(login, reset) {
   // bash appends its history after each command.
   await kernel.exec('/bin/sh', ['-c',
     'sysctl -qw vm.dirty_expire_centisecs=200 vm.dirty_writeback_centisecs=100 2>/dev/null; ' +
-    "printf '%s\\n' 'shopt -s histappend; PROMPT_COMMAND=\"history -a${PROMPT_COMMAND:+; $PROMPT_COMMAND}\"' > /etc/profile.d/wgd-history.sh"
+    "printf '%s\\n' 'shopt -s histappend; PROMPT_COMMAND=\"history -a${PROMPT_COMMAND:+; $PROMPT_COMMAND}\"' > /etc/profile.d/wgd-history.sh; " +
+    SYSTEM_SETUP
   ], AS_ROOT)
   await kernel.exec(BASH, ['-c', `mkdir -p ${WORK}`], AS_USER)
   const df = await run(kernel, 'df -m / | tail -n 1', [], { as: AS_ROOT, cwd: '/' }).catch(() => null)
