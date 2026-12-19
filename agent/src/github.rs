@@ -27,7 +27,8 @@
 //!   page, `/me` says `github: false`). Looked at on each use (`on`), not
 //!   only at start: the file written later turns the feature on without a
 //!   restart, removed turns it off. It needs, on the team's repositories:
-//!   Pull requests read and write, Checks and Commit statuses read (a
+//!   Pull requests read and write, Commit statuses read, Checks read when
+//!   granted (else the check runs are left out, the statuses shown) (a
 //!   fine-grained token, or a GitHub App's installation token).
 //!   AGENT_GITHUB_API: GitHub's REST API (default
 //!   https://api.github.com; the tests' fake GitHub).
@@ -513,7 +514,9 @@ impl Github {
     pub async fn checks(&self, github: &str, sha: &str) -> Result<Checks, Refusal> {
         let mut items = Vec::new();
         if !sha.is_empty() && sha.chars().all(|c| c.is_ascii_hexdigit()) {
-            let (s, v) = self.gh(Method::GET, &format!("/repos/{github}/commits/{sha}/check-runs"), &[("per_page", "100")], None).await?;
+            // The check runs need the App's optional Checks permission
+            // (cp/src/gh_app.rs PR_OPTIONAL): refused, the statuses only.
+            let (s, v) = self.gh(Method::GET, &format!("/repos/{github}/commits/{sha}/check-runs"), &[("per_page", "100")], None).await.unwrap_or((403, Value::Null));
             if s == 200 {
                 for r in v.get("check_runs").and_then(Value::as_array).into_iter().flatten() {
                     let st = run_state(r["status"].as_str().unwrap_or(""), r["conclusion"].as_str());
