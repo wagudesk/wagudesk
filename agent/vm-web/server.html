@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Machine serveur</title>
+<link rel="stylesheet" href="xterm/xterm.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #262b35; color: #d8dee9; font: 13px ui-sans-serif, system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #status { padding: 4px 10px; font-size: 12px; color: #a3adbf; border-bottom: 1px solid #434c5e; }
+  /* In the chat page, the drawer's bar shows the state. */
+  .framed #status { display: none; }
+  #term { flex: 1; min-height: 0; padding: 6px 8px; }
+</style>
+</head>
+<body>
+<div id="status">…</div>
+<div id="term"></div>
+<script type="module" src="server.js"></script>
+</body>
+</html>

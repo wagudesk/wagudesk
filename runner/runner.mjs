@@ -149,11 +149,74 @@ async function jobsRunning(kernel) {
   return !!r?.out?.includes('run')
 }
 
+// ---------- the member's console (docs/BACKGROUND.md §6b) ----------
+// One shell per member on her machine, kept while the drawer is closed;
+// the last CONSOLE_KEEP bytes of screen replayed to a page that opens it.
+// Frames (agent -> runner): {event: pty_open|pty_in|pty_resize, login,
+// data (base64), cols, rows}; (runner -> agent): {event: pty_out, login,
+// data (base64), replay?}, {event: pty_end, login, text}.
+const CONSOLE_KEEP = 64 * 1024
+const b64 = (u8) => Buffer.from(u8).toString('base64')
+
+async function consoleOpen(login, { cols = 80, rows = 24 } = {}) {
+  const m = await machine(login)
+  m.last = Date.now()
+  if (m.console?.screen?.length) send({ event: 'pty_out', login, data: b64(m.console.screen), replay: true })
+  if (m.console?.pty) { m.console.pty.resize?.(cols, rows); return }
+  const pty = await m.kernel.spawn(BASH, ['-l'], { ...AS_USER, cols, rows, cwd: WORK })
+  const c = m.console ??= { pty: null, screen: Buffer.alloc(0) }
+  c.pty = pty
+  void pty.ended.then(() => {
+    if (c.pty === pty) c.pty = null
+    send({ event: 'pty_end', login, text: 'terminé' })
+  }, () => {
+    if (c.pty === pty) c.pty = null
+    send({ event: 'pty_end', login, text: 'machine arrêtée' })
+  })
+  void (async () => {
+    const reader = pty.output.getReader()
+    for (;;) {
+      const { value, done } = await reader.read().catch(() => ({ done: true }))
+      if (done) break
+      if (!value?.length) continue
+      c.screen = Buffer.concat([c.screen, Buffer.from(value)])
+      if (c.screen.length > CONSOLE_KEEP) c.screen = c.screen.subarray(c.screen.length - CONSOLE_KEEP)
+      send({ event: 'pty_out', login, data: b64(value) })
+    }
+  })()
+}
+
+// A shell being opened (the machine may be booting): keys and sizes sent
+// meanwhile wait for it instead of being lost.
+const opening = new Map()
+
+async function consoleEvent(e) {
+  const login = e.login
+  if (!LOGIN.test(login ?? '')) return
+  try {
+    if (e.event === 'pty_open') {
+      const p = consoleOpen(login, e)
+      opening.set(login, p)
+      try { return await p } finally { if (opening.get(login) === p) opening.delete(login) }
+    }
+    await opening.get(login)?.catch(() => {})
+    const m = vms.get(login)
+    const pty = m?.console?.pty
+    if (!pty) return
+    if (e.event === 'pty_in') { m.last = Date.now(); await pty.write(Buffer.from(String(e.data ?? ''), 'base64')) }
+    else if (e.event === 'pty_resize') pty.resize?.(Math.max(20, e.cols | 0), Math.max(5, e.rows | 0))
+  } catch (err) {
+    send({ event: 'pty_end', login, text: String(err?.message ?? err) })
+  }
+}
+
 setInterval(async () => {
   const now = Date.now()
   for (const [login, m] of vms) {
     if (!m.kernel || m.busy) continue
-    if (now - m.started > MAX_S * 1000) { await stop(login, `on for ${MAX_S} s (the most)`); continue }
+    // Someone typing in the console: not stopped for its age.
+    const typing = m.console?.pty && now - m.last < IDLE_S * 1000
+    if (now - m.started > MAX_S * 1000 && !typing) { await stop(login, `on for ${MAX_S} s (the most)`); continue }
     if (now - m.last > IDLE_S * 1000 && !(await jobsRunning(m.kernel))) await stop(login, `idle for ${IDLE_S} s`)
   }
 }, 30_000).unref()
@@ -161,7 +224,7 @@ setInterval(async () => {
 // ---------- the operations ----------
 const ops = {
   async use(kernel, { packages = [], repo = null } = {}, m) {
-    const lines = [`Server machine ready (booted in ${m.info.seconds.toFixed(1)} s): Alpine Linux (aarch64), ${CPUS} CPU, ${MEMORY_MIB} MiB of memory${m.info.diskMiB ? `, ${m.info.diskMiB} MiB disk` : ''}, user \`user\` (sudo), working directory ${WORK}. This task runs without the user's page: this machine is on the server, its files are this member's and kept between tasks (${WORK} may hold earlier work, look before you start); they are NOT the files of the user's browser workspace (exchange through git). It stops after ${Math.round(IDLE_S / 60)} min without a call: commit and push what matters.`]
+    const lines = [`Server machine ready (booted in ${m.info.seconds.toFixed(1)} s): Alpine Linux (aarch64), ${CPUS} CPU, ${MEMORY_MIB} MiB of memory${m.info.diskMiB ? `, ${m.info.diskMiB} MiB disk` : ''}, user \`user\` (sudo), working directory ${WORK}. This machine is on the server (not in the user's page): its files are this member's and kept between tasks and conversations (${WORK} may hold earlier work, look before you start); they are NOT the files of the user's browser workspace (exchange through git). The user can watch it in the chat page's Terminal when this conversation uses it. It stops after ${Math.round(IDLE_S / 60)} min without a call: commit and push what matters.`]
     if (packages.length) {
       const r = await run(kernel, 'apk add --no-progress -q "$@"', packages, { as: AS_ROOT, cwd: '/', merge: true, timeoutMs: 400_000 })
       if (r.code !== 0) throw new Error(`apk add failed (exit ${r.code}):\n${cut(r.out)}`)
@@ -226,6 +289,7 @@ function connect() {
     let m
     try { m = JSON.parse(String(e.data)) } catch { return }
     if (m.id != null && m.op) void handle(m)
+    else if (typeof m.event === 'string' && m.event.startsWith('pty_')) void consoleEvent(m)
   }
   ws.onclose = () => {
     log(`agent gone, again in ${retry / 1000} s`)

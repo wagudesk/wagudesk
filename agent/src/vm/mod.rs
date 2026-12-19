@@ -29,7 +29,7 @@ mod wisp;
 
 use crate::{App, Member};
 use axum::{
-    extract::{Request, State, WebSocketUpgrade},
+    extract::{Query, Request, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -68,6 +68,12 @@ pub struct Workspace {
     runner: Arc<hub::Runner>,
     /// What the runner shows (`x-wgd-runner-key`); None: no runner.
     runner_key: Option<String>,
+    /// Conversations may use the server machine (AGENT_VM_SERVER_CHAT=on,
+    /// with a runner; docs/BACKGROUND.md §6b).
+    server_chat: bool,
+    /// Per conversation: the machine its last `vm_*` call used, to tell the
+    /// model when the user switched it.
+    last_host: std::sync::Mutex<std::collections::HashMap<Uuid, Host>>,
 }
 
 /// Where a call's machine is: the member's page, or the server (hub.rs).
@@ -75,6 +81,43 @@ pub struct Workspace {
 enum Host {
     Tab,
     Server,
+}
+
+impl Host {
+    fn parse(s: &str) -> Option<Host> {
+        match s {
+            "tab" => Some(Host::Tab),
+            "server" => Some(Host::Server),
+            _ => None,
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Host::Tab => "tab",
+            Host::Server => "server",
+        }
+    }
+}
+
+/// The machine of a call (docs/BACKGROUND.md D3, §6b): a task nobody
+/// watches (scheduled, background) always the server's; a conversation its
+/// page's, or, when the team may (`server_chat`), its own choice, else its
+/// owner's default.
+fn choose(kind: Option<&str>, thread: Option<&str>, default: Option<&str>, server_chat: bool) -> Host {
+    match kind {
+        Some("scheduled" | "background") => Host::Server,
+        _ if !server_chat => Host::Tab,
+        _ => thread.and_then(Host::parse).or_else(|| default.and_then(Host::parse)).unwrap_or(Host::Tab),
+    }
+}
+
+/// What the model is told on the first call after the user switched a
+/// conversation's machine.
+fn switch_note(to: Host) -> &'static str {
+    match to {
+        Host::Server => "NOTE: the user switched this conversation to the SERVER machine. Its files are not those of the browser machine used so far (exchange through git, or vm_put/vm_get); look in ~/work before you start, and vm_use if it is not started.\n\n",
+        Host::Tab => "NOTE: the user switched this conversation to the machine in their BROWSER. Its files are not those of the server machine used so far (exchange through git, or vm_put/vm_get); look in ~/work before you start, and vm_use if it is not started.\n\n",
+    }
 }
 
 impl Workspace {
@@ -94,6 +137,16 @@ impl Workspace {
             Arc::new(gitlink::GitRoute { addr })
         });
         let port = listen.rsplit_once(':').map_or("3000", |(_, p)| p);
+        let chat = std::env::var("AGENT_VM_SERVER_CHAT").ok().as_deref().map(str::trim) == Some("on");
+        let runner_key = std::env::var("RUNNER_KEY").ok().map(|k| k.trim().to_string()).filter(|k| {
+            if !k.is_empty() && k.len() < 32 {
+                tracing::warn!("RUNNER_KEY: under 32 characters, ignored (no server machines)");
+            }
+            k.len() >= 32
+        });
+        if chat && runner_key.is_none() {
+            tracing::warn!("AGENT_VM_SERVER_CHAT=on without RUNNER_KEY: ignored (no server machines)");
+        }
         Some(Arc::new(Self {
             hub: Arc::new(hub::Hub::default()),
             egress,
@@ -101,13 +154,28 @@ impl Workspace {
             root: std::env::var("AGENT_VM_DIR").ok().filter(|s| !s.is_empty()).map_or_else(|| PathBuf::from("/srv/vm"), PathBuf::from),
             mcp_url: format!("http://127.0.0.1:{port}/mcp/vm"),
             runner: Arc::default(),
-            runner_key: std::env::var("RUNNER_KEY").ok().map(|k| k.trim().to_string()).filter(|k| {
-                if !k.is_empty() && k.len() < 32 {
-                    tracing::warn!("RUNNER_KEY: under 32 characters, ignored (no server machines)");
-                }
-                k.len() >= 32
-            }),
+            server_chat: chat && runner_key.is_some(),
+            runner_key,
+            last_host: Default::default(),
         }))
+    }
+
+    /// Conversations may use the server machine (docs/BACKGROUND.md §6b).
+    pub fn server_chat(&self) -> bool {
+        self.server_chat
+    }
+
+    /// Record the machine of a conversation's call; the note for the model
+    /// when it is not the one its previous call used.
+    fn note_switch(&self, thread: Uuid, host: Host) -> Option<&'static str> {
+        let mut m = self.last_host.lock().unwrap();
+        if m.len() > 10_000 {
+            m.clear();
+        }
+        match m.insert(thread, host) {
+            Some(before) if before != host => Some(switch_note(host)),
+            _ => None,
+        }
     }
 }
 
@@ -156,11 +224,14 @@ pub fn router(app: Arc<App>) -> Router {
     let server = Router::new()
         .route("/api/v1/vm/server", axum::routing::get(server_info))
         .route("/api/v1/vm/server/reset", axum::routing::post(server_reset))
+        .route("/api/v1/vm/server/op", axum::routing::post(server_op))
+        .route("/api/v1/vm/host", axum::routing::get(host_get).put(host_put))
         .with_state(app.clone());
     let page = Router::new()
         .route("/vm/bridge", axum::routing::get(bridge))
         .route("/vm/wisp/", axum::routing::get(wisp_upgrade))
         .route("/vm/runner", axum::routing::get(runner_upgrade))
+        .route("/vm/server/console", axum::routing::get(console_upgrade))
         .with_state(app)
         .nest_service("/vm", ServeDir::new(&ws.root))
         // Shared memory for the VM's CPUs: cross-origin isolated, like the page.
@@ -255,6 +326,29 @@ async fn runner_upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: Web
     let runner = vm.runner.clone();
     let max = FILE_MAX / 3 * 4 + (1 << 20);
     ws.max_message_size(max).max_frame_size(max).on_upgrade(move |socket| runner.serve(socket))
+}
+
+#[derive(Deserialize)]
+struct ConsoleQuery {
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+/// The page's console of the member's server machine (docs/BACKGROUND.md
+/// §6b): the member signed in, from this very site, when the team may use
+/// the server machine in conversations.
+async fn console_upgrade(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ConsoleQuery>, ws: WebSocketUpgrade) -> Response {
+    let m = match signed_in(&app, &headers) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let vm = app.vm.as_ref().expect("routes only when on");
+    if !vm.server_chat {
+        return (StatusCode::NOT_FOUND, "no server machine in conversations").into_response();
+    }
+    let runner = vm.runner.clone();
+    let (cols, rows) = (q.cols.unwrap_or(80).clamp(20, 500), q.rows.unwrap_or(24).clamp(5, 200));
+    ws.max_message_size(256 << 10).on_upgrade(move |socket| runner.console(m.login, socket, cols, rows))
 }
 
 #[derive(Clone)]
@@ -417,29 +511,41 @@ impl Tools {
         Self { app, hub: ws.hub.clone(), ws, tool_router: Self::tool_router() }
     }
 
-    /// Where this call's machine is: a task nobody watches (scheduled,
-    /// background) always on the server, even with the page open (two
-    /// disks taken at random would make no sense); a conversation, its
-    /// page's (docs/BACKGROUND.md D3).
-    async fn host(&self, login: &str, meta: &RequestMetaObject) -> Host {
-        let Some(t) = self.app.calls.thread(login, meta) else { return Host::Tab };
-        match sqlx::query_scalar::<_, String>("select kind from wgd_agent.threads where id = $1").bind(t).fetch_optional(self.app.db.pool()).await {
-            Ok(Some(k)) if k == "scheduled" || k == "background" => Host::Server,
-            Ok(_) => Host::Tab,
+    /// Where this call's machine is, with its conversation (`choose`): a
+    /// task nobody watches (scheduled, background) always on the server,
+    /// even with the page open (two disks taken at random would make no
+    /// sense); a conversation, its page's, or the server when the team may
+    /// and the conversation (or its owner's default) says so.
+    async fn host(&self, login: &str, meta: &RequestMetaObject) -> (Host, Option<Uuid>) {
+        let t = self.app.calls.thread(login, meta);
+        if t.is_none() && !self.ws.server_chat {
+            return (Host::Tab, None);
+        }
+        match self.app.db.vm_choice(t, login).await {
+            Ok((kind, thread, default)) => (choose(kind.as_deref(), thread.as_deref(), default.as_deref(), self.ws.server_chat), t),
             Err(e) => {
-                tracing::warn!(%t, "vm host: {e:#}");
-                Host::Tab
+                tracing::warn!(?t, "vm host: {e:#}");
+                (Host::Tab, t)
             }
         }
     }
 
-    /// One operation on the machine of this call (tab or server).
-    async fn route(&self, login: &str, meta: &RequestMetaObject, op: &str, args: Value, timeout: Duration) -> Result<Value, String> {
-        match self.host(login, meta).await {
+    /// One operation on the given machine (tab or server).
+    async fn route_on(&self, host: Host, login: &str, op: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        match host {
             Host::Tab => self.hub.call(login, op, args, timeout).await,
             Host::Server if self.ws.runner_key.is_none() => Err(hub::NO_RUNNER.into()),
             Host::Server => self.ws.runner.call(login, op, args, timeout).await,
         }
+    }
+
+    /// One operation on the machine of this call; with the note for the
+    /// model when the user switched the conversation's machine since its
+    /// previous call.
+    async fn route(&self, login: &str, meta: &RequestMetaObject, op: &str, args: Value, timeout: Duration) -> (Option<&'static str>, Result<Value, String>) {
+        let (host, thread) = self.host(login, meta).await;
+        let note = thread.and_then(|t| self.ws.note_switch(t, host));
+        (note, self.route_on(host, login, op, args, timeout).await)
     }
 
     /// The caller and the thread this call comes from (tools::Calls).
@@ -452,7 +558,9 @@ impl Tools {
     async fn call(&self, parts: &Parts, meta: &RequestMetaObject, op: &str, args: Value, timeout: Duration) -> Result<String, String> {
         let c = caller(parts)?;
         tracing::info!(login = c.login, op, "vm call");
-        self.route(&c.login, meta, op, args, timeout).await.map(text)
+        let (note, r) = self.route(&c.login, meta, op, args, timeout).await;
+        let with = |s: String| note.map_or_else(|| s.clone(), |n| format!("{n}{s}"));
+        r.map(text).map(with).map_err(with)
     }
 
     #[tool(description = "Start (or reuse) the code workspace: a Linux machine (Alpine, aarch64) running in the user's own browser, in their chat page (a scheduled or background task: a machine on the server instead, with its own files per member, kept between tasks; its first answer says which). If it already runs it is reused as it is. Its files (~/work, installed packages) are kept in the user's browser between sessions and page reloads, until the user presses \"Réinitialiser\"; running programs do not survive a reload. Kept only in that browser: commit and push your work before finishing. Optionally installs extra Alpine packages and clones a public git repository (into ~/work, or ~/work/<name> when ~/work is not empty; the team's own repositories: vm_git_clone). The user can watch it with the Terminal button of the chat page.")]
@@ -567,7 +675,8 @@ impl Tools {
         let (c, thread) = self.thread(&parts, &meta)?;
         let name = file_name(a.name.as_deref().unwrap_or(""), &a.path);
         tracing::info!(login = c.login, %thread, op = "get", "vm call");
-        let got = self.route(&c.login, &meta, "get", json!({ "path": a.path }), Duration::from_secs(320)).await?;
+        let (note, got) = self.route(&c.login, &meta, "get", json!({ "path": a.path }), Duration::from_secs(320)).await;
+        let got = got.map_err(|e| format!("{}{e}", note.unwrap_or("")))?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(got["data"].as_str().unwrap_or("").as_bytes())
             .map_err(|_| "the workspace sent an unreadable file".to_string())?;
@@ -580,7 +689,8 @@ impl Tools {
             "could not keep the file (server error)".to_string()
         })?;
         Ok(format!(
-            "Ready for the user ({} bytes): [{}](/api/v1/threads/{thread}/files/{id})\nGive them this link as is, in your answer. Only they can open it; it is kept with this conversation.",
+            "{}Ready for the user ({} bytes): [{}](/api/v1/threads/{thread}/files/{id})\nGive them this link as is, in your answer. Only they can open it; it is kept with this conversation.",
+            note.unwrap_or(""),
             bytes.len(),
             name.replace(['[', ']'], "")
         ))
@@ -615,12 +725,12 @@ impl Tools {
     #[tool(description = "Whether the user's chat page is connected (needed for the code workspace) and the state of its machine.")]
     async fn vm_status(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
-        if self.host(&c.login, &meta).await == Host::Server {
+        if self.host(&c.login, &meta).await.0 == Host::Server {
             if self.ws.runner_key.is_none() || !self.ws.runner.connected() {
                 return Ok(hub::NO_RUNNER.into());
             }
             return Ok(match self.ws.runner.status(&c.login) {
-                None => "this task uses the server machine (not the user's page): not started yet, vm_use starts it".into(),
+                None => "this call uses the server machine (not the user's page): not started yet, vm_use starts it".into(),
                 Some((state, text)) => format!("server machine: {state}{}", if text.is_empty() { String::new() } else { format!(" ({text})") }),
             });
         }
@@ -686,6 +796,120 @@ async fn server_reset(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
         Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({ "error": e }))).into_response(),
     }
 }
+/// POST /api/v1/vm/server/op {op, args}: the page's « Fichiers » tab on the
+/// member's own server machine (docs/BACKGROUND.md §6b), the operations it
+/// uses on the browser's; the machine booted if need be.
+async fn server_op(State(app): State<Arc<App>>, headers: HeaderMap, axum::Json(b): axum::Json<Value>) -> Response {
+    const OPS: [&str; 6] = ["exec", "get", "ls", "open", "put", "write"];
+    let m = match signed_in(&app, &headers) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let vm = app.vm.as_ref().expect("routes only when on");
+    if !vm.server_chat {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "pas de machine serveur dans les conversations pour cette équipe" }))).into_response();
+    }
+    let op = b["op"].as_str().unwrap_or("");
+    if !OPS.contains(&op) {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": format!("opération inconnue : {op:?}") }))).into_response();
+    }
+    match vm.runner.call(&m.login, op, b["args"].clone(), Duration::from_secs(320)).await {
+        Ok(v) => axum::Json(json!({ "result": v })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct HostQuery {
+    thread: Option<Uuid>,
+}
+
+/// The machine of a conversation (or, without one, of a new one) as the
+/// page shows it: whether the team may choose, the member's default, the
+/// conversation's own choice, the one used, and whether she may change it.
+async fn host_view(app: &App, login: &str, thread: Option<Uuid>) -> Result<Value, Response> {
+    let vm = app.vm.as_ref().expect("routes only when on");
+    let err = |e: anyhow::Error| {
+        tracing::error!("vm host: {e:#}");
+        (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({ "error": "erreur du serveur" }))).into_response()
+    };
+    let mut owner = true;
+    if let Some(t) = thread {
+        match app.db.access(t, login).await.map_err(err)? {
+            Some(a) => owner = a.role == crate::store::Role::Owner,
+            None => return Err((StatusCode::NOT_FOUND, axum::Json(json!({ "error": "conversation inconnue" }))).into_response()),
+        }
+    }
+    let (kind, own, default) = app.db.vm_choice(thread, login).await.map_err(err)?;
+    let used = choose(kind.as_deref(), own.as_deref(), default.as_deref(), vm.server_chat);
+    Ok(json!({
+        "available": vm.server_chat,
+        "default": default.as_deref().and_then(Host::parse).unwrap_or(Host::Tab).as_str(),
+        "thread": own.as_deref().and_then(Host::parse).map(Host::as_str),
+        "host": used.as_str(),
+        "fixed": matches!(kind.as_deref(), Some("scheduled" | "background")),
+        "can_change": vm.server_chat && owner && kind.as_deref().is_none_or(|k| k == "chat"),
+    }))
+}
+
+/// GET /api/v1/vm/host?thread=<id>
+async fn host_get(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<HostQuery>) -> Response {
+    let m = match crate::api::who(&app, &headers) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match host_view(&app, &m.login, q.thread).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct HostPut {
+    /// The conversation; none: the member's default.
+    thread: Option<Uuid>,
+    /// "tab", "server", or null (a conversation: back to the default).
+    host: Option<String>,
+}
+
+/// PUT /api/v1/vm/host {thread?, host}: a conversation's machine (its owner
+/// only), or the member's default.
+async fn host_put(State(app): State<Arc<App>>, headers: HeaderMap, axum::Json(b): axum::Json<HostPut>) -> Response {
+    let m = match signed_in(&app, &headers) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let vm = app.vm.as_ref().expect("routes only when on");
+    if !vm.server_chat {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "pas de machine serveur dans les conversations pour cette équipe" }))).into_response();
+    }
+    let host = match b.host.as_deref() {
+        None => None,
+        Some(h) => match Host::parse(h) {
+            Some(h) => Some(h.as_str()),
+            None => return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": "host : \"tab\" ou \"server\"" }))).into_response(),
+        },
+    };
+    let done = match b.thread {
+        Some(t) => app.db.set_thread_vm_host(t, &m.login, host).await,
+        None => app.db.set_default_vm_host(&m.login, host).await.map(|()| true),
+    };
+    match done {
+        Ok(true) => {
+            tracing::info!(login = m.login, thread = ?b.thread, host = ?host, "vm host chosen");
+            match host_view(&app, &m.login, b.thread).await {
+                Ok(v) => axum::Json(v).into_response(),
+                Err(r) => r,
+            }
+        }
+        Ok(false) => (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "conversation inconnue, ou pas la vôtre" }))).into_response(),
+        Err(e) => {
+            tracing::error!("vm host: {e:#}");
+            (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({ "error": "erreur du serveur" }))).into_response()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -697,5 +921,45 @@ mod tests {
         assert_eq!(file_name("", "/"), "fichier");
         assert_eq!(file_name("a\nb", "z"), "a_b");
         assert_eq!(file_name(&"x".repeat(300), "z").len(), 120);
+    }
+
+    #[test]
+    fn choose_host() {
+        use super::{choose, Host};
+        // Tasks nobody watches: the server, whatever is chosen.
+        assert_eq!(choose(Some("scheduled"), Some("tab"), Some("tab"), true), Host::Server);
+        assert_eq!(choose(Some("background"), None, None, false), Host::Server);
+        // Without the option: the browser, the choices ignored.
+        assert_eq!(choose(Some("chat"), Some("server"), Some("server"), false), Host::Tab);
+        assert_eq!(choose(None, None, Some("server"), false), Host::Tab);
+        // With it: the conversation's choice, else the default, else the browser.
+        assert_eq!(choose(Some("chat"), Some("server"), Some("tab"), true), Host::Server);
+        assert_eq!(choose(Some("chat"), Some("tab"), Some("server"), true), Host::Tab);
+        assert_eq!(choose(Some("chat"), None, Some("server"), true), Host::Server);
+        assert_eq!(choose(None, None, Some("server"), true), Host::Server);
+        assert_eq!(choose(Some("chat"), None, None, true), Host::Tab);
+        assert_eq!(choose(Some("chat"), Some("bogus"), Some("bogus"), true), Host::Tab);
+    }
+
+    #[test]
+    fn switch_noted_once() {
+        use super::{Host, Workspace};
+        let ws = Workspace {
+            hub: Default::default(),
+            egress: std::sync::Arc::new(super::policy::Egress { allow_private: false, deny: vec![] }),
+            git: None,
+            root: Default::default(),
+            mcp_url: String::new(),
+            runner: Default::default(),
+            runner_key: None,
+            server_chat: true,
+            last_host: Default::default(),
+        };
+        let t = uuid::Uuid::new_v4();
+        assert_eq!(ws.note_switch(t, Host::Tab), None, "the first call: nothing to say");
+        assert_eq!(ws.note_switch(t, Host::Tab), None);
+        assert!(ws.note_switch(t, Host::Server).unwrap().contains("SERVER"));
+        assert_eq!(ws.note_switch(t, Host::Server), None, "said once");
+        assert!(ws.note_switch(t, Host::Tab).unwrap().contains("BROWSER"));
     }
 }

@@ -46,7 +46,7 @@
   import { onMount, untrack } from 'svelte'
   import { LanguageDescription } from '@codemirror/language'
   import { languages } from '@codemirror/language-data'
-  import { vm, vmCall } from './vm.svelte.js'
+  import { cur, vmCall } from './vm.svelte.js'
   import Icon from './Icon.svelte'
 
   const MAX_MEDIA = 16 * 1024 * 1024
@@ -440,7 +440,7 @@ rm -f "$a"; [ $s -le 1 ]`)
   })
 
   // The tree once the machine is ready (and again after a restart).
-  $effect(() => { if (vm.state === 'ready') untrack(() => { tree = {}; void refresh() }) })
+  $effect(() => { if (cur().state === 'ready') untrack(() => { tree = {}; void refresh() }) })
 </script>
 
 {#snippet gmark(p)}
@@ -473,13 +473,13 @@ rm -f "$a"; [ $s -le 1 ]`)
 
 <div class="ed">
   <nav class="files" class:dragging aria-label="Fichiers de la machine"
-    ondragover={(e) => { if (vm.state === 'ready' && e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); dragging = true } }}
+    ondragover={(e) => { if (cur().state === 'ready' && e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); dragging = true } }}
     ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) dragging = false }}
     ondrop={(e) => { e.preventDefault(); void drop(e.dataTransfer?.files) }}>
     <!-- Cut on the left (rtl) to keep the end in view; the marks keep the slashes where they are. -->
     <div class="path" title={ws.root}>{`‎${ws.root}‎`}</div>
-    {#if vm.state !== 'ready'}
-      <p class="hint">{vm.src ? 'La machine démarre…' : 'La machine est éteinte.'}</p>
+    {#if cur().state !== 'ready'}
+      <p class="hint">{cur().src ? 'La machine démarre…' : 'La machine est éteinte.'}</p>
     {:else}
       <div class="tools">
         <input class="find" type="search" placeholder="Chercher un fichier…" bind:value={query} id="files-find" aria-label="Chercher un fichier par son nom" />
@@ -538,7 +538,7 @@ rm -f "$a"; [ $s -le 1 ]`)
       <button onclick={showDiff} disabled={!file || (busy && !diff)} class:active={!!diff} title="Comparer avec le dernier commit (HEAD), changements non enregistrés compris">{diff ? 'Éditeur' : 'Différences'}</button>
       <button onclick={() => askName('rename')} disabled={!current || busy} title="Renommer ce fichier">Renommer</button>
       <button onclick={() => (deleting = true)} disabled={!current || busy} title="Supprimer ce fichier"><Icon name="trash" size={14} /></button>
-      <button onclick={refresh} disabled={vm.state !== 'ready'} title="Rafraîchir les dossiers et l'état git">↻ Liste</button>
+      <button onclick={refresh} disabled={cur().state !== 'ready'} title="Rafraîchir les dossiers et l'état git">↻ Liste</button>
       <button onclick={reload} disabled={!current || busy} title="Relire le fichier depuis la machine">Relire</button>
       <button onclick={download} disabled={!current || busy} title="Télécharger ce fichier"><Icon name="down" size={14} /> Télécharger</button>
       <button class="save" onclick={save} disabled={!file || !dirty || busy} title="Enregistrer (Ctrl+S)"><Icon name="save" size={14} /> Enregistrer</button>

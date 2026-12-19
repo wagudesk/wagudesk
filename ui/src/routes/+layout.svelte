@@ -9,7 +9,7 @@
   import { api, forgetPushDevice } from '#lib/api.js'
   import Icon from '#lib/Icon.svelte'
   import Terminal from '#lib/Terminal.svelte'
-  import { vm, show } from '#lib/vm.svelte.js'
+  import { vm, cur, show } from '#lib/vm.svelte.js'
   import { prefs, setPref } from '#lib/prefs.svelte.js'
   import { tasks, count, viewing, notes } from '#lib/tasks.svelte.js'
   import ThreadPeek from '#lib/ThreadPeek.svelte'
@@ -139,7 +139,7 @@
       </nav>
       {#if app.me?.code}
         <button class="term" class:on={vm.open} aria-pressed={vm.open} onclick={() => show(!vm.open)}>
-          <Icon name="terminal" size={16} /> <span>Terminal</span><span class="dot" data-state={vm.state}></span>
+          <Icon name="terminal" size={16} /> <span>Terminal</span><span class="dot" data-state={cur().state}></span>
         </button>
       {/if}
       {#if app.me?.memory}<a class="term" class:on={page.url.pathname.endsWith('/memoire')} href="{base}/memoire" title="Ce que l'assistant retient de vous et de l'équipe"><Icon name="brain" size={16} /> <span>Mémoire</span></a>{/if}

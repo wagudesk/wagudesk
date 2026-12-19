@@ -339,7 +339,7 @@ pub fn is_superadmin(ctx: &Ctx, email: &str) -> bool {
 }
 
 /// The modules a superadmin turns on or off (customer.toml [modules]).
-pub const MODULES: [&str; 5] = ["code", "runner", "mail", "compta", "dns"];
+pub const MODULES: [&str; 6] = ["code", "runner", "runner_chat", "mail", "compta", "dns"];
 /// The highest monthly AI allowance (customer.toml [llm] monthly_usd).
 pub const MAX_MONTHLY_USD: f64 = 1000.0;
 
@@ -404,6 +404,12 @@ pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
             doc["modules"] = toml_edit::table();
         }
         doc["modules"][m.as_str()] = toml_edit::value(*on);
+    }
+    if !s.modules.is_empty() {
+        let on = |m: &str| doc.get("modules").and_then(|t| t.get(m)).and_then(|v| v.as_bool()).unwrap_or(m == "code");
+        if on("runner_chat") && !(on("runner") && on("code")) {
+            bail!("module runner_chat: needs runner (and code) on");
+        }
     }
     match s.monthly_usd {
         Some(Some(x)) => {
@@ -977,6 +983,12 @@ site = true
         assert!(crate::MemoryMode::parse("cards").is_ok() && crate::MemoryMode::parse("on").is_err());
         let e = |s: Settings| edit_settings(CT, &s).unwrap_err().to_string();
         assert!(e(Settings { modules: vec![("site".into(), true)], ..Default::default() }).contains("module"));
+        // The server machine in conversations: only with the server machine.
+        assert!(e(Settings { modules: vec![("runner_chat".into(), true)], ..Default::default() }).contains("runner_chat"));
+        let both = edit_settings(CT, &Settings { modules: vec![("runner".into(), true), ("runner_chat".into(), true)], ..Default::default() }).unwrap();
+        let cf = toml::from_str::<crate::CustomerFile>(&both).unwrap();
+        assert!(cf.modules.runner && cf.modules.runner_chat);
+        assert!(edit_settings(&both, &Settings { modules: vec![("runner".into(), false)], ..Default::default() }).unwrap_err().to_string().contains("runner_chat"));
         assert!(e(Settings { monthly_usd: Some(Some(0.0)), ..Default::default() }).contains("monthly"));
         assert!(e(Settings { monthly_usd: Some(Some(f64::NAN)), ..Default::default() }).contains("monthly"));
         assert!(e(Settings { sites_max: Some(Some(0)), ..Default::default() }).contains("sites"));
