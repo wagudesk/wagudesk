@@ -12,6 +12,8 @@
 //! title: Relevé du lundi   (optional; else the first `# ` line, else the name)
 //! enabled: true            (optional, default true)
 //! max_turns: 20            (optional, 1-200; else AGENT_MAX_TURNS)
+//! model: mistral           (optional: one of the team's models, models.rs;
+//!                           else the team's)
 //! event: facture-echue     (optional: a business event, watched without
 //! mailbox: compta           the model, dunning.rs; the body is then the
 //! subject: Rappel …         drafts' text)
@@ -359,6 +361,9 @@ pub struct Def {
     pub owner: String,
     pub enabled: bool,
     pub max_turns: Option<u32>,
+    /// `model:`, a short name of the team's models (models.rs; checked
+    /// at the write, check_write); None: the team's model.
+    pub model: Option<String>,
     pub body: String,
     /// A business event the task watches instead of asking the model
     /// (dunning.rs): `event: facture-echue`.
@@ -433,6 +438,19 @@ pub fn task_path(p: &str) -> bool {
     })
 }
 
+/// A task's model for its page and list: {name, label, allowed} (allowed
+/// false: no longer one of the team's, its runs take the team's); null:
+/// the team's model.
+fn model_json(d: &Def) -> Value {
+    match &d.model {
+        Some(n) => match crate::models::get().find(n) {
+            Some(c) => json!({ "name": c.name, "label": c.label(), "allowed": true }),
+            None => json!({ "name": n, "label": n, "allowed": false }),
+        },
+        None => Value::Null,
+    }
+}
+
 /// A definition from its file. `repo_login`: the member whose own memory
 /// holds it (None: the team's).
 pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, String> {
@@ -451,7 +469,7 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         _ => return Err(format!("{path}: starts with a header between two `---` lines (schedule, owner…)")),
     };
     let (mut schedule, mut owner, mut title, mut enabled, mut max_turns, mut at, mut zone) = (None, None, None, true, None, None, None);
-    let (mut event, mut mailbox, mut subject) = (None, None, None);
+    let (mut event, mut mailbox, mut subject, mut model) = (None, None, None, None);
     for f in crate::memory::cards::fields(head) {
         let (k, v) = f.map_err(|line| format!("{path}: {line:?} is not `key: value`"))?;
         let v = v.trim();
@@ -479,7 +497,14 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
             }
             "mailbox" => mailbox = Some(v.to_string()).filter(|x| !x.is_empty()),
             "subject" => subject = Some(v.to_string()).filter(|x| !x.is_empty()),
-            other => return Err(format!("{path}: unknown key {other:?} (schedule, at, tz, owner, title, enabled, max_turns, event, mailbox, subject)")),
+            "model" if v.is_empty() => {}
+            "model" => {
+                if v.len() > 64 || !v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+                    return Err(format!("{path}: model: the short name of one of the team's models (e.g. `model: mistral`)"));
+                }
+                model = Some(v.to_ascii_lowercase());
+            }
+            other => return Err(format!("{path}: unknown key {other:?} (schedule, at, tz, owner, title, enabled, max_turns, model, event, mailbox, subject)")),
         }
     }
     let (tz_set, tz) = (zone.is_some(), zone.unwrap_or_else(tz));
@@ -519,6 +544,7 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
         owner,
         enabled,
         max_turns,
+        model,
         body: body.to_string(),
         event,
         mailbox,
@@ -533,6 +559,14 @@ pub fn check_write(path: &str, text: &str, before: Option<&str>, repo_login: Opt
     let d = parse(path, text, repo_login)?;
     if !members.iter().any(|m| m.login == d.owner) {
         return Err(format!("{path}: owner {:?} is not a member of the team", d.owner));
+    }
+    // A model the team may not choose is refused (one written before the
+    // list changed stays: its runs go on the team's model, said so).
+    if let Some(m) = &d.model {
+        let had = before.and_then(|b| parse(path, b, repo_login).ok()).and_then(|b| b.model);
+        if had.as_ref() != Some(m) {
+            crate::models::get().check(m).map_err(|e| format!("{path}: {e}"))?;
+        }
     }
     check_fresh(path, text, before, repo_login, Utc::now())
 }
@@ -754,12 +788,13 @@ pub async fn start(app: &Arc<App>, d: &Def, due: &str, trigger: &'static str) ->
     if r.rows_affected() == 0 {
         return Ok(None);
     }
-    sqlx::query("insert into wgd_agent.threads (id, owner, title, kind, max_turns, event) values ($1, $2, $3, 'scheduled', $4, $5)")
+    sqlx::query("insert into wgd_agent.threads (id, owner, title, kind, max_turns, event, model) values ($1, $2, $3, 'scheduled', $4, $5, $6)")
         .bind(thread)
         .bind(&d.owner)
         .bind(format!("⏰ {}", d.title))
         .bind(d.max_turns.map(|n| n as i32))
         .bind(&d.event)
+        .bind(&d.model)
         .execute(&mut *tx)
         .await?;
     sqlx::query("update wgd_agent.schedule_runs set thread_id = $3 where task = $1 and due = $2").bind(d.key()).bind(due).bind(thread).execute(&mut *tx).await?;
@@ -989,7 +1024,7 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
                 let shared = sharers.first().map(|i| json!({ "by": i.shared_by, "by_name": crate::api::name_of(&app, &i.shared_by), "owner": i.owner, "role": i.role.as_str() }));
                 out.push(json!({
                     "scope": scope, "of": of, "path": d.path, "title": d.title, "schedule_text": d.describe(), "owner": d.owner, "enabled": d.enabled,
-                    "max_turns": d.max_turns, "next": next, "next_text": next.map(|n| when_fr(n, d.tz)),
+                    "max_turns": d.max_turns, "model": model_json(&d), "next": next, "next_text": next.map(|n| when_fr(n, d.tz)),
                     "tz": d.tz.name(), "tz_set": d.tz_set, "notes": d.notes(now),
                     "schedule": match &d.when { When::Cron(c) => Some(c.src.clone()), When::Once(_) => None },
                     "at": d.once().map(|a| a.format("%Y-%m-%d %H:%M").to_string()),
@@ -1220,6 +1255,7 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
         let rows = sqlx::query(
             "select s.created_at, s.trigger, s.thread_id, t.status, t.summary, t.owner,
                     (select coalesce(sum(r.cost), 0) from wgd_agent.runs r where r.thread_id = s.thread_id) as cost,
+                    (select string_agg(distinct m, ', ') from wgd_agent.runs r, unnest(string_to_array(r.model, ', ')) m where r.thread_id = s.thread_id) as model,
                     (select extract(epoch from max(coalesce(r.ended_at, now())) - min(r.started_at)) from wgd_agent.runs r where r.thread_id = s.thread_id)::float8 as seconds
              from wgd_agent.schedule_runs s left join wgd_agent.threads t on t.id = s.thread_id
              where s.task = $1 order by s.created_at desc limit 30",
@@ -1239,6 +1275,7 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
                 "at": r.get::<DateTime<Utc>, _>("created_at"), "at_text": when_fr(r.get::<DateTime<Utc>, _>("created_at"), tz),
                 "trigger": r.get::<String, _>("trigger"), "status": r.get::<Option<String>, _>("status"), "summary": r.get::<Option<String>, _>("summary"),
                 "cost": r.get::<f64, _>("cost"), "seconds": r.get::<Option<f64>, _>("seconds"),
+                "model": crate::tasks::model_labels(r.get::<Option<String>, _>("model").as_deref()),
                 "thread": if open(owner.as_deref()) { json!(r.get::<Option<Uuid>, _>("thread_id")) } else { Value::Null },
             }));
         }
@@ -1252,7 +1289,7 @@ async fn task_page(State(app): State<Arc<App>>, h: HeaderMap, axum::extract::Que
     };
     Json(json!({
         "scope": q.scope, "of": of, "path": d.path, "title": d.title, "schedule": d.src(), "schedule_text": d.describe(), "owner": d.owner,
-        "enabled": d.enabled, "max_turns": d.max_turns, "body": d.body.trim(), "commit": commit, "tz": tz.name(), "tz_set": d.tz_set,
+        "enabled": d.enabled, "max_turns": d.max_turns, "model": model_json(&d), "body": d.body.trim(), "commit": commit, "tz": tz.name(), "tz_set": d.tz_set,
         "once": d.once().is_some(), "passed": d.once().is_some() && d.next_after(now).is_none(), "notes": d.notes(now),
         "next": next, "runs": runs, "can_run": see, "can_toggle": of.is_none() && (q.scope == "me" || is_admin(&m)), "edit": edit,
         "history": see || !shared.is_empty(), "sharing": sharing,
@@ -1627,6 +1664,14 @@ mod tests {
         let members = vec![Member { login: "ana".into(), email: String::new(), name: String::new(), role: "member".into(), bearer: String::new() }];
         assert!(check_write("tasks/releve.md", team, None, None, &members).is_ok());
         assert!(check_write("tasks/releve.md", &team.replace("ana", "zoe"), None, None, &members).unwrap_err().contains("not a member"));
+        // `model:` (docs/BACKLOG.md 14): a short name; this process has no
+        // list (AGENT_LLM_MODELS unset), so a new one is refused at the
+        // write, and one already there is kept when the rest changes.
+        let with = team.replace("max_turns: 12\n", "max_turns: 12\nmodel: Mistral\n");
+        assert_eq!(parse("tasks/releve.md", &with, None).unwrap().model.as_deref(), Some("mistral"));
+        assert!(parse("tasks/releve.md", &team.replace("max_turns: 12\n", "model: gpt 9\n"), None).is_err());
+        assert!(check_write("tasks/releve.md", &with, None, None, &members).unwrap_err().contains("model"));
+        assert!(check_write("tasks/releve.md", &with.replace("Lis les", "Lis tous les"), Some(&with), None, &members).is_ok());
     }
 
     #[test]

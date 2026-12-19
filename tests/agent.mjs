@@ -39,6 +39,8 @@ const requests = []
 const ticRequests = []
 const paths = []
 let mode = 'normal' // normal | slow | wait (3 s before answering) | error
+// Backlog 14: a model id -> the HTTP status its requests get (503: down, 402: no credit).
+const modelFail = {}
 // Next answers, in order: {tool, args} (a tool call) or {text}; empty: normal.
 const script = []
 // Sub-agents (lot 2): their requests by the marker in their opening
@@ -68,6 +70,7 @@ const api = http.createServer((req, res) => {
       const sub = first.includes('Sous-tâche confiée') && /SOUS-([A-Z])/.exec(first)?.[1]
       if (sub) (subRequests[sub] ??= []).push(b)
       else { requests.push(b); paths.push(req.url) }
+      if (modelFail[b.model]) { res.writeHead(modelFail[b.model], { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: `fail ${modelFail[b.model]}`, code: modelFail[b.model] } })) }
       if (mode === 'error') { res.writeHead(500, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'boom', code: 500 } })) }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const next = sub ? subScripts[sub]?.shift() : script.shift()
@@ -90,7 +93,7 @@ const api = http.createServer((req, res) => {
         await sleep(mode === 'slow' ? 400 : 20)
       }
       res.write(chunk({}, 'stop'))
-      res.write(`data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: 1, model: b.model ?? 'test/model', choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })}\n\n`)
       res.write('data: [DONE]\n\n')
       return res.end()
     }
@@ -4266,6 +4269,109 @@ tools = ["search"]
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
   check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false, 'B13: without a GitHub access: off, said so')
+
+  // ---------- Backlog 14: a model per scheduled task or sub-agent, the team's fallback (models.rs) ----------
+  agent.kill(); await sleep(400)
+  const i16Models = [{ name: 'eco', label: 'Éco Test', model: 'test/eco', providers: ['p/fp8'], reasoning: true }, { name: 'big', label: 'Grand Test', model: 'test/big' }]
+  // LLM_PARAMS off: a choice's own providers go with it.
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', LLM_PARAMS: '', AGENT_LLM_MODELS: JSON.stringify(i16Models), AGENT_LLM_FALLBACK: 'big' })
+  const i16T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i16T}`)
+  // The prompt names the choices.
+  script.push({ text: 'ok' })
+  let i16R = requests.length
+  await turn(i16T, { text: 'Bonjour (I16)' })
+  check(/Modèles au choix[^\n]*eco \(Éco Test\), big \(Grand Test\)/.test(requests[i16R]?.messages?.[0]?.content ?? '') && requests[i16R]?.model === 'test/model', 'B14: the prompt lists the team\'s models; a conversation stays on the team\'s model', [requests[i16R]?.model, (requests[i16R]?.messages?.[0]?.content ?? '').match(/Modèles au choix.{0,160}/)?.[0]])
+  // A sub-agent on a model the team may not choose: refused, nothing started.
+  const i16Subs = () => psql(`select count(*) from wgd_agent.threads where parent = '${i16T}'`)
+  script.push({ tool: 'agent__task_start', args: { title: 'Interdit', instructions: 'SOUS-N', model: 'gpt-9' } }, { text: 'Refusé.' })
+  let i16 = await turn(i16T, { text: 'Un sous-agent sur gpt-9' })
+  check(results(i16)[0]?.ok === false && /not one of the team's models \(eco, big\)/.test(results(i16)[0]?.text || '') && i16Subs() === '0', 'B14: a sub-agent on a model not allowed: refused with the list, none started', [results(i16)[0], i16Subs()])
+  // A sub-agent on « eco »: its requests carry that model and its providers; the parent stays on the team's.
+  subScripts.M = [{ text: 'Fait en éco (ANS-M).' }]
+  script.push({ tool: 'agent__task_start', args: { title: 'Éco', instructions: 'Fais-le en éco (SOUS-M).', model: 'eco' } }, { tool: 'agent__task_wait', args: {} }, { text: 'Fini.' })
+  i16R = requests.length
+  i16 = await turn(i16T, { text: 'Un sous-agent économe' })
+  const i16M = /Sub-agent started: ([0-9a-f-]{36})/.exec(results(i16)[0]?.text || '')?.[1]
+  const i16Sub = subRequests.M?.[0]
+  check(i16M && i16Sub?.model === 'test/eco' && i16Sub?.provider?.only?.[0] === 'p/fp8' && i16Sub?.provider?.allow_fallbacks === false && i16Sub?.reasoning?.enabled === true && requests.slice(i16R).every((q) => q.model === 'test/model') && /ANS-M/.test(results(i16)[1]?.text || ''),
+    'B14: a sub-agent on « eco »: its model, providers and reasoning; the parent on the team\'s', [i16Sub?.model, i16Sub?.provider, i16Sub?.reasoning, requests.slice(i16R).map((q) => q.model)])
+  check(psql(`select model from wgd_agent.threads where id = '${i16M}'`) === 'eco' && psql(`select model from wgd_agent.runs where thread_id = '${i16M}'`) === 'test/eco', 'B14: the sub-agent\'s thread keeps its choice, its run the model really used', psql(`select t.model, r.model from wgd_agent.threads t join wgd_agent.runs r on r.thread_id = t.id where t.id = '${i16M}'`))
+  let i16Tasks = (await call('GET', '/api/v1/tasks')).json?.tasks ?? []
+  const i16MT = i16Tasks.find((tt) => tt.id === i16M)
+  check(i16MT?.run?.model === 'Éco Test' && i16MT.run.usage?.input_tokens === 12 && i16MT.run.usage?.output_tokens === 5, 'B14: « Tâches » shows the model used (its label) and the usage', i16MT?.run)
+  // The team's model down (503, after the provider's own retries): the fallback answers, said in the thread.
+  modelFail['test/model'] = 503
+  const i16F = randomUUID()
+  await call('PUT', `/api/v1/threads/${i16F}`)
+  script.push({ text: 'Réponse de secours (I16-FB).' })
+  i16R = requests.length
+  i16 = await turn(i16F, { text: 'Le modèle est en panne ?' }, 'ana')
+  delete modelFail['test/model']
+  let i16Msgs = (await call('GET', `/api/v1/threads/${i16F}`)).json?.messages ?? []
+  const i16Text = JSON.stringify(i16Msgs)
+  check(i16.end?.status === 'done' && /I16-FB/.test(i16Text) && requests.slice(i16R).at(-1)?.model === 'test/big' && requests.slice(i16R).filter((q) => q.model === 'test/model').length >= 1,
+    'B14: the team\'s model down: the fallback answers', [i16.end, requests.slice(i16R).map((q) => q.model)])
+  check(/Le modèle de l'équipe ne répond pas \(service indisponible\) : cette réponse vient du modèle de secours de l'équipe, Grand Test\./.test(i16Text) && i16Msgs.findIndex((m) => /modèle de secours/.test(JSON.stringify(m))) < i16Msgs.findIndex((m) => /I16-FB/.test(JSON.stringify(m))),
+    'B14: the thread says so, before the answer', i16Msgs.map((m) => [m.role, JSON.stringify(m.parts).slice(0, 120)]))
+  check(!JSON.stringify(requests.slice(i16R).at(-1)?.messages ?? []).includes('modèle de secours'), 'B14: the note is for people, not sent to the model')
+  i16Tasks = (await call('GET', '/api/v1/tasks')).json?.tasks ?? []
+  check(i16Tasks.find((tt) => tt.id === i16F)?.run?.model === 'Grand Test', 'B14: « Tâches »: the model really used, the fallback', i16Tasks.find((tt) => tt.id === i16F)?.run)
+  // A tool already called, then the model's next turn fails: only that turn goes to the fallback, the call is not made again.
+  script.push({ tool: 'site__echo', args: { text: 'lent' } }) // the fake server answers it after 1.5 s
+  mcpCalls.length = 0
+  const i16Once = listen(i16F)
+  await sleep(150)
+  await call('POST', `/api/v1/threads/${i16F}/messages`, 'ana', { id: randomUUID(), text: 'Fais écho une fois' })
+  for (let i = 0; i < 100 && !mcpCalls.some((c) => c.args?.text === 'lent'); i++) await sleep(30)
+  modelFail['test/model'] = 503
+  script.push({ text: 'Écho fait (I16-ONCE).' })
+  await i16Once.until((e) => e.event === 'run' && e.data.status !== 'running', 30000)
+  await i16Once.stop()
+  delete modelFail['test/model']
+  i16Msgs = (await call('GET', `/api/v1/threads/${i16F}`)).json?.messages ?? []
+  check(mcpCalls.filter((c) => c.args?.text === 'lent').length === 1 && /I16-ONCE/.test(JSON.stringify(i16Msgs)), 'B14: the fallback takes over after a tool call without making the call again', [mcpCalls.length, JSON.stringify(i16Msgs).slice(-300)])
+  // A credit refusal (402): no fallback, the run fails as before.
+  modelFail['test/model'] = 402
+  i16R = requests.length
+  i16 = await turn(i16F, { text: 'Et sans crédit ?' })
+  delete modelFail['test/model']
+  check(i16.end?.status === 'failed' && requests.slice(i16R).every((q) => q.model === 'test/model') && !/Et sans crédit[\s\S]*modèle de secours/.test(JSON.stringify((await call('GET', `/api/v1/threads/${i16F}`)).json?.messages ?? [])),
+    'B14: no credit (402): never the fallback', [i16.end, requests.slice(i16R).map((q) => q.model)])
+  // A scheduled task: `model:` checked at the write (one not allowed refused), then its runs on it.
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/i16.md', content: '---\nschedule: 0 7 * * 1\nmodel: gpt-9\n---\n# Veille éco\nFais la veille (I16-TASK).\n' } }, { text: 'Non.' })
+  i16 = await turn(i16T, { text: 'Une tâche sur gpt-9' })
+  check(results(i16)[0]?.ok === false && /not one of the team's models/.test(results(i16)[0]?.text || '') && !repos['user-ana'].main.files['tasks/i16.md'], 'B14: a task on a model not allowed: refused at the write', results(i16)[0])
+  script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/i16.md', content: '---\nschedule: 0 7 * * 1\nmodel: eco\n---\n# Veille éco\nFais la veille (I16-TASK).\n' } }, { text: 'Planifié.' })
+  i16 = await turn(i16T, { text: 'Une tâche sur eco' })
+  check(results(i16)[0]?.ok === true && /model: eco/.test(repos['user-ana'].main.files['tasks/i16.md'] || ''), 'B14: a task on « eco »: written', results(i16)[0])
+  script.push({ text: 'Veille faite (I16-RUN).' })
+  i16R = requests.length
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/i16.md' })
+  const i16Run = x.json?.thread
+  for (let i = 0; i < 80 && (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === i16Run)?.status !== 'done'; i++) await sleep(100)
+  const i16TaskReq = requests.slice(i16R).find((q) => /I16-TASK/.test(JSON.stringify(q.messages)))
+  check(i16Run && i16TaskReq?.model === 'test/eco' && i16TaskReq?.provider?.only?.[0] === 'p/fp8', 'B14: « Lancer maintenant »: the task runs on its model', [i16Run, i16TaskReq?.model])
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/i16.md' })}`)
+  check(x.json?.model?.name === 'eco' && x.json.model.label === 'Éco Test' && x.json.model.allowed === true && x.json.runs?.[0]?.model === 'Éco Test' && x.json.runs[0].cost >= 0, 'B14: the task\'s page: its model, and per run the model used', [x.json?.model, x.json?.runs?.[0]])
+  // The list changed (eco gone): the task stays, its runs on the team's model, said so.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', LLM_PARAMS: '', AGENT_LLM_MODELS: JSON.stringify(i16Models.slice(1)), AGENT_LLM_FALLBACK: 'eco' })
+  script.push({ text: 'Veille faite (I16-RUN2).' })
+  i16R = requests.length
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/i16.md' })
+  const i16Run2 = x.json?.thread
+  for (let i = 0; i < 80 && (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === i16Run2)?.status !== 'done'; i++) await sleep(100)
+  const i16Req2 = requests.slice(i16R).find((q) => /I16-TASK/.test(JSON.stringify(q.messages)))
+  check(i16Req2?.model === 'test/model' && /n'est plus parmi ceux de l'équipe/.test(JSON.stringify((await call('GET', `/api/v1/threads/${i16Run2}`)).json?.messages ?? [])), 'B14: a model removed from the list: the team\'s model, said in the thread', i16Req2?.model)
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/i16.md' })}`)
+  check(x.json?.model?.allowed === false, 'B14: the task\'s page says its model is no longer available', x.json?.model)
+  // Without a list (a team on its own endpoint): no choice; a fallback alone does nothing.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  script.push({ tool: 'agent__task_start', args: { title: 'Sans choix', instructions: 'SOUS-N', model: 'eco' } }, { text: 'Non.' })
+  i16 = await turn(i16T, { text: 'Un sous-agent éco ?' })
+  check(results(i16)[0]?.ok === false && /no choice of model/.test(results(i16)[0]?.text || ''), 'B14: without the team\'s list: no model to choose', results(i16)[0])
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

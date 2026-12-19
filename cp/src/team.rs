@@ -354,6 +354,10 @@ pub struct Settings {
     pub sites_max: Option<Option<u32>>,
     /// customer.toml [agent] memory (files: the line removed, the default).
     pub memory: Option<crate::MemoryMode>,
+    /// customer.toml [llm] fallback: the team's fallback model (a short
+    /// name of [[llm.openrouter.models]], docs/BACKLOG.md 14); Some(None):
+    /// none (the default).
+    pub llm_fallback: Option<Option<String>>,
 }
 
 impl Settings {
@@ -377,6 +381,11 @@ impl Settings {
         }
         if let Some(m) = self.memory {
             v.push(format!("memory {}", m.as_str()));
+        }
+        match &self.llm_fallback {
+            Some(Some(f)) => v.push(format!("fallback model {f}")),
+            Some(None) => v.push("fallback model: none".into()),
+            None => {}
         }
         v.join(", ")
     }
@@ -460,6 +469,24 @@ pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
         }
         None => {}
     }
+    // [llm] fallback: the model's short name, or the line removed (none).
+    match &s.llm_fallback {
+        Some(Some(f)) => {
+            if f.is_empty() || f.len() > 64 || !f.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+                bail!("fallback model: a short name of [[llm.openrouter.models]] (e.g. mistral)");
+            }
+            if doc.get("llm").is_none() {
+                doc["llm"] = toml_edit::table();
+            }
+            doc["llm"]["fallback"] = toml_edit::value(f.as_str());
+        }
+        Some(None) => {
+            if let Some(t) = doc.get_mut("llm").and_then(|l| l.as_table_like_mut()) {
+                t.remove("fallback");
+            }
+        }
+        None => {}
+    }
     let out = doc.to_string();
     if out == text {
         bail!("nothing changes");
@@ -481,6 +508,12 @@ fn server_images(ctx: &Ctx, id: &str) -> Result<Option<String>> {
 /// deployed again (the name for wgd-auth and the persona, the modules,
 /// wgd-llm's allowance).
 pub fn settings(ctx: &Ctx, id: &str, s: &Settings, by: &str, remote_stack: bool) -> Result<()> {
+    if let Some(Some(f)) = &s.llm_fallback {
+        let models = ctx.cfg.llm.openrouter.as_ref().map(|o| o.models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+        if !models.contains(&f.as_str()) {
+            bail!("fallback model {f:?}: not one of wagudesk.toml [[llm.openrouter.models]] ({})", models.join(", "));
+        }
+    }
     commit_customer(ctx, id, by, &format!("settings: {}", s.describe()), |t| edit_settings(t, s))?;
     println!("  customer.toml: {} (committed, pushed)", s.describe());
     if remote_stack {
@@ -958,7 +991,7 @@ site = true
 
     #[test]
     fn settings() {
-        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)), sites_max: Some(Some(5)), memory: None };
+        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)), sites_max: Some(Some(5)), memory: None, llm_fallback: None };
         let out = edit_settings(CT, &s).unwrap();
         assert!(out.contains("name = \"Bob\" # Bob from sales") && out.starts_with("# The team\n"));
         let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
@@ -995,6 +1028,12 @@ site = true
         assert!(e(Settings { sites_max: Some(Some(21)), ..Default::default() }).contains("sites"));
         assert!(e(Settings { name: Some(" ".into()), ..Default::default() }).contains("name"));
         assert!(e(Settings { name: Some("Acme".into()), ..Default::default() }).contains("nothing changes"));
+        // The fallback model (docs/BACKLOG.md 14): set, then removed.
+        let fb = edit_settings(CT, &Settings { llm_fallback: Some(Some("mistral".into())), ..Default::default() }).unwrap();
+        assert_eq!(toml::from_str::<crate::CustomerFile>(&fb).unwrap().llm.fallback.as_deref(), Some("mistral"));
+        let none = edit_settings(&fb, &Settings { llm_fallback: Some(None), ..Default::default() }).unwrap();
+        assert!(!none.contains("fallback") && toml::from_str::<crate::CustomerFile>(&none).unwrap().llm.fallback.is_none());
+        assert!(e(Settings { llm_fallback: Some(Some("gpt 9".into())), ..Default::default() }).contains("fallback"));
     }
 
     #[test]

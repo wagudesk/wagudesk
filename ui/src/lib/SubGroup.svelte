@@ -25,6 +25,7 @@
       reason: refused ? String(result.text || '').split('\n')[0] : '',
       tool: t?.status === 'running' && t?.run?.tool ? toolLabel(t.run.tool).label : '',
       cost: t?.run?.usage?.cost > 0.0005 ? `${t.run.usage.cost.toFixed(3).replace('.', ',')} $` : '',
+      model: t?.run?.model ?? '',
       summary: t && !['running', 'queued'].includes(t.status) ? t.summary : '',
     }
   }))
@@ -54,6 +55,7 @@
           {#if r.status === 'refused'}<span class="chip bad">pas lancé</span>
           {:else if r.status === 'starting'}<span class="chip">démarre</span>
           {:else if r.status}<span class="chip" class:on={r.status === 'done'} class:bad={r.status === 'failed'} class:warn={r.status === 'waiting'}>{STATUS[r.status] ?? r.status}</span>{/if}
+          {#if r.model}<span class="cost model" title="Modèle utilisé">{r.model}</span>{/if}
           {#if r.cost}<span class="cost">{r.cost}</span>{/if}
           {#if r.id}<a href="{base}/t/{r.id}" onclick={(e) => { if (window.innerWidth >= 900 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) { e.preventDefault(); app.peek = r.id } }} title="Ouvrir à côté (plein écran sur un petit écran)">ouvrir</a>{/if}
         </div>
@@ -83,6 +85,7 @@
   .chip.bad { background: var(--danger-soft); color: var(--danger); }
   .chip.warn { background: var(--warn-soft); color: var(--warn); }
   .cost { flex: none; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .cost.model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   a { flex: none; font-size: 13px; }
   .line { margin: 0; font-size: 13px; color: var(--faint); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .line.bad { color: var(--danger); }

@@ -807,7 +807,7 @@ fn skill_text(name: &str, description: &str, body: &str) -> Result<String, Strin
 }
 
 /// A task's header keys a card_add or card_edit may set (`fields`).
-const TASK_KEYS: [&str; 6] = ["schedule", "at", "tz", "owner", "enabled", "max_turns"];
+const TASK_KEYS: [&str; 7] = ["schedule", "at", "tz", "owner", "enabled", "max_turns", "model"];
 
 /// `fields` as given (strings, or numbers and booleans written as JSON).
 fn field_values(fields: &Option<serde_json::Map<String, Value>>) -> Vec<(String, String)> {
@@ -2046,7 +2046,7 @@ struct CardAddArgs {
     /// A note always in the prompt (facts and preferences are already).
     #[serde(default)]
     pin: Option<bool>,
-    /// A skill: {"description": "when to use it"}. A task: {"schedule": "0 8 * * 1"} or {"at": "2026-12-18 09:00"}, and tz, owner (team), enabled, max_turns.
+    /// A skill: {"description": "when to use it"}. A task: {"schedule": "0 8 * * 1"} or {"at": "2026-12-18 09:00"}, and tz, owner (team), enabled, max_turns, model.
     #[serde(default)]
     fields: Option<serde_json::Map<String, Value>>,
 }
@@ -2077,7 +2077,7 @@ struct CardEditArgs {
     tags: Option<Vec<String>>,
     #[serde(default)]
     pin: Option<bool>,
-    /// A skill: description. A task: schedule, at, tz, owner, enabled, max_turns ("" removes one).
+    /// A skill: description. A task: schedule, at, tz, owner, enabled, max_turns, model ("" removes one).
     #[serde(default)]
     fields: Option<serde_json::Map<String, Value>>,
     /// The commit card_read gave: refused if the card changed since.

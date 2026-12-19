@@ -83,6 +83,7 @@
         {#if t.run.calls}<span>{t.run.calls} appel{t.run.calls > 1 ? 's' : ''}</span>{/if}
         {#if tokens(t.run.usage)}<span>{tokens(t.run.usage)}</span>{/if}
         {#if cost(t.run.usage)}<span>{cost(t.run.usage)}</span>{/if}
+        {#if t.run.model}<span class="model" title="Modèle utilisé">{t.run.model}</span>{/if}
         {#if t.run.trigger === 'resume'}<span>reprise après redémarrage</span>{/if}
         {#if ['running', 'queued'].includes(t.status)}<span>{elapsed(t.run.started_at)}</span>{:else if t.updated_at}<span>{when(t.updated_at)}</span>{/if}
       {/if}

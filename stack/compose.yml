@@ -228,6 +228,12 @@ services:
       LLM_MODEL: ${LLM_MODEL:?set by wgd}
       LLM_API_KEY: ${LLM_API_KEY:?from gopass (local) or secrets.env (server)}
       LLM_VISION: ${LLM_VISION:-}
+      # The models a scheduled task or a sub-agent may take (JSON, from
+      # wagudesk.toml [[llm.openrouter.models]]) and the team's fallback
+      # (customer.toml [llm] fallback); empty: the team's model only
+      # (agent/src/models.rs, docs/BACKLOG.md 14).
+      AGENT_LLM_MODELS: ${AGENT_LLM_MODELS:-}
+      AGENT_LLM_FALLBACK: ${AGENT_LLM_FALLBACK:-}
       # Code workspace: on/off (customer.toml [modules] code). What the VM may
       # never reach besides private ranges: this server's public names. The
       # team's repositories in the VM: git.internal -> mcp-git (tokens from

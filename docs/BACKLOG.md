@@ -218,6 +218,17 @@ Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, Ope
 - **MVP :** sur une tâche ou un sous-agent, choisir parmi les modèles autorisés. Permettre à un admin de définir un modèle de secours pour une indisponibilité identifiée. Afficher le modèle réellement utilisé et la consommation.
 - **Acceptation :** un modèle non autorisé ne peut pas être sélectionné. Un secours n’est utilisé que s’il respecte les règles d’envoi de données et les limites de crédit de l’équipe. Il ne rejoue pas une écriture dont l’issue est inconnue.
 
+**Fait (2026-12-19, branche feat/issue-16-models), choix.**
+- **Modèles autorisés** : la liste de l’opérateur, `[[llm.openrouter.models]]` de wagudesk.toml (la même que `llm_models`), passée à l’agent par wgd (`AGENT_LLM_MODELS`). Une équipe sur son propre point d’accès (`wgd byok set-endpoint`) n’a pas de liste : pas de choix, pas de secours, tout sur son modèle.
+- **Par tâche planifiée** : `model: <nom>` dans l’en-tête de `tasks/<nom>.md` (aussi par une fiche tâche, `fields.model`). Un nom hors de la liste est refusé à l’écriture. Un modèle retiré de la liste depuis : la tâche reste, ses passages tournent sur le modèle de l’équipe, c’est dit dans le fil et sur sa page.
+- **Par sous-agent** : `model` de `task_start` ; un nom hors de la liste est refusé (avec la liste), rien n’est lancé. La conversation elle-même reste sur le modèle de l’équipe.
+- **Crédit** : même point d’accès, même clé que le modèle de l’équipe : la limite de la clé (crédit du mois et crédit en plus) compte tout, comme aujourd’hui. Le modèle choisi part avec ses propres fournisseurs (`providers`, `provider.only`) et son raisonnement, comme le préréglage de wgd-llm pour ce modèle.
+- **Secours** : `customer.toml [llm] fallback`, réglé par l’opérateur (`wgd team <id> set --llm-fallback <nom>|none`), un nom de la liste. Essayé une fois quand un tour du modèle échoue avant toute réponse pour une raison passagère (serveur du fournisseur, réseau, trop de demandes), après les reprises du fournisseur. Jamais pour un refus de crédit (402), une clé refusée, un contenu refusé, une requête invalide. Seul le tour du modèle est redemandé : les outils tournent dans leur propre étape, un appel déjà fait n’est pas refait. Le fil le dit (« Le modèle de l’équipe ne répond pas (…) : cette réponse vient du modèle de secours de l’équipe, … »), une note que le modèle ne voit pas.
+- **Affichage** : le modèle réellement utilisé (son nom de la liste) avec les jetons et le coût, dans « Tâches » (Activité), sous chaque sous-agent, et par passage sur la page d’une tâche planifiée (avec le modèle choisi en haut).
+- **Choix par défaut, à confirmer** : le secours est réglé par l’opérateur (customer.toml), pas encore par une admin de l’équipe depuis le chat ou la page d’équipe ; éteint par défaut (aucun secours sans réglage).
+- **Hors MVP** : un modèle par conversation ; régler le secours depuis la page d’équipe (wgd-auth) ou par `llm_use_model` ; un autre fournisseur que celui de l’équipe en secours (une autre clé, d’autres règles d’envoi) ; une limite de coût par tâche ; un menu « modèle » dans l’éditeur de tâche de la page.
+- **Reste** : un essai réel sur le serveur (une tâche sur un autre modèle, un secours), après déploiement.
+
 ### 15. Catalogue et import de skills ou plugins tiers
 
 **Effort :** M–L · **Utilité :** moyenne · **Références :** OpenClaw, Hermes

@@ -110,6 +110,22 @@ pub struct PresetCfg {
 pub struct CustomerLlm {
     #[serde(default)]
     pub monthly_usd: Option<f64>,
+    /// The team's fallback model, a short name of [[llm.openrouter.models]]
+    /// (`wgd team <id> set --llm-fallback`; agent/src/models.rs).
+    #[serde(default)]
+    pub fallback: Option<String>,
+}
+
+/// AGENT_LLM_MODELS and AGENT_LLM_FALLBACK for wgd-agent (agent/src/
+/// models.rs): the models a scheduled task or a sub-agent may take, and
+/// the team's fallback; empty for a team's own endpoint (its one model).
+fn models_env(models: &[ModelCfg], own_endpoint: bool, fallback: Option<&str>) -> Vec<(&'static str, String)> {
+    if own_endpoint || models.is_empty() {
+        return vec![("AGENT_LLM_MODELS", String::new()), ("AGENT_LLM_FALLBACK", String::new())];
+    }
+    let list: Vec<Value> = models.iter().map(|m| json!({ "name": m.name, "label": m.label, "model": m.model, "providers": m.providers, "allow_fallbacks": m.allow_fallbacks, "reasoning": m.reasoning })).collect();
+    let fallback = fallback.filter(|f| models.iter().any(|m| m.name == *f)).unwrap_or_default();
+    vec![("AGENT_LLM_MODELS", Value::Array(list).to_string()), ("AGENT_LLM_FALLBACK", fallback.to_string())]
 }
 
 /// OpenRouter's API (WGD_OPENROUTER_API: a stand-in, for tests).
@@ -199,7 +215,17 @@ impl Ctx {
     /// A BYOK team (its own OpenRouter key): wagudesk's presets are not
     /// its account's, so the plain model (the first one a team may choose,
     /// else [llm.openrouter.preset] model).
+    /// With the models a task or a sub-agent may take and the team's
+    /// fallback (models_env; none for its own endpoint).
     pub fn llm_env(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
+        let own = self.llm_endpoint(id).is_some();
+        let models = self.openrouter().filter(|_| self.cfg.llm.provider == "openrouter").map(|o| o.models.as_slice()).unwrap_or_default();
+        let fallback = self.customer_file(id).ok().and_then(|cf| cf.llm.fallback);
+        let mut env = self.llm_slot(id, remote);
+        env.extend(models_env(models, own, fallback.as_deref()));
+        env
+    }
+    fn llm_slot(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
         let l = &self.cfg.llm;
         // The team's own endpoint: its URL and model, images included.
         if let Some(e) = self.llm_endpoint(id) {
@@ -554,5 +580,26 @@ mod endpoint_tests {
         assert!(Endpoint::parse("url: https://x/v1\nmodel: m").is_err());
         assert!(Endpoint::parse("sk-abcdefgh123\nurl: http://x/v1\nmodel: m").is_err());
         assert!(Endpoint::parse("sk-abcdefgh123\nurl: https://x/v1").is_err());
+    }
+}
+
+#[cfg(test)]
+mod models_tests {
+    use super::{ModelCfg, models_env};
+
+    #[test]
+    fn env() {
+        let m = |name: &str, model: &str| ModelCfg { name: name.into(), label: name.to_uppercase(), model: model.into(), providers: vec!["p/fp8".into()], allow_fallbacks: false, reasoning: true, note: String::new() };
+        let list = [m("deepseek", "deepseek/x"), m("mistral", "mistralai/y")];
+        let env = models_env(&list, false, Some("mistral"));
+        let v: serde_json::Value = serde_json::from_str(&env[0].1).unwrap();
+        assert_eq!((env[0].0, env[1].0, env[1].1.as_str()), ("AGENT_LLM_MODELS", "AGENT_LLM_FALLBACK", "mistral"));
+        assert_eq!((v[1]["name"].as_str(), v[1]["model"].as_str(), v[0]["providers"][0].as_str(), v[0]["reasoning"].as_bool()), (Some("mistral"), Some("mistralai/y"), Some("p/fp8"), Some(true)));
+        // No note in it (people's text), one line (an env file).
+        assert!(v[0].get("note").is_none() && !env[0].1.contains('\n'));
+        // A fallback not in the list: none; the team's own endpoint: no choice at all.
+        assert_eq!(models_env(&list, false, Some("gpt")).remove(1).1, "");
+        assert!(models_env(&list, true, Some("mistral")).iter().all(|(_, v)| v.is_empty()));
+        assert!(models_env(&[], false, None).iter().all(|(_, v)| v.is_empty()));
     }
 }

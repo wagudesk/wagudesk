@@ -271,6 +271,9 @@ struct StartArgs {
     /// Model turns at most (default 20).
     #[serde(default)]
     max_turns: Option<u32>,
+    /// One of the team's models by its short name (your instructions list them; none: this team has no choice), for a cheaper or a more capable sub-agent. Default: the team's model.
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -569,7 +572,7 @@ impl Tools {
     async fn task_start(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<StartArgs>) -> Result<String, String> {
         let m = caller(&parts)?;
         let parent = self.app.calls.thread(&m.login, &meta);
-        let id = crate::subtasks::start(&self.app, &m.login, parent, crate::subtasks::Start { title: a.title, instructions: a.instructions, tools: a.tools, max_turns: a.max_turns }).await?;
+        let id = crate::subtasks::start(&self.app, &m.login, parent, crate::subtasks::Start { title: a.title, instructions: a.instructions, tools: a.tools, max_turns: a.max_turns, model: a.model }).await?;
         Ok(format!("Sub-agent started: {id}. The user sees it under this message. Start the others, or do your own part, then task_wait for the answers."))
     }
 

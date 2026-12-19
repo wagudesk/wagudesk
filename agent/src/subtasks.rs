@@ -65,6 +65,8 @@ pub struct Start {
     pub instructions: String,
     pub tools: Option<Vec<String>>,
     pub max_turns: Option<u32>,
+    /// One of the team's models (models.rs); None: the team's.
+    pub model: Option<String>,
 }
 
 /// The calling thread, if it may start sub-agents (a member's own, not a
@@ -143,18 +145,24 @@ pub async fn start(app: &Arc<App>, owner: &str, parent: Option<Uuid>, s: Start) 
     if n >= max_per_run() {
         return Err(format!("{} sub-agents already started in this run (the limit): wait for them (task_wait) and do the rest yourself", max_per_run()));
     }
+    // A model the team may not choose: refused, nothing started.
+    let model = match s.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => Some(crate::models::get().check(m)?),
+        None => None,
+    };
     let have = tools_of(app, owner, &Scope { sub: true, tools: None }).await?;
     let tools = check_tools(s.tools, &have)?;
     let turns = app.tasks.max_turns;
     let max_turns = s.max_turns.unwrap_or(env_num("AGENT_SUB_TURNS", 20)).clamp(1, turns);
     let thread = Uuid::new_v4();
-    sqlx::query("insert into wgd_agent.threads (id, owner, title, kind, max_turns, parent, tools) values ($1, $2, $3, 'sub', $4, $5, $6)")
+    sqlx::query("insert into wgd_agent.threads (id, owner, title, kind, max_turns, parent, tools, model) values ($1, $2, $3, 'sub', $4, $5, $6, $7)")
         .bind(thread)
         .bind(owner)
         .bind(format!("↳ {title}"))
         .bind(max_turns as i32)
         .bind(parent)
         .bind(&tools)
+        .bind(&model)
         .execute(app.db.pool())
         .await
         .map_err(|e| e.to_string())?;
@@ -165,7 +173,7 @@ pub async fn start(app: &Arc<App>, owner: &str, parent: Option<Uuid>, s: Start) 
     if let Some(cancel) = live.start() {
         tokio::spawn(crate::run::run_task(app.clone(), thread, owner.to_string(), live, cancel, "agent"));
     }
-    tracing::info!(owner, %parent, %thread, ?tools, max_turns, "sub-agent started");
+    tracing::info!(owner, %parent, %thread, ?tools, max_turns, ?model, "sub-agent started");
     Ok(thread)
 }
 
