@@ -740,7 +740,7 @@ try {
   // The agent's token for draft pull requests (backlog 13): the installation has Contents only: none written, said so.
   const prTokFile = join(DIR, 'customers/acme/agent/github.token')
   d = (await getJ('/api/team/acme', ANA)).v
-  check(!existsSync(prTokFile) && d.cp.github_app.pr === 'missing: pull_requests: write, checks: read, statuses: read' && ![...app.tokens.values()].some((b) => b.permissions?.pull_requests), "App: the installation lacks the pull requests' permissions: no token for the agent, the page says which", JSON.stringify(d.cp.github_app))
+  check(!existsSync(prTokFile) && d.cp.github_app.pr === 'missing: pull_requests: write, statuses: read' && ![...app.tokens.values()].some((b) => b.permissions?.pull_requests), "App: the installation lacks the pull requests' permissions: no token for the agent, the page says which", JSON.stringify(d.cp.github_app))
   d = (await getJ('/api/team/acme', ANA)).v
   check(d.cp.github_app.repos?.[0]?.repo === 'acme-gh/App' && d.cp.github_app.repos[0].writers === 'all', 'App: the page lists it', JSON.stringify(d.cp.github_app))
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>): the team
@@ -771,14 +771,19 @@ try {
   // The renewal (wgd serve every 50 min; the same as `wgd github … token`).
   r = await laptopAsync(['github', 'acme', 'token', '--remote'])
   check(r.ok && readFileSync(tokFile, 'utf8').trim() !== tok && app.tokens.has(readFileSync(tokFile, 'utf8').trim()), 'App: the token renewed in place', r.out)
-  check(/pull requests \(the agent's token\): none, missing: pull_requests: write, checks: read, statuses: read/.test(r.out) && !existsSync(prTokFile), 'App: `wgd github … token` says the pull requests\' permissions are missing', r.out)
+  check(/pull requests \(the agent's token\): none, missing: pull_requests: write, statuses: read/.test(r.out) && !existsSync(prTokFile), 'App: `wgd github … token` says the pull requests\' permissions are missing', r.out)
   // The operator added them to the App and the org accepted them: the next renewal writes the agent's token.
+  // Without Checks (optional since 2026-12-19): a token all the same, the statuses only.
+  app.perms = { contents: 'write', metadata: 'read', pull_requests: 'write', statuses: 'read' }
+  r = await laptopAsync(['github', 'acme', 'token', '--remote'])
+  const prTok0 = existsSync(prTokFile) ? readFileSync(prTokFile, 'utf8').trim() : ''
+  check(r.ok && /pull requests \(the agent's token\): renewed/.test(r.out) && !('checks' in (app.tokens.get(prTok0)?.permissions ?? { checks: 1 })), 'App: without the optional Checks permission: a token without checks (the statuses only)', JSON.stringify([r.out, app.tokens.get(prTok0)]))
   app.perms = { contents: 'write', metadata: 'read', pull_requests: 'write', checks: 'read', statuses: 'read' }
   r = await laptopAsync(['github', 'acme', 'token', '--remote'])
   const prTok = existsSync(prTokFile) ? readFileSync(prTokFile, 'utf8').trim() : ''
   d = (await getJ('/api/team/acme', ANA)).v
   check(r.ok && /pull requests \(the agent's token\): renewed/.test(r.out) && /^ghs_\d+$/.test(prTok) && prTok !== readFileSync(tokFile, 'utf8').trim() && (statSync(prTokFile).mode & 0o777) === 0o600 && d.cp.github_app.pr === 'on' &&
-    app.tokens.get(prTok)?.repositories?.join() === 'App' && JSON.stringify(app.tokens.get(prTok).permissions) === JSON.stringify({ pull_requests: 'write', checks: 'read', statuses: 'read', metadata: 'read' }),
+    app.tokens.get(prTok)?.repositories?.join() === 'App' && JSON.stringify(Object.entries(app.tokens.get(prTok).permissions).sort()) === JSON.stringify(Object.entries({ pull_requests: 'write', checks: 'read', statuses: 'read', metadata: 'read' }).sort()),
     "App: permissions granted: the agent's own token (0600, AGENT_DIR), that repository only, pull requests/checks/statuses, no contents", JSON.stringify([r.out, prTok, app.tokens.get(prTok), d.cp.github_app.pr]))
   r = await laptopAsync(['github', 'acme', 'token', '--remote'])
   check(r.ok && readFileSync(prTokFile, 'utf8').trim() !== prTok && app.tokens.has(readFileSync(prTokFile, 'utf8').trim()), "App: the agent's token renewed in place too", r.out)
