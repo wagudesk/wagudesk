@@ -119,6 +119,8 @@ const mcp = http.createServer((req, res) => {
       { name: 'echo', description: 'Echo a text.', inputSchema: obj({ text: { type: 'string' } }) },
       { name: 'publish', description: 'Publish the site.', inputSchema: obj({}) },
       { name: 'send', description: 'Send (two calls: without code, then with code).', inputSchema: obj({ to: { type: 'string' }, code: { type: 'string' } }) },
+      // GitHub #29: mcp-site's photo_upload, only for its block (globalThis: set late).
+      ...(globalThis.i29Photo ? [{ name: 'photo_upload', description: 'Put a chat photo into the site.', inputSchema: obj({ proposal: { type: 'string' }, attachment: { type: 'string' } }) }] : []),
     ] })
     if (m.method === 'tools/call') {
       mcpCalls.push({ login, name: m.params.name, args: m.params.arguments })
@@ -4273,6 +4275,42 @@ tools = ["search"]
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
   check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false, 'B13: without a GitHub access: off, said so')
+
+  // ---------- GitHub #29: a chat photo into the site (mcp-site's photo_upload) ----------
+  // The agent lets the call through only for an attachment of a thread the
+  // member may open (files.rs photo_check): hers, or one shared with her;
+  // another's is refused before mcp-site (which reads every thread) is called.
+  globalThis.i29Photo = true
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  const i29Up = async (login, thread, name) => {
+    const r = await fetch(`${BASE}/api/v1/threads/${thread}/files?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { ...H(login), 'Content-Type': 'image/jpeg' }, body: Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), randomBytes(200)]) })
+    return (await r.json())?.file?.id
+  }
+  const i29Ana = randomUUID(), i29Max = randomUUID()
+  await call('PUT', `/api/v1/threads/${i29Ana}`)
+  await call('PUT', `/api/v1/threads/${i29Max}`, 'max')
+  const i29Own = await i29Up('ana', i29Ana, 'bague.jpg')
+  const i29Other = await i29Up('max', i29Max, 'secret.jpg')
+  const i29Calls = () => mcpCalls.filter((c) => c.name === 'photo_upload')
+  script.push({ tool: 'site__photo_upload', args: { proposal: 'p-1', attachment: `/workspace/attachments/${i29Ana}/${i29Own}` } }, { text: 'Ajoutée.' })
+  let i29t = await turn(i29Ana, { text: 'Mets ma photo sur le site' })
+  check(i29Own && result(i29t)?.ok === true && i29Calls().length === 1 && i29Calls()[0].login === 'ana' && i29Calls()[0].args.attachment.endsWith(i29Own), '#29: photo_upload of my own attachment reaches mcp-site, with my bearer', [result(i29t), i29Calls()])
+  script.push({ tool: 'site__photo_upload', args: { proposal: 'p-1', attachment: `/workspace/attachments/${i29Max}/${i29Other}` } }, { text: 'Non.' })
+  i29t = await turn(i29Ana, { text: 'Et celle de Max' })
+  check(i29Other && result(i29t)?.ok === false && /no such attachment for you/.test(result(i29t)?.text || '') && i29Calls().length === 1, '#29: another member\'s attachment refused, mcp-site not called', [result(i29t), i29Calls().length])
+  script.push({ tool: 'site__photo_upload', args: { proposal: 'p-1', attachment: `/workspace/attachments/${i29Ana}/../../../max/attachments/${i29Max}/${i29Other}` } }, { text: 'Non.' })
+  i29t = await turn(i29Ana, { text: 'Par un détour' })
+  check(result(i29t)?.ok === false && i29Calls().length === 1, '#29: a path that leaves the thread refused', result(i29t))
+  // Shared with Ana (to read): its attachments are hers to use too.
+  const i29Share = await call('PUT', `/api/v1/threads/${i29Max}/shares/ana`, 'max', { role: 'read', acknowledged: true })
+  script.push({ tool: 'site__photo_upload', args: { proposal: 'p-1', attachment: `/workspace/attachments/${i29Max}/${i29Other}` } }, { text: 'Ajoutée.' })
+  i29t = await turn(i29Ana, { text: 'Max a partagé sa conversation' })
+  check(i29Share.status === 200 && result(i29t)?.ok === true && i29Calls().length === 2, '#29: a thread shared with me: its attachment goes through', [i29Share.status, i29Share.json, result(i29t)])
+  check(script.length === 0, '#29: the fake model\'s script used up', script)
+  globalThis.i29Photo = false
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

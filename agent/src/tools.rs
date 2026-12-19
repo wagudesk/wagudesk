@@ -367,7 +367,15 @@ impl ExtensionSource<Session, ExtensionConfig> for Source {
         let journaled = request.tool_call.as_ref().ok().and_then(|c| crate::journal::entry(&c.name, c.arguments.as_ref()));
         let call = result.result;
         let (app, owner, id) = (self.0.clone(), session.owner.clone(), request.id.clone());
+        // photo_upload: only an attachment this member may open (files.rs).
+        let photo = request.tool_call.as_ref().ok().filter(|c| c.name == "site__photo_upload").map(|c| c.arguments.clone());
         result.result = Box::new(Box::pin(async move {
+            if let Some(args) = photo {
+                if let Some(why) = crate::files::photo_check(&app, &owner, args.as_ref()).await {
+                    drop(guard);
+                    return Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(why)]));
+                }
+            }
             let Some(entry) = journaled else {
                 let r = call.await;
                 drop(guard);

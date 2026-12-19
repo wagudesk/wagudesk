@@ -1070,6 +1070,52 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
   (Inceptron cannot fetch image URLs). Test: `tests/image-read.sh
   <customer>`.
 
+### Photos du site (issues GitHub #29 et #2, 2026-12-19)
+
+- `photo_upload` (`photos.rs`, `repo::add_image`) : met dans le site une
+  photo jointe dans le chat. Arguments : `proposal`, `attachment` (le
+  chemin `/workspace/attachments/<thread>/<file>` donné au modèle), `name`
+  facultatif (sinon le nom de la pièce jointe). L'image est copiée dans la
+  proposition sous `static/images/<nom>.<ext>` du site de la proposition
+  (`-2`, `-3`… si le nom est pris), en un commit (base64 vers mcp-git,
+  `content_base64` de `/internal/commit`), vérifié comme les autres (le
+  site doit construire) ; l'outil renvoie le chemin à mettre dans les pages
+  (`/images/<nom>.<ext>`, pour `image`/`images` d'une fiche ou un texte).
+  Images seulement, reconnues **à leur contenu** (JPEG, PNG, WebP, GIF,
+  AVIF ; HEIC refusé avec le conseil d'envoyer en JPEG), 5 Mo au plus (la
+  limite des médias du site). Rien n'est en ligne avant la publication
+  habituelle (aperçu, `proposal_publish` confirmé par une admin).
+- Qui peut joindre quoi : mcp-site lit tout le volume `attach` (il ne
+  connaît pas les fils) ; c'est donc **wgd-agent** qui vérifie, juste avant
+  l'appel (`tools.rs` `decorate`, `files.rs` `photo_check`), que la pièce
+  jointe est celle d'un fil que le membre peut ouvrir (le sien, ou partagé
+  avec lui : `files::resolve`, comme `vm_put`) ; sinon l'appel n'est pas
+  fait et le modèle reçoit une erreur. Un client MCP hors de l'agent
+  (`wgd connect-mcp`) n'a pas cette vérification : il lui faut le chemin
+  exact, dont le dossier du fil est un UUID aléatoire (comme `image_read`).
+- `image_read` lit aussi une photo du site par son chemin `static/images/…`
+  ou `/images/…` (en ligne ou dans une `proposal`) et, pour #2, une image
+  publique du web par son adresse `http(s)://…` : téléchargée par mcp-site,
+  adresses publiques seulement (les plages refusées de `http_fetch` :
+  privées, loopback, link-local, internes ; chaque redirection vérifiée à
+  nouveau, les adresses vérifiées utilisées pour la connexion, pas de
+  proxy, port 25 refusé), 10 Mo au plus, une image à son contenu
+  (`Content-Type` image et signature) ; une page web, une autre forme
+  d'adresse (`ftp:`, `data:`) ou un fichier absent donnent une erreur qui
+  rappelle ce que l'outil sait lire. `IMAGE_FETCH_ALLOW_PRIVATE=1` : les
+  adresses privées aussi (tests seulement). Contrairement à `http_fetch`,
+  les adresses publiques du serveur lui-même ne sont pas refusées (le site
+  et l'aperçu sont publics de toute façon).
+- Tests : `tests/site-tools.sh` (photos : copie, nom pris, nom choisi,
+  refus : pas une image, HEIC, trop lourde, chemin, `..`, proposition
+  inconnue ; aperçu ; `image_read` d'une photo du site et d'une adresse web,
+  redirection, page web, trop lourde, 404, autre schéma ; faux modèle de
+  vision et faux serveur web en node), `tests/agent.mjs` (bloc #29 : la
+  vérification de l'agent), tests Rust de `photos.rs`.
+- Hors MVP : réduire automatiquement une photo trop lourde (au-dessus de
+  5 Mo, l'assistant demande une version réduite) ; remplacer une image
+  existante (un nouveau nom est choisi) ; une police jointe dans le chat.
+
 ### Site editor (`mcp/site/src/repo.rs`)
 
 The workspace is mcp-git's repository `workspace` (a bare clone of
@@ -1916,7 +1962,7 @@ Kept for the decisions it explains:
 | Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, `/v2/` redirects, one chat turn with the model | 15/15 (2026-12-10, wgd-agent, a fake model: `tests/fake-llm.mjs`; passwords from P1/P2 when the stack's secrets are not in gopass) |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
-| Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches; several sites (a proposal per site, live-<name>, the check, a site removed on main); front-end sources in `src/` only (issue #4), `page_check` limits (issue #3) | 109/109 |
+| Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches; several sites (a proposal per site, live-<name>, the check, a site removed on main); front-end sources in `src/` only (issue #4), `page_check` limits (issue #3); photos (#29 photo_upload, #2 image_read of a web address; fake vision model and web server, node) | all pass (2026-12-19, after merging #3/#4 and #29/#2) |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=$PWD/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained; an absolute path: the hooks run it from the repository) | §11a: tools, rules, internal API (log by path with trailers, diff, literal paths, merge of a given commit, branch-delete with expect, no secret in a personal repository: tools and pushes), git over HTTP + hooks, check, sync, `repos` (backlog 13) | 95/95 (2026-12-13) |
 | Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password form (wrong password, by email, too many tries, no form token), screenshots (`SHOTS`), basic auth back after | 39/39 |

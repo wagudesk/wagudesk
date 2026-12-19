@@ -8,7 +8,7 @@ const TOOLS = {
   proposal_preview: 'Aperçu', proposal_publish: 'Publication du site', proposal_discard: 'Abandon d\'une proposition',
   proposal_list: 'Propositions en attente', site_history: 'Historique du site', publication_revert: 'Annulation d\'une publication',
   page_check: 'Vérification d\'une page en ligne',
-  image_read: 'Lecture d\'une image', whoami: 'Qui suis-je',
+  image_read: 'Lecture d\'une image', photo_upload: 'Photo ajoutée au site', whoami: 'Qui suis-je',
   repo_list: 'Dépôts', branch_list: 'Branches', branch_create: 'Nouvelle branche', git_log: 'Historique',
   git_diff: 'Différences', file_list: 'Fichiers', file_read: 'Lecture d\'un fichier', src_get: 'Lecture de fichiers',
   file_write: 'Écriture d\'un fichier', file_replace: 'Modification d\'un fichier', file_delete: 'Suppression d\'un fichier',

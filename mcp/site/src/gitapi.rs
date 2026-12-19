@@ -154,6 +154,15 @@ impl Git {
         Ok(v["commit"].as_str().map(str::to_string))
     }
 
+    /// One commit adding one binary file on `branch` (only if it is still
+    /// at `expect`), sent in base64 (photo_upload). Checked as any commit.
+    pub fn commit_bytes(&self, branch: &str, expect: &str, who: &Author, message: &str, path: &str, bytes: &[u8]) -> Result<Option<String>> {
+        use base64::Engine;
+        let ch = json!([{ "path": path, "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes) }]);
+        let v = self.post("commit", json!({ "branch": branch, "expect": expect, "who": Self::who(who), "message": message, "changes": ch }))?;
+        Ok(v["commit"].as_str().map(str::to_string))
+    }
+
     /// A merge commit of `branch` into `into` (not applied).
     pub fn merge(&self, branch: &str, into: &str, who: &Author, message: &str) -> Result<String> {
         let v = self.post("merge", json!({ "branch": branch, "into": into, "who": Self::who(who), "message": message }))?;

@@ -16,6 +16,7 @@
 mod audit;
 mod gitapi;
 mod internal;
+mod photos;
 mod repo;
 mod vision;
 
@@ -212,8 +213,9 @@ struct PieceArgs {
 #[derive(Deserialize, JsonSchema)]
 struct ImageArgs {
     /// The image: the project path of a chat attachment exactly as shown
-    /// with it (/workspace/attachments/…), or a photo of the site
-    /// (/images/photo.jpg as in the pages, or static/…).
+    /// with it (/workspace/attachments/…), a photo of the site
+    /// (/images/photo.jpg as in the pages, or static/images/…), or a public
+    /// image on the web by its full address (https://…).
     path: String,
     /// What to look for (e.g. "le total TTC et la date de cette facture");
     /// omit for a full description with every visible text transcribed.
@@ -225,6 +227,35 @@ struct ImageArgs {
     /// For a site photo: which site (default "main"; a proposal's own otherwise).
     #[serde(default)]
     site: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PhotoArgs {
+    /// Proposal id (proposal_start): the photo goes into its site.
+    proposal: String,
+    /// The chat attachment: its project path exactly as shown with it
+    /// (/workspace/attachments/<thread>/<file>).
+    attachment: String,
+    /// File name for the site, lowercase with dashes, without extension
+    /// (e.g. "bague-louise"); default: from the attachment's name.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// A name for the site from an attachment's file (`<8 hex>-<name>.<ext>`,
+/// or `<message id>-<n>.<ext>` for a pasted image): its name part, or "photo".
+fn photo_name(attachment: &str) -> String {
+    let file = attachment.rsplit('/').next().unwrap_or_default();
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let stem = match stem.split_once('-') {
+        Some((h, rest)) if h.len() == 8 && h.chars().all(|c| c.is_ascii_hexdigit()) => rest,
+        _ => stem,
+    };
+    if stem.chars().all(|c| c.is_ascii_hexdigit() || c == '-' || c == '_') {
+        "photo".into()
+    } else {
+        stem.into()
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -422,15 +453,42 @@ impl Site {
         op(|cfg| repo::revert(cfg, &who(&c), &a.commit))
     }
 
-    #[tool(description = "See an image: what it shows and every text on it, as text. Use it for any image the user attaches in the chat (photo, scan, receipt, invoice, screenshot: give its project path /workspace/attachments/… exactly as shown with the attachment; read_file cannot open images) and for the site's photos (e.g. to write their alt text). Ask a precise question to get precise details.")]
+    #[tool(description = "Put a photo the user attached in the chat into the website, in a proposal: it is copied under static/images/ of the proposal's site and the path to use in the pages comes back (e.g. /images/bague-louise.jpg, for piece_upsert's image or images, or a page's text). Images only (jpg, png, webp, gif, avif), 5 MB at most. Nothing is visible to visitors until the proposal is published.")]
+    async fn photo_upload(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<PhotoArgs>) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let f = vision::attachment(&a.attachment)
+            .map_err(|e| format!("{e:#}"))?
+            .ok_or_else(|| format!("`{}` is not a chat attachment: give its path /workspace/attachments/<thread>/<file> exactly as shown with it", a.attachment))?;
+        let bytes = tokio::fs::read(&f).await.map_err(|e| format!("cannot read the attachment: {e}"))?;
+        let ext = photos::sniff(&bytes).map_err(|e| format!("{e:#}"))?;
+        let name = a.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| photo_name(&a.attachment));
+        let name = name.trim().rsplit_once('.').filter(|(_, x)| x.len() <= 5).map_or(name.trim(), |(s, _)| s).to_string();
+        tracing::info!(login = %c.login, proposal = %a.proposal, bytes = bytes.len(), "photo_upload");
+        op(|cfg| repo::add_image(cfg, &who(&c), &a.proposal, &name, ext, &bytes))
+    }
+
+    #[tool(description = "See an image: what it shows and every text on it, as text. Use it for any image the user attaches in the chat (photo, scan, receipt, invoice, screenshot: give its project path /workspace/attachments/… exactly as shown with the attachment; read_file cannot open images), for the site's photos (/images/… as in the pages, or static/images/…; e.g. to write their alt text) and for a public image on the web (its full https:// address). Ask a precise question to get precise details.")]
     async fn image_read(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ImageArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
-        let (name, bytes) = match vision::attachment(&a.path).map_err(|e| format!("{e:#}"))? {
-            Some(f) => {
-                let b = tokio::fs::read(&f).await.map_err(|e| format!("cannot read the attachment: {e}"))?;
-                (f.display().to_string(), b)
+        let web = {
+            let p = a.path.trim().to_ascii_lowercase();
+            p.starts_with("http://") || p.starts_with("https://")
+        };
+        let (name, bytes) = if web {
+            let url = a.path.clone();
+            tokio::task::spawn_blocking(move || photos::fetch(&url)).await.map_err(|e| e.to_string())?.map_err(|e| {
+                format!("{e:#}. image_read reads public web images (http/https), the site's own photos (/images/…, static/…) and chat attachments (/workspace/attachments/…).")
+            })?
+        } else if a.path.trim().contains("://") || a.path.trim().starts_with("data:") {
+            return Err("image_read reads public web images by their http(s) address, the site's own photos (/images/…, static/…) and chat attachments (/workspace/attachments/…), nothing else.".into());
+        } else {
+            match vision::attachment(&a.path).map_err(|e| format!("{e:#}"))? {
+                Some(f) => {
+                    let b = tokio::fs::read(&f).await.map_err(|e| format!("cannot read the attachment: {e}"))?;
+                    (f.display().to_string(), b)
+                }
+                None => op(|cfg| repo::media(cfg, a.site.as_deref(), a.proposal.as_deref(), &a.path))?,
             }
-            None => op(|cfg| repo::media(cfg, a.site.as_deref(), a.proposal.as_deref(), &a.path))?,
         };
         tracing::info!(login = %c.login, image = %name, bytes = bytes.len(), "image_read");
         let q = a.question;
@@ -519,4 +577,14 @@ pub async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn photo_name_from_an_attachment() {
+        assert_eq!(super::photo_name("/workspace/attachments/t/1a2b3c4d-Bague_Louise.jpg"), "Bague_Louise");
+        assert_eq!(super::photo_name("/workspace/attachments/t/8f0e4a2c-1b3d-4e5f-9a7b-0c1d2e3f4a5b-0.png"), "photo");
+        assert_eq!(super::photo_name("x"), "x");
+    }
 }

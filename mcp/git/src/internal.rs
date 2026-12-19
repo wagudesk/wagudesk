@@ -16,7 +16,7 @@
 //! GET  /internal/merge-base?repo&from&to     -> commit (404: none)
 //! POST /internal/branch      {repo, name, from}
 //! POST /internal/branch-delete {repo, name, [expect]} (expect: only if it still points there)
-//! POST /internal/commit      {repo, branch, [expect], who, message, changes:[{path, content|null}]} -> {commit|null}
+//! POST /internal/commit      {repo, branch, [expect], who, message, changes:[{path, content|null|content_base64}]} -> {commit|null}
 //! POST /internal/merge       {repo, branch, [commit], into, who, message} -> {commit} (not applied; commit: that one of the branch)
 //! POST /internal/update      {repo, branch, commit, expect} -> {note}
 //! POST /internal/revert      {repo, branch, target, who, message} -> {commit}
@@ -239,7 +239,12 @@ pub async fn post(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extrac
                 let mut changes = Vec::new();
                 for c in b.get("changes").and_then(Value::as_array).cloned().unwrap_or_default() {
                     let path = c.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-                    changes.push((path, c.get("content").and_then(Value::as_str).map(|t| t.as_bytes().to_vec())));
+                    // A binary file (mcp-site's photo_upload): content_base64.
+                    let content = match c.get("content_base64").and_then(Value::as_str) {
+                        Some(b) => Some(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).map_err(|e| anyhow::anyhow!("{path}: content_base64: {e}"))?),
+                        None => c.get("content").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
+                    };
+                    changes.push((path, content));
                 }
                 json!({ "commit": rs.commit(&repo, &who()?, &s("branch"), Some(&s("expect")), &s("message"), &changes)? })
             }
