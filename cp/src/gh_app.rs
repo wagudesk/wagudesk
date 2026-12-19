@@ -44,9 +44,13 @@ pub const TOKEN_FILE: &str = "github.token";
 /// Where the agent finds its token (AGENT_DIR, mounted at /etc/wgd-agent;
 /// AGENT_GITHUB_TOKEN_FILE in stack/compose.yml).
 pub const AGENT_TOKEN_FILE: &str = "github.token";
-/// What the agent's token needs (draft pull requests and their checks).
-/// The App must have them, and each installation must have accepted them.
-pub const PR_PERMISSIONS: &[(&str, &str)] = &[("pull_requests", "write"), ("checks", "read"), ("statuses", "read"), ("metadata", "read")];
+/// What the agent's token needs (draft pull requests and their commit
+/// statuses). The App must have them, and each installation must have
+/// accepted them.
+pub const PR_PERMISSIONS: &[(&str, &str)] = &[("pull_requests", "write"), ("statuses", "read"), ("metadata", "read")];
+/// Asked for too when the installation has it: the check runs (GitHub
+/// Actions) beside the statuses. Without it, the statuses only.
+pub const PR_OPTIONAL: &[(&str, &str)] = &[("checks", "read")];
 
 /// Those of PR_PERMISSIONS the installation was not granted (`granted`:
 /// its `permissions`, e.g. {"contents": "write", "metadata": "read"}),
@@ -119,9 +123,12 @@ impl App {
         Ok(v.get("permissions").cloned().unwrap_or_else(|| json!({})))
     }
 
-    /// The agent's token: `repos` only, PR_PERMISSIONS only, 1 h.
-    pub fn pr_token(&self, installation: u64, repos: &[String]) -> Result<String> {
-        let perms: serde_json::Map<String, Value> = PR_PERMISSIONS.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+    /// The agent's token: `repos` only, PR_PERMISSIONS (and those of
+    /// PR_OPTIONAL the installation has, `granted`) only, 1 h.
+    pub fn pr_token(&self, installation: u64, repos: &[String], granted: &Value) -> Result<String> {
+        let has = |name: &str| granted.get(name).and_then(Value::as_str).is_some_and(|l| matches!(l, "read" | "write" | "admin"));
+        let perms: serde_json::Map<String, Value> =
+            PR_PERMISSIONS.iter().chain(PR_OPTIONAL.iter().filter(|(k, _)| has(k))).map(|(k, v)| (k.to_string(), json!(v))).collect();
         let body = json!({ "repositories": repos, "permissions": perms });
         let v = self.as_app()?.expect("POST", &format!("/app/installations/{installation}/access_tokens"), Some(body), &[201])?;
         v.get("token").and_then(Value::as_str).map(str::to_string).context("GitHub: no token")
@@ -381,7 +388,8 @@ fn renew_agent(ctx: &Ctx, id: &str, installation: Option<u64>, repos: &[String])
         return Ok(());
     };
     let app = App::of(ctx)?;
-    let missing = missing_pr_permissions(&app.granted(n)?);
+    let granted = app.granted(n)?;
+    let missing = missing_pr_permissions(&granted);
     if !missing.is_empty() {
         remote::remove(ctx, &rel)?;
         let _ = std::fs::write(&state, format!("missing: {}\n", missing.join(", ")));
@@ -391,7 +399,7 @@ fn renew_agent(ctx: &Ctx, id: &str, installation: Option<u64>, repos: &[String])
         );
         return Ok(());
     }
-    let tok = app.pr_token(n, repos)?;
+    let tok = app.pr_token(n, repos, &granted)?;
     remote::ensure_dir(ctx, &format!("customers/{id}/agent"))?;
     remote::put_private(ctx, &rel, &format!("{tok}\n"))?;
     let _ = std::fs::write(&state, "on\n");
@@ -516,11 +524,13 @@ mod tests {
     #[test]
     fn pr_permissions() {
         // The mcp-git App as it was: contents only.
-        assert_eq!(missing_pr_permissions(&json!({ "contents": "write", "metadata": "read" })), ["pull_requests: write", "checks: read", "statuses: read"]);
+        assert_eq!(missing_pr_permissions(&json!({ "contents": "write", "metadata": "read" })), ["pull_requests: write", "statuses: read"]);
         // Read is not enough for pull requests; admin or write is.
         assert_eq!(missing_pr_permissions(&json!({ "pull_requests": "read", "checks": "write", "statuses": "read", "metadata": "read" })), ["pull_requests: write"]);
+        // Checks is optional: statuses only without it.
+        assert!(missing_pr_permissions(&json!({ "pull_requests": "write", "statuses": "read", "metadata": "read" })).is_empty());
         assert!(missing_pr_permissions(&json!({ "pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write" })).is_empty());
-        assert_eq!(missing_pr_permissions(&json!({})).len(), 4);
+        assert_eq!(missing_pr_permissions(&json!({})).len(), 3);
     }
 
     const CT: &str = "[customer]\nid = \"acme\"\nname = \"Acme\"\n\n[[git.repos]]\nname = \"tools\"\n";

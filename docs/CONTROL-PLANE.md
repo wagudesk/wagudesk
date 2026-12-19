@@ -451,16 +451,18 @@ avec un faux GitHub, `tests/git-mcp.mjs` pour le HTTPS à jeton).
 - webhook désactivé ;
 - permissions de dépôt : **Contents : Read and write**, Metadata : Read,
   et pour les pull requests de l'assistant (BACKLOG 13) **Pull requests :
-  Read and write**, **Checks : Read-only**, **Commit statuses :
-  Read-only** (rien d'autre) ;
+  Read and write**, **Commit statuses : Read-only**, et si l'App le
+  propose *Checks : Read-only* (facultatif depuis le 2026-12-19 : sans lui,
+  la carte montre les statuts de commit seulement) ; rien d'autre ;
 - *Any account* peut l'installer.
 
 **À faire pour les pull requests (2026-12-13), App déjà créée** :
 
 1. github.com → l'org wagudesk → Settings → Developer settings → GitHub
    Apps → l'App → *Permissions & events* → *Repository permissions* :
-   *Pull requests* → **Read and write**, *Checks* → **Read-only**,
-   *Commit statuses* → **Read-only** (Metadata reste Read-only) ; *Save
+   *Pull requests* → **Read and write**, *Commit statuses* →
+   **Read-only** (Metadata reste Read-only), *Checks* → Read-only si
+   proposé (facultatif) ; *Save
    changes*.
 2. GitHub demande alors à **chaque installation** d'accepter les
    nouvelles permissions : l'admin de l'org ou du compte de l'équipe va

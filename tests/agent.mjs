@@ -4070,7 +4070,7 @@ tools = ["search"]
   const g13Token = `ghs_G13${randomBytes(12).toString('hex')}`
   const g13Pulls = []
   const g13Calls = [] // {method, path, query, auth, body}
-  let g13Runs = [], g13Statuses = []
+  let g13Runs = [], g13Statuses = [], g13NoChecks = false
   const g13Gh = http.createServer((req, res) => {
     let body = ''
     req.on('data', (d) => { body += d })
@@ -4095,6 +4095,8 @@ tools = ["search"]
         return send(201, p)
       }
       m = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]+)\/(check-runs|status)$/.exec(u.pathname)
+      // Without the App's optional Checks permission: 403 (the statuses only).
+      if (m && m[2] === 'check-runs' && g13NoChecks) return send(403, { message: 'Resource not accessible by integration' })
       if (m && m[2] === 'check-runs') return send(200, { total_count: g13Runs.length, check_runs: g13Runs })
       // GitHub's combined status says « pending » with no status at all: not a test waiting.
       if (m) return send(200, { state: g13Statuses.some((s) => s.state === 'failure') ? 'failure' : 'pending', statuses: g13Statuses })
@@ -4217,6 +4219,11 @@ tools = ["search"]
   g13Statuses = [{ context: 'ci/legacy', state: 'success', target_url: '' }]
   g13c = await g13State()
   check(g13c?.state === 'failure' && g13c.label === 'échoué' && g13c.items.map((i) => `${i.name}:${i.state}`).join() === 'build:failure,lint:pending,ci/legacy:success', 'B13: one failed, one not started: « échoué », each check apart', g13c)
+  // Checks not granted (the App without it): the statuses still shown, no error.
+  g13NoChecks = true
+  g13c = await g13State()
+  check(g13c?.state === 'success' && g13c.items.map((i) => `${i.name}:${i.state}`).join() === 'ci/legacy:success', 'B13: the check runs refused (no Checks permission): the commit statuses only, no error', g13c)
+  g13NoChecks = false
   script.push({ tool: 'agent__github_pr_status', id: 'call_g13_status', args: { repo: 'outils', branch: 'wagu/g13' } }, { text: 'Un test échoue.' })
   g13t = await turn(g13T, { text: 'Et les tests ?' })
   g13r = g13Res(g13t, 'call_g13_status')
