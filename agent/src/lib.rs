@@ -36,7 +36,9 @@
 //! agent/skills.toml): skill_catalog.rs, docs/BACKLOG.md 15. AGENT_TELEGRAM_TOKEN
 //! (the team's bot, docs/BACKLOG.md 07: telegram.rs; unset: no Telegram),
 //! AGENT_TELEGRAM_API, AGENT_PUBLIC_URL (the chat page's address, for the
-//! links Telegram gets).
+//! links Telegram gets), AGENT_VOICE (on: dictation
+//! in the chat page, through the team's LLM key) and AGENT_VOICE_MODEL
+//! (voice.rs, docs/BACKLOG.md 20; unset: off).
 
 mod api;
 mod browser;
@@ -66,6 +68,7 @@ mod suggest;
 mod telegram;
 mod view;
 mod vm;
+mod voice;
 
 use anyhow::{Context, Result, bail};
 use oi_kit_provider_types::{base::Provider, model::ModelConfig};

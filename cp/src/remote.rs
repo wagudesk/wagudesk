@@ -263,6 +263,10 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     for (k, v) in ctx.vm_env(id)? {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // Dictation (module voice, off by default).
+    for (k, v) in ctx.voice_env(id) {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     // Accounting (mcp-compta's address, the Dolibarr URL); its key in secrets.env.
     let (compta, doli_key) = ctx.compta_env(id)?;
     for (k, v) in compta {

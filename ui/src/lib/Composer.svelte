@@ -2,11 +2,15 @@
   // What the user writes: text (Enter sends, Shift+Enter a new line), images
   // and other files (button, paste, drop), and Stop while the assistant
   // answers. Sent while it answers: read at its next step ("maintenant").
+  import { onDestroy } from 'svelte'
   import Icon from './Icon.svelte'
   import Claw from './Claw.svelte'
   import { readImage, size, IMAGE_TYPES, IMAGES_MAX, IMAGE_MAX, FILES_MAX } from './api.js'
+  import { canRecord, record, transcribe } from './voice.js'
 
-  let { running = false, waiting = false, images: allowImages = false, files: allowFiles = false, fileMax = 20 << 20, onsend, onstop, autofocus = false } = $props()
+  // voice: dictation (docs/BACKLOG.md 20): a note recorded here, or an
+  // audio file, becomes text in the field, to read and send by hand.
+  let { running = false, waiting = false, images: allowImages = false, files: allowFiles = false, fileMax = 20 << 20, voice = false, onsend, onstop, autofocus = false } = $props()
   let text = $state('')
   let images = $state([])
   let files = $state([])
@@ -25,8 +29,57 @@
     text = text.replace(OLD, '').replace(/[ \t]{2,}/g, ' ')
   }
 
-  const can = $derived(text.trim().length > 0 || images.length > 0 || files.length > 0)
-  const attach = $derived(allowImages || allowFiles)
+  // Dictation: the recording (or null), its seconds, the transcription
+  // under way, and whether the field holds a transcription to read.
+  let rec = $state(null)
+  let secs = $state(0)
+  let hearing = $state(false)
+  let dictated = $state(false)
+  const mic = $derived(voice && canRecord())
+  const clock = $derived(`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`)
+
+  const can = $derived((text.trim().length > 0 || images.length > 0 || files.length > 0) && !rec && !hearing)
+  const attach = $derived(allowImages || allowFiles || voice)
+
+  async function listen() {
+    note = ''
+    try {
+      secs = 0
+      rec = await record((s) => (secs = s))
+    } catch {
+      rec = null
+      note = "Micro indisponible : autorisez-le pour cette page, ou écrivez le message."
+    }
+  }
+  function drop() {
+    rec?.cancel()
+    rec = null
+  }
+  async function stop() {
+    const r = rec
+    rec = null
+    if (!r) return
+    hearing = true
+    hear(await r.stop())
+  }
+  // Leaving the page while recording: the microphone is let go.
+  onDestroy(() => rec?.cancel())
+  // The text goes into the field, after what is there; nothing is sent.
+  async function hear(blob) {
+    note = ''
+    hearing = true
+    try {
+      const t = (await transcribe(blob)).trim()
+      if (!t) { note = "Rien d'audible dans l'enregistrement."; return }
+      text = text.trim() ? `${text.trimEnd()} ${t}` : t
+      dictated = true
+      area?.focus()
+    } catch (e) {
+      note = e?.message ? `Transcription impossible : ${e.message}` : 'Transcription impossible.'
+    } finally {
+      hearing = false
+    }
+  }
 
   $effect(() => { if (autofocus) area?.focus() })
   $effect(() => {
@@ -42,6 +95,9 @@
     note = ''
     if (!attach) { note = "Le modèle de l'équipe ne voit pas les images."; return }
     for (const f of list) {
+      // A voice note: transcribed into the field, not attached.
+      if (voice && f.type.startsWith('audio/')) { if (!hearing && !rec) hear(f); continue }
+      if (!allowImages && !allowFiles) { note = 'Notes vocales seulement.'; continue }
       if (allowImages && IMAGE_TYPES.includes(f.type) && f.size <= IMAGE_MAX && images.length < IMAGES_MAX) { images.push(await readImage(f)); continue }
       if (!allowFiles) {
         note = !IMAGE_TYPES.includes(f.type) ? 'Images png, jpeg, webp ou gif seulement.' : f.size > IMAGE_MAX ? `${f.name} : 5 Mo au plus.` : '4 images au plus par message.'
@@ -61,6 +117,7 @@
     images = []
     files = []
     note = ''
+    dictated = false
   }
 
   function onkeydown(e) {
@@ -70,7 +127,7 @@
     }
   }
   function onpaste(e) {
-    const fs = [...(e.clipboardData?.files ?? [])].filter((f) => allowFiles || f.type.startsWith('image/'))
+    const fs = [...(e.clipboardData?.files ?? [])].filter((f) => allowFiles || f.type.startsWith('image/') || (voice && f.type.startsWith('audio/')))
     if (fs.length) { e.preventDefault(); add(fs) }
   }
   function ondrop(e) {
@@ -85,6 +142,15 @@
 <div class="composer" class:dragging ondragover={(e) => { e.preventDefault(); dragging = true }} ondragleave={() => (dragging = false)} {ondrop}>
   {#if waiting}<div class="hint">Répondez à la demande ci-dessus, ou écrivez un message pour la refuser.</div>{/if}
   {#if running && can}<div class="hint">Il part maintenant : Wagu le lira à sa prochaine étape, sans attendre la fin de sa réponse.</div>{/if}
+  {#if rec}
+    <div class="voice rec" role="status"><span class="dot"></span>Enregistrement {clock}
+      <button class="vbtn main" onclick={stop}>Arrêter et transcrire</button><button class="vbtn" onclick={drop}>Annuler</button>
+      <span class="keep">L'audio part au modèle de l'équipe pour être transcrit, puis il est effacé : il n'est gardé nulle part. Rien n'est envoyé dans la conversation avant vous.</span></div>
+  {:else if hearing}
+    <div class="voice" role="status">Transcription en cours…</div>
+  {:else if dictated && text.trim()}
+    <div class="voice done">Transcription à relire : corrigez-la si besoin, puis envoyez. Elle ne vaut pas confirmation d'une action. L'audio n'a pas été gardé.</div>
+  {/if}
   {#if images.length || files.length}
     <div class="thumbs">
       {#each images as img, i}
@@ -103,10 +169,13 @@
   {/if}
   <div class="box">
     {#if attach}
-      <button class="icon" aria-label={allowFiles ? 'Joindre un fichier' : 'Joindre une image'} title={allowFiles ? 'Joindre un fichier ou une image' : 'Joindre une image'} onclick={() => file.click()}><Icon name={allowFiles ? 'clip' : 'image'} /></button>
+      <button class="icon" aria-label={allowFiles ? 'Joindre un fichier' : allowImages ? 'Joindre une image' : 'Joindre une note vocale'} title={allowFiles ? 'Joindre un fichier ou une image' : allowImages ? 'Joindre une image' : 'Joindre une note vocale (transcrite)'} onclick={() => file.click()}><Icon name={allowFiles || !allowImages ? 'clip' : 'image'} /></button>
     {:else}<span class="pad"></span>{/if}
-    <input bind:this={file} type="file" accept={allowFiles ? undefined : IMAGE_TYPES.join(',')} multiple hidden onchange={(e) => { add([...e.currentTarget.files]); e.currentTarget.value = '' }} />
+    <input bind:this={file} type="file" accept={allowFiles ? undefined : [...(allowImages ? IMAGE_TYPES : []), ...(voice ? ['audio/*'] : [])].join(',')} multiple hidden onchange={(e) => { add([...e.currentTarget.files]); e.currentTarget.value = '' }} />
     <textarea bind:this={area} bind:value={text} rows="1" placeholder={running ? 'Ajoutez une précision…' : 'Écrivez à Wagu…'} aria-label="Message" {onkeydown} {onpaste}></textarea>
+    {#if mic}
+      <button class="icon mic" class:on={!!rec} disabled={hearing} aria-label={rec ? 'Arrêter et transcrire' : 'Dicter un message'} title={rec ? 'Arrêter et transcrire' : 'Dicter un message (transcrit dans le champ, à relire avant envoi)'} onclick={() => (rec ? stop() : listen())}><Icon name="mic" /></button>
+    {/if}
     {#if running}
       <button class="go stop" aria-label="Arrêter" title="Arrêter" onclick={() => onstop?.()}><Icon name="stop" size={16} /></button>
     {/if}
@@ -138,4 +207,13 @@
   .x { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; border: 0; background: var(--ink); color: var(--paper); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
   .hint { margin: 0 4px 8px; font-size: 13px; color: var(--accent-text); }
   .note { margin: 6px 4px 0; font-size: 13px; color: var(--wg-error); }
+  .mic.on { background: var(--wg-error); color: var(--wg-bg); }
+  .voice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 4px 8px; font-size: 13px; color: var(--accent-text); }
+  .voice.rec { color: var(--wg-text); }
+  .voice .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--wg-error); animation: blink 1s infinite; }
+  .voice .keep { flex-basis: 100%; color: var(--faint); font-size: 12px; }
+  .vbtn { padding: 3px 10px; border: 1px solid var(--wg-line-2); border-radius: 8px; background: var(--wg-surface); color: var(--wg-text); font: inherit; cursor: pointer; }
+  .vbtn.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  @keyframes blink { 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .voice .dot { animation: none; } }
 </style>

@@ -100,7 +100,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [x] 17. Exécution persistante hors du navigateur (L) — fait 2026-12-19 (feat/issue-19-jobs) : un `vm_exec_background` sur la machine serveur (tâche, ou conversation passée sur le serveur avec `runner_chat`) continue page fermée ; durée limitée par `RUNNER_MAX_S`, arrêt, sortie, journal et conservation (14 jours) dans « Activité › Planifiées › Machine serveur », notification à la fin (docs/BACKLOG.md 17)
 - [ ] 18. Actions composées sans le modèle (L)
 - [ ] 19. API et CLI de pilotage, IDE (M–L)
-- [ ] 20. Voix et transcription (M)
+- [x] 20. Voix et transcription (M) — dictée dans le champ de saisie, transcription à relire avant envoi, audio non gardé, module `voice` éteint par défaut (2026-12-19, #22) ; reste : essai réel, réponses audio hors MVP
 - [ ] 21. Application native (L) — existe : manifeste PWA
 - [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
 - [ ] 23. Matériel et MQTT (L)

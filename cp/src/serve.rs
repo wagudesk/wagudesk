@@ -272,7 +272,7 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
                         "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
-                        "modules": { "code": cf.modules.code, "runner": cf.modules.runner, "runner_chat": cf.modules.runner_chat, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns, "browser": cf.modules.browser, "procedures": cf.modules.procedures, "telegram": cf.modules.telegram },
+                        "modules": { "code": cf.modules.code, "runner": cf.modules.runner, "runner_chat": cf.modules.runner_chat, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns, "browser": cf.modules.browser, "procedures": cf.modules.procedures, "telegram": cf.modules.telegram, "voice": cf.modules.voice },
                         "browser_sites": cf.browser.sites,
                         "memory": cf.agent.memory.as_str(),
                         "monthly_usd": cf.llm.monthly_usd, "superadmin": team::is_superadmin(ctx, by),

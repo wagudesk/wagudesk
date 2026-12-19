@@ -252,6 +252,10 @@ services:
       # conversation chooses (customer.toml [modules] runner_chat;
       # docs/BACKGROUND.md §6b).
       AGENT_VM_SERVER_CHAT: ${VM_SERVER_CHAT:-off}
+      # Dictation in the chat page (customer.toml [modules] voice; off by
+      # default: an audio model on the team's credit; docs/BACKLOG.md 20).
+      AGENT_VOICE: ${VOICE:-off}
+      AGENT_VOICE_MODEL: ${VOICE_MODEL:-}
       # The memory as cards (customer.toml [agent] memory = "cards", set by
       # wgd; docs/MEMORY.md §12); empty: files, as before.
       AGENT_MEMORY_CARDS: ${AGENT_MEMORY_CARDS:-}

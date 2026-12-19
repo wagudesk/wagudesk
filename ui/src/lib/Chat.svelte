@@ -418,7 +418,7 @@
         {#each SUGGESTIONS as s}<button onclick={() => send({ text: s, images: [] })}>{s}</button>{/each}
       </div>
     </div>
-    <div class="foot"><Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
+    <div class="foot"><Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} voice={app.me?.voice} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
   {:else}
     <div class="scroll" bind:this={scroller} {onscroll}>
       <div class="col">
@@ -478,7 +478,7 @@
       {:else}
         {#if othersGates && gates.length && !running}<div class="note"><Icon name="shield" size={14} /> Une confirmation attend la réponse de {nameOf(othersGates)}.</div>{/if}
         {#if access === 'write'}<div class="note"><Icon name="users" size={14} /> Partagée par {nameOf(threadOwner)} : l'assistant agit ici avec vos accès, et tout reste visible des personnes de la conversation.</div>{/if}
-        <Composer images={app.me?.images} files={(access === 'owner' || access === 'write') && app.me?.files} fileMax={app.me?.file_max} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
+        <Composer images={app.me?.images} files={(access === 'owner' || access === 'write') && app.me?.files} fileMax={app.me?.file_max} voice={app.me?.voice} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
       {/if}
     </div>
     {#if prefs.panel}
