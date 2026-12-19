@@ -3,5 +3,5 @@
 target/
 result*
 .data/
-runner/node_modules/
+runner/node_modules
 .claude/
