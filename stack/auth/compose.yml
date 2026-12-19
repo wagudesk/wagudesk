@@ -53,6 +53,48 @@ services:
       default:
         ipv4_address: 172.30.250.11
 
+  # wgd-shot (stack/shot, issue #3): the page renderer, headless Chromium
+  # started for one page at a time and killed right after. Only when a
+  # deployed team has customer.toml [modules] shot (profile shot, cp/src/
+  # shot.rs); joined to that team's network at <net>.252, where its
+  # mcp-site reaches it. Capped: a page that takes more is killed.
+  shot:
+    profiles: [shot]
+    extends: { file: ../images.yml, service: shot }
+    restart: unless-stopped
+    logging:
+      driver: ${LOG_DRIVER:-json-file}
+      options:
+        tag: "{{.Name}}"
+        labels: com.docker.compose.project,com.docker.compose.service
+    environment:
+      RUST_LOG: info
+      LISTEN: 0.0.0.0:8000
+      # The teams' keys (SHA-256) and their sites' names, from wgd.
+      SHOT_CONFIG: /etc/wgd-shot/config.json
+      # Each page: at most this long (s), scripts given this much (ms).
+      SHOT_TIMEOUT: "30"
+      SHOT_BUDGET_MS: "5000"
+      # host:port to reach every site at instead of its public address
+      # (as mcp-site's SITE_CONNECT); unset: public DNS.
+      SHOT_CONNECT: ${SHOT_CONNECT:-}
+    volumes:
+      - ${SHOT_DIR:-./shot-unset}:/etc/wgd-shot:ro
+    # Chromium runs without its own sandbox (no user namespaces here): the
+    # container is the sandbox. Memory counts /tmp (its profile, the PNG).
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    memswap_limit: 768m
+    pids_limit: 256
+    cpus: 2
+    networks:
+      default:
+        ipv4_address: 172.30.250.12
+
 volumes:
   llm-state: {}
 

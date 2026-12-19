@@ -11,6 +11,7 @@ COPY cp/ cp/
 COPY agent/ agent/
 COPY stack/auth/ stack/auth/
 COPY stack/llm/ stack/llm/
+COPY stack/shot/ stack/shot/
 COPY mcp/site/ mcp/site/
 COPY mcp/git/ mcp/git/
 COPY mcp/compta/ mcp/compta/
@@ -156,5 +157,23 @@ RUN apk add --no-cache tini ca-certificates git openssh-client \
 COPY --from=rust-mcp /out/ /usr/local/bin/
 COPY --from=hugo /usr/local/bin/hugo /usr/local/bin/hugo
 COPY mcp/site/hugo-lock.toml /etc/mcp-site/hugo-lock.toml
+USER app
+ENTRYPOINT ["/sbin/tini", "--"]
+
+# ---- shard shot: wgd-shot
+FROM rust AS rust-shot
+ARG PROFILE=release
+ARG TARGETARCH
+RUN --mount=type=cache,id=wagudesk-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=wagudesk-target-${TARGETARCH},target=/src/target,sharing=locked \
+    set -e; CARGO_PROFILE_DEV_DEBUG=0 cargo build --profile "$PROFILE" -p wgd-shot; \
+    out="target/$([ "$PROFILE" = dev ] && echo debug || echo "$PROFILE")"; mkdir -p /out; \
+    for b in wgd-shot; do cp "$out/$b" /out/; done
+FROM alpine:3.20 AS shard-shot
+RUN apk add --no-cache tini ca-certificates chromium font-dejavu font-liberation \
+ && adduser -D -u 1000 app \
+ && mkdir -p /etc/wgd-shot && (command -v chromium >/dev/null || ln -s /usr/bin/chromium-browser /usr/bin/chromium)
+COPY --from=rust-shot /out/ /usr/local/bin/
+ENV CHROMIUM=/usr/bin/chromium SHOT_NO_SANDBOX=1 SHOT_CONFIG=/etc/wgd-shot/config.json
 USER app
 ENTRYPOINT ["/sbin/tini", "--"]

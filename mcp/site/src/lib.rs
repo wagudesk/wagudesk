@@ -18,6 +18,7 @@ mod gitapi;
 mod internal;
 mod photos;
 mod repo;
+mod shot;
 mod vision;
 
 use rmcp::{
@@ -215,7 +216,8 @@ struct ImageArgs {
     /// The image: the project path of a chat attachment exactly as shown
     /// with it (/workspace/attachments/…), a photo of the site
     /// (/images/photo.jpg as in the pages, or static/images/…), or a public
-    /// image on the web by its full address (https://…).
+    /// image on the web by its full address (https://…), or a page_screenshot
+    /// (/screenshots/….png).
     path: String,
     /// What to look for (e.g. "le total TTC et la date de cette facture");
     /// omit for a full description with every visible text transcribed.
@@ -277,6 +279,28 @@ struct PageCheckArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ScreenshotArgs {
+    /// Which of the team's sites (default "main").
+    #[serde(default)]
+    site: Option<String>,
+    /// The page on that site: a path ("/", "/a-propos/", a query allowed)
+    /// or its full address on the site. Default "/".
+    #[serde(default)]
+    path: Option<String>,
+    /// Viewport width in pixels, 320 to 1920 (default 1280; 390 for a phone).
+    #[serde(default)]
+    width: Option<u32>,
+    /// Viewport height in pixels, 200 to 2400 (default 800; 844 for a phone).
+    #[serde(default)]
+    height: Option<u32>,
+    /// What to look for in the picture (e.g. "le menu tient-il sur une
+    /// ligne ?"): the vision model answers right away. Omit to get only the
+    /// screenshot's path, for image_read.
+    #[serde(default)]
+    question: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RevertArgs {
     /// Commit of the change to undo, as listed by site_history.
     commit: String,
@@ -293,7 +317,12 @@ struct DeleteArgs {
 #[tool_router]
 impl Site {
     fn new() -> Self {
-        Self { tool_router: Self::tool_router() }
+        let mut tool_router = Self::tool_router();
+        // The server's renderer, for teams with the module only (shot.rs).
+        if shot::service().is_none() {
+            tool_router.remove_route("page_screenshot");
+        }
+        Self { tool_router }
     }
 
     #[tool(description = "Map of the customer's website: every page and product with its path, title, price and status, plus the open change proposals; when the team has several sites, their list too (one at a time: `site`). Start here before reading or changing anything.")]
@@ -423,7 +452,7 @@ impl Site {
         op(|c| repo::history(c, a.site.as_deref()))
     }
 
-    #[tool(description = "Check a page of one of the team's live websites as visitors get it: HTTP status, every response header (Content-Security-Policy, cache, content type, redirects…) and size. Read only, no proposal needed; the team's own sites only (not previews, not other addresses). It does not render the page: no screenshot.")]
+    #[tool(description = "Check a page of one of the team's live websites as visitors get it: HTTP status, every response header (Content-Security-Policy, cache, content type, redirects…) and size. Read only, no proposal needed; the team's own sites only (not previews, not other addresses). It does not render the page (page_screenshot does, when the team has it).")]
     async fn page_check(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<PageCheckArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
         let site = a.site.unwrap_or_else(|| repo::MAIN.to_string());
@@ -441,6 +470,43 @@ impl Site {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("{e:#}"))
+    }
+
+    #[tool(description = "Take a screenshot of a page of one of the team's live websites, as a visitor's browser shows it (scripts run), at the size asked (e.g. 1280 x 800 for a computer, 390 x 844 for a phone). Read only, no proposal; the team's own sites only (not previews, not other addresses); only what the page loads from the team's sites is shown (other hosts are refused, and listed). Returns the screenshot's path (/screenshots/….png): look at it with image_read and a precise question, or ask the question here directly.")]
+    async fn page_screenshot(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ScreenshotArgs>) -> Result<String, String> {
+        let c = caller(&parts)?;
+        let site = a.site.unwrap_or_else(|| repo::MAIN.to_string());
+        let (base, work) = op(|cfg| {
+            if !repo::valid_site(&site) || !repo::sites(cfg)?.contains(&site) {
+                anyhow::bail!("no site `{site}` (site_overview lists the team's sites)");
+            }
+            Ok((cfg.site_url(&site), cfg.work.clone()))
+        })?;
+        let url = audit::page_url(&base, a.path.as_deref().unwrap_or("/")).map_err(|e| format!("{e:#}").replace("page_check reads", "page_screenshot shows"))?;
+        let (w, h) = (a.width.unwrap_or(1280), a.height.unwrap_or(800));
+        if !(320..=1920).contains(&w) || !(200..=2400).contains(&h) {
+            return Err("width 320 to 1920, height 200 to 2400 (pixels)".into());
+        }
+        tracing::info!(login = %c.login, %url, w, h, "page_screenshot");
+        let u = url.clone();
+        let (png, notes) = tokio::task::spawn_blocking(move || shot::take(&u, w, h)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
+        let path = shot::save(&work, &png).map_err(|e| format!("cannot keep the screenshot: {e:#}"))?;
+        let (pw, ph) = shot::size(&png).unwrap_or((w, h));
+        let mut out = vec![format!("Screenshot of {url} at {pw} x {ph}: {path}")];
+        if !notes.is_empty() {
+            out.push(format!("Renderer: {notes}"));
+        }
+        match a.question.filter(|q| !q.trim().is_empty()) {
+            Some(q) => {
+                let answer = tokio::task::spawn_blocking(move || vision::describe("shot.png", &png, Some(&q))).await.map_err(|e| e.to_string())?;
+                match answer {
+                    Ok(t) => out.push(format!("What it shows: {t}")),
+                    Err(e) => out.push(format!("(the vision model could not look at it: {e:#}; try image_read on {path})")),
+                }
+            }
+            None => out.push(format!("Look at it with image_read (path \"{path}\") and a precise question.")),
+        }
+        Ok(out.join("\n"))
     }
 
     #[tool(description = "Prepare a proposal that undoes a past publication (commit from site_history). It is previewed and published like any proposal.")]
@@ -467,7 +533,7 @@ impl Site {
         op(|cfg| repo::add_image(cfg, &who(&c), &a.proposal, &name, ext, &bytes))
     }
 
-    #[tool(description = "See an image: what it shows and every text on it, as text. Use it for any image the user attaches in the chat (photo, scan, receipt, invoice, screenshot: give its project path /workspace/attachments/… exactly as shown with the attachment; read_file cannot open images), for the site's photos (/images/… as in the pages, or static/images/…; e.g. to write their alt text) and for a public image on the web (its full https:// address). Ask a precise question to get precise details.")]
+    #[tool(description = "See an image: what it shows and every text on it, as text. Use it for any image the user attaches in the chat (photo, scan, receipt, invoice, screenshot: give its project path /workspace/attachments/… exactly as shown with the attachment; read_file cannot open images), for the site's photos (/images/… as in the pages, or static/images/…; e.g. to write their alt text) for a public image on the web (its full https:// address) and for a page_screenshot (/screenshots/….png). Ask a precise question to get precise details.")]
     async fn image_read(&self, Extension(parts): Extension<http::request::Parts>, Parameters(a): Parameters<ImageArgs>) -> Result<String, String> {
         let c = caller(&parts)?;
         let web = {
@@ -487,7 +553,11 @@ impl Site {
                     let b = tokio::fs::read(&f).await.map_err(|e| format!("cannot read the attachment: {e}"))?;
                     (f.display().to_string(), b)
                 }
-                None => op(|cfg| repo::media(cfg, a.site.as_deref(), a.proposal.as_deref(), &a.path))?,
+                // A page_screenshot of this stack (/screenshots/…).
+                None => match shot::file(&repo::Cfg::from_env().work, &a.path).map_err(|e| format!("{e:#}"))? {
+                    Some(f) => ("screenshot.png".to_string(), tokio::fs::read(&f).await.map_err(|e| format!("cannot read the screenshot: {e}"))?),
+                    None => op(|cfg| repo::media(cfg, a.site.as_deref(), a.proposal.as_deref(), &a.path))?,
+                },
             }
         };
         tracing::info!(login = %c.login, image = %name, bytes = bytes.len(), "image_read");
@@ -520,7 +590,7 @@ impl Site {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for Site {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())

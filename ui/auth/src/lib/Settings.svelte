@@ -14,6 +14,7 @@
     ['browser', 'Navigateur', 'l\'assistant lit les portails de customer.toml [browser] sites ; la personne se connecte elle-même'],
     ['procedures', 'Procédures', 'relance d\'une facture en plusieurs étapes, envoyée seulement après l\'accord de la personne (exige « Mail » et « Compta »)'],
     ['telegram', 'Telegram', 'le bot de l\'équipe : parler à l\'assistant et recevoir ses notifications dans Telegram (jeton : « Secrets »)'],
+    ['shot', 'Captures d\'écran', 'l\'assistant voit les pages publiées des sites de l\'équipe (navigateur partagé du serveur, à installer une fois : docs/deploy.md)'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

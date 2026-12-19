@@ -10,6 +10,7 @@
 #   agent    the agent and the code workspace's VM (large: alone, so that
 #            an MCP change does not ship the VM again)
 #   central  wgd-auth and wgd-llm (one per server, not the teams')
+#   shot     wgd-shot, the page renderer (one per server; Chromium: alone)
 
 # How binaries and images are cut (`wgd images gen` after a change):
 #   normal  one binary per service, the images as [shard.*] group them
@@ -65,6 +66,11 @@ service = "llm"
 srcs = ["stack/llm"]
 parts = ["llm-state"]
 
+[bin.wgd-shot]
+service = "shot"
+srcs = ["stack/shot"]
+parts = ["chromium"]
+
 [shard.mcp]
 bins = ["mcp-site", "mcp-git", "mcp-compta", "mcp-mail", "mcp-dns", "mcp-llm"]
 
@@ -73,6 +79,11 @@ bins = ["wgd-agent"]
 
 [shard.central]
 bins = ["wgd-auth", "wgd-llm"]
+
+# The page renderer (issue #3): Chromium makes it large, so alone, and
+# only on servers where a team has the module (cp/src/shot.rs).
+[shard.shot]
+bins = ["wgd-shot"]
 
 # Not Rust: built from its own Dockerfile.
 [other.backup]

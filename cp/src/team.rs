@@ -339,7 +339,7 @@ pub fn is_superadmin(ctx: &Ctx, email: &str) -> bool {
 }
 
 /// The modules a superadmin turns on or off (customer.toml [modules]).
-pub const MODULES: [&str; 9] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "browser", "procedures", "telegram"];
+pub const MODULES: [&str; 10] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "browser", "procedures", "telegram", "shot"];
 /// The highest monthly AI allowance (customer.toml [llm] monthly_usd).
 pub const MAX_MONTHLY_USD: f64 = 1000.0;
 
