@@ -481,6 +481,44 @@ before the switch; the code is the reference).
     these only read; decided 2026-12-13); each call is logged (connector,
     tool, member, duration, outcome; never its arguments). No gate by
     default; an admin may still add a rule on « Confirmations ».
+- **Catalogue of skills, import of a SKILL.md** (`skill_catalog.rs`,
+  docs/BACKLOG.md 15). Per team, **off by default**: `customer.toml`
+  `[agent] skills = "catalog"` (wagudesk's verified skills) or `"import"`
+  (and a member may paste a third-party `SKILL.md`); passed to the agent
+  as `AGENT_SKILLS` (empty: off; `cp/src/agent.rs` `agent_env`,
+  `stack/compose.yml`). No `wgd team set` option yet: edit
+  `customer.toml`, commit, `wgd deploy`. The catalogue: `agent/skills.toml`,
+  built in (`AGENT_SKILL_CATALOG=<file>` replaces it: tests, a trial);
+  per skill an id (its folder `skills/<id>/SKILL.md`), name, author,
+  description and its versions, oldest first (version, date, what
+  changed, the SKILL.md); checked at load and by `cargo test -p wgd-agent
+  skill_catalog` (each version passes the import's review). **The page**
+  « Skills » (sidebar, `ui/src/routes/skills`, every member when on): each
+  skill with its state for the team and for me (absent, version N, «
+  modifiée depuis », another skill of that name), a newer version said,
+  never applied; « Lire et installer »: a version chosen, what changed,
+  what it asks, the whole text, then « Installer pour l'équipe » (an
+  admin: on main) / « Proposer à l'équipe » (a member: her proposal
+  `wagu/memoire-<login>`, accepted in « Mémoire »), « Installer pour moi »;
+  an older version is the same click (« Revenir à … »). Written by
+  `memory.rs` `save_skill`, the header rebuilt with `version` and `source:
+  catalogue/<id>` (or `source: import`); refused when the file changed
+  since the page (`expect`, its hash) or belongs to another skill (never
+  replaced from here). **The import's review** (also the catalogue's):
+  refused for a secret, invisible characters, an HTML comment or raw
+  `<script>`-like HTML, a long encoded block, and the dangerous
+  instructions (replace the assistant's instructions, bypass a
+  confirmation, look for secrets, a destructive or piped command); shown:
+  the tools it names (those under a confirmation rule said so), the
+  addresses, the code blocks; left out: any header field but name,
+  description, license, version (`allowed-tools` grants nothing), the
+  scripts and annex files it cites (only the text of SKILL.md comes in);
+  warned: contact data, a skill like it. Installing calls nothing (no
+  model, no tool, no network): one commit. Not journaled (the memory's
+  history keeps it). API: `GET /api/v1/skills`, `POST
+  /api/v1/skills/{id}/install {version, scope, expect}`, `POST
+  /api/v1/skills/import/review {text}`, `POST /api/v1/skills/import {text,
+  scope, expect}`; 404 when off.
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -1381,6 +1419,7 @@ team, off by default: `customer.toml`
 ```toml
 [agent]
 memory = "cards"   # or "files" (the default; the line may be left out)
+skills = "catalog" # or "import", or "off" (the default): the catalogue of skills, §4
 ```
 
 wgd reads it (`CustomerFile.agent`, any other value or key under

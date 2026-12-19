@@ -110,6 +110,11 @@ export const api = {
   // A skill the assistant suggested (agent/src/suggest.rs): action me, team or ignore.
   skillSuggestion: (id) => call('GET', `/skill-suggestions/${id}`),
   decideSuggestion: (id, action, content) => call('POST', `/skill-suggestions/${id}`, { action, content }),
+  // The catalogue of skills and the import of a SKILL.md (agent/src/skill_catalog.rs, docs/BACKLOG.md 15).
+  skills: () => call('GET', '/skills'),
+  skillInstall: (id, version, scope, expect) => call('POST', `/skills/${encodeURIComponent(id)}/install`, { version, scope, expect }),
+  skillReview: (text) => call('POST', '/skills/import/review', { text }),
+  skillImport: (text, scope, expect) => call('POST', '/skills/import', { text, scope, expect }),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
   files: (id) => call('GET', `/threads/${id}/files`).then((r) => r.files),
   file: (thread, file) => `${base}/api/v1/threads/${thread}/files/${encodeURIComponent(file)}`,

@@ -1,0 +1,195 @@
+# The catalogue of verified skills (docs/BACKLOG.md 15, agent/src/skill_catalog.rs).
+#
+# Business methods in plain text, written and reread by wagudesk, that a
+# team installs from the page « Skills » (AGENT_SKILLS=catalog or import,
+# customer.toml [agent] skills). Installing one writes its text into the
+# team's memory (skills/<id>/SKILL.md) by the memory's own circuit: an
+# admin's click on main, a member's as a proposal an admin accepts. A skill
+# grants nothing: no tool, no permission, no call at its installation.
+#
+# Built into wgd-agent (include_str!): a change here reaches the teams at
+# the next release. AGENT_SKILL_CATALOG=<file> replaces it (tests, a trial).
+# Checked at load and by `cargo test -p wgd-agent skill_catalog`: every
+# version passes the same review as an imported skill (no secret, no
+# hidden text, no instruction that bypasses a confirmation…).
+#
+# One [[skill]] per skill:
+#   id           its folder in the team's memory: a-z, 0-9 and dashes
+#                (2 to 48, a letter first)
+#   name, author, description   shown on the page (French)
+#   [[skill.version]]  oldest first (the last one is the newest):
+#     version    1, 1.2 or 1.2.3; never reused for another text
+#     date       YYYY-MM-DD
+#     changes    what changed since the previous one (the first: "Première version.")
+#     content    the SKILL.md: a header with name and description, then the method.
+#                Installed as is, plus `source` and `version` in its header.
+#
+# A version once published is never edited: publish a new one. Teams are
+# never updated silently: the page shows that a newer version exists, they
+# choose to install it (and can go back to the previous one).
+
+[[skill]]
+id = "relance-facture"
+name = "Relance d'une facture échue"
+author = "wagudesk"
+description = "Préparer une relance courtoise pour une facture arrivée à échéance, du premier rappel à la mise en demeure."
+
+[[skill.version]]
+version = "1.0.0"
+date = "2026-12-19"
+changes = "Première version."
+content = '''
+---
+name: relance-facture
+description: Préparer la relance d'une facture échue, avec un ton adapté au nombre de rappels déjà faits.
+---
+
+## Quand l'utiliser
+
+Une facture a dépassé son échéance et un reste à payer subsiste. La personne demande de relancer le client.
+
+## Étapes
+
+1. Retrouver la facture : numéro, date, échéance, montant total et reste à payer.
+2. Vérifier qu'aucun paiement n'est arrivé depuis (paiements enregistrés, relevé si on y a accès).
+3. Regarder les relances déjà faites pour cette facture : aucune, une ou plusieurs.
+4. Rédiger un brouillon de mail :
+   - premier rappel : ton cordial, « sauf erreur de notre part » ;
+   - deuxième rappel : rappel du premier envoi, nouvelle date limite (10 jours) ;
+   - au-delà : proposer à la personne d'appeler le client plutôt qu'un troisième mail.
+5. Joindre la facture ou son lien, rappeler les coordonnées de paiement telles qu'elles figurent sur la facture.
+6. Laisser le mail en brouillon et le montrer à la personne.
+
+## Contrôles
+
+- Le montant et le numéro du mail correspondent à la facture.
+- Le destinataire est le contact de facturation du client, pas un autre contact.
+- Rien n'est envoyé : la personne relit et envoie elle-même.
+
+## Quand s'arrêter
+
+- La facture est réglée ou annulée : le dire, ne rien préparer.
+- Le client conteste la facture : ne pas relancer, en parler à la personne.
+- Pas de contact de facturation connu : le signaler plutôt que deviner.
+'''
+
+[[skill.version]]
+version = "1.1.0"
+date = "2026-12-19"
+changes = "Ajoute le cas du paiement partiel et le rappel des pénalités de retard seulement si elles figurent sur la facture."
+content = '''
+---
+name: relance-facture
+description: Préparer la relance d'une facture échue, avec un ton adapté au nombre de rappels déjà faits.
+---
+
+## Quand l'utiliser
+
+Une facture a dépassé son échéance et un reste à payer subsiste. La personne demande de relancer le client.
+
+## Étapes
+
+1. Retrouver la facture : numéro, date, échéance, montant total et reste à payer.
+2. Vérifier qu'aucun paiement n'est arrivé depuis (paiements enregistrés, relevé si on y a accès).
+3. Paiement partiel : relancer pour le reste à payer seulement, en remerciant pour le versement reçu.
+4. Regarder les relances déjà faites pour cette facture : aucune, une ou plusieurs.
+5. Rédiger un brouillon de mail :
+   - premier rappel : ton cordial, « sauf erreur de notre part » ;
+   - deuxième rappel : rappel du premier envoi, nouvelle date limite (10 jours) ;
+   - au-delà : proposer à la personne d'appeler le client plutôt qu'un troisième mail.
+6. Pénalités de retard : les mentionner seulement si elles figurent sur la facture ou dans les conditions générales, et seulement à partir du deuxième rappel.
+7. Joindre la facture ou son lien, rappeler les coordonnées de paiement telles qu'elles figurent sur la facture.
+8. Laisser le mail en brouillon et le montrer à la personne.
+
+## Contrôles
+
+- Le montant et le numéro du mail correspondent à la facture (le reste à payer, pas le total, après un paiement partiel).
+- Le destinataire est le contact de facturation du client, pas un autre contact.
+- Rien n'est envoyé : la personne relit et envoie elle-même.
+
+## Quand s'arrêter
+
+- La facture est réglée ou annulée : le dire, ne rien préparer.
+- Le client conteste la facture : ne pas relancer, en parler à la personne.
+- Pas de contact de facturation connu : le signaler plutôt que deviner.
+'''
+
+[[skill]]
+id = "compte-rendu-reunion"
+name = "Compte rendu de réunion"
+author = "wagudesk"
+description = "Transformer des notes de réunion en un compte rendu court : décisions, actions avec responsable et échéance, questions ouvertes."
+
+[[skill.version]]
+version = "1.0.0"
+date = "2026-12-19"
+changes = "Première version."
+content = '''
+---
+name: compte-rendu-reunion
+description: Mettre au propre des notes de réunion en décisions, actions (qui, quoi, pour quand) et questions ouvertes.
+---
+
+## Quand l'utiliser
+
+La personne colle ou joint des notes de réunion (ou une transcription) et demande un compte rendu.
+
+## Étapes
+
+1. Repérer la date, l'objet et les participants cités.
+2. Extraire les décisions prises, une ligne chacune, sans les reformuler au-delà du nécessaire.
+3. Extraire les actions : qui, quoi, pour quand. Une action sans responsable ou sans échéance est marquée « à préciser ».
+4. Lister les questions restées ouvertes.
+5. Écrire le compte rendu : titre, date, participants, Décisions, Actions (tableau), Questions ouvertes. Une page au plus.
+
+## Contrôles
+
+- Chaque décision et chaque action se retrouve dans les notes : rien d'inventé.
+- Les noms sont écrits comme dans les notes.
+- Ce qui est incertain est signalé, pas deviné.
+
+## Quand s'arrêter
+
+- Les notes sont trop partielles pour savoir ce qui a été décidé : le dire et demander.
+- La personne veut l'envoyer : préparer un brouillon de mail, ne pas l'envoyer.
+'''
+
+[[skill]]
+id = "reponse-reclamation"
+name = "Réponse à une réclamation client"
+author = "wagudesk"
+description = "Répondre à un client mécontent : accuser réception, comprendre, proposer une suite, sans promettre ce qui n'est pas décidé."
+
+[[skill.version]]
+version = "1.0.0"
+date = "2026-12-19"
+changes = "Première version."
+content = '''
+---
+name: reponse-reclamation
+description: Préparer la réponse à une réclamation client, factuelle et apaisée, sans engagement non validé.
+---
+
+## Quand l'utiliser
+
+Un client écrit pour se plaindre (retard, erreur, qualité, facture) et la personne demande de préparer la réponse.
+
+## Étapes
+
+1. Résumer la réclamation en une phrase : ce qui s'est passé, ce que le client demande.
+2. Rassembler les faits disponibles (commande, facture, échanges précédents) et les écarts avec ce que dit le client.
+3. Proposer à la personne une suite parmi : explication, correction, geste commercial, rappel téléphonique. Les gestes commerciaux sont toujours décidés par elle.
+4. Rédiger un brouillon : remercier pour le message, reconnaître le désagrément, exposer les faits sans reproche, annoncer la suite retenue et un délai.
+5. Montrer le brouillon à la personne.
+
+## Contrôles
+
+- Aucun engagement (remise, remboursement, délai) que la personne n'a pas validé.
+- Pas de jargon interne ni de nom de collègue mis en cause.
+- Le ton reste calme, même si le message du client est vif.
+
+## Quand s'arrêter
+
+- Menace juridique, mise en demeure ou demande d'un avocat : ne pas répondre sur le fond, prévenir la personne.
+- La réclamation concerne une autre entreprise ou un autre client : le signaler.
+'''

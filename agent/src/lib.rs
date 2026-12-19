@@ -25,7 +25,10 @@
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs),
 //! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
-//! github.rs, docs/BACKLOG.md 13; unset: none).
+//! github.rs, docs/BACKLOG.md 13; unset: none), AGENT_SKILLS ("catalog" or
+//! "import": the catalogue of skills, and the import of a SKILL.md; unset:
+//! off) and AGENT_SKILL_CATALOG (the catalogue; default the built-in
+//! agent/skills.toml): skill_catalog.rs, docs/BACKLOG.md 15.
 
 mod api;
 mod builtin;
@@ -46,6 +49,7 @@ mod push;
 mod schedule;
 mod search;
 mod share;
+mod skill_catalog;
 mod subtasks;
 mod suggest;
 mod view;

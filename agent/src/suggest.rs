@@ -55,7 +55,7 @@ pub struct Suggestion {
 }
 
 /// A folder name: lowercase ASCII, digits and dashes.
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in fold(name).chars() {
         if c.is_ascii_alphanumeric() {
@@ -91,7 +91,7 @@ fn jaccard(a: &[String], b: &[String]) -> f64 {
 
 /// A skill already there that this one would duplicate: the same folder
 /// or name, names mostly the same words, or name and description half.
-fn similar<'a>(name: &str, description: &str, skills: &'a [SkillRef]) -> Option<&'a SkillRef> {
+pub(crate) fn similar<'a>(name: &str, description: &str, skills: &'a [SkillRef]) -> Option<&'a SkillRef> {
     let (s, n, all) = (slug(name), words(name), words(&format!("{name} {description}")));
     skills.iter().find(|k| {
         let folder = k.path.trim_start_matches("skills/").trim_end_matches("/SKILL.md");
@@ -102,7 +102,7 @@ fn similar<'a>(name: &str, description: &str, skills: &'a [SkillRef]) -> Option<
 /// Customer contact data that a general skill has no use for: an e-mail
 /// address or a phone number (nine digits or more, with spaces, dots,
 /// dashes or slashes between them). None: none seen.
-fn contact_data(text: &str) -> Option<&'static str> {
+pub(crate) fn contact_data(text: &str) -> Option<&'static str> {
     for w in text.split(|c: char| c.is_whitespace() || "<>()[],;\"'`".contains(c)) {
         if let Some((user, host)) = w.split_once('@') {
             let host = host.trim_end_matches('.');
@@ -346,7 +346,8 @@ async fn decide(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<Uuid>,
         let _ = sqlx::query("update wgd_agent.skill_suggestions set status = 'open' where id = $1").bind(id).execute(pool).await;
         return err(StatusCode::CONFLICT, "la mémoire n'est pas joignable");
     };
-    match mem.save_skill(scope, &m, &path, &content, base.as_deref(), &Trace::of_thread(thread)).await {
+    let subject = format!("Skill : {} (suggestion acceptée)", path.trim_start_matches("skills/").trim_end_matches("/SKILL.md"));
+    match mem.save_skill(scope, &m, &path, &content, base.as_deref(), &Trace::of_thread(thread), &subject, "a changé depuis la suggestion : demandez à l'assistant de la refaire").await {
         Ok((proposed, at)) => {
             let (status, s) = match (scope, proposed) {
                 (_, true) => ("proposed", "team"),

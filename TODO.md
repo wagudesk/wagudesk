@@ -95,7 +95,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 ### P2 — en réserve
 
 - [ ] 14. Modèle par tâche ou sous-agent, fournisseur de secours (M–L) — existe : modèle de l'équipe, BYOK
-- [ ] 15. Catalogue et import de skills (M–L)
+- [x] 15. Catalogue et import de skills (M–L) — fait le 2026-12-19 (branche feat/issue-17-skills, agent/src/skill_catalog.rs, page « Skills ») : catalogue vérifié `agent/skills.toml` (auteur, versions), import d'un SKILL.md relu (secrets, texte caché, consignes dangereuses refusés ; ce qu'il demande montré ; `allowed-tools`, scripts et annexes laissés de côté), installé par le circuit de la mémoire (admin sur main, membre en proposition), jamais de mise à jour silencieuse, retour à une version précédente ; éteint par défaut (`[agent] skills = "catalog"` ou `"import"`). Reste : relire le contenu du catalogue, l'allumer pour une équipe
 - [ ] 16. Import depuis un autre assistant (M)
 - [ ] 17. Exécution persistante hors du navigateur (L) — la VM serveur existe (lot 4, 2026-12-12) pour les tâches planifiées et de fond, et dans les conversations au choix (§6b, 2026-12-19) ; manque : lancer un job depuis le chat sans tâche, journaux et conservation affichés
 - [ ] 18. Actions composées sans le modèle (L)
