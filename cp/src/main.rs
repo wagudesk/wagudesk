@@ -19,6 +19,7 @@ mod gh_sync;
 mod images;
 mod llm;
 mod dns;
+mod endpoint_check;
 mod mail;
 mod otel;
 mod remote;
@@ -348,7 +349,9 @@ enum GithubCommand {
 enum ByokCommand {
     Set,
     /// The team's own OpenAI-compatible endpoint, on stdin: the API key on
-    /// the first line, then `url: https://…/v1/` and `model: <name>`.
+    /// the first line, then `url: https://…/v1/` and `model: <name>` (plain
+    /// http to a private address only: a local model). Checked first: the
+    /// key, the model, tool calls (refused without), images.
     SetEndpoint,
     Remove,
 }
@@ -1225,7 +1228,7 @@ fn portable_env(full: &str) -> String {
     full.lines()
         .filter(|l| !LOCAL_DIRS.iter().any(|k| l.starts_with(k)))
         // The LLM slot comes from wagudesk.toml (Ctx::llm_env).
-        .filter(|l| !["LLM_PROVIDER=", "LLM_BASE_URL=", "LLM_MODEL=", "VISION_MODEL="].iter().any(|k| l.starts_with(k)))
+        .filter(|l| !["LLM_PROVIDER=", "LLM_BASE_URL=", "LLM_MODEL=", "VISION_MODEL=", "LLM_OWN="].iter().any(|k| l.starts_with(k)))
         .map(|l| format!("{l}\n"))
         .collect()
 }

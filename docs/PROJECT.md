@@ -182,7 +182,10 @@ before the switch; the code is the reference).
 - **Engine**: oi-kit (`oi-kit-agent`, `oi-kit-providers`, pinned
   `=0.1.0-alpha.16`): a state machine whose effects are saved; the
   `openrouter` provider, streaming. `LLM_BASE_URL`, `LLM_MODEL`,
-  `LLM_API_KEY`, `LLM_VISION` (1: the model sees images).
+  `LLM_API_KEY`, `LLM_VISION` (1: the model sees images), `LLM_OWN` (1:
+  the team's own endpoint, `wgd byok set-endpoint`: no cost counted, tokens
+  only; `GET /api/v1/me` gives `llm: {host, own}`, the chat shows « IA »
+  and the host in the sidebar; [SELF-HOSTING.md](SELF-HOSTING.md)).
 - **Identity**: the gateway only. It sends `X-Wgd-User` (the login) and
   `X-Wgd-Gateway-Key` (`AGENT_GATEWAY_KEY`, ≥ 32 chars, gopass
   `<id>/agent-gateway-key`, made once by wgd). Members (login, email,
@@ -1091,7 +1094,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `persona <id> [--remote]` | render the assistant's persona `AGENT.md` (§11b) into `persona/` (`--remote`: rsync to the server); the agent re-reads it |
 | `site <id>` | on the server: `mcp-git sync` (repositories from GitHub, e.g. after a change pushed by hand) and `mcp-site build-live` (every site) |
 | `site <id> add <name> [--title]`, `remove <name>`, `list` | the team's sites (cp/src/sites.rs): `sites/<name>/` from the basic template (cp/site-basic) committed on main, or removed by a commit; built, served at `<name>-<id>.<domain>`; up to `[sites] max` (default 3, main included) |
-| `byok <id> set-endpoint` | the team's own OpenAI-compatible endpoint (stdin: key, `url:`, `model:`), as BYOK for wgd-llm |
+| `byok <id> set-endpoint` | the team's own OpenAI-compatible endpoint (stdin: key, `url:`, `model:`; plain `http://` only to a private address: a local model), as BYOK for wgd-llm. Checked before it is kept (`cp/src/endpoint_check.rs`): key, model listed, a tool call (refused without), an image (`vision: yes|no`; no: `VISION_MODEL=none`). Applied with `LLM_OWN=1`. [SELF-HOSTING.md](SELF-HOSTING.md) |
 | `pull <id>` | `git pull --ff-only` in the local workspace clone (publications made from the chat arrive through GitHub) |
 | `llm <id>` | the customer's LLM key: with `[llm.openrouter]`, creates it the first time (name `wagudesk <id>`, `limit` = `monthly_usd`, `customer.toml [llm] monthly_usd` overrides, `limit_reset` monthly; gopass `<id>/openrouter/{key,hash}`), reapplies the limit (not with wgd-llm, §11g: its limit includes the extra credit), prints the month's usage |
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |

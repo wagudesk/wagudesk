@@ -286,7 +286,10 @@ impl Run {
     }
 
     pub async fn on_usage(&self, u: &ProviderUsage) {
-        let (i, o, c) = (u.usage.input_tokens.unwrap_or(0), u.usage.output_tokens.unwrap_or(0), u.cost.unwrap_or(0.0));
+        // The team's own endpoint: whatever it reports is not wagudesk's
+        // cost (its bill, its currency, or a local model): tokens only.
+        let cost = if self.app.llm_own { 0.0 } else { u.cost.unwrap_or(0.0) };
+        let (i, o, c) = (u.usage.input_tokens.unwrap_or(0), u.usage.output_tokens.unwrap_or(0), cost);
         let t = &self.app.tasks;
         if let Some(s) = t.update(self.thread, |s| {
             s.input_tokens += i;

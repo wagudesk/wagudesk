@@ -235,9 +235,11 @@ CLI et en service.
   le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si
   l'application échoue). `wgd byok <id> set-endpoint` (stdin : la clé, puis
   `url:` et `model:`) : un point d'accès OpenAI-compatible de l'équipe
-  (coffre `<id>/llm/endpoint`, clé vérifiée sur `/models`) ; l'agent et
-  la lecture d'images l'utilisent, wgd-llm traite l'équipe comme BYOK (pas
-  de crédit wagudesk) ; `remove` revient au défaut. En prod pour wagulu
+  (coffre `<id>/llm/endpoint`, vérifié avant d'être gardé : clé, modèle,
+  appel d'outil, lecture d'image, voir [SELF-HOSTING.md](SELF-HOSTING.md)) ;
+  l'agent et la lecture d'images l'utilisent, wgd-llm traite l'équipe comme
+  BYOK (pas de crédit wagudesk), l'agent ne compte pas de coût
+  (`LLM_OWN=1`) ; `remove` revient au défaut. En prod pour wagulu
   depuis le 2026-12-11 (mammouth.ai, `claude-fable-5.1`). `wgd member <id> github <email> [login]` et
   `add --github` : le compte GitHub du membre (`github = "<login>"` dans
   `customer.toml`). `cp/src/gh_sync.rs` invite ce compte comme

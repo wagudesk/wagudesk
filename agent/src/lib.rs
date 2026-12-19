@@ -14,6 +14,8 @@
 //! LLM_VISION (1: the model sees images; unset: oi-kit guesses),
 //! AGENT_LLM_MODELS and AGENT_LLM_FALLBACK (the models a scheduled task
 //! or a sub-agent may take, the team's fallback: models.rs),
+//! LLM_OWN (1: LLM_BASE_URL is the team's own endpoint, `wgd byok
+//! set-endpoint`: the chat names it, no cost is counted; docs/SELF-HOSTING.md),
 //! AGENT_ATTACH_DIR (images are saved there for mcp-site's image_read when
 //! the model has no vision, and the files users attach, files.rs: the
 //! volume it reads chat attachments from; unset: no files in the chat),
@@ -161,6 +163,11 @@ pub struct App {
     pub superadmins: Vec<String>,
     pub provider: Arc<dyn Provider>,
     pub model: ModelConfig,
+    /// Where the requests to the model go (host[:port] of LLM_BASE_URL),
+    /// and whether it is the team's own endpoint (LLM_OWN=1, `wgd byok
+    /// set-endpoint`): the chat says so, and no cost is counted.
+    pub llm_host: String,
+    pub llm_own: bool,
     /// Per thread: its live run (events, partial message, cancellation).
     pub live: Mutex<HashMap<uuid::Uuid, Arc<run::Live>>>,
     /// Runs as tasks: rows, limits, the members' event stream (tasks.rs).
@@ -247,6 +254,8 @@ pub async fn main() -> Result<()> {
         superadmins: std::env::var("AGENT_SUPERADMINS").unwrap_or_default().split(',').map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect(),
         provider,
         model,
+        llm_host: host.split_once("://").map_or(host.as_str(), |(_, h)| h).split('/').next().unwrap_or_default().to_string(),
+        llm_own: matches!(std::env::var("LLM_OWN").as_deref().map(str::trim), Ok("1" | "true" | "yes")),
         live: Mutex::new(HashMap::new()),
         tasks: tasks::Tasks::from_env(),
         calls: Arc::default(),

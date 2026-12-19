@@ -720,21 +720,23 @@ pub fn member_cmd(ctx: &Ctx, id: &str, change: Change, by: &str, remote_stack: b
 }
 
 /// `wgd byok <id> set-endpoint`: the team's own OpenAI-compatible
-/// endpoint (stdin: key, url:, model:), checked, kept, applied.
+/// endpoint (stdin: key, url:, model:), checked (endpoint_check.rs: the
+/// key, the model, tool calls, images), kept with what was found, applied.
 pub fn endpoint(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<String> {
     ctx.customer_file(id)?;
     let path = ctx.secret(id, "llm/endpoint");
-    let before = secrets::get(&path).ok();
+    // Whole (several lines), to put it back as it was.
+    let before = secrets::get_full(&path).ok();
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let e = crate::llm::Endpoint::parse(&text)?;
-    // It answers with this key (the list of models).
-    let probe = ureq::get(&format!("{}/models", e.url)).set("Authorization", &format!("Bearer {}", e.key)).timeout(std::time::Duration::from_secs(20)).call();
-    if let Err(err) = probe {
-        bail!("{}: the endpoint refused the key or cannot be reached ({err})", e.url);
+    let caps = crate::endpoint_check::check(&e)?;
+    let vision = if caps.vision { "yes" } else { "no" };
+    secrets::put(&path, &format!("{}\nurl: {}\nmodel: {}\nvision: {vision}", e.key, e.url, e.model))?;
+    println!("  {id}: own endpoint {} ({}) checked and kept: tool calls yes, images {vision}", e.url, e.model);
+    if !caps.vision {
+        println!("  {id}: the model did not read the test image: image_read will say it cannot see images");
     }
-    secrets::put(&path, text.trim())?;
-    println!("  {id}: own endpoint {} ({}) checked and kept", e.url, e.model);
     if remote_stack {
         if let Err(err) = remote::push_llm(ctx, id) {
             let _ = match &before {
@@ -746,7 +748,7 @@ pub fn endpoint(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<String> {
     } else {
         println!("  local stack: `wgd up {id}` applies it");
     }
-    Ok(format!("endpoint {} {}", e.url, e.model))
+    Ok(format!("endpoint {} {} (images {vision})", e.url, e.model))
 }
 
 pub fn endpoint_cmd(ctx: &Ctx, id: &str, by: &str, remote_stack: bool) -> Result<()> {

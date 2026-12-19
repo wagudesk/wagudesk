@@ -71,6 +71,17 @@
     if (level === 'out') title += ' · l\'assistant ne peut plus répondre avant la remise à zéro'
     return { level, pct: Math.round(ratio * 100), text: level === 'out' ? 'épuisé' : money(left), title }
   })
+  // Where the messages go (BACKLOG 22): the model's host; the team's own
+  // endpoint is named as such, and nothing goes elsewhere if it is down.
+  const where = $derived.by(() => {
+    const l = app.me?.llm
+    if (!l?.host) return null
+    const name = l.host === 'openrouter.ai' ? 'OpenRouter' : l.host
+    const sent = 'Vos messages, vos pièces jointes et les résultats des outils sont envoyés à'
+    return l.own
+      ? { text: `${name} (modèle de l'équipe)`, title: `${sent} ${name}, le modèle choisi par l'équipe, et à lui seul : s'il ne répond pas, rien ne part ailleurs.` }
+      : { text: name, title: `${sent} ${name}, qui les transmet au fournisseur du modèle choisi pour l'équipe.` }
+  })
 
   $effect(() => { page.url.pathname; app.side = false; app.peek = null })
 
@@ -161,6 +172,7 @@
             <span>Crédit IA</span><span class="gauge"><span style="width:{credit.pct}%"></span></span><span class="amt">{credit.text}</span>
           </button>
         {/if}
+        {#if where}<p class="where" title={where.title}><span>IA</span><b>{where.text}</b></p>{/if}
         <div class="who">
           <span class="initial">{(app.me?.name || app.me?.login || '?').slice(0, 1).toUpperCase()}</span>
           <span class="name">{app.me?.name || app.me?.login || ''}</span>
@@ -232,6 +244,8 @@
   .credit[data-level='low'] .gauge span { background: var(--wg-warn); } .credit[data-level='low'] .amt { color: var(--warn); }
   .credit[data-level='out'] .gauge span { background: var(--wg-error); } .credit[data-level='out'] .amt { color: var(--danger); }
   .amt { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 550; }
+  .where { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 8px; color: var(--muted); font-size: 12px; min-width: 0; }
+  .where b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .who { display: flex; align-items: center; gap: 9px; padding: 2px 4px; }
   .initial { width: 25px; height: 25px; border-radius: 50%; background: var(--wg-surface-2); color: var(--wg-text); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 13px; flex: none; }
   .name { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

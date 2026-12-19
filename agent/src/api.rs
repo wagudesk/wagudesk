@@ -157,7 +157,9 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let on = !app.auth_url.is_empty() && !app.team.is_empty();
     let team_url = (on && (m.role == "admin" || sup)).then(|| format!("{}/team/{}", app.auth_url, app.team));
     let admin_url = (on && sup).then(|| format!("{}/admin?team={}", app.auth_url, app.team));
-    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "server_vm": app.vm.as_ref().is_some_and(|v| v.server_on()), "server_chat": app.vm.as_ref().is_some_and(|v| v.server_chat()), "memory": app.memory.is_some(), "github": crate::github::active(&app).is_some(), "browser": app.browser.is_some(), "skills": app.memory.as_ref().and(crate::skill_catalog::mode().name()), "voice": crate::voice::on(), "issues_repo": issues_repo, "api_tokens": crate::tokens::enabled() })).into_response()
+    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "server_vm": app.vm.as_ref().is_some_and(|v| v.server_on()), "server_chat": app.vm.as_ref().is_some_and(|v| v.server_chat()), "memory": app.memory.is_some(), "github": crate::github::active(&app).is_some(), "browser": app.browser.is_some(), "skills": app.memory.as_ref().and(crate::skill_catalog::mode().name()), "voice": crate::voice::on(), "issues_repo": issues_repo, "api_tokens": crate::tokens::enabled(),
+        // Where the messages go (the model's host), for everyone (BACKLOG 22).
+        "llm": { "host": app.llm_host, "own": app.llm_own } })).into_response()
 }
 
 /// "owner/repo" as GitHub names them.

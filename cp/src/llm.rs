@@ -134,23 +134,28 @@ fn api() -> String {
 }
 
 /// A team's own OpenAI-compatible endpoint: the API key on the first line,
-/// then `url: https://…/v1/` and `model: <name>` (gopass's layout).
+/// then `url: https://…/v1/` and `model: <name>` (gopass's layout); plain
+/// http only to a private address (a local model: endpoint_check.rs).
+/// `vision: yes|no` is written by the check (`wgd byok set-endpoint`):
+/// whether the model reads images (none: kept before the check existed).
 pub struct Endpoint {
     pub key: String,
     pub url: String,
     pub model: String,
+    pub vision: Option<bool>,
 }
 
 impl Endpoint {
     pub fn parse(text: &str) -> Result<Endpoint> {
         let mut lines = text.lines();
         let key = lines.next().unwrap_or("").trim().to_string();
-        let (mut url, mut model) = (String::new(), String::new());
+        let (mut url, mut model, mut vision) = (String::new(), String::new(), None);
         for l in lines {
             if let Some((k, v)) = l.split_once(':') {
                 match k.trim() {
                     "url" => url = v.trim().to_string(),
                     "model" => model = v.trim().to_string(),
+                    "vision" => vision = Some(v.trim() == "yes"),
                     _ => {}
                 }
             }
@@ -158,13 +163,18 @@ impl Endpoint {
         if key.len() < 8 || key.contains(char::is_whitespace) || key.contains(':') {
             bail!("the first line must be the API key");
         }
-        if !url.starts_with("https://") || url.contains(char::is_whitespace) {
-            bail!("url: https://…");
+        let plain_ok = url.strip_prefix("http://").is_some_and(crate::endpoint_check::private_host);
+        if !(url.starts_with("https://") || plain_ok) || url.contains(char::is_whitespace) {
+            bail!("url: https://… (plain http only to a private address)");
         }
         if model.is_empty() || model.contains(char::is_whitespace) {
             bail!("model: <name>");
         }
-        Ok(Endpoint { key, url: url.trim_end_matches('/').to_string(), model })
+        Ok(Endpoint { key, url: url.trim_end_matches('/').to_string(), model, vision })
+    }
+    /// Where the requests go, for people: the host (and port), no path.
+    pub fn host(&self) -> String {
+        crate::endpoint_check::host_of(&self.url)
     }
 }
 
@@ -227,19 +237,24 @@ impl Ctx {
     }
     fn llm_slot(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
         let l = &self.cfg.llm;
-        // The team's own endpoint: its URL and model, images included.
+        // The team's own endpoint: its URL and model, images included unless
+        // the check found it blind ("none": mcp-site's image_read says so;
+        // empty would fall back to LLM_MODEL in compose). LLM_OWN: the agent
+        // counts no cost and the chat names the endpoint's host. Every branch
+        // sets the same keys (push_llm replaces the lines it sets).
         if let Some(e) = self.llm_endpoint(id) {
-            return vec![("LLM_BASE_URL", e.url), ("LLM_MODEL", e.model.clone()), ("VISION_MODEL", e.model)];
+            let vision = if e.vision == Some(false) { "none".to_string() } else { e.model.clone() };
+            return vec![("LLM_BASE_URL", e.url), ("LLM_MODEL", e.model), ("VISION_MODEL", vision), ("LLM_OWN", "1".into())];
         }
         if self.byok_key(id).is_some() {
             let or = self.openrouter();
             let plain = or
                 .and_then(|o| o.models.first().map(|m| m.model.clone()).or_else(|| o.preset.as_ref().map(|p| p.model.clone())))
                 .unwrap_or_else(|| l.model.clone());
-            return vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", plain.clone()), ("VISION_MODEL", plain)];
+            return vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", plain.clone()), ("VISION_MODEL", plain), ("LLM_OWN", String::new())];
         }
         let model = if remote && self.llm_central() { format!("@preset/{PRESET_PREFIX}{id}") } else { l.model.clone() };
-        vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", model), ("VISION_MODEL", l.model.clone())]
+        vec![("LLM_BASE_URL", l.base_url.clone()), ("LLM_MODEL", model), ("VISION_MODEL", l.model.clone()), ("LLM_OWN", String::new())]
     }
     /// The team's own OpenAI-compatible endpoint (`wgd byok <id>
     /// set-endpoint`, vault <id>/llm/endpoint): its key, URL and model in
@@ -578,7 +593,10 @@ mod endpoint_tests {
         let e = Endpoint::parse("sk-abcdefgh123\nurl: https://api.example.ai/v1/\nmodel: claude-x-5.2\n").unwrap();
         assert_eq!((e.key.as_str(), e.url.as_str(), e.model.as_str()), ("sk-abcdefgh123", "https://api.example.ai/v1", "claude-x-5.2"));
         assert!(Endpoint::parse("url: https://x/v1\nmodel: m").is_err());
-        assert!(Endpoint::parse("sk-abcdefgh123\nurl: http://x/v1\nmodel: m").is_err());
+        assert!(Endpoint::parse("sk-abcdefgh123\nurl: http://api.example.ai/v1\nmodel: m").is_err());
+        let local = Endpoint::parse("ollama-local\nurl: http://10.0.0.5:11434/v1\nmodel: qwen3:8b\nvision: no\n").unwrap();
+        assert_eq!((local.host().as_str(), local.model.as_str(), local.vision), ("10.0.0.5:11434", "qwen3:8b", Some(false)));
+        assert_eq!(e.vision, None);
         assert!(Endpoint::parse("sk-abcdefgh123\nurl: https://x/v1").is_err());
     }
 }

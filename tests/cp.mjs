@@ -582,6 +582,58 @@ try {
   r = await laptopAsync(['byok', 'acme', 'remove', '--remote'])
   check(r.ok, 'byok remove through the server', r.out)
 
+  // GitHub #24 (BACKLOG 22): the team's own OpenAI-compatible endpoint, a
+  // fake local server (Ollama-like): the key, the model, tool calls, images
+  // checked before anything is kept.
+  const i24Calls = []
+  const i24Srv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const send = (c, v) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
+      i24Calls.push(`${req.method} ${req.url}`)
+      if (req.headers.authorization !== 'Bearer local-key-123') return send(401, { error: { message: 'bad key' } })
+      if (req.method === 'GET' && req.url === '/v1/models') return send(200, { object: 'list', data: ['tooly', 'blind', 'texty', 'chatty'].map((id) => ({ id, object: 'model' })) })
+      if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return send(404, { error: { message: 'not found' } })
+      const b = JSON.parse(body)
+      const msg = (m) => send(200, { id: 'c1', object: 'chat.completion', model: b.model, choices: [{ index: 0, message: { role: 'assistant', ...m }, finish_reason: m.tool_calls ? 'tool_calls' : 'stop' }] })
+      if (b.tools) {
+        if (b.model === 'texty') return send(400, { error: { message: `registry.ollama.ai/library/${b.model} does not support tools` } })
+        if (b.model === 'chatty') return msg({ content: 'pong wagudesk' })
+        return msg({ content: '', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'ping', arguments: '{"word":"wagudesk"}' } }] })
+      }
+      const image = JSON.stringify(b.messages).includes('data:image/png;base64,')
+      if (image && b.model === 'blind') return send(400, { error: { message: 'image input is not supported' } })
+      return msg({ content: image ? 'Red.' : 'ok' })
+    })
+  })
+  await new Promise((ok) => i24Srv.listen(0, '127.0.0.1', ok))
+  const i24Url = `http://127.0.0.1:${i24Srv.address().port}/v1`
+  const i24Set = (key, url, model) => laptopAsync(['byok', 'acme', 'set-endpoint', '--remote'], `${key}\nurl: ${url}\nmodel: ${model}\n`)
+  const i24Vault = join(VAULT, 'wagudesk/acme/llm/endpoint.age')
+  const i24Env = () => readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')
+  r = await i24Set('wrong-key-999', i24Url, 'tooly')
+  check(!r.ok && /refused the key \(HTTP 401/.test(r.out) && !existsSync(i24Vault), 'i24: a key the endpoint refuses: refused, nothing kept', r.out)
+  r = await i24Set('local-key-123', i24Url, 'nope')
+  check(!r.ok && /no model nope here \(it offers: tooly, blind, texty, chatty\)/.test(r.out) && !existsSync(i24Vault), 'i24: a model the endpoint does not offer: refused, with what it offers', r.out)
+  r = await i24Set('local-key-123', i24Url, 'texty')
+  check(!r.ok && /the model texty cannot call tools on this endpoint \(HTTP 400: registry\.ollama\.ai\/library\/texty does not support tools\)/.test(r.out) && /acts only through tools/.test(r.out) && !existsSync(i24Vault), 'i24: a model without tool calls: refused, the server\'s reason and what to do', r.out)
+  r = await i24Set('local-key-123', i24Url, 'chatty')
+  check(!r.ok && /answered in text instead of calling the test tool/.test(r.out) && !existsSync(i24Vault), 'i24: a model that answers in text instead of calling the tool: refused', r.out)
+  const i24Before = i24Calls.length
+  r = await i24Set('local-key-123', 'http://api.example.ai/v1', 'tooly')
+  check(!r.ok && /plain http only to a private address/.test(r.out) && i24Calls.length === i24Before, 'i24: plain http to a public address: refused before any request', r.out)
+  r = await i24Set('local-key-123', i24Url + '/', 'tooly')
+  check(r.ok && /tool calls yes, images yes/.test(r.out) && age('wagudesk/acme/llm/endpoint').trim() === `local-key-123\nurl: ${i24Url}\nmodel: tooly\nvision: yes`, 'i24: a local model with tools and vision: checked and kept (vision: yes)', r.out)
+  check(i24Env().includes(`LLM_BASE_URL=${i24Url}\n`) && i24Env().includes('LLM_MODEL=tooly\n') && i24Env().includes('VISION_MODEL=tooly\n') && i24Env().includes('LLM_OWN=1\n'), 'i24: applied on the server: its URL and model, images through it, LLM_OWN=1', i24Env())
+  r = await i24Set('local-key-123', i24Url, 'blind')
+  check(r.ok && /images no/.test(r.out) && /vision: no$/.test(age('wagudesk/acme/llm/endpoint').trim()) && i24Env().includes('VISION_MODEL=none\n') && i24Env().includes('LLM_MODEL=blind\n'), 'i24: a model that cannot read images: kept, images off (VISION_MODEL=none)', [r.out, i24Env()])
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(r.v.endpoint?.host === `127.0.0.1:${i24Srv.address().port}` && r.v.endpoint.model === 'blind' && r.v.endpoint.vision === false && !JSON.stringify(r.v).includes('local-key-123') && r.v.history[0]?.action === 'byok.set' && /images no/.test(r.v.history[0]?.detail ?? ''), 'i24: the team API says where the requests go (host, model), never the key; the history', JSON.stringify({ e: r.v.endpoint, h: r.v.history[0] }))
+  r = await laptopAsync(['byok', 'acme', 'remove', '--remote'])
+  check(r.ok && !existsSync(i24Vault) && i24Env().includes('LLM_OWN=\n') && !i24Env().includes('LLM_OWN=1') && !i24Env().includes(i24Url), 'i24: removed: back on wagudesk\'s provider, LLM_OWN off', i24Env())
+  i24Srv.close()
+
   // ---------- the pages (wgd-auth) ----------
   const AUTH_KEY = randomBytes(32)
   const AUTH = `http://127.0.0.1:${authPort}`
