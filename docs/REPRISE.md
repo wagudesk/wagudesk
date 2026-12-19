@@ -1,58 +1,55 @@
-# Reprise : où on en est (pause du 12 décembre 2026, soir)
+# Reprise : où on en est (19 décembre 2026)
 
 Ce fichier sert à reprendre sans relire la conversation.
 
 ## État
 
-Tout est **mergé dans `main` (`2a8a78a`), poussé et déployé** (wgd-cp,
-wgd-auth, lagouttedor, wagulu ; `wgd release` vert). Aucune branche en
-attente. Tests au dernier passage : `cargo test --workspace` vert (agent 100+),
-`tests/agent.mjs` avec Chromium 777/777, `tests/cp.mjs` 164/164,
-`tests/vm-ops.mjs` 27/27.
+Tout est **mergé dans `main` (`37344be`), poussé et déployé**. Aucune
+branche en dehors de `main`, aucun worktree (ménage du 19 décembre ;
+`feat/llm-byok`, remplacée par `wgd byok set-endpoint`, supprimée).
+Tests au dernier passage : agent 110, `tests/agent.mjs` 855/855,
+`tests/git-mcp.mjs` 95/95, `tests/cp.mjs` 164/164, `tests/vm-ops.mjs` 27/27.
 
-En prod depuis aujourd'hui :
+En prod :
 - UI-3 de l'audit : « Activité », page par tâche, compte rendu, sous-agent à
-  côté, éditeur complet (7C).
-- Notifications sur l'appareil (Web Push), « Sur cet appareil ».
+  côté, éditeur complet (7C), notifications Web Push (« Sur cet appareil »).
 - Fiches 03 (skill proposé), 04 (relance de facture échue en brouillon, sans
-  modèle), 05 (tâche ponctuelle `at:`, fuseau `tz:`).
-- Fiche 08 : recherche plein texte des messages, outil `conversation_search`.
-- Fiche 09 : conversations partagées (lire / participer, suivi), fils de
-  tâches et tâches planifiées entières partageables (aussi par une admin pour
-  une tâche d'équipe), pièces jointes d'une participante.
-- Fiche 10 : journal des actions sensibles (« Activité » › « Journal »),
-  brouillons notés, export CSV, un membre voit ce qui le concerne, 365 jours.
-- Mémoire en fiches : tout le code ; **wagulu a `memory = "cards"`**,
+  modèle), 05 (tâche ponctuelle `at:`, fuseau `tz:`), 08 (recherche plein
+  texte, `conversation_search`).
+- Fiche 09 : conversations, fils de tâches et tâches planifiées partagés ;
+  une admin liste et retire les invitations, anciens propriétaires compris.
+- Fiche 10 : journal des actions sensibles, export CSV, 365 jours.
+- **Fiche 11 connecteurs** : catalogue `agent/connectors.toml`, page
+  « Connecteurs » pour les admins seulement, lecture seule.
+- **Fiche 13 pull requests** : PR en brouillon après confirmation, état des
+  tests ; jeton de l'agent écrit par wgd-cp depuis l'App GitHub
+  (`cp/src/gh_app.rs`), sans lui la fonction est absente.
+- Mémoire en fiches : tout le code ; **wagulu est passé en fiches**,
   lagouttedor reste en fichiers.
 
-## integ/3 (13 décembre)
+## Issues GitHub ouvertes
 
-Au-dessus de `main` : partage (une admin liste et retire les invitations aux
-passages d'un ancien propriétaire), **fiche 11 connecteurs** (catalogue
-`agent/connectors.toml`, page « Connecteurs », lecture seule, jeton chiffré
-en base), **fiche 13 pull requests** (page « Pull requests », PR en brouillon
-après confirmation, état des tests ; jeton dans
-`customers/<id>/agent/github.token`, sans lui la fonction est absente).
-Tests : agent 110, `tests/agent.mjs` 855/855, `tests/git-mcp.mjs` 95/95.
+- P1 : #28 mémoire en fiches (wagulu migré : à fermer), #14
+  navigateur interactif (12), #9 messagerie (07, Telegram le moment venu),
+  #8 procédures en plusieurs étapes (06).
+- P2 : #16 à #26 (fiches 14 à 24).
+- Notes de l'assistant : #2 `image_read` par adresse web, #3 audit en
+  lecture seule du rendu publié, #4 sources `.svelte` dans les propositions.
 
 ## À faire par l'utilisateur
 
-1. Chez wagulu : « Mémoire » › « Équipe » › relire l'aperçu › « Passer en
-   fiches ». Puis essai réel (`tests/run-persona.sh wagulu <login>`), quelques
-   jours, puis lagouttedor avec son accord (`wgd team lagouttedor set
+1. wagulu est en fiches : essai réel (`tests/run-persona.sh wagulu <login>`)
+   quelques jours, puis lagouttedor avec son accord (`wgd team lagouttedor set
    --memory cards --remote`). Retour arrière : docs/PROJECT.md §11b.
 2. Essai des notifications sur téléphone (iPhone : WaguDesk sur l'écran
    d'accueil d'abord).
 3. Fiche 04 en vrai : une boîte avec un dossier Brouillons, une tâche
    `event: facture-echue` ; attention aux échéances stockées à minuit local.
-## Prochaines tâches décidées (2026-12-13)
 
-- **11 Connecteurs MCP** et **13 Pull requests GitHub** : à lancer à la reprise.
-- **Partage** : une admin voit toutes les invitations d'une tâche d'équipe,
-  anciens propriétaires compris, et peut les retirer (corrige la limite
-  ci-dessous).
-- **07 Messagerie** : pas maintenant ; le jour venu, canal pilote **Telegram**.
-- 12 navigateur : pas choisi ; P2 en réserve.
+## Prochaines tâches
+
+À choisir à la reprise. Déjà décidé : **07 Messagerie** pas maintenant (le
+jour venu, canal pilote **Telegram**) ; 12 navigateur pas encore choisi.
 
 ## Décisions prises (2026-12-12)
 
@@ -68,14 +65,9 @@ Tests : agent 110, `tests/agent.mjs` 855/855, `tests/git-mcp.mjs` 95/95.
 
 ## Limites connues
 
-- Après un changement de propriétaire d'une tâche d'équipe, une invitation
-  faite pour l'ancien propriétaire ouvre encore ses passages anciens mais
-  n'est plus listée sur la page (seule l'invitée peut la retirer).
 - Une mémoire perso vide ne passe en fiches qu'à sa première écriture.
 - Journal : un outil qui change ses mots de réussite passe en « résultat
   inconnu » (`success_prefixes` dans agent/src/journal.rs).
-- Issue GitHub #28 (mémoire en fiches) à fermer quand wagulu est migré ;
-  #5 #6 #7 #10 #11 #12 #27 fermées.
 
 ## Comment tester
 
