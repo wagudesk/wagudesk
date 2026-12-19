@@ -387,7 +387,7 @@ enum TeamCommand {
     Set {
         #[arg(long)]
         name: Option<String>,
-        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns); repeat.
+        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, voice); repeat.
         #[arg(long = "module")]
         modules: Vec<String>,
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
@@ -812,7 +812,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false }
+        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, voice: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -842,6 +842,11 @@ pub struct Modules {
     /// DNS: the team's zones through mcp-dns (customer.toml [dns]).
     #[serde(default)]
     pub dns: bool,
+    /// Dictation in the chat page (docs/BACKLOG.md 20): voice notes
+    /// transcribed by an audio model on the team's AI credit. Off unless
+    /// `voice = true`.
+    #[serde(default)]
+    pub voice: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -984,6 +989,9 @@ impl Ctx {
         for (k, v) in self.vm_env(id)? {
             c = c.env(k, v);
         }
+        for (k, v) in self.voice_env(id) {
+            c = c.env(k, v);
+        }
         let (compta, key) = self.compta_env(id)?;
         for (k, v) in compta {
             c = c.env(k, v);
@@ -1047,6 +1055,15 @@ impl Ctx {
             // Conversations may use the server machine (docs/BACKGROUND.md §6b).
             ("VM_SERVER_CHAT", if chat { "on" } else { "off" }.into()),
         ])
+    }
+    /// Dictation (the agent: agent/src/voice.rs): VOICE=on|off from
+    /// customer.toml [modules] voice (off by default: it costs credit);
+    /// VOICE_MODEL: a team's own endpoint's model (`wgd byok set-endpoint`),
+    /// else empty (the agent's default, on OpenRouter).
+    fn voice_env(&self, id: &str) -> Vec<(&'static str, String)> {
+        let on = self.customer_file(id).ok().is_some_and(|cf| cf.modules.voice);
+        let model = if on { self.llm_endpoint(id).map(|e| e.model).unwrap_or_default() } else { String::new() };
+        vec![("VOICE", if on { "on" } else { "off" }.into()), ("VOICE_MODEL", model)]
     }
     /// Accounting (mcp-compta): COMPTA_IP (.14 of the customer's network) and,
     /// when the module is on, COMPTA_URL (customer.toml [compta] url); the

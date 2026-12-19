@@ -606,6 +606,23 @@ Design notes for what the chat page does beyond messages.
   owner and invitees (images, PDF, plain text shown; anything else downloaded as
   `application/octet-stream`, `nosniff`, CSP `sandbox`). Deleting the
   thread deletes its directory.
+- **Dictation** (backlog 20, `agent/src/voice.rs`, `ui/src/lib/voice.js`;
+  module `voice`, off by default): a mic button in the input field
+  records a note (MediaRecorder, 5 minutes at most), or an audio file
+  picked, pasted or dropped is taken as one; the page turns it into a
+  16 kHz mono WAV (Web Audio) and posts it raw to `POST
+  /api/v1/voice/transcribe` (`audio/wav`, 10 MB at most, 4 at once per
+  server; answer `{text}`). The agent sends it once to an audio model
+  (`input_audio`, `AGENT_VOICE_MODEL`, default
+  `google/gemini-3.5-flash-lite`; a team's own endpoint: its model) at
+  `LLM_BASE_URL` with the team's `LLM_API_KEY`: on the team's AI credit,
+  like the chat. The text goes into the field after what is there, to
+  read and correct; nothing goes to the conversation until the person
+  sends it, as any message (so it never answers a gate: a message
+  refuses the call waiting). The audio is kept nowhere (request memory
+  only; the log says who, size and time, never audio or text). Off:
+  `me.voice` false, no button, the route 404. `AGENT_VOICE=on` from
+  customer.toml `[modules] voice` (wgd: `VOICE`, `VOICE_MODEL`).
 - **Path convention for tools** (vm_put, vm_get…): a tool receives the
   model's path `/workspace/attachments/<thread>/<id>` and turns it into
   the file with `files::resolve(app, login, path)`: only a thread the
@@ -831,7 +848,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, voice — dictation in the chat, backlog 20, off by default), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1012,7 +1029,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/voice |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -2197,3 +2214,4 @@ Known issues:
 | 2026-12-13 | Pull requests on GitHub (backlog 13): in the agent (built-in tools `github_pr_open`, always asked and journaled, and `github_pr_status`), not in mcp-git: the agent has the gate, the journal and the page; mcp-git only says which repositories are on GitHub (`/internal/repos`) and the branches. Draft only, base = the default branch, head never the default nor a protected branch, no push and no merge from the agent, the open one found again rather than a duplicate; an admin authorises each repository (its GitHub name kept); the token in a file on the server (`AGENT_GITHUB_TOKEN_FILE`), the API's address configurable (`AGENT_GITHUB_API`, the tests' fake GitHub) | user choice (2026-12-13) of fiche 13; the branches already reach GitHub through mcp-git's mirroring, so the smallest path is a GitHub REST call from where the gate and the journal already are |
 | 2026-12-13 | Connectors page for the team's admins only: `GET /api/v1/connectors` is 403 for members and their sidebar has no « Connecteurs »; their assistant still uses the active connectors | user decision (2026-12-13): which third parties read what is an admin's concern; members do not need the catalogue to benefit from it |
 | 2026-12-13 | The agent's GitHub token for pull requests written and renewed by wgd-cp from wagudesk's GitHub App (`customers/<id>/agent/github.token`, a second installation token next to mcp-git's: same repositories, Pull requests write, Checks, Commit statuses and Metadata read, no Contents), only when the installation was granted those permissions; otherwise no file (the feature stays off) and wgd-cp says which are missing; the agent looks at the file on each use, so it turns on and off without a restart | user decision (2026-12-13); a token missing permissions would only get 403s, a missing file already means « off » in the agent; least privilege: mcp-git's token cannot open pull requests and the agent's cannot push |
+| 2026-12-19 | Dictation (backlog 20): transcribed by an audio model through the team's own LLM key (OpenRouter, `google/gemini-3.5-flash-lite` by default, on the team's credit), not the browser's speech recognition; the page sends one 16 kHz mono WAV, the text only fills the input field, the audio is kept nowhere; module `voice` off by default | default choice, to confirm: the browser's recognition is free but sends the voice to Google (Chrome) or Apple without the team's say, works live only (no file), not in Firefox; a Flash-Lite minute costs well under a cent and stays on the provider the team already uses |

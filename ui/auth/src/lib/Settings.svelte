@@ -11,6 +11,7 @@
     ['mail', 'Mail', 'les boîtes de customer.toml (mots de passe : « Secrets »)'],
     ['dns', 'DNS', 'les zones de customer.toml (jeton : « Secrets »)'],
     ['compta', 'Compta', 'le Dolibarr de l\'équipe (clé : « Secrets »)'],
+    ['voice', 'Dictée', 'notes vocales transcrites dans le champ du chat, à relire avant envoi (un modèle audio, sur le crédit IA de l\'équipe ; l\'audio n\'est pas gardé)'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

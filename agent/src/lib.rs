@@ -25,7 +25,9 @@
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs),
 //! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
-//! github.rs, docs/BACKLOG.md 13; unset: none).
+//! github.rs, docs/BACKLOG.md 13; unset: none), AGENT_VOICE (on: dictation
+//! in the chat page, through the team's LLM key) and AGENT_VOICE_MODEL
+//! (voice.rs, docs/BACKLOG.md 20; unset: off).
 
 mod api;
 mod builtin;
@@ -50,6 +52,7 @@ mod subtasks;
 mod suggest;
 mod view;
 mod vm;
+mod voice;
 
 use anyhow::{Context, Result, bail};
 use oi_kit_provider_types::{base::Provider, model::ModelConfig};

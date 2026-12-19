@@ -64,6 +64,13 @@ const api = http.createServer((req, res) => {
         res.write(`data: ${JSON.stringify({ id: 'gen-tic', object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [{ index: 0, delta: { role: 'assistant', content: 'TIC.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`)
         return res.end()
       }
+      // GitHub #22: a transcription (dictation, agent/src/voice.rs): not streamed, kept apart.
+      if (body.includes('"input_audio"')) {
+        (globalThis.i22Req ??= []).push(b)
+        if (globalThis.i22Fail) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'audio not supported', code: 400 } })) }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ id: 'gen-voice', object: 'chat.completion', created: 1, model: b.model, choices: [{ index: 0, message: { role: 'assistant', content: globalThis.i22Text ?? '' }, finish_reason: 'stop' }] }))
+      }
       const first = JSON.stringify(b.messages?.find((m) => m.role === 'user') ?? {})
       const sub = first.includes('Sous-tâche confiée') && /SOUS-([A-Z])/.exec(first)?.[1]
       if (sub) (subRequests[sub] ??= []).push(b)
@@ -4309,6 +4316,124 @@ tools = ["search"]
   check(i29Share.status === 200 && result(i29t)?.ok === true && i29Calls().length === 2, '#29: a thread shared with me: its attachment goes through', [i29Share.status, i29Share.json, result(i29t)])
   check(script.length === 0, '#29: the fake model\'s script used up', script)
   globalThis.i29Photo = false
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
+  // ---------- GitHub #22 (backlog 20): dictation ----------
+  // A voice note (a WAV the page makes) goes to an audio model with the
+  // team's key; its text comes back for the input field only: no message,
+  // no file, nothing kept; a gate still waits for its button.
+  const i22Wav = (secs = 1) => {
+    const n = 16000 * secs, b = Buffer.alloc(44 + n * 2)
+    b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22)
+    b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40)
+    for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(i / 8) * 6000), 44 + i * 2)
+    return b
+  }
+  const i22Post = async (login, body, type = 'audio/wav') => {
+    const r = await fetch(`${BASE}/api/v1/voice/transcribe`, { method: 'POST', headers: { ...H(login), 'Content-Type': type }, body })
+    const text = await r.text()
+    let json = null
+    try { json = JSON.parse(text) } catch {}
+    return { status: r.status, json, text }
+  }
+  const i22Files = () => spawnSync('find', [join(dir, 'attach'), '-type', 'f'], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean).length
+  globalThis.i22Req = []
+  check((await call('GET', '/api/v1/me')).json?.voice === false && (await i22Post('ana', i22Wav())).status === 404 && globalThis.i22Req.length === 0, '#22: dictation off by default (not offered, the route refuses, no model called)')
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach'), AGENT_VOICE: 'on', AGENT_VOICE_MODEL: 'test/audio' })
+  check((await call('GET', '/api/v1/me')).json?.voice === true, '#22: AGENT_VOICE=on: offered in the chat page')
+  const i22Threads = (await call('GET', '/api/v1/threads')).json?.threads?.length
+  const i22Reqs = requests.length, i22Attach = i22Files()
+  globalThis.i22Text = 'Prépare un devis pour Madame Dupont, 3 bagues.'
+  const i22Note = i22Wav(2)
+  let i22x = await i22Post('ana', i22Note)
+  const i22R = globalThis.i22Req[0]
+  const i22Audio = i22R?.messages?.[0]?.content?.find((c) => c.type === 'input_audio')?.input_audio
+  check(i22x.status === 200 && i22x.json?.text === globalThis.i22Text, '#22: a WAV note transcribed, the text given back', i22x)
+  check(globalThis.i22Req.length === 1 && i22R.model === 'test/audio' && !i22R.stream && i22Audio?.format === 'wav' && i22Audio.data === i22Note.toString('base64') && !JSON.stringify(i22R).includes('inceptron'), '#22: sent once to the audio model (AGENT_VOICE_MODEL), the WAV as input_audio, without the chat model\'s provider pin', { model: i22R?.model, fmt: i22Audio?.format, len: i22Audio?.data?.length })
+  check(requests.length === i22Reqs && (await call('GET', '/api/v1/threads')).json?.threads?.length === i22Threads && i22Files() === i22Attach, '#22: nothing sent to a conversation, no thread, the audio kept nowhere (no file)', [requests.length - i22Reqs, i22Files() - i22Attach])
+  i22x = await i22Post('ana', Buffer.from('OggS' + 'x'.repeat(200)), 'audio/ogg')
+  check(i22x.status === 415 && globalThis.i22Req.length === 1, '#22: not a WAV: refused before the model', i22x)
+  check((await i22Post('eve', i22Wav())).status === 403 && (await i22Post('ana', Buffer.alloc((10 << 20) + 1000))).status === 413 && globalThis.i22Req.length === 1, '#22: not a member 403, more than 10 MB 413, no model called')
+  globalThis.i22Fail = true
+  i22x = await i22Post('ana', i22Wav())
+  globalThis.i22Fail = false
+  check(i22x.status === 502 && /transcription a échoué/.test(i22x.json?.error || '') && !i22x.text.includes('or-test-key'), '#22: the model refuses: said simply, no key in the answer', i22x)
+  // A sensitive action waits: a dictated « oui » is only text; sent, it refuses the call like any message.
+  const i22T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i22T}`)
+  const i22Pub = () => mcpCalls.filter((c) => c.name === 'publish').length
+  const i22Pub0 = i22Pub()
+  script.push({ tool: 'site__publish', args: {}, id: 'call_i22_pub' })
+  let i22t = await turn(i22T, { text: 'Publie le site' })
+  globalThis.i22Text = 'Oui, vas-y, publie.'
+  i22x = await i22Post('ana', i22Wav())
+  let i22Th = await call('GET', `/api/v1/threads/${i22T}`)
+  check(i22t.end?.status === 'waiting' && i22x.json?.text === 'Oui, vas-y, publie.' && i22Th.json?.gates?.[0]?.id === 'call_i22_pub' && i22Pub() === i22Pub0, '#22: a dictated « oui » answers no gate (still waiting, nothing published)', [i22t.end, i22Th.json?.gates])
+  script.push({ text: 'D\'accord, je ne publie pas.' })
+  i22t = await turn(i22T, { text: i22x.json?.text })
+  i22Th = await call('GET', `/api/v1/threads/${i22T}`)
+  const i22Gate = i22Th.json?.messages?.flatMap((m) => m.parts).find((p) => p.type === 'gate' && p.id === 'call_i22_pub')
+  check(i22t.end?.status === 'done' && i22Gate?.answer === 'deny' && i22Pub() === i22Pub0, '#22: the transcription sent as a message refuses the call, never confirms it', i22Gate)
+  // The chat page (CHROMIUM + PUPPETEER + SHOTS + AGENT_UI_DIR): a fake microphone, then a file.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: i22Pptr } = await import(process.env.PUPPETEER)
+    const i22B = await i22Pptr.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] })
+    const i22Errors = []
+    const i22Open = async (width) => {
+      const p = await (await i22B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => i22Errors.push(e.message))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }])
+      await p.goto(BASE + '/', { waitUntil: 'domcontentloaded' })
+      await sleep(1500)
+      return p
+    }
+    const i22P = await i22Open(1280)
+    const i22Val = () => i22P.evaluate(() => document.querySelector('textarea')?.value ?? null)
+    const i22Text = () => i22P.evaluate(() => document.querySelector('.composer')?.innerText ?? '')
+    globalThis.i22Text = 'Rappelle-moi demain de relancer le fournisseur.'
+    const i22N0 = globalThis.i22Req.length, i22Q0 = requests.length
+    await i22P.click('button[aria-label="Dicter un message"]')
+    await sleep(1800)
+    const i22RecUi = await i22Text()
+    check(/Enregistrement 0:0[1-9]/.test(i22RecUi) && /il n'est gardé nulle part/.test(i22RecUi), 'browser #22: recording, its time and what happens to the audio shown', i22RecUi)
+    await snap(i22P, join(process.env.SHOTS, 'voice-recording.png'))
+    await i22P.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Arrêter et transcrire')?.click())
+    for (let i = 0; i < 50 && (await i22Val()) !== globalThis.i22Text; i++) await sleep(200)
+    const i22Wav0 = globalThis.i22Req[i22N0]?.messages?.[0]?.content?.find((c) => c.type === 'input_audio')?.input_audio
+    const i22Head = i22Wav0 ? Buffer.from(i22Wav0.data, 'base64') : Buffer.alloc(0)
+    check((await i22Val()) === globalThis.i22Text && /Transcription à relire/.test(await i22Text()) && requests.length === i22Q0, 'browser #22: stopped, the transcription in the field to read, nothing sent', [await i22Val(), await i22Text()])
+    check(i22Head.toString('latin1', 0, 4) === 'RIFF' && i22Head.readUInt32LE(24) === 16000 && i22Head.readUInt16LE(22) === 1, 'browser #22: the page sent a 16 kHz mono WAV', i22Head.subarray(0, 44).toString('hex'))
+    await snap(i22P, join(process.env.SHOTS, 'voice-review.png'))
+    // Corrected by hand, then a voice note as a file: its text added after.
+    await i22P.evaluate(() => { const t = document.querySelector('textarea'); t.value = t.value.replace('demain', 'lundi'); t.dispatchEvent(new Event('input', { bubbles: true })) })
+    const i22File = join(dir, 'note.wav')
+    writeFileSync(i22File, i22Wav(1))
+    globalThis.i22Text = 'Et appelle Paul.'
+    await (await i22P.$('input[type=file]')).uploadFile(i22File)
+    for (let i = 0; i < 50 && !/Paul/.test(await i22Val() || ''); i++) await sleep(200)
+    const i22Final = await i22Val()
+    check(i22Final === 'Rappelle-moi lundi de relancer le fournisseur. Et appelle Paul.' && requests.length === i22Q0 && globalThis.i22Req.length === i22N0 + 2, 'browser #22: corrected, then a voice file transcribed after it; still nothing sent', i22Final)
+    await i22P.click('button[aria-label="Envoyer"]')
+    for (let i = 0; i < 50 && requests.length === i22Q0; i++) await sleep(200)
+    await sleep(800)
+    const i22Sent = JSON.stringify(requests[i22Q0]?.messages?.filter((m) => m.role === 'user').at(-1) ?? {})
+    check(i22Sent.includes('Rappelle-moi lundi de relancer le fournisseur. Et appelle Paul.') && !/demain/.test(i22Sent), 'browser #22: what was sent is the corrected text, as I sent it', i22Sent.slice(0, 300))
+    const i22Ph = await i22Open(390)
+    await i22Ph.click('button[aria-label="Dicter un message"]')
+    await sleep(1200)
+    check(await i22Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser #22: recording on a phone, fits', await i22Ph.evaluate(() => document.documentElement.scrollWidth))
+    await snap(i22Ph, join(process.env.SHOTS, 'voice-phone.png'))
+    await i22Ph.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Annuler')?.click())
+    await sleep(500)
+    check(!/Enregistrement/.test(await i22Ph.evaluate(() => document.querySelector('.composer')?.innerText ?? '')) && globalThis.i22Req.length === i22N0 + 2, 'browser #22: « Annuler » drops the recording, nothing transcribed')
+    check(i22Errors.length === 0, 'browser #22: no page errors', i22Errors)
+    await i22B.close()
+  }
+  globalThis.i22Text = undefined
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
 
