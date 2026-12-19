@@ -728,6 +728,30 @@ pub struct AgentSettings {
     /// notes/) or "cards" (docs/MEMORY.md §12: AGENT_MEMORY_CARDS=cards).
     #[serde(default)]
     pub memory: MemoryMode,
+    /// The catalogue of skills (docs/BACKLOG.md 15: AGENT_SKILLS): "off"
+    /// (default), "catalog" (wagudesk's verified skills) or "import" (and
+    /// a member may import a third-party SKILL.md, reviewed first).
+    #[serde(default)]
+    pub skills: SkillsMode,
+}
+/// customer.toml [agent] skills.
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillsMode {
+    #[default]
+    Off,
+    Catalog,
+    Import,
+}
+impl SkillsMode {
+    /// AGENT_SKILLS for wgd-agent (agent/src/skill_catalog.rs `mode`).
+    pub fn env(self) -> &'static str {
+        match self {
+            SkillsMode::Off => "",
+            SkillsMode::Catalog => "catalog",
+            SkillsMode::Import => "import",
+        }
+    }
 }
 /// customer.toml [agent] memory.
 #[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]

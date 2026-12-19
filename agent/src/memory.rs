@@ -1411,7 +1411,10 @@ impl Memory {
     /// from an admin, else their proposal). The file must not be there
     /// yet, or be as it was when suggested (`base`). Ok: (proposed, the
     /// commit or the proposal's branch). Errors in French (the page's).
-    pub(crate) async fn save_skill(&self, scope: Scope, m: &Member, path: &str, content: &str, base: Option<&str>, trace: &Trace) -> Result<(bool, String), String> {
+    /// `subject`: the commit's line; `changed`: the error, after the path,
+    /// when the file is not as `base` (the catalogue's too: skill_catalog.rs).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn save_skill(&self, scope: Scope, m: &Member, path: &str, content: &str, base: Option<&str>, trace: &Trace, subject: &str, changed: &str) -> Result<(bool, String), String> {
         if !path.starts_with("skills/") || !path.ends_with("/SKILL.md") || clean(path).is_err() {
             return Err(format!("{path} : pas un skill"));
         }
@@ -1424,10 +1427,9 @@ impl Memory {
         let (repo, branch) = self.target(scope, m).await?;
         let (now, at) = self.read(&repo, &branch, path).await?;
         if now.as_deref().is_some_and(|n| Some(n) != base) {
-            return Err(format!("{path} a changé depuis la suggestion : demandez à l'assistant de la refaire"));
+            return Err(format!("{path} {changed}"));
         }
-        let name = path.trim_start_matches("skills/").trim_end_matches("/SKILL.md");
-        let msg = message(None, format!("Skill : {name} (suggestion acceptée)"), trace);
+        let msg = message(None, subject.to_string(), trace);
         let c = self.commit(&repo, &branch, m, &msg, vec![json!({ "path": path, "content": content })], Some(&at)).await.map_err(|e| {
             if moved(&e) { format!("{path} a changé pendant l'enregistrement : réessayez") } else { e }
         })?;

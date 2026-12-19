@@ -259,6 +259,9 @@ services:
       # the allowed sites (customer.toml [modules] browser + [browser]
       # sites, set by wgd); empty: off.
       AGENT_BROWSER_SITES: ${AGENT_BROWSER_SITES:-}
+      # The catalogue of skills (customer.toml [agent] skills = "catalog" or
+      # "import", set by wgd; docs/BACKLOG.md 15); empty: off.
+      AGENT_SKILLS: ${AGENT_SKILLS:-}
       # Draft pull requests on the team's GitHub (agent/src/github.rs,
       # docs/BACKLOG.md 13): a token in the team's AGENT_DIR, written and
       # renewed by wgd-cp from the GitHub App (cp/src/gh_app.rs), or put

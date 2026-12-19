@@ -29,7 +29,11 @@
 //! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
 //! github.rs, docs/BACKLOG.md 13; unset: none), AGENT_BROWSER_SITES (the
 //! interactive browser's allowed sites, browser.rs, docs/BACKLOG.md 12;
-//! unset: none; AGENT_BROWSER_IDLE and AGENT_BROWSER_MAX, seconds: tests).
+//! unset: none; AGENT_BROWSER_IDLE and AGENT_BROWSER_MAX, seconds: tests),
+//! AGENT_SKILLS ("catalog" or
+//! "import": the catalogue of skills, and the import of a SKILL.md; unset:
+//! off) and AGENT_SKILL_CATALOG (the catalogue; default the built-in
+//! agent/skills.toml): skill_catalog.rs, docs/BACKLOG.md 15.
 
 mod api;
 mod browser;
@@ -53,6 +57,7 @@ mod push;
 mod schedule;
 mod search;
 mod share;
+mod skill_catalog;
 mod subtasks;
 mod suggest;
 mod view;

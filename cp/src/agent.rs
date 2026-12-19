@@ -44,6 +44,7 @@ impl Ctx {
             ("AGENT_DIR", self.agent_dir(id).display().to_string()),
             ("AGENT_MEMORY_CARDS", memory_env(self.memory(id)?).into()),
             ("AGENT_BROWSER_SITES", self.browser_sites(id)?),
+            ("AGENT_SKILLS", self.skills(id)?.env().into()),
         ])
     }
 
@@ -56,6 +57,14 @@ impl Ctx {
         }
         let cf = self.customer_file(id)?;
         Ok(browser_env(cf.modules.browser, &cf.browser.sites))
+    }
+
+    /// customer.toml [agent] skills (off when there is no workspace yet).
+    pub fn skills(&self, id: &str) -> Result<crate::SkillsMode> {
+        if !self.ws(id).join("customer.toml").exists() {
+            return Ok(crate::SkillsMode::Off);
+        }
+        Ok(self.customer_file(id)?.agent.skills)
     }
 
     /// customer.toml [agent] memory (files when there is no workspace yet;
@@ -161,5 +170,17 @@ mod tests {
         assert_eq!(cf.agent.memory, crate::MemoryMode::Files);
         let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nmemory = \"cards\"\n").unwrap();
         assert_eq!(super::memory_env(cf.agent.memory), "cards");
+    }
+
+    #[test]
+    fn skills_flag() {
+        // No [agent] skills: off (docs/BACKLOG.md 15).
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n").unwrap();
+        assert_eq!(cf.agent.skills.env(), "");
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nskills = \"catalog\"\n").unwrap();
+        assert_eq!(cf.agent.skills.env(), "catalog");
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nmemory = \"cards\"\nskills = \"import\"\n").unwrap();
+        assert_eq!(cf.agent.skills.env(), "import");
+        assert!(toml::from_str::<crate::CustomerFile>("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nskills = \"on\"\n").is_err());
     }
 }
