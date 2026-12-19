@@ -19,7 +19,7 @@
   const STATE = { executed: 'Exécuté', failed: 'Échoué', unknown: 'Résultat inconnu', refused: 'Refusé', approved: 'Approuvé, pas encore lancé', running: 'En cours' }
   const ICON = { executed: 'check', failed: 'alert', unknown: 'info', refused: 'x', approved: 'clock', running: 'clock' }
   const KIND = Object.fromEntries(KINDS.slice(1))
-  const ORIGIN = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent' }
+  const ORIGIN = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent', procedure: 'procédure' }
 
   const q = (k) => page.url.searchParams.get(k) ?? ''
   let kind = $state(q('type'))

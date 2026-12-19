@@ -34,6 +34,7 @@ const TOOLS = {
   skill_suggest: 'Suggestion de skill',
   github_pr_open: 'Ouverture d\'une pull request', github_pr_status: 'Suivi d\'une pull request',
   browser_open: 'Navigation', browser_handover: 'Main donnée à la personne', browser_close: 'Fermeture du navigateur',
+  procedure_start: 'Procédure de relance',
   task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
 
@@ -126,6 +127,13 @@ export function pullRequest(call, result) {
   const a = call.args ?? {}
   if (!n || typeof a.repo !== 'string' || typeof a.branch !== 'string') return null
   return { repo: a.repo, branch: a.branch, number: Number(n) }
+}
+
+/** A procedure started (procedure_start, agent/src/procedure.rs): its id
+ *  from the result `Procedure started: <id>.`; else null. */
+export function procedureId(call, result) {
+  if (!/^(?:agent__)?procedure_start$/.test(call?.name ?? '') || !result?.ok) return null
+  return /^Procedure started: ([0-9a-f-]{36})\./.exec(result.text || '')?.[1] ?? null
 }
 
 /** Whether a call opens a pull request (its gate shows a preview). */

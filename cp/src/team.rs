@@ -339,7 +339,7 @@ pub fn is_superadmin(ctx: &Ctx, email: &str) -> bool {
 }
 
 /// The modules a superadmin turns on or off (customer.toml [modules]).
-pub const MODULES: [&str; 7] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "browser"];
+pub const MODULES: [&str; 8] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "browser", "procedures"];
 /// The highest monthly AI allowance (customer.toml [llm] monthly_usd).
 pub const MAX_MONTHLY_USD: f64 = 1000.0;
 
@@ -418,6 +418,10 @@ pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
         let on = |m: &str| doc.get("modules").and_then(|t| t.get(m)).and_then(|v| v.as_bool()).unwrap_or(m == "code");
         if on("runner_chat") && !(on("runner") && on("code")) {
             bail!("module runner_chat: needs runner (and code) on");
+        }
+        // A reminder checked in accounting and sent by mail (agent/src/procedure.rs).
+        if on("procedures") && !(on("mail") && on("compta")) {
+            bail!("module procedures: needs mail and compta on");
         }
     }
     match s.monthly_usd {
@@ -1022,6 +1026,12 @@ site = true
         let cf = toml::from_str::<crate::CustomerFile>(&both).unwrap();
         assert!(cf.modules.runner && cf.modules.runner_chat);
         assert!(edit_settings(&both, &Settings { modules: vec![("runner".into(), false)], ..Default::default() }).unwrap_err().to_string().contains("runner_chat"));
+        // Procedures (docs/BACKLOG.md 06): off by default, only with mail and compta.
+        assert!(!toml::from_str::<crate::CustomerFile>(CT).unwrap().modules.procedures);
+        assert!(e(Settings { modules: vec![("procedures".into(), true)], ..Default::default() }).contains("procedures"));
+        let p = edit_settings(CT, &Settings { modules: vec![("mail".into(), true), ("compta".into(), true), ("procedures".into(), true)], ..Default::default() }).unwrap();
+        assert!(toml::from_str::<crate::CustomerFile>(&p).unwrap().modules.procedures);
+        assert!(edit_settings(&p, &Settings { modules: vec![("mail".into(), false)], ..Default::default() }).unwrap_err().to_string().contains("procedures"));
         assert!(e(Settings { monthly_usd: Some(Some(0.0)), ..Default::default() }).contains("monthly"));
         assert!(e(Settings { monthly_usd: Some(Some(f64::NAN)), ..Default::default() }).contains("monthly"));
         assert!(e(Settings { sites_max: Some(Some(0)), ..Default::default() }).contains("sites"));

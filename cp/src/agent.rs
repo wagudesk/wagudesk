@@ -6,7 +6,9 @@
 //! - tools.json: the stack's MCP servers by their names on its network,
 //!   per module (the code workspace and the memory: the agent's own,
 //!   agent/src/vm, agent/src/memory.rs), and `issues_repo` (wagudesk.toml
-//!   [github] issues_repo: where improvement notes are published);
+//!   [github] issues_repo: where improvement notes are published), and
+//!   `procedures: true` with customer.toml [modules] procedures (and mail
+//!   and compta: agent/src/procedure.rs);
 //! - github.token (on the server only): the GitHub App's token for draft
 //!   pull requests, written and renewed by cp/src/gh_app.rs (`renew_agent`)
 //!   when the team's installation has the permissions; absent otherwise.
@@ -95,6 +97,11 @@ impl Ctx {
         let mut tools = json!({ "servers": servers });
         if let Some(r) = self.cfg.github.issues_repo.as_deref().filter(|r| !r.trim().is_empty()) {
             tools["issues_repo"] = json!(r.trim());
+        }
+        // Procedures in several steps (agent/src/procedure.rs): only with
+        // the two modules they use; absent, off.
+        if cf.modules.procedures && cf.modules.mail && cf.modules.compta {
+            tools["procedures"] = json!(true);
         }
         Ok((serde_json::to_string_pretty(&members)? + "\n", serde_json::to_string_pretty(&tools)? + "\n"))
     }

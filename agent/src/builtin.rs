@@ -28,7 +28,10 @@
 //! - github_pr_open (after the user's yes: tools.rs ALWAYS_ASK) and
 //!   github_pr_status: a branch's draft pull request on GitHub and its
 //!   checks (github.rs, docs/BACKLOG.md 13); listed only when the server
-//!   has a GitHub access.
+//!   has a GitHub access;
+//! - procedure_start: the procedure « relance d'une facture », in several
+//!   steps with a pause for the user's yes (procedure.rs, docs/BACKLOG.md
+//!   06); listed only when the team has procedures; not a sub-agent's.
 
 use crate::fetch::{self, Request};
 use crate::store::HistoryQuery;
@@ -65,7 +68,7 @@ const THREAD_CHARS: usize = 12_000;
 
 /// What each server is for, in one line (tools.json's `description` wins).
 const SERVERS: &[(&str, &str)] = &[
-    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks (and a search in their messages), sub-agents, skill suggestions, pull requests on GitHub"),
+    ("agent", "built-in: this list, HTTP requests, improvement notes, your past conversations and tasks (and a search in their messages), sub-agents, skill suggestions, pull requests on GitHub, procedures in several steps"),
     ("site", "the website's content (pages, products), proposals, preview, publication, images"),
     ("git", "the team's code repositories (the sites' design: repo `workspace`, sites/<site>/)"),
     ("code", "the code workspace: a Linux machine in the user's browser (commands, files, git)"),
@@ -322,8 +325,22 @@ struct PrStatusArgs {
     branch: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct ProcedureArgs {
+    /// The overdue invoice: its reference (e.g. "FA2611-0011") or its Dolibarr id (e.g. "11").
+    invoice: String,
+    /// The mailbox to send from: an id of mail_accounts, one that can send (e.g. "compta").
+    mailbox: String,
+    /// The subject (French). {facture}, {echeance}… are filled in with the invoice's exact figures. Default: "Rappel : facture {facture} échue le {echeance}".
+    #[serde(default)]
+    subject: Option<String>,
+    /// The mail's text (French), with {client}, {facture}, {montant} (total), {reste} (left to pay), {echeance} (due date), {jours} (days late): wagudesk fills them in, never write the figures yourself. Default: a polite first reminder.
+    #[serde(default)]
+    body: Option<String>,
+}
+
 /// The built-in tools, by name (tools.rs: what a sub-agent keeps of them).
-pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status"];
+pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status", "procedure_start"];
 
 #[derive(Clone)]
 struct Tools {
@@ -604,6 +621,13 @@ impl Tools {
     async fn github_pr_status(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PrStatusArgs>) -> Result<String, String> {
         caller(&parts)?;
         crate::github::tool_status(&self.app, a.repo.as_deref(), a.branch.as_deref()).await
+    }
+
+    #[tool(description = "Start the procedure « relance d'une facture » for one overdue invoice, in several steps in its own thread the user follows: check the invoice in accounting, prepare the reminder mail, wait for the user's authorization to send exactly that message, send it and record the result. It goes on by itself (no credit), survives a restart, and nothing is sent without the user's yes; a changed message needs a new yes. Use it instead of mail_send for an invoice reminder the user wants sent. Returns the procedure's id; tell the user in one sentence that it waits for their yes on its page.")]
+    async fn procedure_start(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ProcedureArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let id = crate::procedure::start(&self.app, &m.login, &a.invoice, &a.mailbox, a.subject, a.body).await?;
+        Ok(format!("Procedure started: {id}. Its steps run by themselves; the user reads the mail and authorizes the send on its page (the link is under this message). Do not send it yourself."))
     }
 }
 

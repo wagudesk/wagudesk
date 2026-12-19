@@ -117,6 +117,10 @@ export const api = {
   decide: (login, accept, expect, card) => call('POST', `/memory/proposals/${encodeURIComponent(login)}/${card ? `cards/${card.split('/').map(encodeURIComponent).join('/')}/` : ''}${accept ? 'accept' : 'reject'}`, { expect }),
   // A skill the assistant suggested (agent/src/suggest.rs): action me, team or ignore.
   skillSuggestion: (id) => call('GET', `/skill-suggestions/${id}`),
+  // Procedures in several steps (agent/src/procedure.rs, docs/BACKLOG.md 06):
+  // its steps and message; the message changed while it waits for the yes.
+  procedure: (id) => call('GET', `/procedures/${id}`),
+  procedureMessage: (id, subject, body) => call('POST', `/procedures/${id}/message`, { subject, body }),
   decideSuggestion: (id, action, content) => call('POST', `/skill-suggestions/${id}`, { action, content }),
   image: (thread, message, n) => `${base}/api/v1/threads/${thread}/messages/${encodeURIComponent(message)}/images/${n}`,
   files: (id) => call('GET', `/threads/${id}/files`).then((r) => r.files),

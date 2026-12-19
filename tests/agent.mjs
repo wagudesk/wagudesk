@@ -4596,6 +4596,236 @@ tools = ["search"]
   i14Portal.closeAllConnections(); i14Portal.close()
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  // ---------- Backlog 06: a procedure in several steps, paused for the yes (procedure.rs) ----------
+  // Fakes of mcp-compta (compta_overdue_invoices) and mcp-mail (mail_accounts, mail_send in two calls:
+  // without code, the exact message and a code, its digest; with code and confirmed, sent).
+  const p06Inv = {
+    21: { ref: 'FA2612-0021', customer: 'Boulangerie Dupont', email: 'compta@dupont.example', remaining: '700.00' },
+    22: { ref: 'FA2612-0022', customer: 'Paie Pendant', email: 'a@pendant.example', remaining: '80.00' },
+    23: { ref: 'FA2612-0023', customer: 'Refus SA', email: 'a@refus.example', remaining: '50.00' },
+    24: { ref: 'FA2612-0024', customer: 'Boîte Lente', email: 'a@lent.example', remaining: '60.00' },
+    25: { ref: 'FA2612-0025', customer: 'Change Sàrl', email: 'a@change.example', remaining: '500.00' },
+    27: { ref: 'FA2612-0027', customer: 'Texte Modifié', email: 'a@edit.example', remaining: '90.00' },
+    28: { ref: 'FA2612-0028', customer: 'Coupure SA', email: 'a@coupe.example', remaining: '40.00' },
+  }
+  const p06Sent = [], p06Tries = []
+  const p06Code = (a) => createHmac('sha256', 'p06').update([a.account, (a.to ?? []).join(','), a.subject, a.body].join('\0')).digest('hex').slice(0, 8)
+  const p06Row = (id) => ({ id: Number(id), ref: p06Inv[id].ref, customer_id: '1', customer: p06Inv[id].customer, email: p06Inv[id].email, due: '2026-11-30', days_late: 19, total_ttc: '1200.00', remaining: p06Inv[id].remaining })
+  const p06Biz = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', async () => {
+      const login = BEARERS[(req.headers.authorization || '').replace(/^Bearer /, '')]
+      if (!login) { res.writeHead(401); return res.end('unknown bearer') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { if (res.destroyed) return; res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'p6' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      const text = (t, isError = false) => reply({ content: [{ type: 'text', text: t }], isError })
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-p06', version: '1' } })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      if (m.method === 'tools/list') return reply({ tools: [] })
+      const { name, arguments: a = {} } = m.params
+      const due = (id) => p06Inv[id] && Number(p06Inv[id].remaining) > 0
+      if (name === 'compta_overdue_invoices') return text(JSON.stringify({ today: '2026-12-19', invoices: a.id ? (due(a.id) ? [p06Row(a.id)] : []) : Object.keys(p06Inv).filter(due).map(p06Row) }))
+      if (name === 'mail_accounts') return text('compta: compta@atelier.example (shared by the team; read, drafts, send)')
+      if (name === 'mail_send') {
+        const k = p06Code(a)
+        if (!a.code) return text(`Not sent yet. Show the user this message exactly:\n\nFrom: compta@atelier.example\nTo: ${(a.to ?? []).join(', ')}\nSubject: ${a.subject}\n\n${a.body}\nThen call mail_send again with the same fields, code: "${k}" and confirmed: true (the chat asks the user to confirm that call; don't also ask in text).`)
+        p06Tries.push({ login, ...a })
+        if (a.code !== k || a.confirmed !== true) return text('Not sent: the message differs from the one the code was given for.')
+        if (a.to?.[0] === 'a@lent.example') return text('the mail server did not answer within 60 s', true)
+        if (a.to?.[0] === 'a@coupe.example') { await sleep(4000); return text('Sent from compta@atelier.example to a@coupe.example.') }
+        p06Sent.push({ login, ...a })
+        return text(`Sent from compta@atelier.example to ${(a.to ?? []).join(', ')}.\nA copy is in Sent.`)
+      }
+      text(`unknown tool ${name}`, true)
+    })
+  })
+  await new Promise((ok) => p06Biz.listen(0, '127.0.0.1', ok))
+  const p06Tools0 = readFileSync(join(dir, 'tools.json'), 'utf8')
+  const p06Tj = JSON.parse(p06Tools0)
+  p06Tj.servers.push({ name: 'compta', url: `http://127.0.0.1:${p06Biz.address().port}/compta/mcp` }, { name: 'mail', url: `http://127.0.0.1:${p06Biz.address().port}/mail/mcp` })
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(p06Tj))
+  const p06T = randomUUID()
+  await call('PUT', `/api/v1/threads/${p06T}`)
+  const p06ToolNames = () => (requests.at(-1)?.tools ?? []).map((t) => t.function?.name)
+  // Off unless the team turned it on (customer.toml [modules] procedures → tools.json).
+  await turn(p06T, { text: 'Bonjour' })
+  check(!p06ToolNames().includes('agent__procedure_start') && p06ToolNames().includes('agent__list_tools'), 'B06: off by default: no procedure_start for the model', p06ToolNames())
+  p06Tj.procedures = true
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(p06Tj))
+  await turn(p06T, { text: 'Bonjour encore' })
+  check(p06ToolNames().includes('agent__procedure_start'), 'B06: on with the setting (and mail and compta): the tool is listed', p06ToolNames())
+  const p06Get = async (id) => (await call('GET', `/api/v1/procedures/${id}`)).json
+  const p06Wait = async (id, pred, ms = 12000) => { let p = null; const end = Date.now() + ms; while (Date.now() < end) { p = await p06Get(id); if (p && pred(p)) return p; await sleep(100) } return p }
+  const p06Thread = async (id) => (await call('GET', `/api/v1/threads/${id}`)).json
+  const p06Start = async (invoice) => {
+    script.push({ tool: 'agent__procedure_start', args: { invoice, mailbox: 'compta' } }, { text: 'Procédure lancée : elle attend votre accord.' })
+    const t = await turn(p06T, { text: `Relance la facture ${invoice}` })
+    return { t, id: /^Procedure started: ([0-9a-f-]{36})\./.exec(result(t)?.text || '')?.[1] }
+  }
+  const p06Answer = (id, gate, allow, login = 'ana') => call('POST', `/api/v1/threads/${id}/gates/${gate}`, login, { allow })
+  const p06Journal = (call) => JSON.parse(psql0(`select row_to_json(j)::text from wgd_agent.journal j where call_id = '${call}'`) || '{}')
+  const p06Ids = []
+
+  // Check, prepare, ask: it waits for the yes, nothing sent, no model in it.
+  let p06 = await p06Start('FA2612-0021')
+  p06Ids.push(p06.id)
+  let p06p = await p06Wait(p06.id, (p) => p.status === 'waiting')
+  const p06Reqs = requests.length
+  let p06th = await p06Thread(p06.id)
+  let p06g = p06th?.gates?.[0]
+  check(p06.id && p06p?.status === 'waiting' && p06p.steps.map((s) => s.state).join() === 'done,done,waiting,todo,todo' && p06th.thread.kind === 'procedure' && p06th.thread.status === 'waiting',
+    'B06: started from the chat: invoice checked, mail prepared, waiting for the authorization', [p06.id, p06p?.steps, p06th?.thread])
+  check(p06g?.name === 'mail__mail_send' && JSON.stringify(p06g.args.to) === '["compta@dupont.example"]' && p06g.args.account === 'compta' && /solde de 700\.00/.test(p06g.args.body) && p06g.args.subject === 'Rappel : facture FA2612-0021 échue le 30.11.2026' && p06g.args.confirmed === true && p06g.args.code === p06Code(p06g.args),
+    'B06: the confirmation shows the exact message (figures filled in by wagudesk) and holds its code', p06g)
+  check(p06Sent.length === 0 && p06Tries.length === 0, 'B06: nothing sent before the yes', p06Tries)
+  check(p06p.content?.body === p06g.args.body && p06p.editable === true, 'B06: the procedure\'s message is the one shown; its owner may change it', p06p)
+  const p06Tasks = (await call('GET', '/api/v1/tasks')).json?.tasks ?? []
+  const p06Notes = ((await call('GET', '/api/v1/notifications')).json?.notifications ?? []).filter((n) => n.thread === p06.id)
+  check(p06Tasks.find((t) => t.id === p06.id)?.status === 'waiting' && p06Notes.some((n) => n.status === 'waiting' && n.kind === 'procedure'), 'B06: in « Tâches » as waiting, and a notification for its owner', [p06Tasks.find((t) => t.id === p06.id), p06Notes])
+  let p06x = await call('POST', `/api/v1/threads/${p06.id}/messages`, 'ana', { id: randomUUID(), text: 'envoie' })
+  check(p06x.status === 409, `B06: a procedure does not go on by writing (${p06x.status})`, p06x.json)
+  check((await call('GET', `/api/v1/procedures/${p06.id}`, 'max')).status === 404, 'B06: another member does not see it (404)')
+
+  // Acceptance: a restart does not lose the step waiting.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  p06p = await p06Get(p06.id)
+  p06th = await p06Thread(p06.id)
+  check(p06p?.status === 'waiting' && p06th?.gates?.[0]?.id === p06g.id && p06th.thread.status === 'waiting' && p06Tries.length === 0, 'B06: after a restart: still waiting, the same confirmation, nothing sent', [p06p?.status, p06th?.gates, p06th?.thread])
+  p06x = await p06Answer(p06.id, p06g.id, true)
+  p06p = await p06Wait(p06.id, (p) => ['sent', 'failed', 'uncertain'].includes(p.status))
+  check(p06x.status === 202 && p06p?.status === 'sent' && p06Sent.length === 1 && p06Sent[0].login === 'ana' && p06Sent[0].body === p06g.args.body && JSON.stringify(p06Sent[0].to) === '["compta@dupont.example"]' && p06p.steps.map((s) => s.state).join() === 'done,done,waiting,done,done',
+    'B06: authorized after the restart: sent once, exactly that message, as its owner; each step recorded', [p06x.status, p06p?.steps, p06Sent])
+  check(requests.length === p06Reqs, 'B06: no model asked by the procedure (no credit)', requests.length - p06Reqs)
+  let p06j = p06Journal(p06g.id)
+  check(p06j.state === 'executed' && p06j.action === "Envoi d'un mail" && p06j.requester === 'ana' && p06j.approver === 'ana' && p06j.asked === true && p06j.origin === 'procedure' && /^Sent from compta@atelier\.example.*procédure de relance, facture FA2612-0021/.test(p06j.detail) && !/solde de/.test(JSON.stringify(p06j)),
+    'B06: the send in the journal: asked and approved by Ana, executed, never the body', p06j)
+  p06th = await p06Thread(p06.id)
+  check(p06th.thread.status === 'done' && /Relance de FA2612-0021 envoyée/.test(p06th.thread.summary || '') && p06th.messages.some((m) => m.parts.some((x) => x.type === 'tool_result' && x.id === p06g.id && x.ok)), 'B06: the thread says it: done, the send\'s result under its confirmation', p06th.thread)
+  check((await p06Answer(p06.id, p06g.id, true)).status === 404 && p06Tries.length === 1, 'B06: the same yes again: nothing (no second send)')
+
+  // Acceptance: a refusal stops the procedure, nothing sent.
+  p06 = await p06Start('FA2612-0023')
+  p06Ids.push(p06.id)
+  await p06Wait(p06.id, (p) => p.status === 'waiting')
+  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  await p06Answer(p06.id, p06g.id, false)
+  p06p = await p06Wait(p06.id, (p) => p.status !== 'waiting')
+  p06j = p06Journal(p06g.id)
+  check(p06p?.status === 'refused' && p06p.steps[2].state === 'refused' && !p06Tries.some((t) => t.to?.[0] === 'a@refus.example') && p06j.state === 'refused' && p06j.approver === 'ana' && (await p06Thread(p06.id)).thread.status === 'done',
+    'B06: refused: the procedure stops, nothing sent, the refusal journaled', [p06p, p06j])
+
+  // Acceptance: the message changed, the old confirmation is worth nothing.
+  p06 = await p06Start('27')
+  p06Ids.push(p06.id)
+  await p06Wait(p06.id, (p) => p.status === 'waiting')
+  const p06g1 = (await p06Thread(p06.id))?.gates?.[0]
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const p06B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const p06Err = []
+    const p06Open = async (width, path) => {
+      const p = await (await p06B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => p06Err.push(e.message))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector(path === `/t/${p06.id}` ? '.proc li' : '.proclink', { timeout: 10_000 }).catch(() => {})
+      await sleep(800)
+      return p
+    }
+    const pp = await p06Open(1280, `/t/${p06.id}`)
+    const ptext = await pp.evaluate(() => document.body.innerText)
+    check(/Procédure · relance d'une facture/i.test(ptext) && /La procédure demande votre accord pour envoyer ce mail, tel quel/.test(ptext) && /Vérifier la facture/.test(ptext) && /Autorisation d'envoi/.test(ptext) && /Attend votre accord/.test(ptext) && /Modifier le message/.test(ptext) && /Autoriser/.test(ptext) && /a@edit\.example/.test(ptext) && !(await pp.$('.foot textarea')) && /ne se poursuit pas par écrit/.test(ptext),
+      'browser: the procedure\'s page: its steps, the message to authorize, « Modifier le message », no composer', ptext.slice(0, 900))
+    await snap(pp, join(process.env.SHOTS, 'procedure-waiting.png'))
+    await pp.evaluate(() => [...document.querySelectorAll('.proc button')].find((b) => /Modifier le message/.test(b.textContent))?.click())
+    await sleep(300)
+    check(await pp.evaluate(() => !!document.querySelector('.proc form textarea') && /Préparer ce message/.test(document.querySelector('.proc form').innerText)), 'browser: « Modifier le message » opens the subject and text')
+    await snap(pp, join(process.env.SHOTS, 'procedure-edit.png'))
+    const pc = await p06Open(1280, `/t/${p06T}`)
+    check(await pc.evaluate(() => document.querySelectorAll('.proclink').length >= 3), 'browser: the conversation links each procedure it started')
+    await snap(pc, join(process.env.SHOTS, 'procedure-link.png'))
+    const ph = await p06Open(390, `/t/${p06.id}`)
+    check(await ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: the procedure fits a phone', await ph.evaluate(() => document.documentElement.scrollWidth))
+    await snap(ph, join(process.env.SHOTS, 'procedure-phone.png'))
+    check(p06Err.length === 0, 'browser: the procedure without page errors', p06Err)
+    await p06B.close()
+  }
+  p06x = await call('POST', `/api/v1/procedures/${p06.id}/message`, 'ana', { subject: 'Rappel FA2612-0027', body: 'Bonjour, petit rappel P06-EDIT : 90.00 restent à régler.' })
+  p06p = await p06Wait(p06.id, (p) => p.status === 'waiting' && p.content?.body?.includes('P06-EDIT'))
+  const p06g2 = (await p06Thread(p06.id))?.gates?.[0]
+  check(p06x.status === 202 && p06g2 && p06g2.id !== p06g1.id && p06g2.args.body === 'Bonjour, petit rappel P06-EDIT : 90.00 restent à régler.' && p06g2.args.code === p06Code(p06g2.args) && p06g2.args.code !== p06g1.args.code,
+    'B06: the message edited while it waits: a new confirmation for the new text (new code)', [p06x.json, p06g1?.id, p06g2])
+  p06x = await p06Answer(p06.id, p06g1.id, true)
+  p06j = p06Journal(p06g1.id)
+  check(p06x.status === 404 && !p06Tries.some((t) => t.to?.[0] === 'a@edit.example') && p06j.state === 'refused' && /Message modifié/.test(p06j.detail || ''), 'B06: the old confirmation is worth nothing (404), nothing sent; journaled as not confirmed', [p06x.status, p06j])
+  check((await call('POST', `/api/v1/procedures/${p06.id}/message`, 'lea', { subject: 'x', body: 'y' })).status === 404, 'B06: another member cannot change it')
+  await p06Answer(p06.id, p06g2.id, true)
+  p06p = await p06Wait(p06.id, (p) => p.status === 'sent')
+  check(p06p?.status === 'sent' && p06Sent.at(-1)?.body === 'Bonjour, petit rappel P06-EDIT : 90.00 restent à régler.' && p06Tries.filter((t) => t.to?.[0] === 'a@edit.example').length === 1, 'B06: the new message, authorized, sent once', p06Sent.at(-1))
+  // The figures changed between the yes and the send: not sent, a new confirmation.
+  p06 = await p06Start('FA2612-0025')
+  p06Ids.push(p06.id)
+  await p06Wait(p06.id, (p) => p.status === 'waiting')
+  const p06c1 = (await p06Thread(p06.id))?.gates?.[0]
+  p06Inv[25].remaining = '300.00'
+  await p06Answer(p06.id, p06c1.id, true)
+  p06p = await p06Wait(p06.id, (p) => p.status === 'waiting' && /300\.00/.test(p.content?.body || ''))
+  const p06c2 = (await p06Thread(p06.id))?.gates?.[0]
+  p06j = p06Journal(p06c1.id)
+  check(p06p?.status === 'waiting' && p06c2 && p06c2.id !== p06c1.id && /solde de 300\.00/.test(p06c2.args.body) && !p06Tries.some((t) => t.to?.[0] === 'a@change.example') && p06j.state === 'failed' && /a changé/.test(p06j.detail || ''),
+    'B06: the invoice changed after the yes: nothing sent, the message made again, a new confirmation asked', [p06p?.status, p06c2?.args?.body, p06j])
+  await p06Answer(p06.id, p06c2.id, true)
+  p06p = await p06Wait(p06.id, (p) => p.status === 'sent')
+  check(p06p?.status === 'sent' && /solde de 300\.00/.test(p06Sent.at(-1)?.body || ''), 'B06: the new figures, authorized: sent', p06Sent.at(-1)?.body)
+  // Paid between the yes and the send: stopped, nothing sent.
+  p06 = await p06Start('FA2612-0022')
+  p06Ids.push(p06.id)
+  await p06Wait(p06.id, (p) => p.status === 'waiting')
+  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  p06Inv[22].remaining = '0.00'
+  await p06Answer(p06.id, p06g.id, true)
+  p06p = await p06Wait(p06.id, (p) => p.status !== 'waiting')
+  check(p06p?.status === 'stopped' && !p06Tries.some((t) => t.to?.[0] === 'a@pendant.example') && /réglée ou annulée entre-temps/.test(p06p.detail || ''), 'B06: paid meanwhile: read again before sending, stopped, nothing sent', p06p)
+
+  // Acceptance: a send whose result is unknown is said, never retried blindly.
+  p06 = await p06Start('FA2612-0024')
+  p06Ids.push(p06.id)
+  await p06Wait(p06.id, (p) => p.status === 'waiting')
+  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  await p06Answer(p06.id, p06g.id, true)
+  p06p = await p06Wait(p06.id, (p) => !['waiting', 'running', 'sending'].includes(p.status))
+  p06th = await p06Thread(p06.id)
+  p06j = p06Journal(p06g.id)
+  check(p06p?.status === 'uncertain' && p06p.steps[3].state === 'uncertain' && p06th.thread.status === 'failed' && /Résultat incertain/.test(p06th.thread.summary || '') && p06Tries.filter((t) => t.to?.[0] === 'a@lent.example').length === 1 && p06j.state === 'unknown',
+    'B06: the mail server did not answer: « résultat incertain », said and journaled, tried once', [p06p, p06th.thread, p06j.state])
+  const p06n = ((await call('GET', '/api/v1/notifications')).json?.notifications ?? []).find((n) => n.thread === p06.id && n.status === 'failed')
+  check(/Résultat incertain/.test(p06n?.summary || '') && /Envoyés/.test(JSON.stringify(p06th.messages)), 'B06: its owner told of the doubt, and where to check', p06n)
+  // Cut by a restart in the middle of the send: uncertain after the restart, not sent again.
+  p06 = await p06Start('FA2612-0028')
+  p06Ids.push(p06.id)
+  await p06Wait(p06.id, (p) => p.status === 'waiting')
+  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  await p06Answer(p06.id, p06g.id, true)
+  await p06Wait(p06.id, (p) => p.status === 'sending')
+  await sleep(500)
+  agent.kill('SIGKILL'); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  await sleep(4500)
+  p06p = await p06Get(p06.id)
+  p06th = await p06Thread(p06.id)
+  p06j = p06Journal(p06g.id)
+  check(p06p?.status === 'uncertain' && p06th.thread.status === 'failed' && /redémarré pendant l'envoi/.test(JSON.stringify(p06th.messages)) && p06Tries.filter((t) => t.to?.[0] === 'a@coupe.example').length === 1 && p06j.state === 'unknown' && !p06th.gates?.length,
+    'B06: cut by a restart while sending: uncertain, said, never sent again', [p06p?.status, p06th?.thread, p06Tries.filter((t) => t.to?.[0] === 'a@coupe.example').length, p06j.state])
+  check(script.length === 0, 'B06: the fake model\'s script used up', script)
+  // Cleanup: the fakes off, these threads gone.
+  writeFileSync(join(dir, 'tools.json'), p06Tools0)
+  for (const id of [...p06Ids, p06T]) await call('DELETE', `/api/v1/threads/${id}`)
+  check(psql0(`select count(*) from wgd_agent.procedures where thread_id = any(array['${p06Ids.join("','")}']::uuid[])`) === '0', 'B06: a procedure goes with its thread')
+  p06Biz.close()
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

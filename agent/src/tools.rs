@@ -85,6 +85,10 @@ pub struct ToolsFile {
     /// prefilled new-issue link in the page; none: copy only).
     #[serde(default)]
     pub issues_repo: Option<String>,
+    /// Procedures in several steps (procedure.rs, docs/BACKLOG.md 06): on
+    /// with customer.toml [modules] procedures (and mail and compta).
+    #[serde(default)]
+    pub procedures: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -320,14 +324,24 @@ impl Source {
         let servers = file.servers.iter().filter(|s| !own.iter().any(|o| o.name == s.name)).chain(own.iter()).chain(connectors.iter());
         let mut list = configs(servers, &bearer, memory_writes);
         // No GitHub access on this server: no pull request tools (github.rs).
+        // Procedures off for the team (procedure.rs): no procedure_start.
+        let mut hidden: Vec<&str> = Vec::new();
         if crate::github::active(&self.0).is_none() {
-            list = list.into_iter().map(|c| if c.name() == "agent" { only(c, &without_github()) } else { c }).collect();
+            hidden.extend(crate::github::TOOLS);
+        }
+        if !crate::procedure::enabled(&self.0) {
+            hidden.push(crate::procedure::TOOL);
+        }
+        if !hidden.is_empty() {
+            let keep: Vec<&str> = crate::builtin::TOOLS.iter().copied().filter(|t| !hidden.contains(t)).collect();
+            list = list.into_iter().map(|c| if c.name() == "agent" { only(c, &keep) } else { c }).collect();
         }
         Ok(ExtensionSet::new(owner, None, list)?)
     }
 }
 
 /// The built-in tools but GitHub's.
+#[cfg(test)]
 fn without_github() -> Vec<&'static str> {
     crate::builtin::TOOLS.iter().copied().filter(|t| !crate::github::TOOLS.contains(t)).collect()
 }

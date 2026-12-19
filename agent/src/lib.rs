@@ -48,6 +48,7 @@ mod memory;
 mod memory_api;
 mod models;
 mod notify;
+mod procedure;
 mod push;
 mod schedule;
 mod search;

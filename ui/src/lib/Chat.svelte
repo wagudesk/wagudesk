@@ -11,7 +11,7 @@
   import { api, listen, size } from './api.js'
   import { app, refreshThreads, refreshCredit, touchThread } from './state.svelte.js'
   import { prefs, setPref, narrow } from './prefs.svelte.js'
-  import { toolLabel, isNote, remembered, suggestionId, pullRequest, isBrowser } from './tools.js'
+  import { toolLabel, isNote, remembered, suggestionId, pullRequest, isBrowser, procedureId } from './tools.js'
   import PullRequest from './PullRequest.svelte'
   import BrowserCard from './BrowserCard.svelte'
   import Markdown from './Markdown.svelte'
@@ -21,6 +21,7 @@
   import SkillSuggestion from './SkillSuggestion.svelte'
   import SubGroup from './SubGroup.svelte'
   import Opening from './Opening.svelte'
+  import Procedure from './Procedure.svelte'
   import PanicDot from './PanicDot.svelte'
   import Composer from './Composer.svelte'
   import Panel from './Panel.svelte'
@@ -73,7 +74,7 @@
   // wrote in it but its opening, and only a run that ended well: one that
   // waits for a confirmation, failed or was interrupted shows its steps.
   const report = $derived.by(() => {
-    if (kind === 'chat' || running || status !== 'done' || gates.length) return null
+    if (kind === 'chat' || kind === 'procedure' || running || status !== 'done' || gates.length) return null
     if (messages.filter((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text')).length !== 1) return null
     const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'text' && p.text.trim()))
     if (!last) return null
@@ -426,6 +427,7 @@
           {#if turn.role === 'user'}
             {#if kind !== 'chat' && turn.m.id === firstUser}
               <Opening {kind} {origin} text={turn.m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')} />
+              {#if kind === 'procedure'}<Procedure {id} tick={messages.length * 2 + (running ? 1 : 0)} />{/if}
               {#if report}{@render reportCard()}{/if}
             {:else}
               {@render user(turn.m)}
@@ -470,6 +472,9 @@
         <div class="readonly"><Icon name="lock" size={15} /> Lecture seule : tâche d'équipe qui tourne au nom de {readonly}. Ses confirmations attendent {readonly}.</div>
       {:else if access === 'read'}
         <div class="readonly"><Icon name="lock" size={15} /> Lecture seule : conversation partagée par {nameOf(threadOwner)}.</div>
+      {:else if kind === 'procedure'}
+        <!-- A procedure (agent/src/procedure.rs) goes on by its steps, not by writing. -->
+        <div class="readonly"><Icon name="layers" size={15} /> Procédure : elle avance seule et s'arrête pour vous demander votre accord. Elle ne se poursuit pas par écrit.</div>
       {:else}
         {#if othersGates && gates.length && !running}<div class="note"><Icon name="shield" size={14} /> Une confirmation attend la réponse de {nameOf(othersGates)}.</div>{/if}
         {#if access === 'write'}<div class="note"><Icon name="users" size={14} /> Partagée par {nameOf(threadOwner)} : l'assistant agit ici avec vos accès, et tout reste visible des personnes de la conversation.</div>{/if}
@@ -536,6 +541,8 @@
   {:else if p.type === 'tool_call' && p.id === lastBrowser}
     <Tool call={p} result={view.results.get(p.id)} gate={view.gateOf.get(p.id)} live={running} expanded={prefs.tools === 'open'} onanswer={canAnswer ? answer : null} />
     <BrowserCard thread={id} result={view.results.get(p.id)} live={running} />
+  {:else if p.type === 'tool_call' && procedureId(p, view.results.get(p.id))}
+    <a class="proclink" href="{base}/t/{procedureId(p, view.results.get(p.id))}"><Icon name="layers" size={15} /> Procédure lancée : relance de la facture {p.args?.invoice ?? ''} <span>Ouvrir</span></a>
   {:else if p.type === 'tool_call' && view.subGroups.has(p.id)}
     <SubGroup calls={view.subGroups.get(p.id)} />
   {:else if p.type === 'tool_call' && view.subHidden.has(p.id)}
@@ -611,6 +618,8 @@
   .author.mine { color: var(--accent-text); }
   .note { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--wg-muted); padding: 0 2px 6px; }
   .readonly { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--wg-radius-md); border: 1px dashed var(--wg-line); color: var(--wg-muted); font-size: 14px; }
+  .proclink { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 10px 14px; border-radius: var(--wg-radius-md); border: 1px solid var(--wg-line); background: var(--surface); color: var(--wg-text); font-size: 14px; text-decoration: none; }
+  .proclink span { margin-left: auto; color: var(--accent-text); font-size: 13px; }
 
   /* Shown 1.8 times bigger (it grows over its padding, from the left), and closer to the input below. */
   .working { display: inline-flex; padding: 2px 0; margin-bottom: -10px; }

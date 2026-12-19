@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 /// The built-in tools only a parent has (a sub-agent starts none, and
 /// suggests no skill: its parent sees the whole task).
-pub const PARENT_ONLY: &[&str] = &["task_start", "task_status", "task_wait", "task_cancel", "skill_suggest"];
+pub const PARENT_ONLY: &[&str] = &["task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "procedure_start"];
 
 /// What a sub-agent gives back per answer, and in all for one call.
 const ANSWER_MAX: usize = 8_000;
