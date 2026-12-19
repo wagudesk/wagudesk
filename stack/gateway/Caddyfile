@@ -80,6 +80,24 @@ import /etc/caddy/customer/users.caddy
 		}
 	}
 
+	# A member's personal API token (the page « Accès API », customer.toml
+	# [modules] api; agent/src/tokens.rs): a request to the API with
+	# `Authorization: Bearer wgdp_…` skips the sign-in; the agent checks the
+	# token (its hash, expiry, revocation, the member still in the team) and
+	# lets it reach her own conversations only. No cookie, no login from here.
+	@api_token {
+		path /api/v1/*
+		header_regexp Authorization ^Bearer\s+wgdp_[0-9a-f]{64}$
+	}
+	handle @api_token {
+		reverse_proxy agent:3000 {
+			header_up X-Wgd-Gateway-Key "{$WGD_AGENT_KEY}"
+			header_up -X-Wgd-User
+			header_up -X-Wgd-Token
+			header_up -Cookie
+		}
+	}
+
 	# The team's agent (wgd-agent): its chat page, API and the code
 	# workspace (/vm/: the VM's frame, its network and its bridge to the
 	# assistant, WebSockets). Its answers stream (SSE): Caddy flushes

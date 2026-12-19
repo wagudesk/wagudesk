@@ -24,6 +24,7 @@
 //! credentials; unset: derived from AGENT_GATEWAY_KEY; connectors.rs),
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs),
+//! AGENT_API_TOKENS (on: personal API tokens, tokens.rs; off by default),
 //! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
 //! github.rs, docs/BACKLOG.md 13; unset: none).
 
@@ -38,6 +39,7 @@ mod journal;
 mod run;
 mod store;
 mod tasks;
+mod tokens;
 mod tools;
 mod memory;
 mod memory_api;
@@ -242,6 +244,8 @@ pub async fn main() -> Result<()> {
     schedule::spawn(app.clone());
     // Shared threads: the members gone lose their invitations (share.rs).
     share::spawn(app.clone());
+    // Personal API tokens: those of members gone, revoked (tokens.rs).
+    tokens::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

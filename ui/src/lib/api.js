@@ -59,6 +59,10 @@ export const api = {
   github: () => call('GET', '/github'),
   githubAllow: (name, on) => call(on ? 'PUT' : 'DELETE', `/github/repos/${encodeURIComponent(name)}`),
   githubPr: (repo, branch) => call('GET', `/github/pr?${new URLSearchParams({ repo, branch })}`),
+  // Personal API tokens (agent/src/tokens.rs, docs/BACKLOG.md 19): mine; a new one is shown once.
+  tokens: () => call('GET', '/tokens'),
+  tokenCreate: (name, days) => call('POST', '/tokens', { name, days }),
+  tokenRevoke: (id) => call('DELETE', `/tokens/${encodeURIComponent(id)}`),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),

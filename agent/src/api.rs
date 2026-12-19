@@ -60,11 +60,14 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::journal::router(app.clone()))
         .merge(crate::connectors::router(app.clone()))
         .merge(crate::github::router(app.clone()))
-        .merge(crate::tasks::router(app));
-    match ui {
+        .merge(crate::tokens::router(app.clone()))
+        .merge(crate::tasks::router(app.clone()));
+    let r = match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
         None => r,
-    }
+    };
+    // Personal API tokens (tokens.rs): a token's request becomes its member's, within its scope.
+    r.layer(axum::middleware::from_fn_with_state(app, crate::tokens::guard))
 }
 
 /// The chat page (ui/build): its files, index.html for any other path (a
@@ -97,12 +100,16 @@ pub(crate) fn internal(e: anyhow::Error) -> Response {
     err(StatusCode::INTERNAL_SERVER_ERROR, "erreur interne")
 }
 
-/// The member speaking, as the gateway says.
-pub(crate) fn who(app: &App, h: &HeaderMap) -> Result<Member, Response> {
+/// The request carries the stack's gateway key.
+pub(crate) fn from_gateway(app: &App, h: &HeaderMap) -> bool {
     let key = h.get("x-wgd-gateway-key").and_then(|v| v.to_str().ok()).unwrap_or("");
     let want = app.gateway_key.as_bytes();
-    let same = key.len() == want.len() && key.bytes().zip(want.iter()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
-    if !same {
+    key.len() == want.len() && key.bytes().zip(want.iter()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
+}
+
+/// The member speaking, as the gateway says (or a personal token: tokens.rs).
+pub(crate) fn who(app: &App, h: &HeaderMap) -> Result<Member, Response> {
+    if !from_gateway(app, h) {
         tracing::warn!("request without the gateway's key");
         return Err(err(StatusCode::UNAUTHORIZED, "passerelle requise"));
     }
@@ -139,7 +146,7 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let on = !app.auth_url.is_empty() && !app.team.is_empty();
     let team_url = (on && (m.role == "admin" || sup)).then(|| format!("{}/team/{}", app.auth_url, app.team));
     let admin_url = (on && sup).then(|| format!("{}/admin?team={}", app.auth_url, app.team));
-    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "server_vm": app.vm.as_ref().is_some_and(|v| v.server_on()), "server_chat": app.vm.as_ref().is_some_and(|v| v.server_chat()), "memory": app.memory.is_some(), "github": crate::github::active(&app).is_some(), "issues_repo": issues_repo })).into_response()
+    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "server_vm": app.vm.as_ref().is_some_and(|v| v.server_on()), "server_chat": app.vm.as_ref().is_some_and(|v| v.server_chat()), "memory": app.memory.is_some(), "github": crate::github::active(&app).is_some(), "issues_repo": issues_repo, "api_tokens": crate::tokens::enabled() })).into_response()
 }
 
 /// "owner/repo" as GitHub names them.

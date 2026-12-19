@@ -12,7 +12,7 @@ const snap = (p, path) => Promise.race([
   p.screenshot({ path, fullPage: true }),
   new Promise((_, no) => setTimeout(() => no(new Error("timed out")), 20000)),
 ]).catch((e) => console.log(`screenshot ${path} skipped: ${e.message}`))
-import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv } from 'node:crypto'
+import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv, createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -4311,6 +4311,168 @@ tools = ["search"]
   globalThis.i29Photo = false
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
+  // ---------- Backlog 19 (GitHub #21): personal API tokens (tokens.rs) ----------
+  // Off by default (customer.toml [modules] api): nothing made, the page hidden.
+  let i21x = await call('GET', '/api/v1/tokens', 'max')
+  check(i21x.status === 404 && (await call('GET', '/api/v1/me', 'max')).json?.api_tokens === false, '#21: off by default: no tokens, the page hidden', i21x)
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_API_TOKENS: 'on' })
+  const i21Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  // A gateway as stack/gateway/Caddyfile's @api_token: /api/v1/ with a
+  // wgdp_ bearer, no sign-in; its key added, X-Wgd-User and cookies dropped.
+  const i21Gw = http.createServer((req, res) => {
+    const auth = req.headers.authorization || ''
+    if (!req.url.startsWith('/api/v1/') || !/^Bearer\s+wgdp_[0-9a-f]{64}$/.test(auth)) { res.writeHead(401); return res.end('{"error":"connexion requise"}') }
+    const headers = { ...req.headers, 'x-wgd-gateway-key': KEY }
+    for (const k of ['x-wgd-user', 'x-wgd-token', 'cookie', 'host']) delete headers[k]
+    const up = http.request(BASE + req.url, { method: req.method, headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res) })
+    up.on('error', () => { res.writeHead(502); res.end() })
+    req.pipe(up)
+  })
+  await new Promise((ok) => i21Gw.listen(0, '127.0.0.1', ok))
+  const I21GW = `http://127.0.0.1:${i21Gw.address().port}`
+  const i21 = async (token, method, path, body, base = I21GW, extra = {}) => {
+    const r = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Wgd-User': 'ana', ...extra }, body: body === undefined ? undefined : JSON.stringify(body) })
+    const text = await r.text()
+    let json = null
+    try { json = JSON.parse(text) } catch {}
+    return { status: r.status, json, text }
+  }
+  // The terminal client (scripts/wgd-chat), as a member runs it.
+  const i21Chat = (token, ...args) => new Promise((ok) => {
+    const p = spawn('bash', ['scripts/wgd-chat', ...args], { env: { ...process.env, WGD_URL: I21GW, WGD_TOKEN: token } })
+    let out = '', err = ''
+    p.stdout.on('data', (d) => { out += d })
+    p.stderr.on('data', (d) => { err += d })
+    p.on('close', (code) => ok({ code, out, err }))
+  })
+  check((await call('GET', '/api/v1/me', 'max')).json?.api_tokens === true, '#21: on: the page is offered')
+  // Made on the page: shown once; only its hash kept; journaled.
+  i21x = await call('POST', '/api/v1/tokens', 'max', { name: 'Terminal de Max', days: 30 })
+  const i21Max = i21x.json?.token
+  check(i21x.status === 201 && /^wgdp_[0-9a-f]{64}$/.test(i21Max || '') && i21x.json.hint === i21Max.slice(-4) && i21x.json.state === 'active', '#21: a token made, shown once', i21x.json)
+  const i21MaxId = i21x.json?.id
+  i21x = await call('GET', '/api/v1/tokens', 'max')
+  check(i21x.status === 200 && i21x.json.tokens.length === 1 && i21x.json.tokens[0].name === 'Terminal de Max' && !i21x.text.includes(i21Max) && !('token' in i21x.json.tokens[0]) && i21x.json.scope.includes('POST /api/v1/threads/{id}/gates/{id}'),
+    '#21: listed without the token itself, with what it reaches', i21x.json)
+  check((await call('GET', '/api/v1/tokens', 'ana')).json?.tokens.length === 0, '#21: each member lists her own only (an admin too)')
+  const i21Row = i21Psql(`select row_to_json(t)::text from wgd_agent.api_tokens t where id = '${i21MaxId}'`)
+  check(i21Row && !i21Row.includes(i21Max) && i21Row.includes(createHash('sha256').update(i21Max).digest('hex')), '#21: the database keeps its SHA-256, never the token', i21Row)
+  let i21J = await call('GET', '/api/v1/journal?kind=api', 'max')
+  check(i21J.json?.entries?.length === 1 && i21J.json.entries[0].action === "Création d'un jeton d'accès API" && i21J.json.entries[0].requester === 'max' && i21J.json.entries[0].approver === 'max' && /Terminal de Max/.test(i21J.json.entries[0].target) && !i21J.text.includes(i21Max) && i21J.json.entries[0].thread === null,
+    '#21: its making is journaled (who, which, never the token)', i21J.json)
+  check((await call('POST', '/api/v1/tokens', 'max', { name: ' ', days: 30 })).status === 422 && (await call('POST', '/api/v1/tokens', 'max', { name: 'x', days: 365 })).status === 422, '#21: a name and at most 90 days')
+  // Used: as its member, whoever the request claims to be; through the gateway only.
+  i21x = await i21(i21Max, 'GET', '/api/v1/me')
+  check(i21x.status === 200 && i21x.json.login === 'max' && i21x.json.role === 'member', '#21: the token speaks as its member (a claimed X-Wgd-User ignored)', i21x.json)
+  i21x = await i21(i21Max, 'GET', '/api/v1/me', undefined, BASE, { 'X-Wgd-User': 'ana' })
+  check(i21x.status === 401, '#21: straight to the agent, without the gateway\'s key: refused', i21x)
+  i21x = await i21(i21Max, 'GET', '/api/v1/me', undefined, BASE, { 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+  check(i21x.status === 200 && i21x.json.login === 'max', '#21: with the key and another login claimed: still its member', i21x.json)
+  check((await i21('wgdp_' + '0'.repeat(64), 'GET', '/api/v1/me')).status === 401, '#21: an unknown token: refused')
+  // Never more than the member's rights, never a page's management, even for an admin.
+  const i21AnaT = (await call('POST', '/api/v1/tokens', 'ana', { name: 'Script de Ana', days: 7 })).json?.token
+  const i21Out = []
+  for (const [m, p, b] of [['GET', '/api/v1/tokens'], ['POST', '/api/v1/tokens', { name: 'autre' }], ['GET', '/api/v1/journal'], ['GET', '/api/v1/connectors'], ['PUT', '/api/v1/permissions', { ask: [] }], ['GET', '/api/v1/memory/team/files'], ['DELETE', `/api/v1/threads/${randomUUID()}`], ['GET', '/api/v1/search?q=x']]) {
+    i21Out.push([m, p, (await i21(i21AnaT, m, p, b)).status])
+  }
+  check(i21Out.every((x) => x[2] === 403), '#21: an admin\'s token reaches no admin page, no token management, no deletion', i21Out)
+  const i21AnaThread = randomUUID()
+  await call('PUT', `/api/v1/threads/${i21AnaThread}`, 'ana')
+  check((await i21(i21Max, 'GET', `/api/v1/threads/${i21AnaThread}`)).status === 404 && (await i21(i21Max, 'POST', `/api/v1/threads/${i21AnaThread}/messages`, { id: randomUUID(), text: 'intrus' })).status === 404,
+    '#21: another member\'s conversation: as unknown as on the page')
+  // The terminal client: a message, its answer as it comes; the thread is the member's.
+  let i21c = await i21Chat(i21Max, 'send', 'Bonjour depuis le terminal')
+  const i21Thread = /Conversation ([0-9a-f-]{36})/.exec(i21c.err)?.[1]
+  check(i21c.code === 0 && /Bonjour à toi !/.test(i21c.out) && i21Thread, '#21: wgd-chat send: a new conversation, the answer printed', i21c)
+  i21x = await call('GET', `/api/v1/threads/${i21Thread}`, 'max')
+  check(i21x.status === 200 && i21x.json.messages.some((m) => m.role === 'user' && m.author === 'max' && m.parts.some((p) => p.text === 'Bonjour depuis le terminal')), '#21: on the page too, written by Max', i21x.json?.messages)
+  i21c = await i21Chat(i21Max, 'threads')
+  check(i21c.code === 0 && i21c.out.includes(i21Thread) && !i21c.out.includes(i21AnaThread), '#21: wgd-chat threads: hers only', i21c)
+  i21c = await i21Chat(i21Max, 'tasks')
+  check(i21c.code === 0, '#21: wgd-chat tasks', i21c)
+  // A confirmation: shown with how to answer (exit 3), answered from the terminal, journaled as hers.
+  script.push({ tool: 'site__publish', id: 'call_i21_pub', args: {} }, { text: 'Le site est publié (I21).' })
+  const i21Mcp0 = mcpCalls.length
+  i21c = await i21Chat(i21AnaT, 'send', 'Publie le site')
+  const i21T2 = /Conversation ([0-9a-f-]{36})/.exec(i21c.err)?.[1]
+  check(i21c.code === 3 && /À confirmer : site__publish/.test(i21c.out) && /wgd-chat answer \S+ call_i21_pub oui\|non/.test(i21c.out) && mcpCalls.length === i21Mcp0, '#21: a confirmation waits: shown, nothing done, exit 3', i21c)
+  i21c = await i21Chat(i21Max, 'answer', i21T2, 'call_i21_pub', 'oui')
+  check(i21c.code === 1 && mcpCalls.length === i21Mcp0, '#21: someone else\'s token cannot answer it', i21c)
+  i21c = await i21Chat(i21AnaT, 'answer', i21T2, 'call_i21_pub', 'oui')
+  check(i21c.code === 0 && /Le site est publié \(I21\)/.test(i21c.out) && mcpCalls.length === i21Mcp0 + 1 && mcpCalls.at(-1).name === 'publish' && mcpCalls.at(-1).login === 'ana', '#21: wgd-chat answer oui: the action runs as her, the answer follows', [i21c, mcpCalls.at(-1)])
+  // (site__publish is the fake server's tool: not in the journal's list; the answer is kept on the thread, as from the page.)
+  const i21Gate = (await i21(i21AnaT, 'GET', `/api/v1/threads/${i21T2}`)).json?.messages?.flatMap((m) => m.parts).find((p) => p.type === 'gate' && p.id === 'call_i21_pub')
+  check(i21Gate?.answer === 'allow', '#21: the confirmation given with a token is kept on the thread as hers, as from the page', i21Gate)
+  i21c = await i21Chat(i21AnaT, 'show', i21T2)
+  check(i21c.code === 0 && /> Publie le site/.test(i21c.out) && /site__publish/.test(i21c.out), '#21: wgd-chat show', i21c)
+  check(script.length === 0, '#21: the fake model\'s script used up', script)
+  script.length = 0
+  // Revoked: refused at once; journaled. Another's: not found.
+  check((await call('DELETE', `/api/v1/tokens/${i21MaxId}`, 'ana')).status === 404, '#21: a member\'s token is hers to revoke (not even an admin\'s)')
+  i21x = await call('DELETE', `/api/v1/tokens/${i21MaxId}`, 'max')
+  check(i21x.status === 200 && i21x.json.state === 'revoked', '#21: revoked from the page', i21x.json)
+  check((await i21(i21Max, 'GET', '/api/v1/me')).status === 401 && (await i21Chat(i21Max, 'threads')).code === 1, '#21: a revoked token no longer works, at once')
+  i21J = await call('GET', '/api/v1/journal?kind=api', 'max')
+  check(i21J.json?.entries?.[0]?.action === "Révocation d'un jeton d'accès API" && i21J.json.entries[0].approver === 'max', '#21: the revocation is journaled', i21J.json?.entries)
+  // Expired: refused.
+  const i21Exp = (await call('POST', '/api/v1/tokens', 'max', { name: 'Court', days: 1 })).json
+  check((await i21(i21Exp.token, 'GET', '/api/v1/me')).status === 200, '#21: a fresh token works')
+  i21Psql(`update wgd_agent.api_tokens set expires_at = now() - interval '1 second' where id = '${i21Exp.id}'`)
+  check((await i21(i21Exp.token, 'GET', '/api/v1/me')).status === 401 && (await call('GET', '/api/v1/tokens', 'max')).json.tokens.find((t) => t.id === i21Exp.id)?.state === 'expired', '#21: an expired token: refused, shown expired')
+  // Gone from the team: refused, revoked for good, journaled.
+  const i21Gone = (await call('POST', '/api/v1/tokens', 'max', { name: 'Avant départ', days: 7 })).json
+  const i21Members = readFileSync(join(dir, 'members.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify(JSON.parse(i21Members).filter((m) => m.login !== 'max')))
+  await sleep(1100)
+  i21x = await i21(i21Gone.token, 'GET', '/api/v1/me')
+  writeFileSync(join(dir, 'members.json'), i21Members)
+  await sleep(1100)
+  check(i21x.status === 403 && (await i21(i21Gone.token, 'GET', '/api/v1/me')).status === 401 && i21Psql(`select revoked_by from wgd_agent.api_tokens where id = '${i21Gone.id}'`) === 'départ', '#21: gone from the team: refused, and revoked (back in the team, still refused)', i21x)
+  check(i21Psql(`select count(*) from wgd_agent.journal where kind = 'api' and approver is null and detail like 'Révoqué automatiquement%'`) === '1', '#21: that revocation is journaled too')
+  // The page « Accès API »: make one, see it once, revoke it.
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const errs = []
+    const open = async (who, width) => {
+      const p = await (await b.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => errs.push(e.message))
+      p.on('dialog', (d) => d.accept())
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(`${BASE}/acces-api`, { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('form.new', { timeout: 10_000 }).catch(() => {})
+      await sleep(500)
+      return p
+    }
+    const p = await open('max', 1280)
+    check(await p.evaluate(() => [...document.querySelectorAll('a.term')].some((a) => /Accès API/.test(a.textContent))), 'browser: « Accès API » in the menu')
+    await p.type('form.new input[type=text]', 'Éditeur')
+    await p.click('form.new button[type=submit]')
+    await p.waitForSelector('.made code', { timeout: 10_000 }).catch(() => {})
+    const shown = await p.evaluate(() => document.querySelector('.made code')?.textContent ?? '')
+    check(/^wgdp_[0-9a-f]{64}$/.test(shown) && (await i21(shown, 'GET', '/api/v1/me')).json?.login === 'max', 'browser: a token made on the page, shown once, working', shown)
+    await snap(p, join(process.env.SHOTS, 'api-tokens.png'))
+    await p.reload({ waitUntil: 'domcontentloaded' })
+    await p.waitForSelector('ul li', { timeout: 10_000 }).catch(() => {})
+    await sleep(500)
+    check(await p.evaluate(() => !document.querySelector('.made') && !/wgdp_[0-9a-f]{64}/.test(document.body.innerText) && /Éditeur/.test(document.body.innerText)), 'browser: never shown again, still listed')
+    await p.evaluate(() => [...document.querySelectorAll('li')].find((li) => /Éditeur/.test(li.textContent))?.querySelector('button.danger')?.click())
+    await sleep(1000)
+    check((await i21(shown, 'GET', '/api/v1/me')).status === 401 && await p.evaluate(() => /Révoqué/.test(document.body.innerText)), 'browser: revoked from the page: refused at once')
+    const ph = await open('max', 390)
+    check(await ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: the page fits a phone', await ph.evaluate(() => document.documentElement.scrollWidth))
+    await snap(ph, join(process.env.SHOTS, 'api-tokens-phone.png'))
+    check(errs.length === 0, 'browser: no page errors on « Accès API »', errs)
+    await b.close()
+  }
+  // Off again: every token refused.
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  check((await i21(i21AnaT, 'GET', '/api/v1/me')).status === 403, '#21: the module off: a live token is refused')
+  i21Gw.close()
 
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,

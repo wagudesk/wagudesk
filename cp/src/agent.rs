@@ -13,7 +13,9 @@
 //!
 //! Its env: AGENT_GATEWAY_KEY (gopass <id>/agent-gateway-key, made once:
 //! the gateway adds it, the agent checks it), AGENT_DIR, AGENT_MEMORY_CARDS
-//! (customer.toml [agent] memory = "cards": "cards", else empty; docs/MEMORY.md §12).
+//! (customer.toml [agent] memory = "cards": "cards", else empty; docs/MEMORY.md §12),
+//! AGENT_API_TOKENS (customer.toml [modules] api: on, else off; the
+//! members' personal API tokens, docs/BACKLOG.md 19).
 
 use crate::util::{secret_get, secret_put, random_hex, write_private_replace};
 use crate::Ctx;
@@ -37,7 +39,21 @@ impl Ctx {
                 k
             }
         };
-        Ok(vec![("AGENT_GATEWAY_KEY", key), ("AGENT_DIR", self.agent_dir(id).display().to_string()), ("AGENT_MEMORY_CARDS", memory_env(self.memory(id)?).into())])
+        Ok(vec![
+            ("AGENT_GATEWAY_KEY", key),
+            ("AGENT_DIR", self.agent_dir(id).display().to_string()),
+            ("AGENT_MEMORY_CARDS", memory_env(self.memory(id)?).into()),
+            ("AGENT_API_TOKENS", if self.api_tokens(id)? { "on" } else { "off" }.into()),
+        ])
+    }
+
+    /// customer.toml [modules] api: the members' personal API tokens
+    /// (agent/src/tokens.rs); off when there is no workspace yet.
+    pub fn api_tokens(&self, id: &str) -> Result<bool> {
+        if !self.ws(id).join("customer.toml").exists() {
+            return Ok(false);
+        }
+        Ok(self.customer_file(id)?.modules.api)
     }
 
     /// customer.toml [agent] memory (files when there is no workspace yet;
@@ -122,5 +138,17 @@ mod tests {
         assert_eq!(cf.agent.memory, crate::MemoryMode::Files);
         let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nmemory = \"cards\"\n").unwrap();
         assert_eq!(super::memory_env(cf.agent.memory), "cards");
+    }
+
+    #[test]
+    fn api_module() {
+        // Personal API tokens: off unless [modules] api = true.
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n").unwrap();
+        assert!(!cf.modules.api);
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[modules]\napi = true\n").unwrap();
+        assert!(cf.modules.api && cf.modules.code);
+        assert!(crate::team::MODULES.contains(&"api"));
+        let s = crate::team::Settings { modules: vec![("api".into(), true)], ..Default::default() };
+        assert!(crate::team::edit_settings("[customer]\nid = \"x\"\nname = \"X\"\n", &s).unwrap().contains("api = true"));
     }
 }

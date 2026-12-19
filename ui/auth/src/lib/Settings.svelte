@@ -11,6 +11,7 @@
     ['mail', 'Mail', 'les boîtes de customer.toml (mots de passe : « Secrets »)'],
     ['dns', 'DNS', 'les zones de customer.toml (jeton : « Secrets »)'],
     ['compta', 'Compta', 'le Dolibarr de l\'équipe (clé : « Secrets »)'],
+    ['api', 'Accès API', 'chaque membre peut créer un jeton personnel pour piloter ses conversations depuis un terminal ou un script (page « Accès API » du chat)'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

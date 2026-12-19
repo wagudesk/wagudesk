@@ -99,7 +99,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 16. Import depuis un autre assistant (M)
 - [ ] 17. Exécution persistante hors du navigateur (L) — la VM serveur existe (lot 4, 2026-12-12) pour les tâches planifiées et de fond, et dans les conversations au choix (§6b, 2026-12-19) ; manque : lancer un job depuis le chat sans tâche, journaux et conservation affichés
 - [ ] 18. Actions composées sans le modèle (L)
-- [ ] 19. API et CLI de pilotage, IDE (M–L)
+- [x] 19. API et CLI de pilotage, IDE (M–L) — fait le 2026-12-19 (GitHub #21, branche `feat/issue-21-api`, pas encore en prod) : module `api` (éteint par défaut), page « Accès API » (jeton personnel montré une fois, haché, 30 jours par défaut, 90 au plus, révocable, journalisé), liste fermée de routes (ses conversations : envoyer, suivre, confirmer, arrêter ; ses tâches), client `scripts/wgd-chat`. docs/PROJECT.md §4 « Accès API ». Hors MVP : ACP ou MCP pour éditeurs (note dans la fiche)
 - [ ] 20. Voix et transcription (M)
 - [ ] 21. Application native (L) — existe : manifeste PWA
 - [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
