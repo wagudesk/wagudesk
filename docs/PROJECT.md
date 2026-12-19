@@ -1405,6 +1405,35 @@ cards » when its folder holds a `.md` (its `README.md` too). Without the
 setting nothing changes: no card tool, no migration, a `fiches/` folder
 is a folder like any other.
 
+**Import from another assistant** (docs/BACKLOG.md 16, issue #18; with
+the same setting, a memory in cards only). The page « Mémoire »,
+« Importer » (one's own memory; the team's for an admin only, a member
+imports into hers then « Partager avec l'équipe » card by card): the
+person chooses files, a folder or an archive (`.zip`, `.tar`, `.tar.gz`,
+unpacked in the browser, `ui/src/lib/archive.js`), or pastes text. Read:
+**Hermes Agent** (`memories/MEMORY.md`, `memories/USER.md`, entries
+between `§` lines), **OpenClaw** (`MEMORY.md`, `USER.md` cut like a
+context.md, `memory/YYYY-MM-DD.md` daily logs as notes not ticked by
+default), the `skills/**/SKILL.md` of both (name and description kept,
+other header keys such as `allowed-tools` left out and said), and loose
+Markdown, text (one memory per line: ChatGPT's or Claude's memories
+copied) or JSON lists. Never read by the page, only named: `.env*`,
+`auth.json`, `openclaw.json`, `credentials/`, keys; left out by the
+server: conversations, settings, the other assistant's persona and
+operating instructions (`SOUL.md`, `AGENTS.md`…), a skill's other files.
+An element with a secret, an e-mail address or a phone number is refused
+(its text not sent back). `POST /api/v1/memory/{scope}/import
+{dry_run: true, files}` sorts it out without the model and writes nothing
+(`agent/src/import.rs`): each element `new`, `same` (already there) or
+`conflict` (a card with that title, a skill with that name); the person
+ticks them (« Tout cocher »), a conflict only by an explicit « Ajouter à
+côté » or « Remplacer ». `{dry_run: false, expect, format, items}`
+writes them in one commit on main as the preview read it (409 if the
+memory moved), `source: import`, tag `import`, trailer `Wagu-Import:
+<hermes|openclaw|mixte|fichiers>`; the memory's history shows it and
+« Annuler ce changement » undoes it. Limits: 2000 files, 3 MiB of text,
+256 KiB per file, 300 elements per import.
+
 New teams: the template (`template/workspace/assistant/`) holds both
 forms, `context.md` + `notes/README.md` and `fiches/README.md` + one
 example card (`fiches/l-equipe.md`, a `fait`); `new-customer` /

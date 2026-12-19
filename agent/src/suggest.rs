@@ -102,7 +102,7 @@ fn similar<'a>(name: &str, description: &str, skills: &'a [SkillRef]) -> Option<
 /// Customer contact data that a general skill has no use for: an e-mail
 /// address or a phone number (nine digits or more, with spaces, dots,
 /// dashes or slashes between them). None: none seen.
-fn contact_data(text: &str) -> Option<&'static str> {
+pub(crate) fn contact_data(text: &str) -> Option<&'static str> {
     for w in text.split(|c: char| c.is_whitespace() || "<>()[],;\"'`".contains(c)) {
         if let Some((user, host)) = w.split_once('@') {
             let host = host.trim_end_matches('.');
