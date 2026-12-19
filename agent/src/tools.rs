@@ -89,6 +89,10 @@ pub struct ToolsFile {
     /// with customer.toml [modules] procedures (and mail and compta).
     #[serde(default)]
     pub procedures: bool,
+    /// The export of trajectories (trajectory.rs, docs/BACKLOG.md 24): on
+    /// with customer.toml [modules] trajectories.
+    #[serde(default)]
+    pub trajectories: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]

@@ -104,7 +104,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 21. Application native (L) — existe : manifeste PWA
 - [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
 - [ ] 23. Matériel et MQTT (L)
-- [ ] 24. Export de trajectoires pour l'évaluation (M–L) — existe : faux modèle scripté des tests
+- [x] 24. Export de trajectoires pour l'évaluation (M–L) — fait le 2026-12-19 (branche feat/issue-26-export, agent/src/trajectory.rs, page « Évaluation ») : format `wagudesk-trajectory/1` (JSON Lines, messages OpenAI, issue attendue), 5 cas standards synthétiques, export de conversations choisies (propriétaire, ou admin pour une tâche d'équipe) masqué sur le serveur (secrets toujours, e-mails et téléphones par défaut, résultats coupés), aperçu puis consentement à chaque fois, fichier téléchargé, journalisé ; `wgd-agent replay` rejoue un corpus contre un autre modèle, outils simulés ; éteint par défaut (`[modules] trajectories`). Reste : l'allumer pour une équipe, un essai de rejeu avec de vrais modèles
 
 Premier lot recommandé : 01 + 02, puis 03 à l'essai, puis le pilote 04 ; 06 si le pilote montre des étapes perdues.
 

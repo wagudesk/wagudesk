@@ -5655,6 +5655,158 @@ tools = ["search"]
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
   x = await call('POST', i18Url, 'lea', { dry_run: true, files: i18Files })
   check(x.status === 404, `without AGENT_MEMORY_CARDS: no import (${x.status})`)
+
+  // ---------- B24 (issue #26): trajectories for the evaluation of models ----------
+  const i26Members = readFileSync(join(dir, 'members.json'), 'utf8')
+  const i26Tools = readFileSync(join(dir, 'tools.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify([
+    { login: 'ana', email: 'ana@atelier.example', name: 'Ana Lopes', role: 'admin', bearer: 'wmcp_ana_0123456789' },
+    { login: 'max', email: 'max@atelier.example', name: 'Max', role: 'member' },
+    { login: 'lea', email: 'lea@atelier.example', name: 'Léa', role: 'member' },
+  ]))
+  const i26Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  await sleep(50)
+  x = await call('GET', '/api/v1/trajectories', 'ana')
+  const i26Me0 = (await call('GET', '/api/v1/me', 'ana')).json
+  check(x.status === 404 && i26Me0?.trajectories === false, `B24: off by default (no module): no route (${x.status}), nothing in the page`, x.json)
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify({ ...JSON.parse(i26Tools), trajectories: true }))
+  await sleep(50)
+  check((await call('GET', '/api/v1/me', 'ana')).json?.trajectories === true, 'B24: on with tools.json `trajectories` (customer.toml [modules] trajectories)')
+  // A conversation of Ana's: a tool result with an e-mail, a phone, a key, and long.
+  const I26T = randomUUID()
+  await call('PUT', `/api/v1/threads/${I26T}`)
+  const i26Secret = 'sk-I26SECRETabcdefghijklmnopqrstuv'
+  script.push({ tool: 'site__echo', args: { text: `Contact ana@atelier.example, tel +41 79 123 45 67, clé ${i26Secret}. ${'x'.repeat(3000)}` } }, { text: 'Fini (I26-END), écrire à max@atelier.example.' })
+  await turn(I26T, { text: 'Fais écho (I26-ASK)' })
+  const i26Calls = mcpCalls.length
+  x = await call('GET', '/api/v1/trajectories', 'ana')
+  check(x.status === 200 && x.json.threads.some((t) => t.id === I26T && !t.team) && x.json.format === 'wagudesk-trajectory/1' && x.json.standard === 5, 'B24: GET /trajectories: my conversations to choose from, the format, the standard cases', x.json)
+  x = await call('POST', '/api/v1/trajectories/preview', 'ana', { threads: [I26T], result_max: 500 })
+  const i26P = x.json
+  const i26C = i26P?.cases?.[0]
+  const i26Txt = JSON.stringify(i26P ?? {})
+  const i26Tool = i26C?.messages?.find((m) => m.role === 'tool')
+  check(x.status === 200 && i26C?.format === 'wagudesk-trajectory/1' && i26C.source === 'conversation' && i26C.messages[0].role === 'user' && /I26-ASK/.test(i26C.messages[0].content)
+    && i26C.messages.some((m) => m.role === 'assistant' && m.tool_calls?.[0]?.function?.name === 'site__echo') && i26Tool && /\[… coupé : \d+ caractères de plus\]/.test(i26Tool.content)
+    && JSON.stringify(i26C.expected.tools) === '["site__echo"]' && /I26-END/.test(i26C.expected.answer) && i26C.tools[0]?.function?.name === 'site__echo' && i26C.models.includes('test/model') && i26C.usage.output_tokens > 0,
+  'B24: preview: the request, the call, its result (cut at the size picked), the expected tools and answer, the model and tokens', i26C)
+  check(!/ana@atelier\.example|max@atelier\.example|\+41 79 123|I26SECRET|PERSONA|SYSTEM/.test(i26Txt) && /\[e-mail masqué\]/.test(i26Txt) && /\[téléphone masqué\]/.test(i26Txt) && /\[secret masqué\]/.test(i26Txt)
+    && i26P.redactions.secrets >= 1 && i26P.redactions.emails >= 2 && i26P.redactions.phones >= 1 && i26P.redactions.results_cut >= 1 && typeof i26P.digest === 'string',
+  'B24: masked on the server: secrets always, e-mails and phones by default; no persona; the redactions counted', i26P?.redactions)
+  x = await call('POST', '/api/v1/trajectories/preview', 'ana', { threads: [I26T], mask_contacts: false })
+  check(x.status === 200 && /ana@atelier\.example/.test(JSON.stringify(x.json)) && !/I26SECRET/.test(JSON.stringify(x.json)), 'B24: contacts kept when asked; a secret never', x.json?.redactions)
+  x = await call('GET', '/api/v1/journal?kind=export', 'ana')
+  check(x.status === 200 && x.json.entries.length === 0, 'B24: a preview writes nothing, journals nothing', x.json)
+  // The export: consent, then the digest of the preview reviewed.
+  x = await call('POST', '/api/v1/trajectories/export', 'ana', { threads: [I26T], result_max: 500, digest: i26P.digest })
+  const i26NoConsent = x.status
+  x = await call('POST', '/api/v1/trajectories/export', 'ana', { threads: [I26T], result_max: 2000, digest: i26P.digest, consent: true })
+  const i26Stale = x.status
+  x = await call('POST', '/api/v1/trajectories/export', 'ana', { threads: [I26T], result_max: 500, consent: true })
+  check(i26NoConsent === 400 && i26Stale === 409 && x.status === 409, `B24: no consent: 400 (${i26NoConsent}); not the preview reviewed, or none: 409 (${i26Stale}, ${x.status}); nothing journaled`, x.json)
+  let i26Res = await fetch(`${BASE}/api/v1/trajectories/export`, { method: 'POST', headers: H('ana'), body: JSON.stringify({ threads: [I26T], result_max: 500, digest: i26P.digest, consent: true, notes: { 'conv-01': 'Appeler site__echo une fois (I26-NOTE), écrire à ana@atelier.example' } }) })
+  const i26File = await i26Res.text()
+  const i26Line = i26File.trim().split('\n').map((l) => JSON.parse(l))
+  check(i26Res.status === 200 && /application\/x-ndjson/.test(i26Res.headers.get('content-type') || '') && /attachment; filename="wagudesk-trajectoires-\d{4}-\d\d-\d\d\.jsonl"/.test(i26Res.headers.get('content-disposition') || '')
+    && i26Line.length === 1 && /I26-NOTE/.test(i26Line[0].expected.note) && !/ana@atelier/.test(i26File) && !/I26SECRET/.test(i26File) && JSON.stringify(i26Line[0].messages) === JSON.stringify(i26C.messages),
+  'B24: the export: a JSON Lines file to download, as the preview showed it, with the expected outcome written (masked too)', [i26Res.status, i26File.slice(0, 300)])
+  x = await call('GET', '/api/v1/journal?kind=export', 'ana')
+  const i26J = x.json?.entries?.[0]
+  check(x.json?.entries?.length === 1 && i26J.action === 'Export de trajectoires' && i26J.requester === 'ana' && i26J.approver === 'ana' && i26J.asked === true && i26J.state === 'executed' && i26J.thread === I26T && /e-mails et téléphones masqués/.test(i26J.target),
+    'B24: the export journaled: who, which conversation, how masked, her consent', x.json)
+  // Who may export: the owner; not someone else (404), not an invitee (403).
+  x = await call('POST', '/api/v1/trajectories/preview', 'max', { threads: [I26T] })
+  const i26Other = x.status
+  await call('PUT', `/api/v1/threads/${I26T}/shares/max`, 'ana', { role: 'read', acknowledged: true })
+  x = await call('POST', '/api/v1/trajectories/preview', 'max', { threads: [I26T] })
+  check(i26Other === 404 && x.status === 403, `B24: someone else's conversation: 404 (${i26Other}); shared with me: 403, only its owner exports it (${x.status})`, x.json)
+  await call('DELETE', `/api/v1/threads/${I26T}/shares/max`, 'ana')
+  // A team task's run as Max: an admin exports it, a member does not; Max sees it in his journal.
+  const I26TT = randomUUID()
+  i26Psql(`insert into wgd_agent.threads (id, owner, title, kind) values ('${I26TT}', 'max', 'Stock du mois (I26-TEAM)', 'scheduled'); insert into wgd_agent.schedule_runs (task, due, owner, trigger, thread_id) values ('team:tasks/i26.md', 'i26', 'max', 'schedule', '${I26TT}')`)
+  x = await call('GET', '/api/v1/trajectories', 'ana')
+  const i26Team = x.json?.threads?.find((t) => t.id === I26TT)
+  x = await call('POST', '/api/v1/trajectories/preview', 'lea', { threads: [I26TT] })
+  const i26Lea = x.status
+  x = await call('POST', '/api/v1/trajectories/preview', 'ana', { threads: [I26TT] })
+  const i26TP = x.json
+  x = await call('POST', '/api/v1/trajectories/export', 'ana', { threads: [I26TT], digest: i26TP?.digest, consent: true })
+  const i26TE = x.status
+  x = await call('GET', '/api/v1/journal?kind=export', 'max')
+  check(i26Team?.team === true && i26Team.owner_name === 'Max' && i26Lea === 404 && i26TP?.cases?.[0]?.title === 'Stock du mois (I26-TEAM)' && i26TE === 200 && x.json?.entries?.some((e) => e.requester === 'ana' && e.thread === I26TT),
+    `B24: a team task's run: an admin exports it, a member may not (${i26Lea}); its owner sees the export in his journal`, [i26Team, x.json?.entries])
+  // The standard cases: synthetic, no team data.
+  i26Res = await fetch(`${BASE}/api/v1/trajectories/standard.jsonl`, { headers: H('max') })
+  const i26Std = await i26Res.text()
+  const i26StdCases = i26Std.trim().split('\n').map((l) => JSON.parse(l))
+  check(i26Res.status === 200 && i26StdCases.length === 5 && i26StdCases.every((c) => c.format === 'wagudesk-trajectory/1' && c.source === 'synthetic' && c.expected) && !/atelier|Ana|I26/.test(i26Std),
+    'B24: the standard cases: 5 synthetic cases, no data of the team', i26Std.slice(0, 200))
+  // Replayed against a model, tools simulated: nothing real happens.
+  const i26Corpus = join(dir, 'i26-corpus.jsonl')
+  writeFileSync(i26Corpus, i26File)
+  const i26Replay = (file, extra = []) => new Promise((ok) => {
+    const p = spawn(process.env.WGD_AGENT_BIN ?? 'target/release/wgd-agent', ['replay', file, '--model', 'test/model', ...extra], { env: { PATH: process.env.PATH, LLM_API_KEY: 'or-test-key', LLM_MODEL: 'other/model', LLM_BASE_URL: `${apiUrl}/api/v1`, RUST_LOG: 'warn' } })
+    let out = '', err = ''
+    p.stdout.on('data', (d) => { out += d }); p.stderr.on('data', (d) => { err += d })
+    p.on('close', (code) => ok({ code, out, err }))
+  })
+  const i26Req = requests.length
+  const i26Jn = i26Psql('select count(*) from wgd_agent.journal')
+  script.push({ tool: 'site__echo', args: { text: 'rejeu' } }, { text: 'Rejoué (I26-REPLAY).' })
+  let i26R = await i26Replay(i26Corpus)
+  let i26Rep = i26R.out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  const i26Sent = JSON.stringify(requests.slice(i26Req))
+  check(i26R.code === 0 && i26Rep.length === 1 && i26Rep[0].same_tools === true && i26Rep[0].simulated_calls === 1 && /I26-REPLAY/.test(i26Rep[0].answers.join(' ')) && requests.length - i26Req === 2
+    && /\[e-mail masqué\]/.test(i26Sent) && /I26-ASK/.test(i26Sent) && mcpCalls.length === i26Calls && i26Psql('select count(*) from wgd_agent.journal') === i26Jn && /1 cas rejoués avec test\/model/.test(i26R.err),
+  'B24: `wgd-agent replay`: the case replayed against another model, its tool answered from the record (no MCP call, nothing journaled), a report', [i26R, i26Rep])
+  const i26StdFile = join(dir, 'i26-standard.jsonl')
+  writeFileSync(i26StdFile, i26Std)
+  i26R = await i26Replay(i26StdFile)
+  i26Rep = i26R.out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  check(i26R.code === 0 && i26Rep.length === 5 && i26Rep.find((r) => r.id === 'std-01-presentation')?.same_tools === true && i26Rep.filter((r) => r.same_tools).length === 1 && mcpCalls.length === i26Calls,
+    'B24: the standard cases replayed (a model that calls no tool: 1 of 5 with the same tools)', i26R.err)
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i26b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i26err = []
+    const i26page = async (w) => {
+      const p = await i26b.newPage()
+      p.on('pageerror', (e) => i26err.push(e.message))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await p.setViewport({ width: w, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + '/evaluation', { waitUntil: 'domcontentloaded' })
+      return p
+    }
+    const i26until = async (p, f, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f); if (v) return v; await sleep(100) } return v }
+    const ep = await i26page(1280)
+    await i26until(ep, () => document.querySelectorAll('ul.threads li label').length > 0)
+    const i26Link = await ep.evaluate(() => !!document.querySelector('aside a[href$="/evaluation"]'))
+    await ep.evaluate(() => [...document.querySelectorAll('ul.threads li label')].find((l) => /Fais écho|I26/.test(l.textContent) || true)?.querySelector('input')?.click())
+    await ep.evaluate(() => [...document.querySelectorAll('.col > section button')].find((b) => b.textContent.startsWith('Préparer'))?.click())
+    await i26until(ep, () => document.querySelector('.preview .case'))
+    const i26Before = await ep.evaluate(() => [...document.querySelectorAll('.preview button')].find((b) => b.textContent.includes('Télécharger'))?.disabled)
+    await snap(ep, join(process.env.SHOTS, 'evaluation-apercu.png'))
+    await ep.evaluate(() => document.querySelector('.consent input').click())
+    const i26After = await ep.evaluate(() => [...document.querySelectorAll('.preview button')].find((b) => b.textContent.includes('Télécharger'))?.disabled)
+    await ep.evaluate(() => [...document.querySelectorAll('.preview button')].find((b) => b.textContent.includes('Télécharger'))?.click())
+    const i26Done = await i26until(ep, () => document.querySelector('.ok')?.innerText)
+    check(i26Link && i26Before === true && i26After === false && /Téléchargé : wagudesk-trajectoires-.*\.jsonl \(1 cas\)/.test(i26Done || '') && i26err.length === 0,
+      'browser: « Évaluation »: choose, preview, the download only after the consent box; said done; no page error', [i26Link, i26Before, i26After, i26Done, i26err])
+    await snap(ep, join(process.env.SHOTS, 'evaluation-fait.png'))
+    const eph = await i26page(390)
+    await i26until(eph, () => document.querySelectorAll('ul.threads li label').length > 0)
+    await eph.evaluate(() => document.querySelector('ul.threads li label input')?.click())
+    await eph.evaluate(() => [...document.querySelectorAll('.col > section button')].find((b) => b.textContent.startsWith('Préparer'))?.click())
+    await i26until(eph, () => document.querySelector('.preview .case'))
+    check(await eph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser: « Évaluation » on a phone, fits', await eph.evaluate(() => document.documentElement.scrollWidth))
+    await snap(eph, join(process.env.SHOTS, 'evaluation-phone.png'))
+    await i26b.close()
+  }
+  writeFileSync(join(dir, 'tools.json'), i26Tools)
+  writeFileSync(join(dir, 'members.json'), i26Members)
+  await sleep(50)
+  x = await call('GET', '/api/v1/trajectories/standard.jsonl', 'ana')
+  check(x.status === 404, `B24: the module off again: no route (${x.status})`)
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

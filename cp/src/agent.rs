@@ -8,7 +8,8 @@
 //!   agent/src/vm, agent/src/memory.rs), and `issues_repo` (wagudesk.toml
 //!   [github] issues_repo: where improvement notes are published), and
 //!   `procedures: true` with customer.toml [modules] procedures (and mail
-//!   and compta: agent/src/procedure.rs);
+//!   and compta: agent/src/procedure.rs), and `trajectories: true` with
+//!   [modules] trajectories (agent/src/trajectory.rs);
 //! - github.token (on the server only): the GitHub App's token for draft
 //!   pull requests, written and renewed by cp/src/gh_app.rs (`renew_agent`)
 //!   when the team's installation has the permissions; absent otherwise.
@@ -124,6 +125,10 @@ impl Ctx {
         // the two modules they use; absent, off.
         if cf.modules.procedures && cf.modules.mail && cf.modules.compta {
             tools["procedures"] = json!(true);
+        }
+        // The export of trajectories (agent/src/trajectory.rs): absent, off.
+        if cf.modules.trajectories {
+            tools["trajectories"] = json!(true);
         }
         Ok((serde_json::to_string_pretty(&members)? + "\n", serde_json::to_string_pretty(&tools)? + "\n"))
     }

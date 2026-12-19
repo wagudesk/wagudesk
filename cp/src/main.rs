@@ -387,7 +387,7 @@ enum TeamCommand {
     Set {
         #[arg(long)]
         name: Option<String>,
-        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, browser, procedures, telegram); repeat.
+        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, browser, procedures, telegram, trajectories); repeat.
         #[arg(long = "module")]
         modules: Vec<String>,
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
@@ -844,7 +844,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, browser: false, procedures: false, telegram: false }
+        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, browser: false, procedures: false, telegram: false, trajectories: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -889,6 +889,12 @@ pub struct Modules {
     /// in there. Off unless `browser = true` (and sites listed).
     #[serde(default)]
     pub browser: bool,
+    /// The export of conversations as trajectories for the evaluation of
+    /// models (agent/src/trajectory.rs, docs/BACKLOG.md 24): reviewed,
+    /// masked, downloaded by the person, journaled. Off unless
+    /// `trajectories = true`.
+    #[serde(default)]
+    pub trajectories: bool,
 }
 /// customer.toml [browser]: the sites the interactive browser may open,
 /// "portail.example.ch" (that host) or "*.example.ch" (its subdomains).

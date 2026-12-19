@@ -459,6 +459,44 @@ before the switch; the code is the reference).
   `PUT /api/v1/telegram {notify}`. `AGENT_TELEGRAM_API` (default
   `https://api.telegram.org`; the tests' fake one), `AGENT_PUBLIC_URL`
   (the links; compose: `https://chat-<id>.<domain>`).
+- **Trajectories for the evaluation of models** (`trajectory.rs`,
+  docs/BACKLOG.md 24, issue #26): off unless customer.toml `[modules]
+  trajectories = true` (wgd-cp writes `"trajectories": true` in
+  tools.json; `GET /api/v1/me` `trajectories`; page « Évaluation »).
+  Format `wagudesk-trajectory/1`: JSON Lines, one case per line: `format`,
+  `id`, `source` (`synthetic` | `conversation`), `title`, `created`,
+  `models` (the runs' models), `usage` {input_tokens, output_tokens},
+  `tools` (OpenAI function definitions; from a conversation: the names
+  and argument names seen, no schema), `messages` (OpenAI chat
+  completions: `user`, `assistant` with `tool_calls` and the `model` that
+  answered when known, `tool` with `tool_call_id`, `error: true` when the
+  call failed or was refused; `system` only in the standard cases),
+  `expected` {tools (called, in order), forbidden_tools, answer, note},
+  `redactions` {secrets, emails, phones, results_cut}. Standard cases:
+  `agent/eval-cases.jsonl` (5, a fictitious company, built in; `GET
+  /api/v1/trajectories/standard.jsonl`). From conversations: `GET
+  /api/v1/trajectories` (those I may export: mine, and for an admin the
+  runs of team tasks; 200 at most), `POST /api/v1/trajectories/preview`
+  {threads (50 at most), mask_contacts (default true), result_max (200 to
+  20 000, default 2000)} → {cases, digest, redactions} (nothing written,
+  nothing journaled), `POST /api/v1/trajectories/export` {same, digest,
+  consent: true, notes {case id: expected outcome}} → the file
+  (`attachment`), 400 without consent, 409 when the conversations no
+  longer give the digest reviewed; only by the owner (an invitee: 403) or
+  an admin for a team task's run. Masked on the server: what wgd_secrets
+  sees (a key word, else its line, a PEM block; always), e-mails and
+  phones (by default), tool results and argument strings cut; not
+  exported: the persona, the memory, messages the person does not see,
+  thinking, images and files (said by a placeholder), logins. Journaled:
+  kind `export`, « Export de trajectoires », one entry per conversation
+  (requester and approver: who exported; its owner sees it too).
+  Replay: `wgd-agent replay <corpus.jsonl> [--model <id>] [--system
+  <file>] [--max-steps <n>] [--out <report.jsonl>]` (LLM_* as the
+  server; no database, no MCP server): each case's user messages in turn,
+  a tool call answered with the result recorded for that tool in order
+  (else « no recorded result », as an error), a report line per case
+  (tools called and expected, `same_tools`, `forbidden_called`, answers,
+  tokens) and a summary on stderr.
 - **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
   `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
   `threads.follow`; `messages.author`): a conversation's owner invites a
@@ -966,7 +1004,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —, trajectories — the export for the evaluation of models, docs/BACKLOG.md 24 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1147,7 +1185,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram; `[browser] sites` (the interactive browser's allowed sites, §4) |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram/trajectories; `[browser] sites` (the interactive browser's allowed sites, §4) |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
