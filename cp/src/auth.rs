@@ -241,16 +241,30 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
             remote::put_private(ctx, "auth/llm/llm.env", &crate::llm::central_env(ctx)?)?;
             remote::put_private(ctx, "auth/llm/config.json", &crate::llm::central_config(ctx, None)?)?;
         }
+        // wgd-shot beside it (the page renderer), when a team has the module.
+        let shot = ctx.shot_central();
+        if shot {
+            remote::ensure_dir(ctx, "auth/shot")?;
+            remote::put_private(ctx, "auth/shot/config.json", &crate::shot::config(ctx, None)?)?;
+        }
         // Its images built here and shipped (cp/src/images.rs): no build there.
-        let names: Vec<&str> = crate::images::AUTH.iter().chain(if llm { crate::images::LLM } else { &[] }).copied().collect();
+        let names: Vec<&str> = crate::images::AUTH
+            .iter()
+            .chain(if llm { crate::images::LLM } else { &[] })
+            .chain(if shot { crate::images::SHOT } else { &[] })
+            .copied()
+            .collect();
         let refs = crate::images::deliver(ctx, &names)?;
         let images: String = crate::images::env(&refs).iter().map(|(k, v)| format!("{k}='{v}' ")).collect();
+        let profiles: Vec<&str> = [(llm, "llm"), (shot, "shot")].iter().filter(|(on, _)| *on).map(|(_, p)| *p).collect();
         run(remote::ssh(
             ctx,
             &format!(
-                "cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' {} {images}\
+                "cd '{d}/app/stack/auth' && AUTH_ENV='{d}/auth/auth.env' AUTH_DIR='{d}/auth' COMPOSE_PROFILES='{}' {} {} {images}\
                  LOG_DRIVER={} docker compose up -d --no-build --quiet-pull",
-                if llm { format!("COMPOSE_PROFILES=llm LLM_ENV='{d}/auth/llm/llm.env' LLM_DIR='{d}/auth/llm'") } else { String::new() },
+                profiles.join(","),
+                if llm { format!("LLM_ENV='{d}/auth/llm/llm.env' LLM_DIR='{d}/auth/llm'") } else { String::new() },
+                if shot { format!("SHOT_DIR='{d}/auth/shot'") } else { String::new() },
                 if ctx.cfg.otel.enabled { "journald" } else { "json-file" }
             ),
         ))?;
@@ -258,6 +272,9 @@ pub fn up(ctx: &Ctx, remote_: bool) -> Result<()> {
             connect(ctx, &id, true)?;
             if llm {
                 crate::llm::central_connect(ctx, &id)?;
+            }
+            if shot && ctx.shot_on(&id) {
+                crate::shot::connect(ctx, &id)?;
             }
         }
         remote::push_edge(ctx)?;

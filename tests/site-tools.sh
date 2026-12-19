@@ -13,7 +13,9 @@
 # a proposal per site, its own live folder, the check keeps a proposal on
 # its site, a site removed on main); photos (GitHub #29, #2): photo_upload
 # of a chat attachment into a proposal, image_read of a site photo and of a
-# web address (a fake vision model and web server, node). Needs hugo, git,
+# web address (a fake vision model and web server, node); page_screenshot
+# (issue #3) through wgd-shot when CHROMIUM=<chromium> is set (SHOT_BIN, by
+# default beside mcp-site; openssl for the fake live site). Needs hugo, git,
 # jq, curl, node.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -350,5 +352,62 @@ r=$(call admin site_overview '{}'); check "overview: one site again" "$r" '(.tex
 del=$(git -C "$G" ls-tree -r --name-only main -- sites/main | jq -Rnc '[inputs | {path: ., content: null}]')
 r=$(ik commit "$(jq -nc --argjson c "$del" --arg e "$(git -C "$G" rev-parse main)" '{repo:"workspace",branch:"main",expect:$e,who:{login:"aline"},message:"no",changes:$c}')")
 check "main is never removed" "{\"r\":$(jq -Rs . <<<"$r")}" '.r | test("cannot be removed")'
+
+# ---- page_screenshot (issue #3): the server's renderer (wgd-shot) with a
+# real Chromium (CHROMIUM=…), the live site faked over HTTPS (self-signed).
+r=$(curl -s -H "Authorization: Bearer $M" -H "Mcp-Session-Id: $SM" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":99,"method":"tools/list"}' "$U" | sed -n 's/^data: //p' | jq -c '{names: [.result.tools[].name]}')
+check "page_screenshot: not offered without the module (no SHOT_URL)" "$r" '(.names | index("page_check")) and (.names | index("page_screenshot") | not)'
+if [ -n "${CHROMIUM:-}" ]; then
+  sbin=${SHOT_BIN:-$(dirname "$bin")/wgd-shot}
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$t/k.pem" -out "$t/c.pem" -days 1 -subj /CN=site.test -addext subjectAltName=DNS:site.test 2>/dev/null
+  cat >"$t/live.mjs" <<'JS'
+import https from 'node:https'
+import fs from 'node:fs'
+const d = process.argv[2]
+const s = https.createServer({ key: fs.readFileSync(`${d}/k.pem`), cert: fs.readFileSync(`${d}/c.pem`) }, (req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/html' })
+  res.end('<!doctype html><body style="background:#eee"><h1 id=t>Atelier</h1><script>document.getElementById("t").textContent = "Atelier (JS)"</script>')
+})
+s.listen(0, '127.0.0.1', () => console.log(s.address().port))
+JS
+  node "$t/live.mjs" "$t" >"$t/live.port" &
+  lpid=$!
+  for _ in $(seq 50); do [ -s "$t/live.port" ] && break; sleep 0.1; done
+  SK="shot-key-$RANDOM$RANDOM$RANDOM"
+  printf '{"teams":{"test":{"key_sha256":"%s","hosts":["site.test"]}}}' "$(h "$SK")" >"$t/shot.json"
+  sport=$((port + 2)); mport=$((port + 3))
+  LISTEN=127.0.0.1:$sport SHOT_CONFIG=$t/shot.json SHOT_CONNECT=127.0.0.1:$(cat "$t/live.port") SHOT_INSECURE_TLS=1 RUST_LOG=warn "$sbin" &
+  spid=$!
+  LISTEN=127.0.0.1:$mport MCP_USERS_FILE=$t/etc/users.json WORK_DIR=$t/work WWW_DIR=$t/www GIT_URL=http://127.0.0.1:$gport INTERNAL_KEY=$KEY \
+    HUGO_LOCK=$here/mcp/site/hugo-lock.toml SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn \
+    ATTACH_ROOT=$t/attach LLM_API_KEY=test-key LLM_BASE_URL=http://127.0.0.1:$fport/v1 VISION_MODEL=fake \
+    SHOT_URL=http://127.0.0.1:$sport SHOT_KEY=$SK "$bin" &
+  mpid=$!
+  trap 'kill $pid $gpid $fpid $lpid $spid $mpid 2>/dev/null || true; rm -rf "$t"' EXIT
+  for _ in $(seq 50); do curl -sf "http://127.0.0.1:$mport/health" >/dev/null && curl -sf "http://127.0.0.1:$sport/health" >/dev/null && break; sleep 0.1; done
+  U2="http://127.0.0.1:$mport/mcp"; S2M=$(session "$U2" "$M")
+  scall() { rpc "$U2" "$M" "$S2M" "$1" "$2"; }
+  r=$(curl -s -H "Authorization: Bearer $M" -H "Mcp-Session-Id: $S2M" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":99,"method":"tools/list"}' "$U2" | sed -n 's/^data: //p' | jq -c '{names: [.result.tools[].name]}')
+  check "page_screenshot: offered with the module" "$r" '.names | index("page_screenshot")'
+  r=$(scall page_screenshot '{"path":"/a-propos/","width":800,"height":600}')
+  check "page_screenshot: a page of the live site, at the size asked" "$r" '(.isError | not) and (.text | test("^Screenshot of https://site.test/a-propos/ at 800 x 600: /screenshots/[0-9a-f]+\\.png"))'
+  SP=$(text "$r" | grep -o '/screenshots/[0-9a-f]*\.png' | head -1)
+  SF="$t/work/shots/${SP#/screenshots/}"
+  check "page_screenshot: kept in the work directory" "{}" "$( [ -f "$SF" ] && echo true || echo false)"
+  r=$(scall image_read "$(jq -nc --arg p "$SP" '{path:$p}')")
+  check "image_read reads the screenshot" "$r" "(.isError | not) and (.text == \"VU image/png $(stat -c %s "$SF" 2>/dev/null)\")"
+  r=$(scall page_screenshot '{"width":390,"height":844,"question":"Le titre est-il lisible ?"}')
+  check "page_screenshot: a phone size, the question answered right away" "$r" '(.text | test("at 390 x 844")) and (.text | test("What it shows: VU image/png"))'
+  r=$(scall page_screenshot '{"path":"https://evil.example/"}'); check "page_screenshot: another address refused" "$r" '.isError and (.text | test("own sites only"))'
+  r=$(scall page_screenshot '{"site":"nope"}'); check "page_screenshot: unknown site refused" "$r" '.isError and (.text | test("no site"))'
+  r=$(scall page_screenshot '{"width":5000}'); check "page_screenshot: size out of bounds" "$r" '.isError and (.text | test("width 320 to 1920"))'
+  r=$(scall image_read '{"path":"/screenshots/../shots.png"}'); check "image_read: a bad screenshot path refused" "$r" '.isError and (.text | test("invalid screenshot path"))'
+  printf '{"teams":{"test":{"key_sha256":"%s","hosts":["site.test"]}}}' "$(h other-key)" >"$t/shot.json"
+  r=$(scall page_screenshot '{}'); check "page_screenshot: the renderer refuses a key it does not know" "$r" '.isError and (.text | test("refused \\(401\\)"))'
+else
+  echo "skip page_screenshot with a renderer (no CHROMIUM)"
+fi
 
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails check(s) failed"; exit 1; }

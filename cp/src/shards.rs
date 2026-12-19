@@ -304,6 +304,17 @@ ENV AGENT_UI_DIR=/srv/ui",
         paths: &[],
     },
     Part {
+        // wgd-shot (the page renderer): headless Chromium and fonts.
+        name: "chromium",
+        stages: "",
+        apk: "chromium font-dejavu font-liberation",
+        run: "mkdir -p /etc/wgd-shot && (command -v chromium >/dev/null || ln -s /usr/bin/chromium-browser /usr/bin/chromium)",
+        // No user namespaces in the container: it is Chromium's sandbox
+        // (compose: no capabilities, read-only, memory capped).
+        files: "ENV CHROMIUM=/usr/bin/chromium SHOT_NO_SANDBOX=1 SHOT_CONFIG=/etc/wgd-shot/config.json",
+        paths: &[],
+    },
+    Part {
         name: "skills",
         stages: "",
         apk: "",
@@ -735,7 +746,7 @@ mod tests {
     #[test]
     fn every_service_has_one_image() {
         let sh = load(&root()).unwrap();
-        for s in crate::images::CUSTOMER.iter().chain(crate::images::AUTH).chain(crate::images::LLM).chain(crate::images::BACKUP) {
+        for s in crate::images::CUSTOMER.iter().chain(crate::images::AUTH).chain(crate::images::LLM).chain(crate::images::SHOT).chain(crate::images::BACKUP) {
             assert!(sh.of_service(s).is_some(), "{s}");
         }
     }

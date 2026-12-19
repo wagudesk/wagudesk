@@ -41,6 +41,8 @@ pub const CUSTOMER: &[&str] = &["mcp-site", "mcp-git", "mcp-compta", "mcp-mail",
 /// The server's sign-in and LLM keys (stack/auth/compose.yml).
 pub const AUTH: &[&str] = &["auth"];
 pub const LLM: &[&str] = &["llm"];
+/// The page renderer (wgd-shot, cp/src/shot.rs), beside them.
+pub const SHOT: &[&str] = &["shot"];
 /// The backups' tools, known on the server as `wagudesk-backup` too
 /// (backup.sh, restore.sh).
 pub const BACKUP: &[&str] = &["backup"];

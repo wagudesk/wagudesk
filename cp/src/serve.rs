@@ -274,7 +274,7 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                         // The team's own endpoint: where its requests go (never its key).
                         "endpoint": ctx.llm_endpoint(id).map(|e| json!({ "host": e.host(), "model": e.model, "vision": e.vision })),
                         "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
-                        "modules": { "code": cf.modules.code, "runner": cf.modules.runner, "runner_chat": cf.modules.runner_chat, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns, "browser": cf.modules.browser, "procedures": cf.modules.procedures, "telegram": cf.modules.telegram, "voice": cf.modules.voice, "routines": cf.modules.routines, "api": cf.modules.api, "mqtt": cf.modules.mqtt, "trajectories": cf.modules.trajectories },
+                        "modules": { "code": cf.modules.code, "runner": cf.modules.runner, "runner_chat": cf.modules.runner_chat, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns, "browser": cf.modules.browser, "procedures": cf.modules.procedures, "telegram": cf.modules.telegram, "voice": cf.modules.voice, "routines": cf.modules.routines, "api": cf.modules.api, "mqtt": cf.modules.mqtt, "trajectories": cf.modules.trajectories, "shot": cf.modules.shot },
                         "browser_sites": cf.browser.sites,
                         "memory": cf.agent.memory.as_str(),
                         "monthly_usd": cf.llm.monthly_usd, "superadmin": team::is_superadmin(ctx, by),

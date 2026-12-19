@@ -62,6 +62,16 @@ services:
   mcp-llm:
     <<: *img-mcp
     command: ["/usr/local/bin/mcp-llm"]
+  # shot: wgd-shot
+  shot: &img-shot
+    image: ${WGD_IMAGE_SHOT:-wagudesk/shot:local}
+    build:
+      context: ..
+      dockerfile: build/Dockerfile
+      target: shard-shot
+      args:
+        PROFILE: ${WGD_PROFILE:-release}
+    command: ["/usr/local/bin/wgd-shot"]
   # backup: stack/backup (its own Dockerfile)
   backup: &img-backup
     image: ${WGD_IMAGE_BACKUP:-wagudesk/backup:local}

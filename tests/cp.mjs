@@ -548,6 +548,22 @@ try {
   r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { mqtt: false } })
   task = await waitTask(r.v?.task, BOSS_E)
   check(task.state === 'done' && /^MQTT_PASSWORD=$/m.test(readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')), 'mqtt: the module off: no password for the agent (kept in the vault)', JSON.stringify(task).slice(-300))
+  // Screenshots (issue #3, cp/src/shot.rs): off by default, no renderer
+  // address nor key for mcp-site; on: wgd-shot's address on the team's
+  // network and a key of its own; off again: both empty.
+  const i3Env = () => [readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8'), readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')]
+  let [i3C, i3S] = i3Env()
+  check(/^SHOT_URL=$/m.test(i3C) && /^SHOT_KEY=$/m.test(i3S), 'shot: off by default (no renderer, no key)', i3C.match(/^SHOT.*$/m) + ' ' + i3S.match(/^SHOT.*$/m))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { shot: true } })
+  task = await waitTask(r.v?.task, BOSS_E);
+  [i3C, i3S] = i3Env()
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(task.state === 'done' && /shot = true/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)) && r.v.modules?.shot === true && /^SHOT_URL=http:\/\/[0-9.]+\.252:8000$/m.test(i3C) && /^SHOT_KEY=[0-9a-f]{64}$/m.test(i3S) && !JSON.stringify(r.v).includes(i3S.match(/^SHOT_KEY=(.*)$/m)[1]),
+    'shot: on by a commit: wgd-shot on the team\'s network (.252) and its key in secrets.env only', JSON.stringify({ task: task.state, m: r.v.modules, url: i3C.match(/^SHOT.*$/m)?.[0] }))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { shot: false } })
+  task = await waitTask(r.v?.task, BOSS_E);
+  [i3C, i3S] = i3Env()
+  check(task.state === 'done' && /^SHOT_URL=$/m.test(i3C) && /^SHOT_KEY=$/m.test(i3S), 'shot: off again: no address, no key', JSON.stringify(task).slice(-300))
 
   // The team's sites (cp/src/sites.rs): the limit set by a superadmin, a
   // site added by an admin (the basic template committed, built, served by

@@ -71,6 +71,11 @@ services:
       # host:port to connect to instead, if the server's own address is
       # not reachable from its containers (unset: public DNS).
       SITE_CONNECT: ${SITE_CONNECT:-}
+      # page_screenshot (customer.toml [modules] shot): the server's
+      # renderer wgd-shot on this network and the team's key for it; empty
+      # (the default): the tool is not offered.
+      SHOT_URL: ${SHOT_URL:-}
+      SHOT_KEY: ${SHOT_KEY:-}
       # The code (workspace repository) is mcp-git's: reads, commits,
       # merges through its internal API; it calls /internal/check here.
       GIT_URL: http://mcp-git:8000

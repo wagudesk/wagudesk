@@ -282,6 +282,10 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     for (k, v) in llm_mcp {
         env.push_str(&format!("{k}={v}\n"));
     }
+    // Screenshots (wgd-shot on this network, [modules] shot); its key in secrets.env.
+    for (k, v) in ctx.shot_env(id, true)? {
+        env.push_str(&format!("{k}={v}\n"));
+    }
     // DNS (mcp-dns's address, zones, protected names); its token in secrets.env.
     let (dns, dns_token) = ctx.dns_env(id)?;
     for (k, v) in dns {
@@ -358,6 +362,8 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     if ctx.llm_central() {
         crate::llm::central_connect(ctx, id)?;
     }
+    // wgd-shot's teams (and its join to this network, with the module).
+    crate::shot::after_deploy(ctx, id)?;
 
     t.next("site", "workspace (git, GitHub) and live site");
     publish_main(ctx, id)?;
@@ -391,7 +397,7 @@ pub(crate) struct Secrets {
 fn secrets_env(ctx: &Ctx, id: &str, s: &Secrets) -> Result<String> {
     let key = ctx.llm_key(id)?;
     Ok(format!(
-        "LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={}\nDNS_TOKEN={}\nWGD_LLM_KEY={}\nTELEGRAM_BOT_TOKEN={}\nMQTT_PASSWORD={}\n",
+        "LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={}\nDNS_TOKEN={}\nWGD_LLM_KEY={}\nTELEGRAM_BOT_TOKEN={}\nMQTT_PASSWORD={}\nSHOT_KEY={}\n",
         s.doli_key.clone().unwrap_or_default(),
         s.accounts,
         s.dns_token,
@@ -399,7 +405,9 @@ fn secrets_env(ctx: &Ctx, id: &str, s: &Secrets) -> Result<String> {
         // The agent's Telegram bot ([modules] telegram), read here: no field to pass.
         ctx.telegram_token(id),
         // The broker's password ([modules] mqtt), the same way.
-        ctx.mqtt_password(id)
+        ctx.mqtt_password(id),
+        // mcp-site's key for wgd-shot ([modules] shot; empty when off).
+        ctx.shot_key(id)?
     ))
 }
 

@@ -1147,7 +1147,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —, voice — dictation in the chat, backlog 20, off by default —, routines — docs/BACKLOG.md 18 —, api — the members' personal API tokens, §4 « Accès API » —, mqtt — the team's broker, read only, `[mqtt] url, username, topics` by hand, docs/BACKLOG.md 23 —, trajectories — the export for the evaluation of models, docs/BACKLOG.md 24 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —, voice — dictation in the chat, backlog 20, off by default —, routines — docs/BACKLOG.md 18 —, api — the members' personal API tokens, §4 « Accès API » —, mqtt — the team's broker, read only, `[mqtt] url, username, topics` by hand, docs/BACKLOG.md 23 —, trajectories — the export for the evaluation of models, docs/BACKLOG.md 24 —, shot — page screenshots by the server's renderer wgd-shot, §11 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1328,7 +1328,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram/voice/routines/api/mqtt/trajectories; `[browser] sites` (the interactive browser's allowed sites, §4) |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram/voice/routines/api/mqtt/trajectories/shot; `[browser] sites` (the interactive browser's allowed sites, §4) |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -1465,6 +1465,7 @@ or an admin.
 | `site_history` | the last 15 changes of `main` (first parent: one per publication) |
 | `publication_revert commit` | a new proposal whose commit undoes a publication (mcp-git: `merge-tree` against its first parent; checked); previewed and published like any other |
 | `page_check [site] [path]` | issue #3 (`audit.rs`): a page of one of the team's **live** sites as visitors get it: `GET`, HTTP status, every response header (`Set-Cookie` values hidden), body size (read up to 4 MiB), time; read only, anyone, no proposal, not journaled (public data). The address is built from `SITE_URL` (`site` must exist on main; `path` = a path of that site, query allowed, or a full address starting with the site's): never another host, not the previews. No redirect followed (the `Location` is shown). Reached **by the public name, like a visitor**: on the server the containers reach the host's Caddy through its public address (the hairpin the hosted MCP calls used until 2026-12-10); `SITE_CONNECT=host:port` (compose, empty by default) connects there instead, keeping the name (Host, SNI). Locally (`*.localhost`) it does not reach the local edge: the error says so |
+| `page_screenshot [site] [path] [width] [height] [question]` | issue #3 (`shot.rs`), **only with the module `shot`** (customer.toml `[modules] shot`, off by default: without `SHOT_URL`/`SHOT_KEY` the tool is not listed): a PNG of a page of one of the team's **live** sites as a visitor's browser shows it (scripts run), viewport 320–1920 × 200–2400 (default 1280 × 800), by the server's renderer wgd-shot (below); same address rule as `page_check`; read only, anyone, no proposal, not journaled (public pages). Returns `/screenshots/<random>.png` for `image_read`, the hosts the page wanted but did not get, and with `question` the vision model's answer right away |
 
 Paths: content tools take the paths of `site_overview` (`a-propos.md`,
 `creations/collier`), resolved inside `content/`. Errors are tool results
@@ -1484,16 +1485,29 @@ with `isError`, worded for the model to act on.
   or when the site does not build (Hugo's error with `file:line`;
   `--logLevel error`, not `--quiet`, which hides errors). Before mcp-git, a
   broken change was saved and reported; now it is refused.
-- **No screenshot** (issue #3, not done): rendering a page needs a
-  headless browser (Chromium: ~250 MB more in the mcp-site image, 150 to
-  400 MB of RAM per page while it renders, more for a big page) in every
-  stack, on a server with 1.9 GiB for all of them. What it would take: one
-  shared renderer per server (not per stack), started on demand, one page
-  at a time, with a memory cap (cgroup) and a timeout, reaching only the
-  teams' site names (same rule as `page_check`), the image written to the
-  thread's files for the model (`image_read`); or a bigger server. Until
-  then the rendering is seen in the person's browser (preview link, live
-  site).
+- **Screenshots** (issue #3, `shot.rs`; module `shot`, off by default):
+  `page_screenshot` asks the server's renderer **wgd-shot** (stack/shot,
+  one per server beside wgd-auth, profile `shot`; cp/src/shot.rs) for a PNG
+  and keeps it in `WORK_DIR/shots/` (a day, 30 at most) as
+  `/screenshots/<random>.png`, which `image_read` reads (the model never
+  gets the image itself). wgd-shot: `POST /shot {url, width, height}` with
+  `Bearer <the team's key>` (SHA-256 in its `config.json`, with the team's
+  site names, re-read on each request); the URL must be `https://` one of
+  them, default port. Per page: a new empty Chromium profile in `/tmp`
+  (no cookies, storage or cache kept, removed after), headless Chromium
+  with JavaScript on (`--virtual-time-budget`, `SHOT_BUDGET_MS`, 5 s),
+  killed with its whole process group after the shot or `SHOT_TIMEOUT`
+  (30 s: 504); one page at a time (the next waits up to 60 s, then 503).
+  Chromium goes out only through a proxy inside wgd-shot (127.0.0.1, a
+  port per page, `<-loopback>` so loopback goes through it too): CONNECT
+  to the team's hosts on 443 only; other hosts, IP addresses, plain HTTP
+  refused and listed back (`x-shot-notes`, shown to the model; Chromium's
+  own calls to Google left out). Container: 768 MiB without swap, 256
+  processes, 2 CPUs, read-only, `/tmp` tmpfs 256 MiB, no capabilities,
+  Chromium's sandbox off (`SHOT_NO_SANDBOX`: no user namespaces there).
+  Install: docs/deploy.md « Page screenshots ». Not shown in the chat (the
+  person sees the live site in her browser); hors MVP: the image in the
+  thread, full-page captures, the previews.
 - **Front-end sources** (issue #4, `SOURCE_EXT`/`SOURCE_DIR` in
   `repo.rs`): `.svelte`, `.vue`, `.ts`, `.tsx`, `.jsx`, `.mts`, `.cts`,
   `.cjs`, `.scss`, `.sass`, `.less`, `.astro` are accepted **only under the
@@ -2344,7 +2358,8 @@ Kept for the decisions it explains:
 | Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, `/v2/` redirects, one chat turn with the model | 15/15 (2026-12-10, wgd-agent, a fake model: `tests/fake-llm.mjs`; passwords from P1/P2 when the stack's secrets are not in gopass) |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
 | Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
-| Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches; several sites (a proposal per site, live-<name>, the check, a site removed on main); front-end sources in `src/` only (issue #4), `page_check` limits (issue #3); photos (#29 photo_upload, #2 image_read of a web address; fake vision model and web server, node) | all pass (2026-12-19, after merging #3/#4 and #29/#2) |
+| Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches; several sites (a proposal per site, live-<name>, the check, a site removed on main); front-end sources in `src/` only (issue #4), `page_check` limits (issue #3); photos (#29 photo_upload, #2 image_read of a web address; fake vision model and web server, node); page_screenshot (issue #3: not listed without the module; with `CHROMIUM=…`, through a real wgd-shot and a fake live site over HTTPS: sizes, image_read of it, question, refusals, unknown key) | all pass, 143 checks (2026-12-19, issue #3 screenshots) |
+| Page renderer (wgd-shot) | `CHROMIUM=… node tests/shot.mjs` (wgd-shot built; openssl; fake team sites over HTTPS, self-signed, `SHOT_INSECURE_TLS=1`) | §11 screenshots: no key, wrong key, another team's site, any other host, plain http, another port, an IP address, sizes; a PNG at the size asked, scripts ran, the team's other site loaded, other hosts / IP addresses / plain http refused and listed, never reached (canary), Chromium's own calls not listed, phone size, no cookies or storage from one page to the next, two at once (one after the other), a page that never ends (504, Chromium killed, temporary profile removed) | 26/26 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
 | mcp-git | `MCP_GIT_BIN=$PWD/target/debug/mcp-git node tests/git-mcp.mjs` (self-contained; an absolute path: the hooks run it from the repository) | §11a: tools, rules, internal API (log by path with trailers, diff, literal paths, merge of a given commit, branch-delete with expect, no secret in a personal repository: tools and pushes), git over HTTP + hooks, check, sync, `repos` (backlog 13) | 95/95 (2026-12-13) |
 | Sign-in (wgd-auth) | `CHROMIUM=… PUPPETEER=… tests/auth-sso.sh <customer> <member email> <login>` (local stack; fake OpenID provider `tests/fake-oidc.mjs`) | §6: redirect to the sign-in, 401 for scripts, sign-in and hand-off, host-only cookies, single-use and forged tickets, other customer, open redirects, team list, removal from the team, sign-out (icon, both cookies), not on the team, unverified email, WebSockets, password form (wrong password, by email, too many tries, no form token), screenshots (`SHOTS`), basic auth back after | 39/39 |
