@@ -90,7 +90,7 @@ const api = http.createServer((req, res) => {
         await sleep(mode === 'slow' ? 400 : 20)
       }
       res.write(chunk({}, 'stop'))
-      res.write(`data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: gid, object: 'chat.completion.chunk', created: 1, model: 'test/model', choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17, ...(globalThis.i24Cost ? { cost: globalThis.i24Cost } : {}) } })}\n\n`)
       res.write('data: [DONE]\n\n')
       return res.end()
     }
@@ -4602,6 +4602,59 @@ tools = ["search"]
     check(errors.length === 0, 'browser: no page errors', errors)
     await browser.close()
     log('screenshots in', process.env.SHOTS)
+  }
+
+  // ---------- GitHub #24 (BACKLOG 22): the team's own model endpoint ----------
+  // The default (OpenRouter here): where the messages go is said; a reported cost is counted.
+  agent.kill(); await sleep(400)
+  await startAgent()
+  globalThis.i24Cost = 0.25
+  const i24Host = `127.0.0.1:${api.address().port}`
+  const i24CostOf = (th) => Number(psql(`select coalesce(sum(cost), 0) from wgd_agent.runs where thread_id = '${th}'`))
+  let i24 = await call('GET', '/api/v1/me')
+  check(i24.json.llm?.host === i24Host && i24.json.llm.own === false, 'i24: me says where the messages go (the default, not the team\'s own)', i24.json.llm)
+  const i24T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i24T}`)
+  let i24t = await turn(i24T, { text: 'Coût compté ?' })
+  check(i24t.end?.status === 'done' && i24CostOf(i24T) === 0.25, 'i24: wagudesk\'s provider: the reported cost is counted', i24CostOf(i24T))
+  // The team's own endpoint (LLM_OWN=1, as `wgd byok set-endpoint` writes it).
+  agent.kill(); await sleep(400)
+  await startAgent({ LLM_BASE_URL: `${apiUrl}/v1/`, LLM_OWN: '1' })
+  i24 = await call('GET', '/api/v1/me')
+  check(i24.json.llm?.host === i24Host && i24.json.llm.own === true, 'i24: me names the team\'s own endpoint', i24.json.llm)
+  const i24U = randomUUID()
+  await call('PUT', `/api/v1/threads/${i24U}`)
+  let i24p = paths.length
+  i24t = await turn(i24U, { text: 'Coût non compté ?' })
+  const i24Tok = Number(psql(`select coalesce(sum(input_tokens), 0) from wgd_agent.runs where thread_id = '${i24U}'`))
+  check(i24t.end?.status === 'done' && i24CostOf(i24U) === 0 && i24Tok > 0 && paths.slice(i24p).every((x) => x === '/v1/chat/completions'), 'i24: own endpoint: tokens counted, its reported cost not', [i24CostOf(i24U), i24Tok, paths.slice(i24p)])
+  // Down: the run fails; no request goes anywhere but the team's endpoint.
+  i24p = paths.length
+  mode = 'error'
+  i24t = await turn(i24U, { text: 'Et en panne ?' })
+  mode = 'normal'
+  check(i24t.end?.status === 'failed' && paths.slice(i24p).length >= 1 && paths.slice(i24p).every((x) => x === '/v1/chat/completions'), 'i24: own endpoint down: the run fails, nothing sent to another provider', [i24t.end, paths.slice(i24p)])
+  globalThis.i24Cost = 0
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i24B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i24Err = []
+    const i24Open = async (who, width) => {
+      const p = await (await i24B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => i24Err.push(`${who}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + '/', { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('.where', { timeout: 10_000 }).catch(() => {})
+      await sleep(300)
+      return p
+    }
+    const i24P = await i24Open('max', 1280)
+    const i24W = await i24P.evaluate(() => { const w = document.querySelector('.where'); return w ? { text: w.innerText, title: w.title } : null })
+    check(i24W && /IA/.test(i24W.text) && i24W.text.includes(i24Host) && /modèle de l'équipe/.test(i24W.text) && /rien ne part ailleurs/.test(i24W.title), 'browser i24: the sidebar says where the messages go, to a member too', i24W)
+    await snap(i24P, join(process.env.SHOTS, 'own-endpoint-sidebar.png'))
+    check(i24Err.length === 0, 'browser i24: no page errors', i24Err)
+    await i24B.close()
   }
   git.close()
 } catch (e) {

@@ -271,6 +271,8 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                 200,
                 json!({ "team": id, "name": cf.customer.name, "domains": cf.customer.sso_domain.list(), "members": members,
                         "byok": ctx.byok_key(id).is_some(), "byok_possible": ctx.cfg.llm.openrouter.is_some(),
+                        // The team's own endpoint: where its requests go (never its key).
+                        "endpoint": ctx.llm_endpoint(id).map(|e| json!({ "host": e.host(), "model": e.model, "vision": e.vision })),
                         "history": team::history(ctx, id, 30), "task": last, "secrets": secrets,
                         "modules": { "code": cf.modules.code, "runner": cf.modules.runner, "runner_chat": cf.modules.runner_chat, "mail": cf.modules.mail, "compta": cf.modules.compta, "dns": cf.modules.dns },
                         "memory": cf.agent.memory.as_str(),

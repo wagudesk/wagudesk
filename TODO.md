@@ -102,7 +102,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 19. API et CLI de pilotage, IDE (M–L)
 - [ ] 20. Voix et transcription (M)
 - [ ] 21. Application native (L) — existe : manifeste PWA
-- [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — existe : point d'accès OpenAI-compatible de l'équipe (`wgd byok set-endpoint`)
+- [ ] 22. Auto-hébergement, fournisseurs libres, modèles locaux (L) — MVP « choix du modèle » fait (2026-12-19, `feat/issue-24-selfhost`) : `wgd byok set-endpoint` vérifie clé, modèle, appels d'outils, images ; http vers adresse privée (modèle local) ; pas de redirection ; coûts non comptés ; le chat dit où partent les messages ; docs/SELF-HOSTING.md. Reste : essai réel Ollama/vLLM, choix par l'admin, produit auto-hébergé
 - [ ] 23. Matériel et MQTT (L)
 - [ ] 24. Export de trajectoires pour l'évaluation (M–L) — existe : faux modèle scripté des tests
 

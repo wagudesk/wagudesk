@@ -66,6 +66,11 @@ pub fn describe(name: &str, bytes: &[u8], question: Option<&str>) -> Result<Stri
     let key = std::env::var("LLM_API_KEY").ok().filter(|k| !k.is_empty()).ok_or_else(|| anyhow!("no LLM key here"))?;
     let base = std::env::var("LLM_BASE_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "https://openrouter.ai/api/v1".into());
     let model = std::env::var("VISION_MODEL").ok().filter(|m| !m.is_empty()).ok_or_else(|| anyhow!("no VISION_MODEL here"))?;
+    // "none": the team's own model, checked without vision (`wgd byok
+    // set-endpoint`); the image is sent nowhere else.
+    if model == "none" {
+        bail!("the team's model does not read images (its endpoint was checked without vision): ask the person to describe the image or copy its text");
+    }
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     let ask = question.map(str::trim).filter(|q| !q.is_empty()).unwrap_or(
         "Décris précisément cette image et transcris tout le texte visible, tel quel (montants, dates, noms, numéros compris).",

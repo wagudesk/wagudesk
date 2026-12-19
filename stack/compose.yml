@@ -232,6 +232,9 @@ services:
       LLM_MODEL: ${LLM_MODEL:?set by wgd}
       LLM_API_KEY: ${LLM_API_KEY:?from gopass (local) or secrets.env (server)}
       LLM_VISION: ${LLM_VISION:-}
+      # 1: LLM_BASE_URL is the team's own endpoint (wgd byok set-endpoint):
+      # the chat names it, no cost counted (docs/SELF-HOSTING.md).
+      LLM_OWN: ${LLM_OWN:-}
       # Code workspace: on/off (customer.toml [modules] code). What the VM may
       # never reach besides private ranges: this server's public names. The
       # team's repositories in the VM: git.internal -> mcp-git (tokens from
