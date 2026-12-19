@@ -83,6 +83,7 @@ impl Ctx {
             return String::new();
         }
         secret_get(&self.secret(id, "telegram-bot-token")).unwrap_or_default().trim().to_string()
+    }
 
     /// customer.toml [modules] api: the members' personal API tokens
     /// (agent/src/tokens.rs); off when there is no workspace yet.
@@ -212,6 +213,9 @@ mod tests {
         let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nmemory = \"cards\"\nskills = \"import\"\n").unwrap();
         assert_eq!(cf.agent.skills.env(), "import");
         assert!(toml::from_str::<crate::CustomerFile>("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nskills = \"on\"\n").is_err());
+    }
+
+    #[test]
     fn api_module() {
         // Personal API tokens: off unless [modules] api = true.
         let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n").unwrap();
