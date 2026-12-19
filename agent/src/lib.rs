@@ -47,6 +47,7 @@ mod schedule;
 mod search;
 mod share;
 mod subtasks;
+mod routine;
 mod suggest;
 mod view;
 mod vm;

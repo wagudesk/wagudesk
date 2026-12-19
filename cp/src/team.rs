@@ -339,7 +339,7 @@ pub fn is_superadmin(ctx: &Ctx, email: &str) -> bool {
 }
 
 /// The modules a superadmin turns on or off (customer.toml [modules]).
-pub const MODULES: [&str; 6] = ["code", "runner", "runner_chat", "mail", "compta", "dns"];
+pub const MODULES: [&str; 7] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "routines"];
 /// The highest monthly AI allowance (customer.toml [llm] monthly_usd).
 pub const MAX_MONTHLY_USD: f64 = 1000.0;
 
@@ -989,6 +989,10 @@ site = true
         let cf = toml::from_str::<crate::CustomerFile>(&both).unwrap();
         assert!(cf.modules.runner && cf.modules.runner_chat);
         assert!(edit_settings(&both, &Settings { modules: vec![("runner".into(), false)], ..Default::default() }).unwrap_err().to_string().contains("runner_chat"));
+        // Routines (docs/BACKLOG.md 18): off by default, turned on alone.
+        assert!(!toml::from_str::<crate::CustomerFile>(CT).unwrap().modules.routines);
+        let r = edit_settings(CT, &Settings { modules: vec![("routines".into(), true)], ..Default::default() }).unwrap();
+        assert!(toml::from_str::<crate::CustomerFile>(&r).unwrap().modules.routines);
         assert!(e(Settings { monthly_usd: Some(Some(0.0)), ..Default::default() }).contains("monthly"));
         assert!(e(Settings { monthly_usd: Some(Some(f64::NAN)), ..Default::default() }).contains("monthly"));
         assert!(e(Settings { sites_max: Some(Some(0)), ..Default::default() }).contains("sites"));

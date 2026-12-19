@@ -29,6 +29,9 @@
 //!   github_pr_status: a branch's draft pull request on GitHub and its
 //!   checks (github.rs, docs/BACKLOG.md 13); listed only when the server
 //!   has a GitHub access.
+//! - routine_list, routine_run: routines, sequences of read calls written
+//!   once and run here without the model between the steps (routine.rs,
+//!   docs/BACKLOG.md 18); listed only when the team has routines.
 
 use crate::fetch::{self, Request};
 use crate::store::HistoryQuery;
@@ -319,8 +322,21 @@ struct PrStatusArgs {
     branch: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct RoutineListArgs {
+    /// true: also how a routine is written (to add one for the team, in its memory: assistant/routines.toml).
+    #[serde(default)]
+    format: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RoutineRunArgs {
+    /// The routine's id, from routine_list, e.g. "factures-echues-par-echeance".
+    id: String,
+}
+
 /// The built-in tools, by name (tools.rs: what a sub-agent keeps of them).
-pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status"];
+pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status", "routine_list", "routine_run"];
 
 #[derive(Clone)]
 struct Tools {
@@ -601,6 +617,21 @@ impl Tools {
     async fn github_pr_status(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PrStatusArgs>) -> Result<String, String> {
         caller(&parts)?;
         crate::github::tool_status(&self.app, a.repo.as_deref(), a.branch.as_deref()).await
+    }
+
+    #[tool(description = "The routines the user's team has: sequences of read calls (accounting, mail, DNS, site, AI credit, code) written once by wagudesk or the team, each with its steps and what asks for confirmation. With format: true, also how one is written (a team's go in its memory, assistant/routines.toml).")]
+    async fn routine_list(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<RoutineListArgs>) -> Result<String, String> {
+        caller(&parts)?;
+        crate::routine::list(&self.app, a.format).await
+    }
+
+    #[tool(description = "Run a routine (from routine_list): wgd-agent makes its steps itself, at once, without you between them (no credit), as the user (their rights), with the same confirmations as your own calls, and stops at the first error or limit. The result (a table, a CSV file for the user) is in this call's card, complete and exact: give the file link as is, do not recompute nor restate the figures. A stop is an error: say why in one sentence, never make up the result.")]
+    async fn routine_run(&self, Extension(parts): Extension<Parts>, meta: RequestMetaObject, Parameters(a): Parameters<RoutineRunArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        let thread = self.app.calls.thread(&m.login, &meta).ok_or_else(|| "routine_run works in a conversation only".to_string())?;
+        let scope = crate::subtasks::scope(&self.app, thread).await.map_err(|e| e.to_string())?;
+        let call = crate::tools::Calls::call_id(&meta);
+        crate::routine::run(&self.app, &m.login, thread, call.as_deref(), &scope, &a.id).await
     }
 }
 

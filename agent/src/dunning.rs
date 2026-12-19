@@ -71,7 +71,7 @@ pub enum CallError {
 }
 
 impl CallError {
-    fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         match self {
             CallError::Refused(t) | CallError::Unsure(t) => t,
         }
@@ -80,7 +80,7 @@ impl CallError {
 
 /// One server of the stack (AGENT_TOOLS), as one member: streamable HTTP,
 /// a session for the pass.
-struct Mcp {
+pub(crate) struct Mcp {
     http: reqwest::Client,
     url: String,
     headers: Vec<(String, String)>,
@@ -89,7 +89,7 @@ struct Mcp {
 }
 
 impl Mcp {
-    async fn connect(app: &App, owner: &str, server: &str) -> Result<Mcp, String> {
+    pub(crate) async fn connect(app: &App, owner: &str, server: &str) -> Result<Mcp, String> {
         let s = app.tools.get().servers.iter().find(|s| s.name == server).cloned().ok_or_else(|| format!("le module {server} n'est pas branché pour l'équipe"))?;
         let bearer = app.members.get().iter().find(|m| m.login == owner).map(|m| m.bearer.clone()).filter(|b| !b.is_empty()).ok_or_else(|| format!("{owner} n'a pas accès aux outils de l'équipe"))?;
         let mut headers: Vec<(String, String)> = s.headers.into_iter().collect();
@@ -141,7 +141,7 @@ impl Mcp {
     }
 
     /// A tool's text; its own error (isError) is Refused.
-    async fn call(&mut self, tool: &str, args: Value) -> Result<String, CallError> {
+    pub(crate) async fn call(&mut self, tool: &str, args: Value) -> Result<String, CallError> {
         let r = self.rpc("tools/call", json!({ "name": tool, "arguments": args })).await?;
         let text = r.get("content").and_then(Value::as_array).map(|c| c.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")).unwrap_or_default();
         if r.get("isError").and_then(Value::as_bool).unwrap_or(false) {
@@ -150,7 +150,7 @@ impl Mcp {
         Ok(text)
     }
 
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         if let Some(s) = &self.session {
             let mut r = self.http.delete(&self.url).header("Mcp-Session-Id", s);
             for (k, v) in &self.headers {

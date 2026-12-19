@@ -11,6 +11,7 @@
     ['mail', 'Mail', 'les boîtes de customer.toml (mots de passe : « Secrets »)'],
     ['dns', 'DNS', 'les zones de customer.toml (jeton : « Secrets »)'],
     ['compta', 'Compta', 'le Dolibarr de l\'équipe (clé : « Secrets »)'],
+    ['routines', 'Routines', 'des suites de lectures (compta, mail, DNS, site…) écrites une fois et faites sans le modèle entre les étapes, avec les droits et les confirmations de la personne'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

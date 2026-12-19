@@ -98,7 +98,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 - [ ] 15. Catalogue et import de skills (M–L)
 - [ ] 16. Import depuis un autre assistant (M)
 - [ ] 17. Exécution persistante hors du navigateur (L) — la VM serveur existe (lot 4, 2026-12-12) pour les tâches planifiées et de fond, et dans les conversations au choix (§6b, 2026-12-19) ; manque : lancer un job depuis le chat sans tâche, journaux et conservation affichés
-- [ ] 18. Actions composées sans le modèle (L)
+- [x] 18. Actions composées sans le modèle (L) — fait le 2026-12-19 (branche feat/issue-20-actions) : routines en lecture seule, catalogue `agent/routines.toml` (versionné) et `assistant/routines.toml` de l'équipe, `routine_list` / `routine_run`, sans le modèle entre les étapes, droits de la personne, mêmes confirmations et même journal, arrêt net à la première erreur ou limite (aucun fichier) ; éteint par défaut (`[modules] routines`)
 - [ ] 19. API et CLI de pilotage, IDE (M–L)
 - [ ] 20. Voix et transcription (M)
 - [ ] 21. Application native (L) — existe : manifeste PWA

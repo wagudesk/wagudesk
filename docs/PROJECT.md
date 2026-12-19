@@ -481,6 +481,36 @@ before the switch; the code is the reference).
     these only read; decided 2026-12-13); each call is logged (connector,
     tool, member, duration, outcome; never its arguments). No gate by
     default; an admin may still add a rule on « Confirmations ».
+- **Routines** (`routine.rs`, docs/BACKLOG.md 18; off unless customer.toml
+  `[modules] routines = true`, wgd-cp writing `"routines": true` in
+  tools.json): a sequence of tool calls written once, run by the agent
+  itself without the model between the steps. Where: wagudesk's catalogue
+  `agent/routines.toml` (built in, each with a `version`;
+  `AGENT_ROUTINES=<file>` replaces it), and the team's own in its
+  workspace, `assistant/routines.toml` (same format; written by an admin,
+  or by the assistant with `memory_write` scope team after the person's
+  yes; an id of the catalogue is not taken). Steps: `call` (only a read
+  tool of `READS`: compta's lists and reads, `mail_accounts`,
+  `mail_folders`, `mail_list`, `dns_zones`, `dns_records`, mcp-site's
+  reads, `llm_usage`, `llm_models`, mcp-git's reads; anything else is
+  refused when the file is read), with `rows` (a JSON answer's list) and
+  `complete` (a field that must be true), then `group_by` (count and sums,
+  amounts in cents) and `csv` (UTF-8 with BOM, `;`, journal.rs's cells),
+  at most 10 steps, `max_seconds` (60, ≤ 300), `max_rows` (1000, ≤ 5000).
+  First routine: `factures-echues-par-echeance` (compta_overdue_invoices,
+  which now says `complete: false` when Dolibarr has more than one page of
+  unpaid invoices; totals per due date; CSV). Tools (server `agent`):
+  `routine_list(format?)` and `routine_run(id)`. A run is the person's:
+  her bearer for each call (her rights), a sub-agent's narrowed tools
+  narrow it; a step the gate's rules would ask for makes the
+  `routine_run` call ask (tools.rs `Gate`), and is refused at run time
+  without that yes; each call goes through journal.rs `entry` like the
+  model's. It stops at the first error or limit (a refusal, no answer,
+  not JSON, an incomplete list, too many rows, too long): the call is an
+  error that names the step and why, nothing is presented as a result,
+  no file. Done: the report (steps, the result's table, at most 50
+  lines) and the CSV kept with the conversation (`wgd_agent.files`, the
+  download of vm_get); the card opens on it in the page.
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -831,7 +861,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, routines — docs/BACKLOG.md 18), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1012,7 +1042,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/routines |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -2197,3 +2227,4 @@ Known issues:
 | 2026-12-13 | Pull requests on GitHub (backlog 13): in the agent (built-in tools `github_pr_open`, always asked and journaled, and `github_pr_status`), not in mcp-git: the agent has the gate, the journal and the page; mcp-git only says which repositories are on GitHub (`/internal/repos`) and the branches. Draft only, base = the default branch, head never the default nor a protected branch, no push and no merge from the agent, the open one found again rather than a duplicate; an admin authorises each repository (its GitHub name kept); the token in a file on the server (`AGENT_GITHUB_TOKEN_FILE`), the API's address configurable (`AGENT_GITHUB_API`, the tests' fake GitHub) | user choice (2026-12-13) of fiche 13; the branches already reach GitHub through mcp-git's mirroring, so the smallest path is a GitHub REST call from where the gate and the journal already are |
 | 2026-12-13 | Connectors page for the team's admins only: `GET /api/v1/connectors` is 403 for members and their sidebar has no « Connecteurs »; their assistant still uses the active connectors | user decision (2026-12-13): which third parties read what is an admin's concern; members do not need the catalogue to benefit from it |
 | 2026-12-13 | The agent's GitHub token for pull requests written and renewed by wgd-cp from wagudesk's GitHub App (`customers/<id>/agent/github.token`, a second installation token next to mcp-git's: same repositories, Pull requests write, Checks, Commit statuses and Metadata read, no Contents), only when the installation was granted those permissions; otherwise no file (the feature stays off) and wgd-cp says which are missing; the agent looks at the file on each use, so it turns on and off without a restart | user decision (2026-12-13); a token missing permissions would only get 403s, a missing file already means « off » in the agent; least privilege: mcp-git's token cannot open pull requests and the agent's cannot push |
+| 2026-12-19 | Routines (backlog 18): in the agent, not a new service; the steps made with the stack's MCP client of the reminders (dunning.rs `Mcp`), as the person; read tools only (an allow-list in the code, checked when a file is read), so the gate's yes is asked once on `routine_run` before any step when a step would ask, and the journal sees each call as the model's; a stop is an error with no file; a team may write its own in `assistant/routines.toml`; off by default per team. The pause for a decision is fiche 06's (procedures), not a routine's | default choices to confirm (2026-12-19): the smallest path that keeps the existing gate, journal and rights; nothing that writes until the read-only routines are tried |

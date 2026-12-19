@@ -387,7 +387,7 @@ enum TeamCommand {
     Set {
         #[arg(long)]
         name: Option<String>,
-        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns); repeat.
+        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, routines); repeat.
         #[arg(long = "module")]
         modules: Vec<String>,
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
@@ -812,7 +812,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false }
+        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, routines: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -842,6 +842,11 @@ pub struct Modules {
     /// DNS: the team's zones through mcp-dns (customer.toml [dns]).
     #[serde(default)]
     pub dns: bool,
+    /// Routines (agent/src/routine.rs, docs/BACKLOG.md 18): sequences of
+    /// read calls run by the agent without the model between the steps.
+    /// Off unless `routines = true`.
+    #[serde(default)]
+    pub routines: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
