@@ -262,6 +262,8 @@ pub async fn main() -> Result<()> {
     }
     // Scheduled tasks and the departed members' threads (schedule.rs).
     schedule::spawn(app.clone());
+    // The server machine's background commands: their end told (vm/jobs.rs).
+    vm::jobs::spawn(app.clone());
     // Shared threads: the members gone lose their invitations (share.rs).
     share::spawn(app.clone());
     // Telegram: long polling, when the module is on (telegram.rs).

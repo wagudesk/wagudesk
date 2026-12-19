@@ -327,6 +327,11 @@ volonté.
   nouveau shell, refus d'une autre origine ; puis le tiroir dans Chromium
   avec `XTERM_DIR`), `cargo test` (agent 112, wgd 28), `tests/agent.mjs`
   858/858.
+- **Commandes de fond sur le serveur (2026-12-19, docs/BACKLOG.md 17)** :
+  un `vm_exec_background` sur la machine serveur continue page fermée,
+  sa durée limite raccourcie à l'âge maximal de la machine ; sa fin
+  notifiée ; son état, sa sortie et sa conservation (14 jours) dans
+  « Machine serveur » (`agent/src/vm/jobs.rs`).
 
 ## 7. Ordre et dépendances
 

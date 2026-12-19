@@ -79,7 +79,7 @@ if (UI) {
   copyFileSync(join(process.env.XTERM_DIR, 'lib/xterm.mjs'), join(vmDir, 'xterm/xterm.mjs'))
   copyFileSync(join(process.env.XTERM_DIR, 'css/xterm.css'), join(vmDir, 'xterm/xterm.css'))
 }
-writeFileSync(join(dir, 'members.json'), JSON.stringify([{ login: 'ana', email: 'ana@x.example', name: 'Ana', role: 'admin', bearer: 'wmcp_ana_0123456789' }]))
+writeFileSync(join(dir, 'members.json'), JSON.stringify([{ login: 'ana', email: 'ana@x.example', name: 'Ana', role: 'admin', bearer: 'wmcp_ana_0123456789' }, { login: 'bob', email: 'bob@x.example', name: 'Bob', role: 'member', bearer: 'wmcp_bob_0123456789' }]))
 writeFileSync(join(dir, 'tools.json'), JSON.stringify({ servers: [] }))
 writeFileSync(join(dir, 'SYSTEM.md'), 'Tu es Wagu.')
 const port = 27000 + Math.floor(Math.random() * 2000)
@@ -257,6 +257,55 @@ try {
   check(x.status === 200 && String(x.json?.result).includes(kept), 'POST /vm/server/op exec: the server machine\'s files', [x.status, x.json])
   x = await call('POST', '/api/v1/vm/server/op', { op: 'use', args: {} })
   check(x.status === 400, `POST /vm/server/op of another operation: 400 (${x.status})`)
+
+  // ---------- background commands on the server machine (docs/BACKLOG.md 17) ----------
+  const jobsOf = async (login = 'ana') => (await (await fetch(`${BASE}/api/v1/vm/jobs`, { headers: H(login) })).json())
+  const jobUntil = async (id, f, ms = 90_000) => { const end = Date.now() + ms; let j; while (Date.now() < end) { j = (await jobsOf()).jobs?.find((x) => x.job === id); if (j && f(j)) return j; await sleep(1000) } return j }
+  res = await say(conv, 'K', [{ tool: 'code__vm_exec_background', args: { description: 'build de test', command: 'echo start; sleep 8; echo done-$((40+2))', timeout_s: 120 } }], 4)
+  const j1 = /job (j[0-9a-f]{8}) started/.exec(res[0]?.text || '')?.[1]
+  check(res[0]?.ok && j1 && /runs on the server machine: it goes on if the user closes the page/.test(res[0].text) && /kept 14 days/.test(res[0].text), 'i19: vm_exec_background in a conversation on the server: started there, the model told it goes on page closed', res)
+  x = await jobsOf()
+  let j = x.jobs?.find((y) => y.job === j1)
+  check(x.keep_days === 14 && j?.state === 'running' && j.thread === conv && j.description === 'build de test' && j.timeout_s === 120 && j.deadline && j.keep_until, 'i19: GET /vm/jobs: the job, running, its conversation, its limit and how long it is kept', x)
+  // The conversation's run is over (nobody watching): the job goes on and ends.
+  j = await jobUntil(j1, (y) => y.state !== 'running')
+  check(j?.state === 'done' && j.exit === 0 && /Terminée \(code 0\)/.test(j.summary), 'i19: the conversation done, the job went on to its end (done, exit 0)', j)
+  x = (await call('GET', `/api/v1/vm/jobs/${j?.id}`)).json
+  check(/start/.test(x?.output || '') && /done-42/.test(x.output) && /sleep 8/.test(x.command), 'i19: GET /vm/jobs/{id}: its command and output kept', x)
+  let lr = await fetch(`${BASE}/api/v1/vm/jobs/${j?.id}/log`, { headers: H() })
+  let lt = await lr.text()
+  check(lr.status === 200 && /attachment/.test(lr.headers.get('content-disposition') || '') && /done-42/.test(lt), 'i19: its log downloads as a file', [lr.status, lr.headers.get('content-disposition'), lt.slice(0, 200)])
+  x = (await call('GET', '/api/v1/notifications')).json
+  let n = x?.notifications?.find((y) => y.kind === 'job' && y.thread === conv)
+  check(n?.status === 'done' && /Commande de fond : build de test/.test(n.title) && /Terminée/.test(n.summary), 'i19: its end notified (« Notifications », kind job)', x?.notifications?.slice(0, 3))
+  x = await fetch(`${BASE}/api/v1/vm/jobs/${j?.id}`, { headers: H('bob') })
+  check(x.status === 404 && !(await jobsOf('bob')).jobs?.length, `i19: another member neither sees nor opens it (${x.status})`)
+  // Stopped from the page: really stopped.
+  res = await say(conv, 'K', [{ tool: 'code__vm_exec_background', args: { description: 'long', command: 'sleep 300', timeout_s: 600 } }], 5)
+  const j2 = /job (j[0-9a-f]{8}) started/.exec(res[0]?.text || '')?.[1]
+  j = await jobUntil(j2, (y) => y.state === 'running', 10_000)
+  x = await fetch(`${BASE}/api/v1/vm/jobs/${j?.id}/stop`, { method: 'POST', headers: { ...H(), Origin: 'https://evil.example' } })
+  check(x.status === 403, `i19: stop from another site: refused (${x.status})`)
+  x = await call('POST', `/api/v1/vm/jobs/${j?.id}/stop`, {})
+  check(x.status === 200, 'i19: POST /vm/jobs/{id}/stop: 200', [x.status, x.json])
+  j = await jobUntil(j2, (y) => y.state !== 'running', 40_000)
+  x = (await call('POST', '/api/v1/vm/server/op', { op: 'exec', args: { command: 'pgrep -x sleep || echo none' } })).json
+  check(j?.state === 'stopped' && /none/.test(String(x?.result)), 'i19: stopped: its state « stopped », its process gone', [j, x])
+  // Its timeout stops it for real.
+  res = await say(conv, 'K', [{ tool: 'code__vm_exec_background', args: { description: 'trop long', command: 'sleep 200', timeout_s: 3 } }], 6)
+  const j3 = /job (j[0-9a-f]{8}) started/.exec(res[0]?.text || '')?.[1]
+  j = await jobUntil(j3, (y) => y.state !== 'running', 40_000)
+  x = (await call('POST', '/api/v1/vm/server/op', { op: 'exec', args: { command: 'pgrep -x sleep || echo none' } })).json
+  check(j?.state === 'timeout' && /Délai dépassé/.test(j.summary) && /none/.test(String(x?.result)), 'i19: its timeout reached: stopped (« Délai dépassé »), its process gone', [j, x])
+  x = (await call('GET', '/api/v1/notifications')).json
+  check(x?.notifications?.some((y) => y.kind === 'job' && y.status === 'failed' && /trop long/.test(y.title)), 'i19: a job that did not succeed: notified as « Échec »', x?.notifications?.slice(0, 3))
+  // The machine stopped under it: lost, said why.
+  t = await task('scheduled', 'L', [{ tool: 'code__vm_exec_background', args: { description: 'perdu', command: 'sleep 300', timeout_s: 600 } }, { tool: 'code__vm_stop', args: {} }], 120_000)
+  const j4 = /job (j[0-9a-f]{8}) started/.exec(t.results[0]?.text || '')?.[1]
+  j = await jobUntil(j4, (y) => y.state !== 'running', 30_000)
+  check(j?.state === 'lost' && /vm_stop/.test(j.summary), 'i19: the machine stopped under a job: « Perdue », with the reason', j)
+  x = (await call('GET', '/api/v1/vm/server')).json
+  check(x?.machine?.max_s === 3600 && x.machine.jobs_days === 14 && x.machine.idle_s === 600, 'i19: GET /vm/server: its idle stop, its maximum age, how long jobs are kept', x?.machine)
   // The console: a shell on the server machine, through the agent.
   const WSURL = `${BASE.replace('http', 'ws')}/vm/server/console?cols=80&rows=24`
   const b64 = (s) => Buffer.from(s).toString('base64')
@@ -346,6 +395,23 @@ try {
       await p.evaluate(() => [...document.querySelectorAll('.drawer .host button')].find((x) => /Serveur/.test(x.textContent))?.click())
       const back = await until(() => { const f = document.querySelector('iframe[title="Machine serveur"]'); return f && !f.classList.contains('away') && document.querySelector('.drawer .host [aria-checked="true"]')?.textContent.trim() === 'Serveur' })
       check(!!back, 'browser: « Serveur » again: the same console, shown')
+      // « Activité › Planifiées › Machine serveur »: the jobs, their limits, how long they are kept.
+      await p.goto(`${BASE}/activite?vue=planifiees`, { waitUntil: 'domcontentloaded' })
+      await until(() => document.querySelector('.drawer'))
+      await p.evaluate(() => document.querySelector('button[aria-label="Fermer le terminal"]')?.click())
+      const jt = await until(() => document.querySelectorAll('.server .job').length >= 3 && document.querySelector('.server').innerText)
+      check(/gardée 14 jours|gardée jusqu/.test(jt || '') && /14 jours/.test(jt) && /au plus tard 60 min/.test(jt) && /build de test/.test(jt) && /Terminée \(code 0\)/.test(jt) && /Délai dépassé/.test(jt), 'i19: browser: « Machine serveur » lists the jobs, their state, the machine\'s limits and how long they are kept', (jt || '').slice(0, 800))
+      await p.evaluate(() => [...document.querySelectorAll('.server .job')].find((x) => /build de test/.test(x.innerText))?.querySelector('.actions button')?.click())
+      const out = await until(() => /done-42/.test(document.querySelector('.server .job pre')?.innerText || ''))
+      check(!!out, 'i19: browser: « Sortie » shows its output')
+      await p.evaluate(() => document.querySelector('.server .jobs')?.scrollIntoView())
+      await shot('i19-machine-serveur.png')
+      await p.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 })
+      await sleep(300)
+      check(await p.evaluate(() => document.documentElement.scrollWidth <= 390), 'i19: browser: the page fits a phone')
+      await p.evaluate(() => document.querySelector('.server .jobs')?.scrollIntoView())
+      await shot('i19-machine-serveur-phone.png')
+      await p.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
       check(!errs.filter((e) => !/unkernel|SharedArrayBuffer|wasm|frame/i.test(e)).length, 'browser: no page error', errs)
     } finally { await b.close() }
   }
@@ -371,6 +437,14 @@ try {
     st = t.results[0]?.text || ''
   }
   check(/server machine: off/.test(st), 'stopped after RUNNER_IDLE_S without a call', st)
+  // Its maximum age (RUNNER_MAX_S): a job's timeout shortened to what the machine has left.
+  runner.kill('SIGTERM'); await sleep(1500)
+  startRunner({ RUNNER_MAX_S: '200' })
+  await sleep(1500)
+  t = await task('scheduled', 'X', [{ tool: 'code__vm_exec_background', args: { description: 'court', command: 'true', timeout_s: 600 } }], 300_000)
+  const j5 = /job (j[0-9a-f]{8}) started/.exec(t.results[0]?.text || '')?.[1]
+  const j5row = (await jobsOf()).jobs?.find((y) => y.job === j5)
+  check(t.results[0]?.ok && /timeout shortened from 600 s/.test(t.results[0].text) && j5row?.timeout_s > 0 && j5row.timeout_s <= 170, 'i19: RUNNER_MAX_S: the job\'s timeout shortened to the machine\'s age, the model told', [t.results[0]?.text, j5row])
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {

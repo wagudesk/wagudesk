@@ -149,11 +149,21 @@ pub struct Runner {
     next: AtomicU64,
     /// Per login: the pages showing its console.
     consoles: Consoles,
+    /// Where the `job` events go (jobs.rs), once someone listens.
+    jobs: Mutex<Option<mpsc::UnboundedSender<Value>>>,
 }
 
 impl Runner {
     pub fn connected(&self) -> bool {
         self.conn.lock().unwrap().is_some()
+    }
+
+    /// The runner's `job` events (a background command ended or was lost),
+    /// from now on (jobs.rs listens).
+    pub fn job_events(&self) -> mpsc::UnboundedReceiver<Value> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        *self.jobs.lock().unwrap() = Some(tx);
+        rx
     }
 
     /// One operation on `login`'s server machine (booted by the runner if need be).
@@ -228,6 +238,12 @@ impl Runner {
                     let s = (v["state"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string());
                     self.states.lock().unwrap().insert(login.to_string(), s);
                     self.to_consoles(login, &v);
+                }
+                continue;
+            }
+            if v["event"] == "job" {
+                if let Some(tx) = self.jobs.lock().unwrap().as_ref() {
+                    let _ = tx.send(v);
                 }
                 continue;
             }

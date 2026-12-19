@@ -1780,6 +1780,25 @@ code = false`.
   restarted), the last lines, only those matching the filter (`grep -E`,
   checked at start) when there is one; no id: the list. Jobs live in the
   page's machine: a reload ends them (said in the tool's description).
+  **On the server machine** (a task, or a conversation switched to it,
+  docs/BACKGROUND.md §6b; docs/BACKLOG.md 17) a job goes on with the page
+  closed: the runner shortens its timeout to what the machine has left
+  before `RUNNER_MAX_S` (the model is told), watches it (every 10 s) and
+  sends its end to the agent (`job` event: done, failed, timeout, stopped,
+  or lost when the machine stopped first, with the reason); the agent
+  keeps it in `wgd_agent.vm_jobs` (`agent/src/vm/jobs.rs`: who, the
+  conversation, command, timeout, state, exit code, the last 64 KiB of its
+  output; lost if still running 3 min after its timeout), tells its end
+  like a task's (`notify::tell`, kind `job`, the conversation's link and
+  Web Push) and deletes it after 14 days (`KEEP_DAYS`; the runner deletes
+  the job folders in the machine after the same time). Routes (the
+  member's own jobs only): `GET /api/v1/vm/jobs` (latest 30, `keep_days`),
+  `GET /api/v1/vm/jobs/{id}` (with its output: kept, or live from the
+  machine while it runs and the machine is on), `GET …/log` (the output as
+  a file), `POST …/stop` (same origin). The page: « Activité ›
+  Planifiées › Machine serveur » (`ServerMachine.svelte`): its idle stop,
+  maximum age and when it stops at the latest, the jobs with their state,
+  limit, output, log, « Arrêter », how long each is kept.
 - **Machine size** (drawer, "Réglages"): CPUs (1..4, at most the
   browser's cores; 1 without cross-origin isolation), memory (512 MiB..4
   GiB, at most half of `navigator.deviceMemory`, 2 GiB when unknown),

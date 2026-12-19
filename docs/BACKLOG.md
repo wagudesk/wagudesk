@@ -316,6 +316,15 @@ Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, Ope
 - **Acceptation :** fermer le chat ne stoppe pas le job ; une limite de durée ou une annulation l’arrête réellement. Les équipes ne partagent ni fichiers ni identifiants. La durée de conservation des journaux et fichiers est affichée.
 - **Hors MVP :** terminal distant permanent et accès réseau arbitraire.
 
+**Fait (2026-12-19, branche feat/issue-19-jobs), choix.**
+- **Où tourne le job** : sur la machine serveur (vm-runner, docs/BACKGROUND.md §6), déjà là : une tâche planifiée ou de fond, ou une conversation que la personne a passée sur le serveur (sélecteur du tiroir Terminal, §6b). Le job est un `vm_exec_background` : l'assistant le lance depuis le chat, sans créer de tâche. Fermer la page ne l'arrête pas.
+- **Durée limitée et arrêt réel** : sa durée limite (`timeout_s`, 1 h au plus) est raccourcie à ce qui reste avant l'âge maximal de la machine (`RUNNER_MAX_S`), et l'assistant le sait. La machine ne s'éteint pas au repos (`RUNNER_IDLE_S`) pendant un job. « Arrêter » (page) ou `vm_job(stop)` tue le groupe de processus. Si la machine s'arrête avant la fin (vm_stop, réinitialisation, service redémarré), le job est noté « Perdue » avec la raison.
+- **Suivi** : le runner regarde ses jobs toutes les 10 s et dit leur fin à l'agent. L'agent les garde (`wgd_agent.vm_jobs`, `agent/src/vm/jobs.rs`). « Activité › Planifiées › Machine serveur » montre pour chacun l'état, la conversation, l'heure limite, la sortie (en direct pendant qu'il tourne), le journal à télécharger, « Arrêter » ; et pour la machine : arrêt au repos, âge maximal, heure d'arrêt au plus tard. La fin arrive dans « Notifications » et sur les appareils (Web Push), comme une tâche.
+- **Conservation affichée** : chaque job et la fin de sa sortie (64 Ko) sont gardés 14 jours, puis effacés (le dossier du job dans la machine aussi). Les fichiers écrits ailleurs restent sur la machine jusqu'à sa réinitialisation. Le résultat se télécharge avec `vm_get` (déjà là) ou le journal.
+- **Isolement** : une machine et un disque par membre, une stack par équipe (rien de partagé entre équipes) ; un membre ne voit que ses jobs.
+- **Choix par défaut, à confirmer** : depuis une conversation, un job ne va sur le serveur que si l'équipe a `runner_chat` (éteint par défaut) et que la conversation est sur la machine serveur ; sinon il reste dans le navigateur et s'arrête si la page se recharge (comme avant). Pas d'option « ce job seulement sur le serveur » sans changer la conversation (deux disques mélangés).
+- **Hors MVP** : prévenir l'assistant dans la conversation à la fin d'un job (il le voit avec `vm_job`), garder la sortie entière, une file d'attente quand les machines serveur sont toutes prises (`RUNNER_MAX_VMS` : refus clair).
+
 ### 18. Actions composées sans repasser par le modèle à chaque étape
 
 **Effort :** L · **Utilité :** moyenne · **Référence :** Hermes
