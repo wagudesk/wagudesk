@@ -22,7 +22,7 @@
 
   const WHAT = { done: 'Finie', failed: 'Échec', waiting: 'Attend ta confirmation', interrupted: 'Interrompue', shared: 'Partagée avec vous', follow: 'Suivi confié', share_admin: 'Partage géré par une admin' }
   const ICON = { done: 'check', failed: 'alert', waiting: 'shield', interrupted: 'alert', shared: 'users', follow: 'users', share_admin: 'users' }
-  const KIND = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent' }
+  const KIND = { chat: 'conversation', background: 'tâche de fond', scheduled: 'tâche planifiée', sub: 'sous-agent', procedure: 'procédure' }
   const when = (d) => {
     const t = new Date(d), s = Math.round((now - t.getTime()) / 1000)
     if (s < 60) return 'à l’instant'

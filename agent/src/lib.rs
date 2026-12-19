@@ -42,6 +42,7 @@ mod tools;
 mod memory;
 mod memory_api;
 mod notify;
+mod procedure;
 mod push;
 mod schedule;
 mod search;

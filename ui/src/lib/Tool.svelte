@@ -36,7 +36,8 @@
   {#if state === 'gate'}
     <div class="gate">
       <div class="gate-head"><Icon name="shield" size={16} /> <strong>{t.label}</strong>{#if t.server}<span class="srv">{t.server}</span>{/if}</div>
-      <p>L'assistant demande votre accord avant de continuer.</p>
+      <!-- A gate's own words when it has some (a procedure's: agent/src/procedure.rs). -->
+      <p>{gate?.prompt || 'L\'assistant demande votre accord avant de continuer.'}</p>
       {#if args.length}
         <dl>{#each args as [k, v]}<dt>{k}</dt><dd>{v}</dd>{/each}</dl>
       {/if}

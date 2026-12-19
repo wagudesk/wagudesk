@@ -22,6 +22,8 @@
       const body = at >= 0 ? text.slice(at + '## Instructions'.length).trim() : text
       return { icon: 'layers', what: 'Sous-agent', title: '', meta: 'lancé par l\'assistant', where: '', body }
     }
+    // A procedure (agent/src/procedure.rs): what it is for, no instructions (no model in it).
+    if (kind === 'procedure') return { icon: 'layers', what: 'Procédure', title: '', meta: '', where: text.replace(/^Procédure « [^»]+ » : /, ''), body: '' }
     return { icon: 'tasks', what: 'Tâche de fond', title: '', meta: '', where: '', body: text }
   })
 </script>
@@ -39,6 +41,8 @@
       {#if origin?.path}<a href="{base}/activite/tache?{new URLSearchParams({ scope: origin.scope, path: origin.path, ...(origin.of ? { of: origin.of } : {}) })}">Page de la tâche</a>{:else}<a href="{base}/activite?vue=planifiees">Voir dans « Planifiées »</a>{/if}
     {:else if kind === 'sub' && origin?.parent}
       <span>Depuis <a href="{base}/t/{origin.parent}">{origin.parent_title || 'la conversation'}</a></span>
+    {:else if kind === 'procedure' && parsed.where}
+      <span>{parsed.where}</span>
     {/if}
   </div>
   {#if parsed.body}

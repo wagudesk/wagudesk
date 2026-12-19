@@ -483,6 +483,10 @@ pub async fn recover(app: &Arc<App>) -> Result<()> {
 }
 
 async fn recover_thread(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str) -> Result<()> {
+    // A procedure (procedure.rs) goes on by its own steps, never by the model.
+    if crate::procedure::on_restart(app, thread).await? {
+        return Ok(());
+    }
     let conv = app.db.conversation(thread).await?;
     // Resumed as the member it ran for: still one, and still allowed to
     // write in it (a shared thread's participant, docs/BACKLOG.md 09).

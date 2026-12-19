@@ -86,6 +86,18 @@ Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, Ope
 - **Acceptation :** un redémarrage ne perd pas l’étape en attente. Un refus arrête la procédure sans envoi. Si le message change, l’ancienne confirmation ne vaut plus. Si le résultat d’un envoi est incertain, la procédure signale le doute au lieu de réessayer aveuglément.
 - **Hors MVP :** éditeur visuel de procédures et exécution de scripts arbitraires.
 
+**Fait (2026-12-19, branche feat/issue-8-procedures), choix.**
+- **Le modèle fixe** : « relance d'une facture », en cinq étapes : vérifier la facture (Dolibarr, avec les droits de la personne), préparer le mail (le modèle de texte rempli avec les chiffres exacts, comme en 04, puis l'aperçu de mcp-mail qui donne son code), demander l'autorisation d'envoi, envoyer, consigner le résultat. Code : `agent/src/procedure.rs`.
+- **Fait avec ce qui existe, pas à côté** : la procédure a son fil (type `procedure`), chaque passage est un run comme une tâche (« Activité », notifications) ; l'autorisation est une confirmation comme les autres (la carte habituelle, la même route) ; l'envoi est dans le journal des actions sensibles (« Envoi d'un mail », « procédure de relance, facture … »). Le modèle ne tourne jamais dans le fil : wgd-agent fait les étapes lui-même, sans crédit. L'état de chaque étape et le message soumis à validation sont dans `wgd_agent.procedures`.
+- **Lancement** : l'assistant appelle l'outil `procedure_start` (facture par sa référence ou son numéro, boîte d'envoi, objet et texte facultatifs avec `{client}`, `{facture}`, `{reste}`…). La conversation montre un lien vers la procédure ; la procédure a sa page (son fil) avec ses étapes en haut, sans zone de saisie : elle ne se poursuit pas par écrit.
+- **Redémarrage** : une procédure qui attend l'accord attend toujours (même confirmation) ; coupée avant l'envoi, elle reprend depuis la vérification (rien n'est parti) ; coupée pendant l'envoi, elle passe en « résultat incertain ».
+- **Refus** : la procédure s'arrête, rien n'est envoyé, le refus est au journal.
+- **Confirmation liée au contenu exact** : l'accord vaut pour une empreinte du message (boîte, destinataire, objet, texte) et des chiffres de la facture, plus le code de mcp-mail. La personne modifie le message (« Modifier le message ») : l'ancienne confirmation est fermée (y répondre : 404 ; au journal : refusée, « message modifié »), une nouvelle est demandée. La facture est relue juste avant l'envoi : réglée entre-temps, arrêt sans envoi ; chiffres changés, pas d'envoi, message refait, nouvelle confirmation.
+- **Envoi incertain** : pas de réponse sûre du serveur de mail (coupure, délai dépassé, réponse non reconnue, redémarrage pendant l'envoi) : « résultat incertain », dit dans le fil et la notification (vérifier le dossier « Envoyés »), « résultat inconnu » au journal, jamais retenté.
+- **Choix par défaut, à confirmer** : éteint par défaut ; allumé par équipe avec `[modules] procedures = true` dans customer.toml (exige `mail` et `compta` ; wgd-cp écrit `"procedures": true` dans tools.json). Seule la personne qui a lancé la procédure (elle tourne en son nom) peut autoriser ou modifier le message. La procédure ne se partage pas.
+- **Hors MVP** : d'autres procédures que la relance, un lancement depuis une page (sans l'assistant) ou depuis une tâche `event: facture-echue`, l'arrêt d'une procédure en attente autrement que par « Refuser », éditeur visuel et scripts arbitraires.
+- **Reste** : un essai réel (vrai Dolibarr, vraie boîte qui envoie) une fois déployé, et allumer le module pour une équipe.
+
 ### 07. Messagerie bidirectionnelle
 
 **Effort :** M par canal · **Utilité :** forte si le canal est déjà utilisé · **Références :** OpenClaw, Hermes, ZeroClaw

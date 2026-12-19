@@ -11,6 +11,7 @@
     ['mail', 'Mail', 'les boîtes de customer.toml (mots de passe : « Secrets »)'],
     ['dns', 'DNS', 'les zones de customer.toml (jeton : « Secrets »)'],
     ['compta', 'Compta', 'le Dolibarr de l\'équipe (clé : « Secrets »)'],
+    ['procedures', 'Procédures', 'relance d\'une facture en plusieurs étapes, envoyée seulement après l\'accord de la personne (exige « Mail » et « Compta »)'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

@@ -60,6 +60,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::journal::router(app.clone()))
         .merge(crate::connectors::router(app.clone()))
         .merge(crate::github::router(app.clone()))
+        .merge(crate::procedure::router(app.clone()))
         .merge(crate::tasks::router(app));
     match ui {
         Some(dir) => r.fallback_service(static_files(dir)),
@@ -481,6 +482,11 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
         Ok(s) => s,
         Err(r) => return r,
     };
+    // A procedure's thread is not a conversation (procedure.rs): its steps,
+    // its confirmation, its message edited on its card.
+    if seen.thread.kind == crate::procedure::THREAD_KIND {
+        return err(StatusCode::CONFLICT, "une procédure ne se poursuit pas par écrit : répondez à sa confirmation, ou modifiez son message");
+    }
     // The same message again (a retry): nothing new.
     match app.db.has_client_message(thread, client).await {
         Ok(true) => return (StatusCode::OK, Json(json!({ "run": false, "duplicate": true }))).into_response(),
@@ -704,6 +710,11 @@ async fn gate(State(app): St, h: HeaderMap, Path((id, call)): Path<(String, Stri
     let answer = if req.allow { "allow" } else { "deny" };
     live.send("gate", json!({ "id": call, "answer": answer }));
     tracing::info!(thread = %thread, login = m.login, call, answer, "gate");
+    // A procedure goes on with its own steps (procedure.rs), not the model.
+    if seen.thread.kind == crate::procedure::THREAD_KIND {
+        tokio::spawn(crate::procedure::drive(app.clone(), thread, live, cancel, "user"));
+        return (StatusCode::ACCEPTED, Json(json!({ "run": true }))).into_response();
+    }
     tokio::spawn(run::run(app.clone(), thread, m.login, live, cancel));
     (StatusCode::ACCEPTED, Json(json!({ "run": true }))).into_response()
 }

@@ -362,6 +362,41 @@ before the switch; the code is the reference).
   to the App's repository permissions; then each team's org or account
   accepts the new permissions on its installation (docs/CONTROL-PLANE.md
   §11).
+- **Procedures in several steps** (`procedure.rs`, docs/BACKLOG.md 06,
+  table `wgd_agent.procedures`: one row per thread of kind `procedure`,
+  its status, step, input, invoice, message, digest, mcp-mail code, open
+  confirmation and each step's history). One fixed procedure, « relance
+  d'une facture »: check the overdue invoice (mcp-compta
+  `compta_overdue_invoices` with its id), prepare the mail (the templates
+  filled in with the exact figures, then mcp-mail's `mail_send` without
+  code: its preview and code, nothing sent), ask the authorization (a
+  gate on `mail__mail_send` with the exact arguments and the code, saved
+  in the thread: the usual confirmation card, the usual `POST
+  /api/v1/threads/{t}/gates/{call}`), send (the invoice read again just
+  before; `sending` saved first), record (the journal of sensitive
+  actions: « Envoi d'un mail », detail « procédure de relance, facture
+  … »; the thread; a notification). Started by the built-in tool
+  `procedure_start(invoice, mailbox, subject?, body?)` (server `agent`,
+  not a sub-agent's): a new thread, owned by the member, each pass a run
+  of `wgd_agent.runs` (pool « background »), never the model (no
+  credit). The confirmation holds for one content: the digest of the
+  message (mailbox, recipient, subject, text) and of the invoice's
+  figures, plus mcp-mail's code; the message edited (`POST
+  /api/v1/procedures/{t}/message` {subject, body}, its owner only, while
+  it waits) or the invoice changed before the send: the old confirmation
+  is closed (404 on its answer, « refusé » in the journal) and a new one
+  asked. A refusal stops it, nothing sent. Paid meanwhile: stopped. A
+  send without a sure answer (cut, timed out, not understood) is
+  `uncertain`, said and never retried; a restart while sending: the
+  same. A restart while it waits: it still waits; before the send: it
+  starts again from the check. Writing in its thread: 409. `GET
+  /api/v1/procedures/{t}` (who may open the thread): steps, status,
+  message, `editable`. Page: the steps' card at the top of its thread
+  (`Procedure.svelte`, « Modifier le message »), no composer; a link
+  under the conversation that started it. **On per team**:
+  customer.toml `[modules] procedures = true` (needs `mail` and
+  `compta`); wgd-cp then writes `"procedures": true` in tools.json
+  (AGENT_TOOLS); absent, the tool is not listed and refuses.
 - **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
   `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
   `threads.follow`; `messages.author`): a conversation's owner invites a
@@ -831,7 +866,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, procedures — needs mail and compta, docs/BACKLOG.md 06 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1012,7 +1047,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/procedures |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
