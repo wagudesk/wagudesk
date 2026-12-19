@@ -25,7 +25,10 @@
 //! PUBLIC_HOSTS, WISP_DENY (what http_fetch and the code workspace may
 //! never reach besides private ranges: fetch.rs, vm/mod.rs),
 //! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
-//! github.rs, docs/BACKLOG.md 13; unset: none).
+//! github.rs, docs/BACKLOG.md 13; unset: none), AGENT_TELEGRAM_TOKEN
+//! (the team's bot, docs/BACKLOG.md 07: telegram.rs; unset: no Telegram),
+//! AGENT_TELEGRAM_API, AGENT_PUBLIC_URL (the chat page's address, for the
+//! links Telegram gets).
 
 mod api;
 mod builtin;
@@ -48,6 +51,7 @@ mod search;
 mod share;
 mod subtasks;
 mod suggest;
+mod telegram;
 mod view;
 mod vm;
 
@@ -149,6 +153,8 @@ pub struct App {
     pub connectors: connectors::Connectors,
     /// Pull requests on GitHub (github.rs), when the server has an access.
     pub github: Option<Arc<github::Github>>,
+    /// The team's Telegram bot (telegram.rs), when the module is on.
+    pub telegram: Option<Arc<telegram::Telegram>>,
 }
 
 impl App {
@@ -226,6 +232,7 @@ pub async fn main() -> Result<()> {
         calls: Arc::default(),
         connectors,
         github: github::Github::from_env(),
+        telegram: telegram::Telegram::from_env(),
     });
     // The connectors on: from the database only (no remote reached here).
     connectors::load(&app).await;
@@ -242,6 +249,8 @@ pub async fn main() -> Result<()> {
     schedule::spawn(app.clone());
     // Shared threads: the members gone lose their invitations (share.rs).
     share::spawn(app.clone());
+    // Telegram: long polling, when the module is on (telegram.rs).
+    telegram::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

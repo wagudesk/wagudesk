@@ -8,6 +8,7 @@
   import { notes, loadNotes, readNotes } from './tasks.svelte.js'
   import Icon from './Icon.svelte'
   import PushSettings from './PushSettings.svelte'
+  import TelegramSettings from './TelegramSettings.svelte'
 
   // embedded: a tab or a part of « Activité »; unreadOnly and limit: its overview (the unread ones, a few).
   let { embedded = false, unreadOnly = false, limit = 0 } = $props()
@@ -75,7 +76,7 @@
 <div class="notes" class:embedded>
   {#if !embedded}<h1>Notifications</h1>{/if}
   <!-- This device's settings first; the list's own line (what it holds, mark all read) just above it. -->
-  {#if !unreadOnly}<PushSettings />{/if}
+  {#if !unreadOnly}<PushSettings /><TelegramSettings />{/if}
   {#if !unreadOnly || notes.unread}
     <div class="top">
       {#if !unreadOnly}<p class="hint">Quand une de vos tâches finit, échoue ou attend votre confirmation. Gardées 30 jours.</p>{/if}

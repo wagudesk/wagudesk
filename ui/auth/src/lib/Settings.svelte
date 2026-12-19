@@ -11,6 +11,7 @@
     ['mail', 'Mail', 'les boîtes de customer.toml (mots de passe : « Secrets »)'],
     ['dns', 'DNS', 'les zones de customer.toml (jeton : « Secrets »)'],
     ['compta', 'Compta', 'le Dolibarr de l\'équipe (clé : « Secrets »)'],
+    ['telegram', 'Telegram', 'le bot de l\'équipe : parler à l\'assistant et recevoir ses notifications dans Telegram (jeton : « Secrets »)'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

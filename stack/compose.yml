@@ -250,6 +250,13 @@ services:
       # renewed by wgd-cp from the GitHub App (cp/src/gh_app.rs), or put
       # there by the operator; no file (looked at on each use): none.
       AGENT_GITHUB_TOKEN_FILE: /etc/wgd-agent/github.token
+      # Telegram (agent/src/telegram.rs, docs/BACKLOG.md 07): the team's bot
+      # token, given by wgd only with customer.toml [modules] telegram
+      # (`wgd team-secret <id> set telegram`; secrets.env on the server);
+      # empty: no Telegram. Long polling, outgoing only. The links it sends
+      # point to the chat page.
+      AGENT_TELEGRAM_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      AGENT_PUBLIC_URL: https://chat-${CUSTOMER:-demo}.${PUBLIC_DOMAIN:-localhost}
     networks: [default, runner]
     volumes:
       - ${AGENT_DIR:?}:/etc/wgd-agent:ro

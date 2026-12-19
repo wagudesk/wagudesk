@@ -149,6 +149,8 @@ pub async fn tell(app: &Arc<App>, login: &str, thread: Uuid, run: Uuid, status: 
             app.tasks.send_to(owner, "notification", row(&r));
             // On the member's devices too (push.rs), without the outcome text.
             crate::push::send(app.clone(), owner.to_string(), status.to_string(), crate::push::payload(title, status, thread));
+            // And on her linked Telegram (telegram.rs): the same, no outcome.
+            crate::telegram::notify(app, owner, status, title, thread);
         }
         Ok(None) => {}
         Err(e) => tracing::warn!(%thread, "notification: {e:#}"),

@@ -339,7 +339,7 @@ pub fn is_superadmin(ctx: &Ctx, email: &str) -> bool {
 }
 
 /// The modules a superadmin turns on or off (customer.toml [modules]).
-pub const MODULES: [&str; 6] = ["code", "runner", "runner_chat", "mail", "compta", "dns"];
+pub const MODULES: [&str; 7] = ["code", "runner", "runner_chat", "mail", "compta", "dns", "telegram"];
 /// The highest monthly AI allowance (customer.toml [llm] monthly_usd).
 pub const MAX_MONTHLY_USD: f64 = 1000.0;
 
@@ -525,7 +525,8 @@ pub fn create_cmd(ctx: &Ctx, id: &str, name: &str, domain: &str, admin: Option<(
 
 /// One of the team's secrets the stack uses: a mailbox's password
 /// (customer.toml [[mail.accounts]]), the DNS provider's token ([dns]),
-/// the Dolibarr API key ([compta]). Kept where `wgd mail-password`,
+/// the Dolibarr API key ([compta]), the Telegram bot's token ([modules]
+/// telegram: the agent, docs/BACKLOG.md 07). Kept where `wgd mail-password`,
 /// `wgd dns-token` put them (the vault on the server); never shown again.
 pub struct Slot {
     pub kind: &'static str,
@@ -576,13 +577,16 @@ pub fn slots(ctx: &Ctx, id: &str) -> Result<Vec<Slot>> {
     if cf.modules.compta || !cf.compta.url.is_empty() {
         v.push(Slot { kind: "compta", account: String::new(), label: cf.compta.url.clone(), owner: String::new(), path: ctx.secret(id, "dolibarr-api-key"), service: "mcp-compta" });
     }
+    if cf.modules.telegram {
+        v.push(Slot { kind: "telegram", account: String::new(), label: "Bot Telegram".into(), owner: String::new(), path: ctx.secret(id, "telegram-bot-token"), service: "agent" });
+    }
     Ok(v)
 }
 
 /// The slot `kind` (`account` for a mailbox), or why not.
 pub fn slot(ctx: &Ctx, id: &str, kind: &str, account: &str) -> Result<Slot> {
-    if !["mail", "dns", "compta"].contains(&kind) {
-        bail!("secret kind: mail, dns or compta");
+    if !["mail", "dns", "compta", "telegram"].contains(&kind) {
+        bail!("secret kind: mail, dns, compta or telegram");
     }
     slots(ctx, id)?
         .into_iter()

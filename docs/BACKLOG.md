@@ -94,6 +94,18 @@ Ce backlog reprend les 24 écarts relevés dans le comparatif avec ZeroClaw, Ope
 - **MVP :** un canal pilote, Slack ou Telegram selon les équipes intéressées. Associer explicitement l’identité externe au compte wagudesk. Autoriser en message privé quelques cas simples : statut d’une tâche, lien vers un résultat, préparation d’un brouillon.
 - **Acceptation :** un compte non lié ou révoqué ne peut ni lancer ni consulter une tâche. La réponse externe ne révèle pas de données sensibles par défaut. Une action sensible ouvre la confirmation dans wagudesk plutôt que de s’exécuter depuis la messagerie.
 
+**Fait (2026-12-19, branche feat/issue-9-telegram) : Telegram, canal pilote.**
+- **Module d’équipe, éteint par défaut** : `customer.toml [modules] telegram` (page superadmin ou `wgd team set --module telegram=on`), puis le jeton du bot comme les autres secrets d’équipe (`wgd team-secret <id> set telegram`, ou « Secrets » sur la page d’équipe). wgd ne donne le jeton à l’agent qu’avec le module allumé ; sans jeton, rien (la page ne montre rien). Le jeton ne va qu’à Telegram : jamais dans les journaux, jamais dans le contexte du modèle.
+- **Réseau : long polling** (`getUpdates`), seulement des requêtes sortantes. Un webhook demanderait une adresse publique qui passe à côté de la connexion wgd-auth (la passerelle Caddy authentifie toutes les requêtes) ; le polling n’ouvre rien et marche aussi en local. Limite : un bot par équipe (Telegram ne sert `getUpdates` qu’à un lecteur).
+- **Lier** : dans Activité → Notifications → « Telegram », « Lier un compte » donne un code à usage unique (12 caractères, 10 minutes, gardé haché) et le lien `t.me/<bot>?start=<code>` ; la personne envoie `/start <code>` au bot. Jamais par le seul identifiant Telegram. 5 codes faux par compte Telegram et par 10 minutes, puis refus. Un compte Telegram par membre et inversement. Délier : sur la page (le bot le dit) ou `/delier` ; un membre retiré de l’équipe perd son lien.
+- **Non lié ou révoqué** : le bot dit comment lier, rien d’autre ; aucune tâche lancée ni lue.
+- **Lié, en message privé seulement** (les groupes sont ignorés) : un message part dans sa conversation « Telegram » (un fil à elle, visible sur la page), avec **ses** accès, comme si elle l’écrivait sur la page. `/taches` : ses dernières tâches (état, titre, lien) ; `/nouveau` : une nouvelle conversation.
+- **Réponse** : par défaut un lien vers la conversation, pas le texte (**choix par défaut, à confirmer**) ; le texte de la réponse seulement si elle coche « Le texte des réponses » (jamais les résultats d’outils, coupé à 3500 caractères avec le lien).
+- **Actions sensibles** : jamais confirmées depuis Telegram (**choix par défaut, à confirmer**) : le bot envoie le lien pour confirmer ou refuser dans wagudesk ; un « oui » écrit dans Telegram ne confirme ni ne refuse rien. La confirmation reste journalisée comme sur la page (10).
+- **Notifications** : celles de la page (notify.rs) arrivent aussi dans Telegram, comme une notification Web Push : état, titre, lien, jamais le contenu. Allumées en liant le compte, à couper sur la page (**choix par défaut, à confirmer**).
+- **Hors MVP** : Slack et d’autres canaux ; images, fichiers et messages vocaux ; confirmer une action depuis Telegram ; le lien et la déliaison dans le journal des actions sensibles (ils sont dans les journaux du serveur) ; un bot partagé entre équipes.
+- **Reste** : créer le bot (BotFather), allumer le module pour une équipe pilote et poser le jeton ; un essai réel sur téléphone.
+
 ### 08. Recherche plein texte des conversations
 
 **Effort :** M · **Utilité :** forte · **Référence :** Hermes

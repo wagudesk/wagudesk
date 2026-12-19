@@ -237,7 +237,7 @@ enum Command {
     },
     /// `wgd team-secret`: one of the team's own secrets, write only (cp/src/team.rs): `set
     /// <kind> [account]` (the value on stdin) or `remove <kind> [account]`;
-    /// kind: mail (a [[mail.accounts]] id), dns, compta. The service that
+    /// kind: mail (a [[mail.accounts]] id), dns, compta, telegram (the bot's token). The service that
     /// uses it is recreated (--remote).
     #[command(name = "team-secret")]
     Secret {
@@ -387,7 +387,7 @@ enum TeamCommand {
     Set {
         #[arg(long)]
         name: Option<String>,
-        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns); repeat.
+        /// <module>=on|off (code, runner, runner_chat, mail, compta, dns, telegram); repeat.
         #[arg(long = "module")]
         modules: Vec<String>,
         /// The monthly AI allowance in $, or "default" (wagudesk.toml's).
@@ -812,7 +812,7 @@ fn yes() -> bool {
 }
 impl Default for Modules {
     fn default() -> Self {
-        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false }
+        Modules { code: true, runner: false, runner_chat: false, compta: false, mail: false, dns: false, telegram: false }
     }
 }
 /// customer.toml [modules] (only those wgd acts on).
@@ -842,6 +842,11 @@ pub struct Modules {
     /// DNS: the team's zones through mcp-dns (customer.toml [dns]).
     #[serde(default)]
     pub dns: bool,
+    /// Telegram: the team's bot, to talk to the assistant and get the
+    /// notifications there (agent/src/telegram.rs, docs/BACKLOG.md 07). Off
+    /// unless `telegram = true`; its token: `wgd team-secret <id> set telegram`.
+    #[serde(default)]
+    pub telegram: bool,
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -999,6 +1004,7 @@ impl Ctx {
             c = c.env(k, v);
         }
         c = c.env("DNS_TOKEN", token);
+        c = c.env("TELEGRAM_BOT_TOKEN", self.telegram_token(id));
         for (k, v) in self.auth_env(id, false)? {
             c = c.env(k, v);
         }

@@ -4267,6 +4267,191 @@ tools = ["search"]
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
   check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false, 'B13: without a GitHub access: off, said so')
 
+  // ---------- Backlog 07: Telegram (telegram.rs) ----------
+  // A fake Bot API (AGENT_TELEGRAM_API): getMe, getUpdates (long polling,
+  // what i9Send queues), sendMessage (kept in i9Out). It checks the token.
+  const i9Token = `123456:I9${randomBytes(12).toString('hex')}`
+  const i9Updates = [] // {update_id, message}
+  const i9Out = [] // {chat_id, text}
+  const i9Bad = [] // calls with a wrong token
+  let i9Next = 1, i9Offset = 0
+  const i9Srv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', async () => {
+      const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
+      const m = /^\/bot([^/]+)\/(\w+)$/.exec(req.url)
+      if (!m || m[1] !== i9Token) { i9Bad.push(req.url); return send(401, { ok: false, error_code: 401, description: 'Unauthorized' }) }
+      const b = body ? JSON.parse(body) : {}
+      if (m[2] === 'getMe') return send(200, { ok: true, result: { id: 42, is_bot: true, username: 'wgd_test_bot' } })
+      if (m[2] === 'sendMessage') { i9Out.push({ chat_id: b.chat_id, text: b.text }); return send(200, { ok: true, result: { message_id: i9Out.length } }) }
+      if (m[2] === 'sendChatAction') return send(200, { ok: true, result: true })
+      if (m[2] === 'getUpdates') {
+        i9Offset = b.offset ?? 0
+        for (let i = 0; i < 10 && !i9Updates.some((u) => u.update_id >= i9Offset); i++) await sleep(100)
+        return send(200, { ok: true, result: i9Updates.filter((u) => u.update_id >= i9Offset) })
+      }
+      send(404, { ok: false, description: 'Not Found' })
+    })
+  })
+  await new Promise((ok) => i9Srv.listen(0, '127.0.0.1', ok))
+  const i9Send = (user, text, type = 'private') => i9Updates.push({ update_id: i9Next++, message: { message_id: i9Next, date: 1, text, from: { id: user, is_bot: false, first_name: `U${user}` }, chat: { id: type === 'private' ? user : -100, type } } })
+  // The next message the bot sends to `chat` (after `from` of them), or null.
+  const i9Wait = async (chat, from, ms = 10000) => {
+    for (let i = 0; i < ms / 100; i++) { const x = i9Out.slice(from).find((o) => o.chat_id === chat); if (x) return x.text; await sleep(100) }
+    return null
+  }
+  const i9Say = async (user, text, ms) => { const n = i9Out.length; i9Send(user, text); return i9Wait(user, n, ms) }
+  const i9Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  // Off (no token): nothing on the page, no code.
+  let i9x = await call('GET', '/api/v1/telegram')
+  check(i9x.status === 200 && i9x.json?.on === false && (await call('POST', '/api/v1/telegram/code', 'ana', {})).status === 404, 'B07: no bot token: Telegram off (the page hides it, no code)', i9x.json)
+  agent.kill(); await sleep(400)
+  const i9Env = { GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_TELEGRAM_TOKEN: i9Token, AGENT_TELEGRAM_API: `http://127.0.0.1:${i9Srv.address().port}`, AGENT_TELEGRAM_POLL_S: '1', AGENT_PUBLIC_URL: 'https://chat-atelier.desk.example/' }
+  await startAgent(i9Env)
+  for (let i = 0; i < 50 && !(i9x = await call('GET', '/api/v1/telegram')).json?.bot; i++) await sleep(100)
+  check(i9x.json?.on === true && i9x.json.bot === 'wgd_test_bot' && i9x.json.linked === null, 'B07: with the token: on, the bot\'s name (getMe), not linked', i9x.json)
+  // Not linked: nothing started, nothing read; the bot says how to link.
+  const I9ANA = 5550001, I9MAX = 5550002, I9EVE = 5550003
+  let i9Req = requests.length
+  let i9r = await i9Say(I9ANA, 'Quel est le statut de mes tâches ?')
+  check(/n'est lié à aucun membre/.test(i9r ?? '') && /Lier un compte/.test(i9r) && requests.length === i9Req, 'B07: an unlinked account: told how to link, no task started', i9r)
+  i9r = await i9Say(I9ANA, '/taches')
+  check(/n'est lié à aucun membre/.test(i9r ?? '') && !/Compare|Fini|t\//.test(i9r), 'B07: an unlinked account reads no task', i9r)
+  // A wrong code, then too many: refused (the Telegram identity alone links nothing).
+  i9r = await i9Say(I9EVE, '/start AAAABBBBCCCC')
+  check(/pas valable/.test(i9r ?? ''), 'B07: a wrong code: refused', i9r)
+  for (let i = 0; i < 4; i++) await i9Say(I9EVE, `/start WRONG${i}CODE22`)
+  const i9Code = (await call('POST', '/api/v1/telegram/code', 'ana', {})).json
+  check(/^[A-Z2-9]{12}$/.test(i9Code?.code ?? '') && i9Code.url === `https://t.me/wgd_test_bot?start=${i9Code.code}` && i9Code.minutes === 10, 'B07: a one-time code on the page, with the bot\'s link', i9Code)
+  i9r = await i9Say(I9EVE, `/start ${i9Code.code}`)
+  check(/Trop d'essais/.test(i9r ?? '') && i9Psql('select count(*) from wgd_agent.telegram_links') === '0', 'B07: too many wrong codes: even a right one is refused for now', i9r)
+  check(!i9Psql('select code_hash from wgd_agent.telegram_codes').includes(i9Code.code) && i9Psql('select length(code_hash) from wgd_agent.telegram_codes') === '64', 'B07: the code is kept hashed')
+  i9r = await i9Say(I9ANA, `/start ${i9Code.code.toLowerCase().replace(/(....)/g, '$1-')}`)
+  check(/Compte lié à Ana Lopes/.test(i9r ?? ''), 'B07: /start <code> links the account to its member (typed in lower case, with dashes)', i9r)
+  i9x = await call('GET', '/api/v1/telegram')
+  check(i9x.json?.linked?.name === 'U5550001' && i9x.json.linked.notify === true && i9x.json.linked.text === false, 'B07: linked: notifications on, the answers\' text off by default', i9x.json)
+  i9r = await i9Say(I9MAX, `/start ${i9Code.code}`)
+  check(/pas valable/.test(i9r ?? '') && (await call('GET', '/api/v1/telegram', 'max')).json?.linked === null, 'B07: a code works once', i9r)
+  // Linked: a message runs as Ana, in her « Telegram » conversation; the answer as a link.
+  script.push({ tool: 'site__echo', args: { text: 'tg' } }, { text: 'TG-ANSWER-1 : le stock est à 12.' })
+  i9Req = requests.length
+  const i9Mcp = mcpCalls.length
+  i9r = await i9Say(I9ANA, 'Combien de pièces en stock ?', 15000)
+  const i9T = /\/t\/([0-9a-f-]{36})/.exec(i9r ?? '')?.[1]
+  check(/^Réponse prête :\nhttps:\/\/chat-atelier\.desk\.example\/t\/[0-9a-f-]{36}$/.test(i9r ?? '') && !/TG-ANSWER|by ana/.test(i9r), 'B07: the answer by default: a link, not its text nor the tool\'s result', i9r)
+  check(mcpCalls.length === i9Mcp + 1 && mcpCalls.at(-1).login === 'ana' && requests.length > i9Req, 'B07: the run has Ana\'s rights (her bearer), nothing more', mcpCalls.slice(i9Mcp))
+  i9x = await call('GET', `/api/v1/threads/${i9T}`)
+  check(i9x.status === 200 && i9x.json.thread_owner === 'ana' && i9x.json.messages.some((m) => m.author === 'ana' && /Combien de pièces/.test(JSON.stringify(m.parts))) && (await call('GET', `/api/v1/threads/${i9T}`, 'max')).status === 404, 'B07: the conversation is Ana\'s, on her page, not Max\'s', i9x.json?.thread_owner)
+  // Her choice: the answers' text in Telegram (never a tool's result).
+  i9x = await call('PUT', '/api/v1/telegram', 'ana', { text: true })
+  check(i9x.json?.linked?.text === true, 'B07: the answers\' text turned on from the page', i9x.json)
+  script.push({ tool: 'site__echo', args: { text: 'TOOL-SECRET' } }, { text: 'TG-ANSWER-2 : brouillon prêt.' })
+  i9r = await i9Say(I9ANA, 'Prépare un brouillon', 15000)
+  check(i9r === 'TG-ANSWER-2 : brouillon prêt.', 'B07: with the text on: the answer itself, same conversation, no tool result', i9r)
+  check(JSON.parse(i9Psql(`select count(distinct thread_id) from wgd_agent.messages where thread_id = '${i9T}'`)) === 1 && /TG-ANSWER-2/.test((await call('GET', `/api/v1/threads/${i9T}`)).text), 'B07: in the same conversation')
+  // A sensitive action: never confirmed from Telegram; the link to WaguDesk instead.
+  script.push({ tool: 'site__publish', id: 'call_i9_pub', args: {} }, { text: 'Publié.' })
+  const i9Pub = mcpCalls.filter((c) => c.name === 'publish').length
+  i9r = await i9Say(I9ANA, 'Publie le site', 15000)
+  check(/confirmation/.test(i9r ?? '') && /dans WaguDesk, pas ici/.test(i9r) && i9r.includes(`/t/${i9T}`) && mcpCalls.filter((c) => c.name === 'publish').length === i9Pub, 'B07: a sensitive action waits: the link to confirm it in WaguDesk, nothing done', i9r)
+  i9Req = requests.length
+  i9r = await i9Say(I9ANA, 'oui')
+  check(/attend votre confirmation dans WaguDesk/.test(i9r ?? '') && requests.length === i9Req && (await call('GET', `/api/v1/threads/${i9T}`)).json?.gates?.length === 1, 'B07: « oui » from Telegram neither confirms nor refuses it', i9r)
+  const i9g = await turn(i9T, { gate: 'call_i9_pub', allow: true })
+  check(i9g.end?.status === 'done' && mcpCalls.filter((c) => c.name === 'publish' && c.login === 'ana').length === i9Pub + 1, 'B07: confirmed on the page: done there', i9g.end)
+  // Notifications: a task of hers that fails elsewhere: its title and state, never what it came to.
+  const i9N = randomUUID()
+  await call('PUT', `/api/v1/threads/${i9N}`)
+  let i9n = i9Out.length
+  mode = 'error'
+  await call('POST', `/api/v1/threads/${i9N}/messages`, 'ana', { id: randomUUID(), text: 'Relance I9-TITRE' })
+  i9r = await i9Wait(I9ANA, i9n)
+  mode = 'normal'
+  check(i9r === `Échec : Relance I9-TITRE\nhttps://chat-atelier.desk.example/t/${i9N}`, 'B07: a notification on Telegram: the state and the title with the link, nothing else', i9r)
+  // /taches: the latest, their state and link (not what they came to).
+  i9r = await i9Say(I9ANA, '/taches')
+  check(/Vos dernières tâches/.test(i9r ?? '') && /Échec : Relance I9-TITRE/.test(i9r) && i9r.includes(`/t/${i9N}`) && !/TG-ANSWER|erreur|boom/.test(i9r), 'B07: /taches: states, titles and links only', i9r)
+  await call('PUT', '/api/v1/telegram', 'ana', { notify: false })
+  i9n = i9Out.length
+  mode = 'error'
+  await call('POST', `/api/v1/threads/${i9N}/messages`, 'ana', { id: randomUUID(), text: 'Encore' })
+  await sleep(1000)
+  mode = 'normal'
+  // Its run over (the provider's retries included) before going on.
+  for (let i = 0; i < 100 && (await call('GET', `/api/v1/threads/${i9N}`)).json?.running; i++) await sleep(100)
+  await sleep(500)
+  check(!i9Out.slice(i9n).some((o) => o.chat_id === I9ANA), 'B07: notifications turned off from the page: none', i9Out.slice(i9n))
+  // Groups: nothing (an answer there would be read by everyone in it).
+  i9Req = requests.length
+  i9n = i9Out.length
+  i9Send(I9ANA, 'Résume mes mails I9-GROUPE', 'group')
+  await sleep(2000)
+  check(!JSON.stringify(requests.slice(i9Req)).includes('I9-GROUPE') && i9Out.length === i9n && i9Psql(`select count(*) from wgd_agent.messages where body::text like '%I9-GROUPE%'`) === '0', 'B07: a group chat: ignored (nothing run, nothing answered)', [requests.length - i9Req, i9Out.slice(i9n)])
+  // The page's section (and on a phone).
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i9B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i9Err = []
+    const i9Open = async (who, width) => {
+      const p = await (await i9B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => i9Err.push(e.message))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(`${BASE}/activite?vue=notifications`, { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('[data-testid=telegram]', { timeout: 10_000 }).catch(() => {})
+      await sleep(800)
+      return p
+    }
+    const pa = await i9Open('ana', 1280)
+    const ta = await pa.evaluate(() => document.querySelector('[data-testid=telegram]')?.innerText ?? '')
+    check(/Telegram/.test(ta) && /lié/.test(ta) && /U5550001/.test(ta) && /@wgd_test_bot/.test(ta) && /Délier/.test(ta) && await pa.evaluate(() => !document.querySelector('#tg-notify').checked && document.querySelector('#tg-text').checked), 'browser: « Telegram » under Notifications: linked, its choices, « Délier »', ta)
+    await snap(pa, join(process.env.SHOTS, 'telegram-linked.png'))
+    const pm = await i9Open('max', 390)
+    await pm.evaluate(() => [...document.querySelectorAll('[data-testid=telegram] button')].find((b) => b.textContent.trim() === 'Lier un compte')?.click())
+    await pm.waitForSelector('[data-testid=telegram-code]', { timeout: 5000 }).catch(() => {})
+    const tm = await pm.evaluate(() => ({ code: document.querySelector('[data-testid=telegram-code]')?.textContent ?? '', href: document.querySelector('[data-testid=telegram] a')?.getAttribute('href') ?? '', w: document.documentElement.scrollWidth }))
+    check(/^\/start [A-Z2-9]{12}$/.test(tm.code) && tm.href.startsWith('https://t.me/wgd_test_bot?start=') && tm.w <= 390, 'browser: a member makes a code (and the bot\'s link), on a phone', tm)
+    await snap(pm, join(process.env.SHOTS, 'telegram-code-phone.png'))
+    // Linked from Telegram: the page sees it without a reload.
+    i9r = await i9Say(I9MAX, tm.code)
+    await sleep(3500)
+    check(/Compte lié à Max/.test(i9r ?? '') && /Délier/.test(await pm.evaluate(() => document.querySelector('[data-testid=telegram]')?.innerText ?? '')), 'browser: linked from Telegram, the page shows it', i9r)
+    check(i9Err.length === 0, 'browser: Telegram without page errors', i9Err)
+    await i9B.close()
+  } else {
+    await i9Say(I9MAX, `/start ${(await call('POST', '/api/v1/telegram/code', 'max', {})).json.code}`)
+  }
+  // A member who left the team: her link goes, nothing more for her.
+  const i9Members = readFileSync(join(dir, 'members.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify(JSON.parse(i9Members).filter((m) => m.login !== 'max')))
+  await sleep(50)
+  i9Req = requests.length
+  i9r = await i9Say(I9MAX, 'Mes tâches ?')
+  check(/n'est lié à aucun membre/.test(i9r ?? '') && requests.length === i9Req && i9Psql(`select count(*) from wgd_agent.telegram_links where login = 'max'`) === '0', 'B07: a member removed from the team: her link gone, nothing started', i9r)
+  writeFileSync(join(dir, 'members.json'), i9Members)
+  // Unlinked from the page: told on Telegram, then nothing.
+  i9n = i9Out.length
+  i9x = await call('DELETE', '/api/v1/telegram', 'ana')
+  i9r = await i9Wait(I9ANA, i9n)
+  check(i9x.json?.removed === true && /n'est plus lié/.test(i9r ?? ''), 'B07: unlinked from the page, told on Telegram', i9r)
+  i9Req = requests.length
+  i9r = await i9Say(I9ANA, 'Et maintenant ?')
+  const i9r2 = await i9Say(I9ANA, '/taches')
+  check(/n'est lié à aucun membre/.test(i9r ?? '') && /n'est lié à aucun membre/.test(i9r2 ?? '') && requests.length === i9Req, 'B07: an unlinked account can neither start nor read a task', [i9r, i9r2])
+  // The token: only in the URLs to Telegram, never anywhere else.
+  check(i9Bad.length === 0 && !JSON.stringify(requests).includes(i9Token) && !i9Psql(`select coalesce(string_agg(body::text, ' '), '') from wgd_agent.messages`).includes(i9Token) && !i9Out.some((o) => o.text.includes(i9Token)), 'B07: the bot token never in the model\'s requests, the threads or a message')
+  check(script.length === 0, 'B07: the fake model\'s script used up', script)
+  // Restarted: the updates read before are not run again.
+  agent.kill(); await sleep(400)
+  i9n = i9Out.length
+  await startAgent(i9Env)
+  await sleep(2500)
+  check(i9Out.length === i9n && i9Offset === i9Next, 'B07: after a restart, no update handled twice', [i9Out.slice(i9n), i9Offset, i9Next])
+  agent.kill(); await sleep(400)
+  i9Srv.closeAllConnections(); i9Srv.close()
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+
   // Screenshots (optional: CHROMIUM + PUPPETEER + SHOTS=<dir>, and
   // AGENT_UI_DIR=ui/build): the « Mémoire » page with a proposal (admin,
   // member, phone), accepted from the page; a « Retenu » card, forgotten.
