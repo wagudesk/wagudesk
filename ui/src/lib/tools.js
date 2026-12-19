@@ -1,6 +1,6 @@
 // Tools as people read them: "<server>__<tool>" → a label in French.
 
-const SERVERS = { agent: 'Assistant', site: 'Site', git: 'Code', code: 'Espace de code', memory: 'Mémoire', compta: 'Compta', mail: 'Mail', dns: 'DNS', llm: 'IA' }
+const SERVERS = { agent: 'Assistant', site: 'Site', git: 'Code', code: 'Espace de code', memory: 'Mémoire', compta: 'Compta', mail: 'Mail', dns: 'DNS', llm: 'IA', browser: 'Navigateur' }
 
 const TOOLS = {
   site_overview: 'Plan du site', site_read: 'Lecture d\'une page', proposal_start: 'Nouvelle proposition',
@@ -33,6 +33,7 @@ const TOOLS = {
   list_tools: 'Liste des outils', task_history: 'Tâches passées', conversation_search: 'Recherche dans les conversations', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
   skill_suggest: 'Suggestion de skill',
   github_pr_open: 'Ouverture d\'une pull request', github_pr_status: 'Suivi d\'une pull request',
+  browser_open: 'Navigation', browser_handover: 'Main donnée à la personne', browser_close: 'Fermeture du navigateur',
   task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
 
@@ -129,3 +130,6 @@ export function pullRequest(call, result) {
 
 /** Whether a call opens a pull request (its gate shows a preview). */
 export const opensPr = (name) => /^(?:agent__)?github_pr_open$/.test(name ?? '')
+
+/** A call of the interactive browser (agent/src/browser.rs, docs/BACKLOG.md 12). */
+export const isBrowser = (name) => /^browser__browser_(open|handover|close)$/.test(name ?? '')

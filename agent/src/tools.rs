@@ -221,6 +221,9 @@ pub(crate) fn sub_agent_keeps(server: &str) -> Option<&'static [&'static str]> {
         "memory" => Some(crate::memory::READ_ONLY),
         "git" => Some(GIT_READS),
         "code" => None,
+        // The browser: its session is the conversation's, and a person
+        // takes over there (browser.rs).
+        "browser" => None,
         _ => Some(&[]),
     }
 }
@@ -303,6 +306,8 @@ impl Source {
             Some(("agent", self.0.builtin_url.clone(), 660)),
             self.0.vm.as_ref().map(|w| ("code", w.mcp_url.clone(), 660)),
             self.0.memory.as_ref().map(|m| ("memory", if memory_writes { m.mcp_url.clone() } else { m.mcp_ro_url.clone() }, 180)),
+            // The interactive browser (browser.rs), when the team has it.
+            self.0.browser.as_ref().map(|b| ("browser", b.mcp_url.clone(), 120)),
         ]
         .into_iter()
         .flatten()

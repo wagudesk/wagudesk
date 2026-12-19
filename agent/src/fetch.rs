@@ -53,7 +53,7 @@ impl Fetcher {
     }
 
     /// The addresses to connect to for this URL, all allowed.
-    async fn check(&self, url: &Url) -> Result<Vec<SocketAddr>, String> {
+    pub(crate) async fn check(&self, url: &Url) -> Result<Vec<SocketAddr>, String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("only http and https addresses (not {}:)", url.scheme()));
         }
@@ -175,7 +175,7 @@ pub fn render(r: &Response, raw: bool, offset: usize, max: usize) -> String {
 }
 
 /// `name="value"` in a tag's text (case-insensitive name).
-fn attr(tag: &str, name: &str) -> Option<String> {
+pub(crate) fn attr(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
     while let Some(i) = lower[from..].find(name).map(|i| i + from) {
@@ -196,7 +196,7 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 }
 
 /// HTML entities: the usual ones and numeric references.
-fn decode(s: &str) -> String {
+pub(crate) fn decode(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }

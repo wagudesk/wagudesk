@@ -59,6 +59,14 @@ export const api = {
   github: () => call('GET', '/github'),
   githubAllow: (name, on) => call(on ? 'PUT' : 'DELETE', `/github/repos/${encodeURIComponent(name)}`),
   githubPr: (repo, branch) => call('GET', `/github/pr?${new URLSearchParams({ repo, branch })}`),
+  // The interactive browser (agent/src/browser.rs, docs/BACKLOG.md 12): my
+  // session in a conversation; take or give back the control; as the person,
+  // open a link or an address, send a form (after her yes).
+  browser: (t) => call('GET', `/browser/${t}`),
+  browserControl: (t, take) => call('POST', `/browser/${t}/control`, { take }),
+  browserOpen: (t, target) => call('POST', `/browser/${t}/open`, target),
+  browserSubmit: (t, form, values, button) => call('POST', `/browser/${t}/submit`, { form, values, button, confirmed: true }),
+  browserClose: (t) => call('DELETE', `/browser/${t}`),
   // Scheduled tasks (agent/src/schedule.rs): tasks/*.md, the team's and mine.
   schedules: () => call('GET', '/schedules'),
   scheduleRun: (scope, path) => call('POST', '/schedules/run', { scope, path }),

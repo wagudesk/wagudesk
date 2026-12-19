@@ -362,6 +362,40 @@ before the switch; the code is the reference).
   to the App's repository permissions; then each team's org or account
   accepts the new permissions on its installation (docs/CONTROL-PLANE.md
   §11).
+- **Interactive browser** (`browser.rs`, docs/BACKLOG.md 12, module
+  `browser`): a browser **without JavaScript** inside wgd-agent (no
+  Chromium): a page is fetched like `http_fetch` (the egress policy:
+  public addresses only, redirects checked again, addresses pinned) with
+  a cookie jar of its own, and read as text with numbered links (`[#n]`)
+  and its forms. Only the sites of `AGENT_BROWSER_SITES` (customer.toml
+  `[modules] browser = true` and `[browser] sites = ["portail.example.ch",
+  "*.example.ch"]`, written by wgd; empty: off, no tools, no page,
+  `me.browser` false), every redirect included. Its own MCP server
+  `browser` (`/mcp/browser`, not for sub-agents): `browser_open(url? |
+  link?, offset?)` (GET only; neither: the page again),
+  `browser_handover(reason)` (the person gets the control, the assistant
+  ends its answer), `browser_close()`. No tool sends a form. One session
+  per member and conversation, in memory only (each team has its own
+  wgd-agent: no cookie or file shared between teams); 20 sessions at
+  most per team; deleted after 30 min without an action or 4 h after it
+  opened (`AGENT_BROWSER_IDLE`, `AGENT_BROWSER_MAX`, seconds: tests), on
+  « Fermer », or at a restart; the rule is shown in the page. While the
+  person has the control, the assistant's browser calls are refused. The
+  person (card « Navigateur » under the conversation's last browser call,
+  `BrowserCard.svelte`, and its window) sees the page, takes or gives
+  back the control (giving back sends « J'ai rendu la main… » to the
+  assistant), follows links, opens an address, and sends a form after a
+  « Envoyer ce formulaire à … ? » step (password masked; the server wants
+  `confirmed`); a payment form (card number, CVC, IBAN) or a file upload
+  is refused. What she types goes to the site only: never logged, kept,
+  shown to the assistant (it never sees a field's value, nor a hidden
+  one) or journaled; the sending is journaled (kind `web`, « Envoi d'un
+  formulaire (navigateur) », target `POST <host>[ · connexion]`, asked and
+  approved by her, the HTTP status). API: `GET`, `DELETE
+  /api/v1/browser/{thread}` (my session there; the thread must be one I
+  may open), `POST …/control {take}`, `POST …/open {url | link}` and `POST
+  …/submit {form, values, button?, confirmed}` (the person, with the
+  control).
 - **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
   `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
   `threads.follow`; `messages.author`): a conversation's owner invites a
@@ -831,7 +865,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1012,7 +1046,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser; `[browser] sites` (the interactive browser's allowed sites, §4) |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -2214,3 +2248,4 @@ Known issues:
 | 2026-12-13 | Pull requests on GitHub (backlog 13): in the agent (built-in tools `github_pr_open`, always asked and journaled, and `github_pr_status`), not in mcp-git: the agent has the gate, the journal and the page; mcp-git only says which repositories are on GitHub (`/internal/repos`) and the branches. Draft only, base = the default branch, head never the default nor a protected branch, no push and no merge from the agent, the open one found again rather than a duplicate; an admin authorises each repository (its GitHub name kept); the token in a file on the server (`AGENT_GITHUB_TOKEN_FILE`), the API's address configurable (`AGENT_GITHUB_API`, the tests' fake GitHub) | user choice (2026-12-13) of fiche 13; the branches already reach GitHub through mcp-git's mirroring, so the smallest path is a GitHub REST call from where the gate and the journal already are |
 | 2026-12-13 | Connectors page for the team's admins only: `GET /api/v1/connectors` is 403 for members and their sidebar has no « Connecteurs »; their assistant still uses the active connectors | user decision (2026-12-13): which third parties read what is an admin's concern; members do not need the catalogue to benefit from it |
 | 2026-12-13 | The agent's GitHub token for pull requests written and renewed by wgd-cp from wagudesk's GitHub App (`customers/<id>/agent/github.token`, a second installation token next to mcp-git's: same repositories, Pull requests write, Checks, Commit statuses and Metadata read, no Contents), only when the installation was granted those permissions; otherwise no file (the feature stays off) and wgd-cp says which are missing; the agent looks at the file on each use, so it turns on and off without a restart | user decision (2026-12-13); a token missing permissions would only get 403s, a missing file already means « off » in the agent; least privilege: mcp-git's token cannot open pull requests and the agent's cannot push |
+| 2026-12-19 | Interactive browser (backlog 12): a browser without JavaScript inside wgd-agent (its own cookie jar, the egress policy of `http_fetch`, the allowed sites of customer.toml `[browser] sites`), not a headless Chromium: no new service nor process, a few hundred KiB per session, each team's cookies in its own wgd-agent; the person signs in herself in the chat page (confirmed, journaled, never seen by the model), the assistant never sends a form. Module `browser`, off by default | default choice, to confirm by the user: the simplest and safest that fits the server (3.8 GiB, shared by every team); a shared Chromium (512 MiB to 1 GiB, one session at a time) is the next step if a pilot portal needs JavaScript (docs/BACKLOG.md 12) |
