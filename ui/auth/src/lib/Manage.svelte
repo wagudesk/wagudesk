@@ -47,7 +47,7 @@
     secret = ''
     if (await act('secrets', { kind: x.kind, account: x.account ?? '', value })) replacing = ''
   }
-  const slotName = (x) => x.kind === 'mail' ? `Boîte ${x.account}` : x.kind === 'dns' ? 'Jeton DNS' : 'Clé Dolibarr (compta)'
+  const slotName = (x) => x.kind === 'mail' ? `Boîte ${x.account}` : x.kind === 'dns' ? 'Jeton DNS' : x.kind === 'telegram' ? 'Jeton du bot Telegram' : 'Clé Dolibarr (compta)'
   const slotWhat = (x) => x.kind === 'mail' ? (x.label + (x.owner ? ` · de ${x.owner}` : " · de l'équipe")) : x.label
 
   async function setKey(e) {

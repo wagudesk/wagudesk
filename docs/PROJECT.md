@@ -431,6 +431,34 @@ before the switch; the code is the reference).
   customer.toml `[modules] procedures = true` (needs `mail` and
   `compta`); wgd-cp then writes `"procedures": true` in tools.json
   (AGENT_TOOLS); absent, the tool is not listed and refuses.
+- **Telegram** (`telegram.rs`, docs/BACKLOG.md 07; tables
+  `wgd_agent.telegram_links`: login, Telegram user, its conversation,
+  `notify`, `full_text`; `telegram_codes`: one hashed code per login;
+  `telegram_state`: the next update): a team's module, off by default
+  (`customer.toml [modules] telegram`, then the bot's token: `wgd
+  team-secret <id> set telegram` or the team page's « Secrets »; wgd
+  gives `TELEGRAM_BOT_TOKEN` to compose only with the module on, compose
+  passes it as `AGENT_TELEGRAM_TOKEN`; empty: no Telegram, `GET
+  /api/v1/telegram` says `on: false`). **Long polling** (`getUpdates`),
+  outgoing only: no route opened on the gateway (it signs every request
+  in through wgd-auth), no public webhook; one agent per bot. The token is
+  only in the URLs to Telegram, never logged nor shown to the model.
+  Linking: the member makes a one-time code in Activité → Notifications →
+  « Telegram » (10 min, hashed, `POST /api/v1/telegram/code`, with the
+  `https://t.me/<bot>?start=<code>` link) and sends `/start <code>` to
+  the bot; 5 wrong codes per Telegram account per 10 min; one account per
+  member and the reverse. Unlinked (never, `DELETE /api/v1/telegram`,
+  `/delier`, member gone): the bot says how to link, nothing else. Linked,
+  private chats only: a message runs in her « Telegram » conversation
+  with her rights; the answer comes back as a link, its text only with
+  `full_text` (`PUT /api/v1/telegram {text}`, off by default); a gate is
+  never answered from Telegram (the link to confirm in wagudesk; a
+  message while it waits does not refuse it); `/taches` (states, titles,
+  links), `/nouveau`, `/delier`. Notifications (notify.rs `tell`): as a
+  push (title, state, link, never the outcome), `notify` on by default,
+  `PUT /api/v1/telegram {notify}`. `AGENT_TELEGRAM_API` (default
+  `https://api.telegram.org`; the tests' fake one), `AGENT_PUBLIC_URL`
+  (the links; compose: `https://chat-<id>.<domain>`).
 - **Shared conversations** (`share.rs`, docs/BACKLOG.md 09, table
   `wgd_agent.shares`: thread, login, `read` | `write`, shared_by;
   `threads.follow`; `messages.author`): a conversation's owner invites a
@@ -938,7 +966,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -958,7 +986,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `llm-preset` | creates or updates (new version) the OpenRouter preset `[llm.openrouter.preset]`: `model`, `provider.only`/`allow_fallbacks`, `reasoning.enabled` |
 | `mail-password <id> <account>` | a mailbox's password (stdin) into gopass `<prefix>/<id>/mail/<account>` (Gmail: an app password); applied by `up` / `deploy` |
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
-| `team-secret <id> set\|remove <mail <account>\|dns\|compta> [--remote] [--by]` | the same secrets (and the Dolibarr key), write only, as the team page sets them (docs/CONTROL-PLANE.md §9): kept, then with `--remote` secrets.env rewritten and only the service that uses it recreated (mcp-mail, mcp-dns, mcp-compta); the value as it was if that fails; recorded in the team's history |
+| `team-secret <id> set\|remove <mail <account>\|dns\|compta\|telegram> [--remote] [--by]` | the same secrets (and the Dolibarr key, the Telegram bot's token: gopass `<id>/telegram-bot-token`, given only with `[modules] telegram`), write only, as the team page sets them (docs/CONTROL-PLANE.md §9): kept, then with `--remote` secrets.env rewritten and only the service that uses it recreated (mcp-mail, mcp-dns, mcp-compta, agent); the value as it was if that fails; recorded in the team's history |
 | `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
 | `stripe-setup` | payments for extra AI credit: Stripe event destination (API v2, thin events, Checkout Sessions) to `https://auth.<domain>/stripe/events`, its signing secret into gopass `wagudesk/stripe-webhook` (once; then `auth up --remote`) |
 | `backup install` | backups on the server (below): timer, S3 keys and each deployed team's public key in `/etc/wagudesk-backup`, tools image; checks the bucket (run by `deploy` when `[backup] enabled`) |
@@ -1119,7 +1147,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures; `[browser] sites` (the interactive browser's allowed sites, §4) |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram; `[browser] sites` (the interactive browser's allowed sites, §4) |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -2323,3 +2351,4 @@ Known issues:
 | 2026-12-13 | Connectors page for the team's admins only: `GET /api/v1/connectors` is 403 for members and their sidebar has no « Connecteurs »; their assistant still uses the active connectors | user decision (2026-12-13): which third parties read what is an admin's concern; members do not need the catalogue to benefit from it |
 | 2026-12-13 | The agent's GitHub token for pull requests written and renewed by wgd-cp from wagudesk's GitHub App (`customers/<id>/agent/github.token`, a second installation token next to mcp-git's: same repositories, Pull requests write, Checks, Commit statuses and Metadata read, no Contents), only when the installation was granted those permissions; otherwise no file (the feature stays off) and wgd-cp says which are missing; the agent looks at the file on each use, so it turns on and off without a restart | user decision (2026-12-13); a token missing permissions would only get 403s, a missing file already means « off » in the agent; least privilege: mcp-git's token cannot open pull requests and the agent's cannot push |
 | 2026-12-19 | Interactive browser (backlog 12): a browser without JavaScript inside wgd-agent (its own cookie jar, the egress policy of `http_fetch`, the allowed sites of customer.toml `[browser] sites`), not a headless Chromium: no new service nor process, a few hundred KiB per session, each team's cookies in its own wgd-agent; the person signs in herself in the chat page (confirmed, journaled, never seen by the model), the assistant never sends a form. Module `browser`, off by default | default choice, to confirm by the user: the simplest and safest that fits the server (3.8 GiB, shared by every team); a shared Chromium (512 MiB to 1 GiB, one session at a time) is the next step if a pilot portal needs JavaScript (docs/BACKLOG.md 12) |
+| 2026-12-19 | Telegram (backlog 07): the agent reads its bot by long polling (outgoing only) rather than a webhook: the gateway signs every request in through wgd-auth and the edge serves one name per team, so a webhook would need a public route around the sign-in; polling needs nothing opened and works on a local stack too. Linked only by a one-time code made on the page; answers as a link by default (the text on the member's choice); a gate is confirmed in wagudesk only; notifications as a push (title and state) | user choice of Telegram as the pilot; the safest defaults where the fiche leaves it open (« choix par défaut, à confirmer », docs/BACKLOG.md 07) |

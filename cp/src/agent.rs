@@ -15,7 +15,10 @@
 //!
 //! Its env: AGENT_GATEWAY_KEY (gopass <id>/agent-gateway-key, made once:
 //! the gateway adds it, the agent checks it), AGENT_DIR, AGENT_MEMORY_CARDS
-//! (customer.toml [agent] memory = "cards": "cards", else empty; docs/MEMORY.md §12).
+//! (customer.toml [agent] memory = "cards": "cards", else empty; docs/MEMORY.md §12). And
+//! TELEGRAM_BOT_TOKEN (secrets.env on the server): the team's bot
+//! (`wgd team-secret <id> set telegram`, gopass <id>/telegram-bot-token),
+//! given only with customer.toml [modules] telegram; empty: no Telegram.
 
 use crate::util::{secret_get, secret_put, random_hex, write_private_replace};
 use crate::Ctx;
@@ -65,6 +68,16 @@ impl Ctx {
             return Ok(crate::SkillsMode::Off);
         }
         Ok(self.customer_file(id)?.agent.skills)
+    }
+
+    /// The bot's token when [modules] telegram is on and it is set; else
+    /// empty (agent/src/telegram.rs: off).
+    pub fn telegram_token(&self, id: &str) -> String {
+        let on = self.customer_file(id).is_ok_and(|cf| cf.modules.telegram);
+        if !on {
+            return String::new();
+        }
+        secret_get(&self.secret(id, "telegram-bot-token")).unwrap_or_default().trim().to_string()
     }
 
     /// customer.toml [agent] memory (files when there is no workspace yet;

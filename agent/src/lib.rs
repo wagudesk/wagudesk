@@ -33,7 +33,10 @@
 //! AGENT_SKILLS ("catalog" or
 //! "import": the catalogue of skills, and the import of a SKILL.md; unset:
 //! off) and AGENT_SKILL_CATALOG (the catalogue; default the built-in
-//! agent/skills.toml): skill_catalog.rs, docs/BACKLOG.md 15.
+//! agent/skills.toml): skill_catalog.rs, docs/BACKLOG.md 15. AGENT_TELEGRAM_TOKEN
+//! (the team's bot, docs/BACKLOG.md 07: telegram.rs; unset: no Telegram),
+//! AGENT_TELEGRAM_API, AGENT_PUBLIC_URL (the chat page's address, for the
+//! links Telegram gets).
 
 mod api;
 mod browser;
@@ -60,6 +63,7 @@ mod share;
 mod skill_catalog;
 mod subtasks;
 mod suggest;
+mod telegram;
 mod view;
 mod vm;
 
@@ -163,6 +167,8 @@ pub struct App {
     pub github: Option<Arc<github::Github>>,
     /// The interactive browser (browser.rs), when the team has the module.
     pub browser: Option<Arc<browser::Browser>>,
+    /// The team's Telegram bot (telegram.rs), when the module is on.
+    pub telegram: Option<Arc<telegram::Telegram>>,
 }
 
 impl App {
@@ -241,6 +247,7 @@ pub async fn main() -> Result<()> {
         connectors,
         github: github::Github::from_env(),
         browser: browser::Browser::from_env(&listen),
+        telegram: telegram::Telegram::from_env(),
     });
     // The connectors on: from the database only (no remote reached here).
     connectors::load(&app).await;
@@ -257,6 +264,8 @@ pub async fn main() -> Result<()> {
     schedule::spawn(app.clone());
     // Shared threads: the members gone lose their invitations (share.rs).
     share::spawn(app.clone());
+    // Telegram: long polling, when the module is on (telegram.rs).
+    telegram::spawn(app.clone());
     tracing::info!(members = app.members.get().len(), servers = app.tools.get().servers.len(), llm = host, model = app.model.model_name, code = app.vm.is_some(), memory = app.memory.is_some(), "ready");
     let l = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("listening on {listen}");

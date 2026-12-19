@@ -86,6 +86,11 @@ export const api = {
   pushSubscribe: (s) => call('POST', '/push/subscribe', s),
   pushUnsubscribe: (endpoint) => call('POST', '/push/unsubscribe', { endpoint }),
   pushTest: () => call('POST', '/push/test', {}),
+  // Telegram (agent/src/telegram.rs): the team's bot, my link, a one-time code.
+  telegram: () => call('GET', '/telegram'),
+  telegramCode: () => call('POST', '/telegram/code', {}),
+  telegramSet: (s) => call('PUT', '/telegram', s),
+  telegramUnlink: () => call('DELETE', '/telegram'),
   serverVm: () => call('GET', '/vm/server'),
   serverVmReset: () => call('POST', '/vm/server/reset', {}),
   // The machine of a conversation, browser or server (docs/BACKGROUND.md §6b).

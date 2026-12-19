@@ -515,6 +515,22 @@ try {
   task = await waitTask(r.v?.task, BOSS_E)
   l6Env = readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')
   check(task.state === 'done' && !/memory = /.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)) && /^AGENT_MEMORY_CARDS=$/m.test(l6Env), 'memory: back to files (the line removed, the flag empty)', l6Env)
+  // Telegram (docs/BACKLOG.md 07): a module off by default; its bot token a team secret, given to the agent only with the module on.
+  const i9Tok = `123456:I9${randomBytes(8).toString('hex')}`
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'telegram', value: i9Tok })
+  check(r.status === 422 && /no such secret/.test(r.v.error) && /^TELEGRAM_BOT_TOKEN=$/m.test(readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')), 'telegram: module off, no secret slot, no token for the agent', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { telegram: true } })
+  task = await waitTask(r.v?.task, BOSS_E)
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(task.state === 'done' && /telegram = true/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)) && r.v.modules?.telegram === true && slotOf(r.v, 'telegram')?.set === false, 'telegram: the module on by a commit, its token expected', JSON.stringify({ m: r.v.modules, s: r.v.secrets }))
+  r = await api('POST', '/v1/teams/acme/secrets', { by: 'ana@acme.test', kind: 'telegram', value: i9Tok })
+  task = await waitTask(r.v?.task)
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(task.state === 'done' && readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8').includes(`TELEGRAM_BOT_TOKEN=${i9Tok}\n`) && readFileSync(p('docker.log'), 'utf8').includes('up -d --no-build --no-deps agent') && slotOf(r.v, 'telegram')?.set === true && !JSON.stringify(r.v).includes(i9Tok) && !serveErr.includes(i9Tok),
+    'telegram: the token set by an admin: secrets.env, the agent recreated, its value nowhere else', JSON.stringify(task))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, modules: { telegram: false } })
+  task = await waitTask(r.v?.task, BOSS_E)
+  check(task.state === 'done' && /^TELEGRAM_BOT_TOKEN=$/m.test(readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')), 'telegram: the module off: no token for the agent (kept in the vault)', JSON.stringify(task).slice(-300))
 
   // The team's sites (cp/src/sites.rs): the limit set by a superadmin, a
   // site added by an admin (the basic template committed, built, served by
