@@ -71,6 +71,7 @@
       <div class="meta">
         <span class="chip" class:on={t.enabled && !t.passed}>{t.passed ? 'Passée' : t.enabled ? 'Active' : 'Coupée'}</span>
         <span title={t.schedule}>{t.schedule_text} <span class="zone">({t.tz})</span></span>
+        {#if t.model}<span class="mdl" class:gone={!t.model.allowed} title={t.model.allowed ? 'Le modèle choisi pour cette tâche' : 'Ce modèle n\'est plus parmi ceux de l\'équipe : la tâche tourne avec le modèle de l\'équipe'}>· modèle {t.model.label}{t.model.allowed ? '' : ' (plus disponible : modèle de l\'équipe)'}</span>{/if}
         <span>· {t.scope === 'team' ? `équipe, au nom de ${t.owner}` : t.of ? `à ${t.sharing?.owner_name ?? t.of}` : 'à moi'}</span>
         <code>{t.path}</code>
       </div>
@@ -121,7 +122,7 @@
       {:else}
         <div class="tablewrap">
           <table>
-            <thead><tr><th>Quand</th><th>Lancée</th><th>État</th><th>Durée</th><th>Coût</th><th>Résultat</th></tr></thead>
+            <thead><tr><th>Quand</th><th>Lancée</th><th>État</th><th>Durée</th><th>Coût</th><th>Modèle</th><th>Résultat</th></tr></thead>
             <tbody>
               {#each t.runs as r, i (i)}
                 <tr>
@@ -130,6 +131,7 @@
                   <td><span class="st" data-s={r.status}>{STATUS[r.status] ?? r.status ?? '—'}</span></td>
                   <td class="num">{dur(r.seconds)}</td>
                   <td class="num">{money(r.cost)}</td>
+                  <td class="mcell">{r.model || '—'}</td>
                   <td class="sum">{#if r.thread}<a href="{base}/t/{r.thread}">{r.summary || 'ouvrir'}</a>{:else}{r.summary || '—'}{/if}</td>
                 </tr>
               {/each}
@@ -167,6 +169,8 @@
   .hint { margin: 0; font-size: 13px; color: var(--faint); }
   .notes { margin: 0; padding-left: 18px; display: grid; gap: 2px; font-size: 13px; color: var(--warn); }
   .zone { color: var(--faint); }
+  .mdl.gone { color: var(--warn); }
+  .mcell { color: var(--muted); min-width: 90px; }
   .note { margin: 0; font-size: 13px; color: var(--ok); }
   .fail { margin: 0; color: var(--danger); font-size: 14px; }
   .n { background: var(--sand); border-radius: 999px; padding: 0 7px; font-size: 12px; color: var(--muted); }

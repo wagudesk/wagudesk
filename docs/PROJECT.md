@@ -218,7 +218,7 @@ before the switch; the code is the reference).
   proposal; `owner:` = on whose behalf it runs) or in a member's own
   (theirs). Header between `---` lines: `schedule` (cron, 5 fields, one
   minute only: at most hourly), `owner` (team), `title`, `enabled`,
-  `max_turns` (1-200); the body = the instructions. Checked on every
+  `max_turns` (1-200), `model` (one of the team's models, §11g); the body = the instructions. Checked on every
   memory write (a definition that does not run is refused). A loop every
   20 s reads them from the memory's snapshots and starts, for each
   matching minute of the team's time (`AGENT_TZ`, default
@@ -831,7 +831,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1855,6 +1855,23 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   no longer sets the limit when wgd-llm runs (it would drop the extra);
   the agent's `tools.json` lists `llm` (`mcp-llm`) with OpenRouter; `persona`
   adds `persona/capabilities-llm.md`.
+- **A model per task or sub-agent, the fallback (`agent/src/models.rs`,
+  docs/BACKLOG.md 14)**: wgd passes the agent the models a team may
+  choose (`AGENT_LLM_MODELS`, JSON from `[[llm.openrouter.models]]`:
+  name, label, model, providers, allow_fallbacks, reasoning; empty for a
+  team on its own endpoint) and its fallback (`AGENT_LLM_FALLBACK`,
+  customer.toml `[llm] fallback`, `wgd team <id> set --llm-fallback`).
+  A scheduled task's `model: <name>` (refused at the write when not in
+  the list) and `task_start`'s `model` run on that model: same endpoint
+  and key as the team's (its credit counts it), the model's providers
+  and reasoning in the request (as wgd-llm's preset). A model turn that
+  fails before any output with a passing error (5xx, network, 429; after
+  the provider's retries) is asked once of the fallback, never on 402,
+  401/403, a refusal or a bad request; tools run in their own step, so no
+  call is made again. A note in the thread says so (not sent to the
+  model). Columns `threads.model` (the choice) and `runs.model` (the
+  model ids the answers came from): « Tâches » (`run.model`, the labels),
+  a task's page (`model`, and per run). Without the list: no choice.
 - **Payment (Stripe, `stack/llm/src/stripe.rs`)**: extra credit is paid,
   except by wagudesk's superadmins (`[auth] superadmins`: `llm_add_credit`
   with `usd`, up to `max_credit_usd`, free; wgd-llm refuses free credit to

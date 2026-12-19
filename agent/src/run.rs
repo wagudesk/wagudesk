@@ -216,9 +216,40 @@ impl InferenceRequestPreparer<Session> for Prompt {
     }
 }
 
+/// A note in the thread the user sees, not the model (saved, then sent).
+async fn notice(app: &App, thread: Uuid, owner: &str, live: &Live, text: String) {
+    let m = Message::assistant().with_text(text).user_only().with_generated_id_if_missing();
+    if let Err(e) = app.db.add_messages_by(thread, std::slice::from_ref(&m), Some(owner)).await {
+        tracing::warn!(%thread, "note: {e:#}");
+        return;
+    }
+    if let Some(mut v) = crate::view::message(&m) {
+        v["author"] = json!(owner);
+        live.send("message", v);
+    }
+}
+
+/// The run's model (its thread's choice, else the team's) and its
+/// provider: the team's, with the team's fallback when there is one
+/// (models.rs, docs/BACKLOG.md 14).
+fn model_of(app: &Arc<App>, thread: Uuid, owner: &str, live: &Arc<Live>, task: &crate::tasks::Run) -> (Arc<dyn oi_kit_provider_types::base::Provider>, oi_kit_provider_types::model::ModelConfig) {
+    let models = crate::models::get();
+    let (config, primary) = match task.model.as_deref().and_then(|n| models.find(n)) {
+        Some(c) => (c.config(), format!("Le modèle {}", c.label())),
+        None => (app.model.clone(), "Le modèle de l'équipe".to_string()),
+    };
+    let Some(fallback) = models.fallback().cloned() else { return (app.provider.clone(), config) };
+    let (app2, owner, live) = (app.clone(), owner.to_string(), live.clone());
+    let say: crate::models::Notice = Arc::new(move |text| {
+        let (app, owner, live) = (app2.clone(), owner.clone(), live.clone());
+        Box::pin(async move { notice(&app, thread, &owner, &live, text).await })
+    });
+    (Arc::new(crate::models::Routed { inner: app.provider.clone(), primary, fallback: Some(fallback), notice: say }), config)
+}
+
 /// `max_turns`: model turns in a row without the user (tool rounds), the
-/// task's (tasks.rs).
-fn machine(app: &Arc<App>, steer: SteerQueue, cancel: CancellationToken, max_turns: u32) -> StateMachine<'static, Session, Effect> {
+/// task's (tasks.rs). `provider`, `model`: the run's (model_of).
+fn machine(app: &Arc<App>, steer: SteerQueue, cancel: CancellationToken, max_turns: u32, provider: Arc<dyn oi_kit_provider_types::base::Provider>, model: oi_kit_provider_types::model::ModelConfig) -> StateMachine<'static, Session, Effect> {
     StateMachine::new(
         vec![
             // The gate first (it holds back the calls waiting for a yes), then
@@ -229,7 +260,7 @@ fn machine(app: &Arc<App>, steer: SteerQueue, cancel: CancellationToken, max_tur
             Step::Operation(Arc::new(MaxTurnsOperation::new(max_turns))),
             // What the user sent meanwhile, just before the model's next turn.
             Step::Operation(Arc::new(SteerOperation::new(steer))),
-            Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(app.provider.clone(), app.model.clone()).with_request_preparer(Arc::new(Prompt(app.clone()))))),
+            Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(provider, model).with_request_preparer(Arc::new(Prompt(app.clone()))))),
         ],
         cancel,
     )
@@ -263,6 +294,10 @@ pub async fn run_task(app: Arc<App>, thread: Uuid, owner: String, live: Arc<Live
         }
     };
     live.send("run", json!({ "status": "running" }));
+    // A model the team's list no longer has: the team's answers, said so.
+    if let Some(n) = task.model.as_deref().filter(|n| crate::models::get().find(n).is_none()) {
+        notice(&app, thread, &owner, &live, format!("Le modèle « {n} » n'est plus parmi ceux de l'équipe : c'est le modèle de l'équipe qui répond.")).await;
+    }
     use crate::tasks::Outcome;
     let outcome = loop {
         let outcome = round(&app, thread, &owner, &live, &cancel, &task).await;
@@ -347,7 +382,8 @@ async fn round(app: &Arc<App>, thread: Uuid, owner: &str, live: &Arc<Live>, canc
         }
     });
     let rt = Runtime { app: app.clone(), thread, owner: owner.to_string(), live: live.clone(), task: task.clone() };
-    let result = machine(app, live.steer.clone(), cancel.clone(), task.max_turns).run(&rt, &thread.to_string(), &emitter).await;
+    let (provider, model) = model_of(app, thread, owner, live, task);
+    let result = machine(app, live.steer.clone(), cancel.clone(), task.max_turns, provider, model).run(&rt, &thread.to_string(), &emitter).await;
     drop(emitter);
     let _ = forward.await;
     *live.partial.lock().unwrap() = Conversation::empty();

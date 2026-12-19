@@ -94,7 +94,7 @@ Fiches détaillées (objectif, MVP, acceptation) dans docs/BACKLOG.md. Ici : où
 
 ### P2 — en réserve
 
-- [ ] 14. Modèle par tâche ou sous-agent, fournisseur de secours (M–L) — existe : modèle de l'équipe, BYOK
+- [x] 14. Modèle par tâche ou sous-agent, fournisseur de secours (M–L) — fait le 2026-12-19, branche feat/issue-16-models (pas encore déployé) : agent/src/models.rs, `model:` dans l'en-tête d'une tâche planifiée et `model` de `task_start` (seulement un modèle de `[[llm.openrouter.models]]`, crédit de l'équipe), secours réglé par l'opérateur (`wgd team <id> set --llm-fallback <nom>`) pour les erreurs passagères seulement, dit dans le fil ; modèle utilisé et coût dans « Tâches » et sur la page d'une tâche. Reste : essai réel après déploiement ; secours réglable par une admin (hors MVP)
 - [ ] 15. Catalogue et import de skills (M–L)
 - [ ] 16. Import depuis un autre assistant (M)
 - [ ] 17. Exécution persistante hors du navigateur (L) — la VM serveur existe (lot 4, 2026-12-12) pour les tâches planifiées et de fond, et dans les conversations au choix (§6b, 2026-12-19) ; manque : lancer un job depuis le chat sans tâche, journaux et conservation affichés

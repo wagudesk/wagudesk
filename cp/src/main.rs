@@ -400,6 +400,11 @@ enum TeamCommand {
         /// memory; docs/PROJECT.md, « Memory as cards »).
         #[arg(long, value_parser = parse_memory)]
         memory: Option<MemoryMode>,
+        /// The team's fallback model when its model fails for a passing
+        /// reason (a short name of [[llm.openrouter.models]]), or "none"
+        /// (customer.toml [llm] fallback; docs/BACKLOG.md 14).
+        #[arg(long)]
+        llm_fallback: Option<String>,
     },
 }
 
@@ -1355,9 +1360,10 @@ fn main() -> Result<()> {
                     let admin = admin.as_deref().zip(admin_name.as_deref());
                     team::create_cmd(&ctx, &id, &name, &domain, admin, memory, &by, remote)
                 }
-                TeamCommand::Set { name, modules, monthly_usd, sites_max, memory } => {
+                TeamCommand::Set { name, modules, monthly_usd, sites_max, memory, llm_fallback } => {
                     let mut s = team_settings(name, &modules, monthly_usd.as_deref())?;
                     s.memory = memory;
+                    s.llm_fallback = llm_fallback.map(|f| Some(f.trim().to_string()).filter(|f| f != "none" && !f.is_empty()));
                     s.sites_max = match sites_max.as_deref() {
                         None => None,
                         Some("default") => Some(None),

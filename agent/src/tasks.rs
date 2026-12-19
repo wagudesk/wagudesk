@@ -57,6 +57,26 @@ pub struct Step {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cost: f64,
+    /// The models its answers came from (ids, comma-separated: models.rs).
+    pub model: Option<String>,
+}
+
+/// The models a run used, as people read them (their labels).
+pub fn model_labels(ids: Option<&str>) -> Value {
+    match ids.filter(|s| !s.is_empty()) {
+        Some(s) => json!(s.split(", ").map(|id| crate::models::get().label_of(id)).collect::<Vec<_>>().join(", ")),
+        None => Value::Null,
+    }
+}
+
+/// A model id added to a run's list (once).
+fn add_model(list: &mut Option<String>, id: &str) {
+    match list {
+        _ if id.is_empty() => {}
+        Some(l) if l.split(", ").any(|m| m == id) => {}
+        Some(l) => *l = format!("{l}, {id}"),
+        None => *list = Some(id.to_string()),
+    }
 }
 
 impl Step {
@@ -64,6 +84,7 @@ impl Step {
         json!({
             "id": self.run, "trigger": self.trigger, "started_at": self.started_at, "tool": self.tool, "calls": self.calls,
             "usage": { "input_tokens": self.input_tokens, "output_tokens": self.output_tokens, "cost": self.cost },
+            "model": model_labels(self.model.as_deref()),
         })
     }
 }
@@ -153,6 +174,9 @@ pub struct Run {
     pub thread: Uuid,
     pub owner: String,
     pub max_turns: u32,
+    /// The model the thread asked for (a task's or a sub-agent's short
+    /// name, models.rs); None: the team's.
+    pub model: Option<String>,
     app: Arc<App>,
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -162,10 +186,10 @@ pub struct Run {
 /// queued (the run is over, `cancelled`).
 pub async fn begin(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str, live: &Live, cancel: &CancellationToken) -> Result<Option<Run>> {
     let t = &app.tasks;
-    let row = sqlx::query("select title, kind, max_turns from wgd_agent.threads where id = $1").bind(thread).fetch_optional(app.db.pool()).await?;
-    let (title, kind, max_turns): (Option<String>, String, Option<i32>) = match &row {
-        Some(r) => (r.get("title"), r.get("kind"), r.get("max_turns")),
-        None => (None, "chat".into(), None),
+    let row = sqlx::query("select title, kind, max_turns, model from wgd_agent.threads where id = $1").bind(thread).fetch_optional(app.db.pool()).await?;
+    let (title, kind, max_turns, model): (Option<String>, String, Option<i32>, Option<String>) = match &row {
+        Some(r) => (r.get("title"), r.get("kind"), r.get("max_turns"), r.get("model")),
+        None => (None, "chat".into(), None, None),
     };
     let id = Uuid::new_v4();
     let sem = t.limits.get(pool(&kind)).cloned();
@@ -188,7 +212,7 @@ pub async fn begin(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str, liv
     let step = Step { run: id, title, kind: kind.clone(), status, trigger: trigger.into(), started_at: Some(now), ..Default::default() };
     t.active.lock().unwrap().insert(thread, step.clone());
     t.event(owner, thread, &step);
-    let run = |permit| Run { id, thread, owner: owner.to_string(), max_turns: max_turns.map(|n| n.max(1) as u32).unwrap_or(t.max_turns), app: app.clone(), _permit: permit };
+    let run = |permit| Run { id, thread, owner: owner.to_string(), max_turns: max_turns.map(|n| n.max(1) as u32).unwrap_or(t.max_turns), model: model.clone(), app: app.clone(), _permit: permit };
     if queued {
         // The thread's listeners see a run (it will start by itself).
         live.send("run", json!({ "status": "running", "queued": true }));
@@ -268,14 +292,18 @@ impl Run {
             s.input_tokens += i;
             s.output_tokens += o;
             s.cost += c;
+            add_model(&mut s.model, &u.model);
         }) {
             t.event(&self.owner, self.thread, &s);
         }
-        if let Err(e) = sqlx::query("update wgd_agent.runs set input_tokens = input_tokens + $2, output_tokens = output_tokens + $3, cost = cost + $4 where id = $1")
+        if let Err(e) = sqlx::query("update wgd_agent.runs set input_tokens = input_tokens + $2, output_tokens = output_tokens + $3, cost = cost + $4,
+             model = case when $5 = '' or $5 = any(string_to_array(coalesce(model, ''), ', ')) then model when model is null then $5 else model || ', ' || $5 end
+             where id = $1")
             .bind(self.id)
             .bind(i)
             .bind(o)
             .bind(c)
+            .bind(&u.model)
             .execute(self.app.db.pool())
             .await
         {
@@ -527,7 +555,7 @@ async fn recover_thread(app: &Arc<App>, thread: Uuid, owner: &str, trigger: &str
 /// ones; each with its last run (and its current step when it runs).
 pub async fn list(app: &App, owner: &str) -> Result<Vec<Value>> {
     let rows = sqlx::query(
-        "select t.id, t.title, t.kind, t.status, t.summary, t.updated_at, r.id as run_id, r.trigger, r.status as run_status, r.reason, r.started_at, r.ended_at, r.calls, r.input_tokens, r.output_tokens, r.cost
+        "select t.id, t.title, t.kind, t.status, t.summary, t.updated_at, r.id as run_id, r.trigger, r.status as run_status, r.reason, r.started_at, r.ended_at, r.calls, r.input_tokens, r.output_tokens, r.cost, r.model
          from wgd_agent.threads t
          left join lateral (select * from wgd_agent.runs where thread_id = t.id order by started_at desc limit 1) r on true
          where t.status is not null
@@ -551,6 +579,7 @@ pub async fn list(app: &App, owner: &str) -> Result<Vec<Value>> {
                 "id": rid, "trigger": r.get::<String, _>("trigger"), "status": r.get::<String, _>("run_status"), "reason": r.get::<Option<String>, _>("reason"),
                 "started_at": r.get::<DateTime<Utc>, _>("started_at"), "ended_at": r.get::<Option<DateTime<Utc>>, _>("ended_at"), "calls": r.get::<i32, _>("calls"), "tool": Value::Null,
                 "usage": { "input_tokens": r.get::<i64, _>("input_tokens"), "output_tokens": r.get::<i64, _>("output_tokens"), "cost": r.get::<f64, _>("cost") },
+                "model": model_labels(r.get::<Option<String>, _>("model").as_deref()),
             })
         });
         // Going on: the live step (current tool, counts so far).

@@ -280,6 +280,12 @@ create table if not exists wgd_agent.member_prefs (
   vm_host text,
   updated_at timestamptz not null default now()
 );
+-- A model per scheduled task or sub-agent (models.rs, docs/BACKLOG.md
+-- 14): the thread's (a short name of the team's list; null: the team's
+-- model), and the models a run's answers really came from (ids, as the
+-- provider gave them).
+alter table wgd_agent.threads add column if not exists model text;
+alter table wgd_agent.runs add column if not exists model text;
 "#;
 
 const THREAD_COLS: &str = "id, title, created_at, updated_at, kind, status, summary, parent";

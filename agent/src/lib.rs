@@ -12,6 +12,8 @@
 //! LLM_BASE_URL (default https://openrouter.ai/api/v1), LLM_PARAMS (JSON
 //! object merged into every request, e.g. {"provider": {...}}; optional),
 //! LLM_VISION (1: the model sees images; unset: oi-kit guesses),
+//! AGENT_LLM_MODELS and AGENT_LLM_FALLBACK (the models a scheduled task
+//! or a sub-agent may take, the team's fallback: models.rs),
 //! AGENT_ATTACH_DIR (images are saved there for mcp-site's image_read when
 //! the model has no vision, and the files users attach, files.rs: the
 //! volume it reads chat attachments from; unset: no files in the chat),
@@ -41,6 +43,7 @@ mod tasks;
 mod tools;
 mod memory;
 mod memory_api;
+mod models;
 mod notify;
 mod push;
 mod schedule;
