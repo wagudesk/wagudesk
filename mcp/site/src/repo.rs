@@ -1045,6 +1045,14 @@ pub fn revert(cfg: &Cfg, who: &Who, commit_id: &str) -> Result<String> {
 const TEXT_EXT: &[&str] = &["html", "css", "js", "mjs", "md", "toml", "yaml", "yml", "json", "txt", "svg", "xml", "webmanifest"];
 /// Media a commit may add (pushed from the code workspace).
 const MEDIA_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "woff", "woff2", "pdf"];
+/// Front-end sources a site may keep in SOURCE_DIR only (compiled on a
+/// computer or in the code workspace; only the bundle, under assets/ or
+/// static/, is served). Hugo neither reads nor publishes that folder: it is
+/// not one of the standard directories that hugo-lock.toml pins, and mounts
+/// cannot be changed (check_config).
+const SOURCE_EXT: &[&str] = &["svelte", "vue", "ts", "tsx", "jsx", "mts", "cts", "cjs", "scss", "sass", "less", "astro"];
+/// The site's folder for those sources (sites/<site>/src/).
+const SOURCE_DIR: &str = "src";
 /// Never changed: generated, Hugo configuration directories.
 const DENIED_TOP: &[&str] = &["config", "themes", "public", "resources", "node_modules", "_vendor"];
 const MAX_TEXT: u64 = 256 * 1024;
@@ -1070,17 +1078,39 @@ fn memory_path_ok(path: &str) -> Result<()> {
 
 fn site_path_ok(rel: &str) -> Result<()> {
     let first = rel.split('/').next().unwrap_or("");
-    if DENIED_TOP.contains(&first) || rel.split('/').any(|s| s.starts_with('.')) {
+    if DENIED_TOP.contains(&first) || rel.split('/').any(|s| s.starts_with('.') || s == "node_modules") {
         bail!("`{rel}` cannot change (generated, hidden or Hugo configuration directory)");
     }
     if matches!(rel, "go.mod" | "go.sum" | "package.json" | "package-lock.json") {
         bail!("`{rel}` cannot change (no Hugo modules or npm packages)");
     }
     let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if SOURCE_EXT.contains(&ext.as_str()) {
+        if first != SOURCE_DIR || !rel.contains('/') {
+            bail!(
+                "`{rel}`: front-end sources ({}) go in the site's `{SOURCE_DIR}/` folder, which is never published; only their compiled bundle (.js, .css) goes under assets/ or static/",
+                SOURCE_EXT.join(", ")
+            );
+        }
+        return Ok(());
+    }
     if !TEXT_EXT.contains(&ext.as_str()) && !MEDIA_EXT.contains(&ext.as_str()) {
-        bail!("`{rel}`: not a file type of the site ({}, or images and fonts: {})", TEXT_EXT.join(", "), MEDIA_EXT.join(", "));
+        bail!(
+            "`{rel}`: not a file type of the site ({}, or images and fonts: {}; front-end sources in `{SOURCE_DIR}/` only: {})",
+            TEXT_EXT.join(", "),
+            MEDIA_EXT.join(", "),
+            SOURCE_EXT.join(", ")
+        );
     }
     Ok(())
+}
+
+/// A text file, for the size limit (the site's text or a front-end source).
+fn is_text_path(path: &str) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        let e = e.to_lowercase();
+        TEXT_EXT.contains(&e.as_str()) || SOURCE_EXT.contains(&e.as_str())
+    })
 }
 
 /// hugo.toml keys that could reach outside the site or loosen the build
@@ -1198,8 +1228,7 @@ pub fn check(cfg: &Cfg, meta: &CheckMeta, tgz: &[u8]) -> Result<()> {
         }
         for c in meta.changed.iter().filter(|c| c.status != "D") {
             let size = un.files.get(&c.path).copied().unwrap_or(0);
-            let text = Path::new(&c.path).extension().and_then(|e| e.to_str()).is_some_and(|e| TEXT_EXT.contains(&e.to_lowercase().as_str()));
-            let max = if text { MAX_TEXT } else { MAX_MEDIA };
+            let max = if is_text_path(&c.path) { MAX_TEXT } else { MAX_MEDIA };
             if size > max {
                 errors.push(format!("`{}`: {size} bytes, the limit is {max}", c.path));
             }
@@ -1258,4 +1287,20 @@ pub fn media(cfg: &Cfg, site: Option<&str>, proposal: Option<&str>, path: &str) 
         }
     }
     bail!("no file `{r}` in the site (images are under static/, e.g. /images/photo.jpg)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn front_end_sources_in_src_only() {
+        for ok in ["src/App.svelte", "src/components/Card.vue", "src/main.ts", "src/x.tsx", "src/styles/site.scss", "src/package.json", "src/README.md", "assets/js/app.js", "static/js/app.min.js"] {
+            assert!(site_path_ok(ok).is_ok(), "{ok}");
+        }
+        for bad in ["App.svelte", "assets/js/App.svelte", "static/app.ts", "layouts/x.vue", "content/page/x.jsx", "src/node_modules/x/index.js", "src/.env", "package.json", "public/x.js", "src/x.exe"] {
+            assert!(site_path_ok(bad).is_err(), "{bad}");
+        }
+        assert!(is_text_path("src/App.svelte") && is_text_path("assets/main.css") && !is_text_path("static/a.png"));
+    }
 }
