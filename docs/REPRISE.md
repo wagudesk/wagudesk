@@ -49,8 +49,8 @@ Fait aujourd'hui (détails : docs/BACKLOG.md, docs/PROJECT.md) :
 
 ## Prochaines tâches
 
-À choisir à la reprise. Déjà décidé : **07 Messagerie** pas maintenant (le
-jour venu, canal pilote **Telegram**) ; 12 navigateur pas encore choisi.
+À choisir à la reprise : plus d'issue ouverte ; partir de « À décider »
+ci-dessus (essais réels, modules à allumer) ou de nouvelles fiches.
 
 ## Décisions prises (2026-12-12)
 
