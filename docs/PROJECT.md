@@ -616,6 +616,36 @@ before the switch; the code is the reference).
   /api/v1/skills/{id}/install {version, scope, expect}`, `POST
   /api/v1/skills/import/review {text}`, `POST /api/v1/skills/import {text,
   scope, expect}`; 404 when off.
+- **Routines** (`routine.rs`, docs/BACKLOG.md 18; off unless customer.toml
+  `[modules] routines = true`, wgd-cp writing `"routines": true` in
+  tools.json): a sequence of tool calls written once, run by the agent
+  itself without the model between the steps. Where: wagudesk's catalogue
+  `agent/routines.toml` (built in, each with a `version`;
+  `AGENT_ROUTINES=<file>` replaces it), and the team's own in its
+  workspace, `assistant/routines.toml` (same format; written by an admin,
+  or by the assistant with `memory_write` scope team after the person's
+  yes; an id of the catalogue is not taken). Steps: `call` (only a read
+  tool of `READS`: compta's lists and reads, `mail_accounts`,
+  `mail_folders`, `mail_list`, `dns_zones`, `dns_records`, mcp-site's
+  reads, `llm_usage`, `llm_models`, mcp-git's reads; anything else is
+  refused when the file is read), with `rows` (a JSON answer's list) and
+  `complete` (a field that must be true), then `group_by` (count and sums,
+  amounts in cents) and `csv` (UTF-8 with BOM, `;`, journal.rs's cells),
+  at most 10 steps, `max_seconds` (60, ≤ 300), `max_rows` (1000, ≤ 5000).
+  First routine: `factures-echues-par-echeance` (compta_overdue_invoices,
+  which now says `complete: false` when Dolibarr has more than one page of
+  unpaid invoices; totals per due date; CSV). Tools (server `agent`):
+  `routine_list(format?)` and `routine_run(id)`. A run is the person's:
+  her bearer for each call (her rights), a sub-agent's narrowed tools
+  narrow it; a step the gate's rules would ask for makes the
+  `routine_run` call ask (tools.rs `Gate`), and is refused at run time
+  without that yes; each call goes through journal.rs `entry` like the
+  model's. It stops at the first error or limit (a refusal, no answer,
+  not JSON, an incomplete list, too many rows, too long): the call is an
+  error that names the step and why, nothing is presented as a result,
+  no file. Done: the report (steps, the result's table, at most 50
+  lines) and the CSV kept with the conversation (`wgd_agent.files`, the
+  download of vm_get); the card opens on it in the page.
 - **Built-in tools** (`builtin.rs`, server `agent`, always on):
   - `list_tools`: the member's tools as the agent resolves them now (one
     line each, by server, with what asks for confirmation under the rules
@@ -983,7 +1013,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
 | `release [--teams a,b] [--dry-run]` | on the operator's machine with `[deploy] cp`: wgd-cp (built, installed and restarted when changed), `auth up --remote`, then each deployed team (`deploy`), each checked; stops at the first failure; a timed summary (docs/deploy.md) |
-| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —, voice — dictation in the chat, backlog 20, off by default), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
+| `team <id> set [--name] [--module <m>=on\|off]… [--monthly-usd <n>\|default] [--memory cards\|files] [--llm-fallback <model>\|none] [--remote] [--by]` | the team's name, modules (code, runner, runner_chat — the server machine in conversations too, needs runner, docs/BACKGROUND.md §6b —, mail, compta, dns, browser — the interactive browser, its sites in `[browser] sites` by hand, docs/BACKLOG.md 12 —, procedures — needs mail and compta, docs/BACKLOG.md 06 —, telegram — the team's bot, docs/BACKLOG.md 07 —, voice — dictation in the chat, backlog 20, off by default —, routines — docs/BACKLOG.md 18), monthly AI allowance (`[llm] monthly_usd`) and memory form (`[agent] memory`: `cards` sets it, `files` removes the line; passed to the agent as `AGENT_MEMORY_CARDS`, §11b) and fallback model (`[llm] fallback`, a name of `[[llm.openrouter.models]]`, checked; passed as `AGENT_LLM_FALLBACK`, §11g) by a commit in `customer.toml`, then with `--remote` deployed again with the images it runs |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
 | `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
@@ -1164,7 +1194,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram/voice; `[browser] sites` (the interactive browser's allowed sites, §4) |
+| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram/voice/routines; `[browser] sites` (the interactive browser's allowed sites, §4) |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -2418,3 +2448,4 @@ Known issues:
 | 2026-12-19 | Interactive browser (backlog 12): a browser without JavaScript inside wgd-agent (its own cookie jar, the egress policy of `http_fetch`, the allowed sites of customer.toml `[browser] sites`), not a headless Chromium: no new service nor process, a few hundred KiB per session, each team's cookies in its own wgd-agent; the person signs in herself in the chat page (confirmed, journaled, never seen by the model), the assistant never sends a form. Module `browser`, off by default | default choice, to confirm by the user: the simplest and safest that fits the server (3.8 GiB, shared by every team); a shared Chromium (512 MiB to 1 GiB, one session at a time) is the next step if a pilot portal needs JavaScript (docs/BACKLOG.md 12) |
 | 2026-12-19 | Telegram (backlog 07): the agent reads its bot by long polling (outgoing only) rather than a webhook: the gateway signs every request in through wgd-auth and the edge serves one name per team, so a webhook would need a public route around the sign-in; polling needs nothing opened and works on a local stack too. Linked only by a one-time code made on the page; answers as a link by default (the text on the member's choice); a gate is confirmed in wagudesk only; notifications as a push (title and state) | user choice of Telegram as the pilot; the safest defaults where the fiche leaves it open (« choix par défaut, à confirmer », docs/BACKLOG.md 07) |
 | 2026-12-19 | Dictation (backlog 20): transcribed by an audio model through the team's own LLM key (OpenRouter, `google/gemini-3.5-flash-lite` by default, on the team's credit), not the browser's speech recognition; the page sends one 16 kHz mono WAV, the text only fills the input field, the audio is kept nowhere; module `voice` off by default | default choice, to confirm: the browser's recognition is free but sends the voice to Google (Chrome) or Apple without the team's say, works live only (no file), not in Firefox; a Flash-Lite minute costs well under a cent and stays on the provider the team already uses |
+| 2026-12-19 | Routines (backlog 18): in the agent, not a new service; the steps made with the stack's MCP client of the reminders (dunning.rs `Mcp`), as the person; read tools only (an allow-list in the code, checked when a file is read), so the gate's yes is asked once on `routine_run` before any step when a step would ask, and the journal sees each call as the model's; a stop is an error with no file; a team may write its own in `assistant/routines.toml`; off by default per team. The pause for a decision is fiche 06's (procedures), not a routine's | default choices to confirm (2026-12-19): the smallest path that keeps the existing gate, journal and rights; nothing that writes until the read-only routines are tried |

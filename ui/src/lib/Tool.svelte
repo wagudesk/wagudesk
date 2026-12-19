@@ -3,7 +3,7 @@
   // result. A call waiting for the user's yes (gate) is shown open, with
   // the two buttons.
   import Icon from './Icon.svelte'
-  import { toolLabel, argLines, opensPr } from './tools.js'
+  import { toolLabel, argLines, opensPr, isRoutine } from './tools.js'
   import PrPreview from './PrPreview.svelte'
   import { base } from './base.js'
 
@@ -20,7 +20,8 @@
   const STATE = { ok: 'Fait', error: 'Erreur', denied: 'Refusé', gate: 'À confirmer', running: 'En cours', stopped: 'Interrompu' }
   let open = $state(false)
   // The display mode ("ouvert": details open) sets it; a click still toggles.
-  $effect(() => { open = expanded })
+  // A routine's report opens by itself: it is the result, not a detail.
+  $effect(() => { open = expanded || (isRoutine(call.name) && !!result) })
   let busy = $state(false)
   const args = $derived(argLines(call.args))
   // A file handed to the user (vm_get): its download, even if the answer forgets the link.

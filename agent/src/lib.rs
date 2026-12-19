@@ -64,6 +64,7 @@ mod search;
 mod share;
 mod skill_catalog;
 mod subtasks;
+mod routine;
 mod suggest;
 mod telegram;
 mod view;

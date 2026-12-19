@@ -4322,6 +4322,161 @@ tools = ["search"]
   check(i29Share.status === 200 && result(i29t)?.ok === true && i29Calls().length === 2, '#29: a thread shared with me: its attachment goes through', [i29Share.status, i29Share.json, result(i29t)])
   check(script.length === 0, '#29: the fake model\'s script used up', script)
   globalThis.i29Photo = false
+
+  // ---------- Backlog 18 (GitHub #20): routines, run without the model between the steps (routine.rs) ----------
+  // A fake mcp-compta: the overdue invoices as JSON (complete or not), the invoices as text (slow on demand);
+  // Max has a bearer here, and accounting refuses him (his rights, not Ana's).
+  const i20Inv = [
+    { id: 1, ref: 'FA-1', customer_id: '1', customer: 'Dupont', email: 'a@dupont.example', due: '2026-11-20', days_late: 29, total_ttc: '1200.00', remaining: '700.00' },
+    { id: 2, ref: 'FA-2', customer_id: '2', customer: 'Martin', email: 'a@martin.example', due: '2026-11-20', days_late: 29, total_ttc: '300.10', remaining: '0.20' },
+    { id: 3, ref: 'FA-3', customer_id: '3', customer: 'Durand', email: 'a@durand.example', due: '2026-11-25', days_late: 24, total_ttc: '80.00', remaining: '80.00' },
+  ]
+  let i20Complete = true
+  const i20Calls = []
+  const i20Bearers = { wmcp_ana_0123456789: 'ana', wmcp_max_0123456789: 'max' }
+  const i20Biz = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', async () => {
+      const login = i20Bearers[(req.headers.authorization || '').replace(/^Bearer /, '')]
+      if (!login) { res.writeHead(401); return res.end('unknown bearer') }
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      const m = JSON.parse(body)
+      const reply = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'r1' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      const text = (t, isError = false) => reply({ content: [{ type: 'text', text: t }], isError })
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-compta', version: '1' } })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      if (m.method === 'tools/list') return reply({ tools: [] })
+      // The model's run lists this server too (resources, prompts…): only tool calls are counted.
+      if (m.method !== 'tools/call') return reply({})
+      const { name, arguments: a = {} } = m.params
+      i20Calls.push({ login, name, args: a })
+      if (login === 'max') return text('forbidden: max may not read the accounting', true)
+      if (name === 'compta_overdue_invoices') return text(JSON.stringify({ today: '2026-12-19', complete: i20Complete, invoices: i20Inv }))
+      if (name === 'compta_invoices') {
+        if (a.limit === 99) await sleep(2500)
+        return text('invoices (3):\n- FA-1 Dupont 1200.00 unpaid\n- FA-2 Martin 300.10 unpaid\n- FA-3 Durand 80.00 unpaid')
+      }
+      text(`unknown tool ${name}`, true)
+    })
+  })
+  await new Promise((ok) => i20Biz.listen(0, '127.0.0.1', ok))
+  const i20Tools0 = readFileSync(join(dir, 'tools.json'), 'utf8')
+  const i20Members0 = readFileSync(join(dir, 'members.json'), 'utf8')
+  const i20Th = randomUUID()
+  await call('PUT', `/api/v1/threads/${i20Th}`)
+  // Off by default: no routine tools.
+  let i20Reqs = requests.length
+  script.push({ text: 'Rien.' })
+  await turn(i20Th, { text: 'Tes outils ?' })
+  check(!(requests[i20Reqs]?.tools || []).some((x) => /routine_/.test(x.function?.name)), '#20: routines off by default: routine_list and routine_run not listed', (requests[i20Reqs]?.tools || []).map((x) => x.function?.name))
+  const i20tj = JSON.parse(i20Tools0)
+  i20tj.servers.push({ name: 'compta', url: `http://127.0.0.1:${i20Biz.address().port}/compta/mcp` })
+  i20tj.routines = true
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(i20tj))
+  await sleep(300)
+  const i20Run = async (id, thread = i20Th, login = 'ana', callId) => {
+    script.push({ tool: 'agent__routine_run', args: { id }, ...(callId ? { id: callId } : {}) }, { text: 'Voilà.' })
+    return turn(thread, { text: `Lance ${id}` }, login)
+  }
+  const i20Files = (th) => Number(psql0(`select count(*) from wgd_agent.files where thread_id = '${th}'`))
+  // The catalogue's routine: one model call to start it, one to answer; the steps in between without it.
+  i20Reqs = requests.length
+  let i20t = await i20Run('factures-echues-par-echeance')
+  let i20r = result(i20t)
+  const i20Link = /\[factures-echues-par-echeance\.csv\]\((\/api\/v1\/threads\/[0-9a-f-]{36}\/files\/[0-9a-f-]{36})\)/.exec(i20r?.text || '')?.[1]
+  check((requests[i20Reqs]?.tools || []).some((x) => x.function?.name === 'agent__routine_run') && (requests[i20Reqs]?.tools || []).some((x) => x.function?.name === 'agent__routine_list'), '#20: on for the team: routine_list and routine_run listed')
+  check(i20r?.ok === true && requests.length === i20Reqs + 2 && i20Calls.length === 1 && i20Calls[0].login === 'ana' && i20Calls[0].name === 'compta_overdue_invoices',
+    '#20: the routine runs its steps without the model (2 model requests in all), the call as Ana', [i20r, requests.length - i20Reqs, i20Calls])
+  check(/Routine « Factures échues : totaux par échéance » \(fournie par wagudesk, version 1\) : terminée/.test(i20r?.text || '') && /1\. Lister les factures échues \(compta__compta_overdue_invoices\) : 3 ligne\(s\)/.test(i20r?.text || '')
+    && /2\. Calculer les totaux par échéance : 2 groupe\(s\)/.test(i20r?.text || '') && /Échéance \| Factures \| Total TTC \| Reste à payer\n2026-11-20 \| 2 \| 1500\.10 \| 700\.20\n2026-11-25 \| 1 \| 80\.00 \| 80\.00/.test(i20r?.text || ''),
+    '#20: the report says each step and the result, exact to the cent (no reconstruction by the model)', i20r?.text)
+  const i20Csv = i20Link ? Buffer.from(await (await fetch(BASE + i20Link, { headers: H('ana') })).arrayBuffer()) : Buffer.alloc(0)
+  check(i20Link && i20Csv.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) && i20Csv.subarray(3).toString('utf8') === '"Échéance";"Factures";"Total TTC";"Reste à payer"\r\n"2026-11-20";"2";"1500.10";"700.20"\r\n"2026-11-25";"1";"80.00";"80.00"\r\n',
+    '#20: the CSV kept with the conversation, downloadable by Ana (BOM, `;`)', i20Csv.toString('utf8'))
+  check(i20Link && (await call('GET', i20Link, 'max')).status === 404, '#20: the CSV is not Max\'s to download')
+  check(psql0("select count(*) from wgd_agent.journal where call_id like 'routine:%'") === '0', '#20: reads only, so nothing in the journal (as the model\'s reads)')
+  // An incomplete list: stopped at step 1, nothing presented as a result, no file.
+  i20Complete = false
+  const i20F0 = i20Files(i20Th)
+  i20t = await i20Run('factures-echues-par-echeance')
+  i20r = result(i20t)
+  check(i20r?.ok === false && /arrêtée à l'étape 1 \(Lister les factures échues\) : la liste de compta__compta_overdue_invoices est incomplète/.test(i20r?.text || '') && /Aucun résultat n'est produit/.test(i20r?.text || '')
+    && /2\. Calculer les totaux par échéance : pas faite/.test(i20r?.text || '') && !/1500/.test(i20r?.text || '') && i20Files(i20Th) === i20F0,
+    '#20: an incomplete list stops the routine: an error naming the step, no totals, no file', i20r?.text)
+  i20Complete = true
+  // The person's rights: Max's own bearer, refused by accounting.
+  const i20Mem = JSON.parse(i20Members0).map((m) => m.login === 'max' ? { ...m, bearer: 'wmcp_max_0123456789' } : m)
+  writeFileSync(join(dir, 'members.json'), JSON.stringify(i20Mem))
+  BEARERS.wmcp_max_0123456789 = 'max' // the other fake servers know him too
+  await sleep(300)
+  const i20ThMax = randomUUID()
+  await call('PUT', `/api/v1/threads/${i20ThMax}`, 'max')
+  i20t = await i20Run('factures-echues-par-echeance', i20ThMax, 'max')
+  i20r = result(i20t)
+  check(i20r?.ok === false && i20Calls.at(-1)?.login === 'max' && /étape 1 .* a répondu par une erreur : forbidden: max may not read the accounting/.test(i20r?.text || '') && i20Files(i20ThMax) === 0,
+    '#20: each step with the person\'s rights: Max\'s call refused, the routine stops', i20r?.text)
+  writeFileSync(join(dir, 'members.json'), i20Members0)
+  delete BEARERS.wmcp_max_0123456789
+  await sleep(300)
+  // The team's own (assistant/routines.toml): a text step; one that writes is refused when read; limits.
+  repos.workspace.main.files['assistant/routines.toml'] = [
+    '[[routine]]', 'id = "liste-factures"', 'name = "Liste des factures"', 'description = "Les dernières factures."',
+    '[[routine.step]]', 'id = "liste"', 'title = "Lire les factures"', 'call = "compta__compta_invoices"', 'args = { limit = 20 }',
+    '[[routine]]', 'id = "relance-directe"', 'name = "Relance directe"',
+    '[[routine.step]]', 'id = "envoi"', 'title = "Envoyer"', 'call = "mail__mail_send"', 'args = { to = ["a@b.example"], subject = "x", body = "y" }',
+    '[[routine]]', 'id = "peu-de-lignes"', 'name = "Peu de lignes"', 'max_rows = 2',
+    '[[routine.step]]', 'id = "f"', 'title = "Lister"', 'call = "compta__compta_overdue_invoices"', 'rows = "invoices"',
+    '[[routine]]', 'id = "trop-lente"', 'name = "Trop lente"', 'max_seconds = 1',
+    '[[routine.step]]', 'id = "f"', 'title = "Lire lentement"', 'call = "compta__compta_invoices"', 'args = { limit = 99 }',
+    '[[routine.step]]', 'id = "g"', 'title = "Encore"', 'call = "compta__compta_invoices"',
+    '',
+  ].join('\n')
+  repos.workspace.main.commit = newId()
+  script.push({ tool: 'agent__routine_list', args: {} }, { text: 'Voici.' })
+  i20t = await turn(i20Th, { text: 'Quelles routines ?' })
+  i20r = result(i20t)
+  check(i20r?.ok === true && /- factures-echues-par-echeance \(wagudesk, v1\)/.test(i20r.text) && /- liste-factures \(team, assistant\/routines\.toml\): Liste des factures/.test(i20r.text)
+    && /Not valid \(not run\):\n(.*\n)*- relance-directe: étape 1 : mail__mail_send n'est pas permis : une routine ne fait que lire/.test(i20r.text),
+    '#20: routine_list: wagudesk\'s and the team\'s, the one that writes listed as not valid', i20r?.text)
+  const i20n = i20Calls.length
+  i20t = await i20Run('liste-factures')
+  i20r = result(i20t)
+  check(i20r?.ok === true && /\(de l'équipe \(assistant\/routines\.toml\)\) : terminée/.test(i20r.text) && /Lire les factures :\ninvoices \(3\):\n- FA-1 Dupont/.test(i20r.text) && i20Calls.at(-1)?.name === 'compta_invoices' && i20Calls.at(-1)?.args?.limit === 20,
+    '#20: a team routine runs, its text step in the report', i20r?.text)
+  i20t = await i20Run('relance-directe')
+  i20r = result(i20t)
+  check(i20r?.ok === false && /n'est pas valable \(étape 1 : mail__mail_send n'est pas permis/.test(i20r.text) && /rien n'a été fait/i.test(i20r.text) && !i20Calls.slice(i20n).some((c) => /mail/.test(c.name)),
+    '#20: a routine that would write is not run (refused when read)', i20r?.text)
+  i20t = await i20Run('peu-de-lignes')
+  i20r = result(i20t)
+  check(i20r?.ok === false && /arrêtée à l'étape 1 \(Lister\) : compta__compta_overdue_invoices donne 3 lignes : la routine dépasse sa limite de 2 lignes/.test(i20r.text), '#20: past its rows limit: stopped, no result', i20r?.text)
+  const i20Slow = i20Calls.length
+  i20t = await i20Run('trop-lente')
+  i20r = result(i20t)
+  check(i20r?.ok === false && /arrêtée à l'étape 1 \(Lire lentement\) : compta__compta_invoices n'a pas répondu \(durée maximale de la routine dépassée \(1 s\)\)/.test(i20r.text) && /2\. Encore \(compta__compta_invoices\) : pas faite/.test(i20r.text) && i20Calls.length === i20Slow + 1,
+    '#20: past its time limit: stopped at that step, the next one not run', i20r?.text)
+  // The same confirmations: a team rule asking for compta_overdue_invoices makes routine_run ask, before any step.
+  repos.workspace.main.files['assistant/permissions.toml'] = 'ask = ["publish", "compta_overdue_invoices"]\n'
+  repos.workspace.main.commit = newId()
+  const i20g = i20Calls.length
+  i20t = await i20Run('factures-echues-par-echeance', i20Th, 'ana', 'call_i20_gate')
+  check(i20t.end?.status === 'waiting' && i20t.end.gates?.[0]?.id === 'call_i20_gate' && i20t.end.gates[0].name === 'agent__routine_run' && i20Calls.length === i20g,
+    '#20: a step the team\'s rules ask for: routine_run waits for the yes, nothing run before', [i20t.end, i20Calls.length - i20g])
+  i20t = await turn(i20Th, { gate: 'call_i20_gate', allow: true })
+  i20r = result(i20t)
+  check(i20r?.ok === true && /terminée/.test(i20r.text) && i20Calls.length === i20g + 1, '#20: allowed: the routine runs', i20r?.text)
+  script.push({ tool: 'agent__routine_run', args: { id: 'factures-echues-par-echeance' }, id: 'call_i20_no' }, { text: 'Bien.' })
+  i20t = await turn(i20Th, { text: 'Encore une fois' })
+  i20t = await turn(i20Th, { gate: 'call_i20_no', allow: false })
+  check(i20Calls.length === i20g + 1 && result(i20t)?.ok !== true, '#20: refused: no step run', [result(i20t), i20Calls.length - i20g])
+  delete repos.workspace.main.files['assistant/permissions.toml']
+  delete repos.workspace.main.files['assistant/routines.toml']
+  repos.workspace.main.commit = newId()
+  writeFileSync(join(dir, 'tools.json'), i20Tools0)
+  await sleep(300)
+  i20Biz.close()
+  check(script.length === 0, '#20: the fake model\'s script used up', script)
   agent.kill(); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
 
@@ -5614,6 +5769,13 @@ tools = ["search"]
     await s08Phone.waitForSelector('.side-search .hit', { timeout: 10_000 }).catch(() => {})
     check(await s08Phone.evaluate(() => document.querySelectorAll('.side-search .hit').length > 0 && document.documentElement.scrollWidth <= 390), 'browser: the search on a phone, fits', await s08Phone.evaluate(() => document.documentElement.scrollWidth))
     await shot(s08Phone, 'search-phone')
+    // Backlog 18 (#20): a routine's card opens on its report, with the CSV to download; a stop reads as an error.
+    const i20p = await open('ana', 1280, `/t/${i20Th}`)
+    const i20Ui = await i20p.evaluate(() => [...document.querySelectorAll('.tool')].map((t) => ({ state: t.dataset.state, label: t.querySelector('.label')?.textContent, pre: t.querySelector('.detail pre')?.textContent ?? null, dl: t.querySelector('a.dl')?.textContent.trim() ?? null })).filter((t) => t.label === 'Routine'))
+    check(i20Ui.some((t) => t.state === 'ok' && /2026-11-20 \| 2 \| 1500\.10 \| 700\.20/.test(t.pre || '') && /Télécharger factures-echues-par-echeance\.csv/.test(t.dl || '')) && i20Ui.some((t) => t.state === 'error' && /arrêtée à l'étape 1/.test(t.pre || '') && !t.dl),
+      'browser: a routine\'s card open on its report and its CSV; a stopped one an error, no file', i20Ui.map((t) => ({ ...t, pre: t.pre?.slice(0, 120) })))
+    await i20p.evaluate(() => [...document.querySelectorAll('.tool')].find((t) => t.querySelector('.label')?.textContent === 'Routine')?.scrollIntoView())
+    await shot(i20p, 'routine')
     check(errors.length === 0, 'browser: no page errors', errors)
     await browser.close()
     log('screenshots in', process.env.SHOTS)

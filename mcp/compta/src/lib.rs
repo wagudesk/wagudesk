@@ -415,7 +415,7 @@ impl Compta {
         Ok(out)
     }
 
-    #[tool(description = "Accounting (Dolibarr): validated customer invoices past their due date with an amount left to pay, as JSON: {today, invoices: [{id, ref, customer_id, customer, email, due, days_late, total_ttc, remaining}]}. Paid, cancelled and draft invoices are never in it. With id: that invoice only, if it still is (an empty list once paid or cancelled). Read only; wagudesk's payment reminders use it.")]
+    #[tool(description = "Accounting (Dolibarr): validated customer invoices past their due date with an amount left to pay, as JSON: {today, complete, invoices: [{id, ref, customer_id, customer, email, due, days_late, total_ttc, remaining}]}; complete is false when Dolibarr had more unpaid invoices than one page (100): the list then misses some. Paid, cancelled and draft invoices are never in it. With id: that invoice only, if it still is (an empty list once paid or cancelled). Read only; wagudesk's payment reminders use it.")]
     async fn compta_overdue_invoices(&self, Parameters(a): Parameters<OverdueArgs>) -> Result<String, String> {
         let today = ts_date(&json!(today()));
         let found: Vec<Value> = match a.id {
@@ -427,6 +427,8 @@ impl Compta {
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default(),
         };
+        // A full page: there may be more (wagudesk's routines stop on it).
+        let complete = a.id.is_some() || found.len() < 100;
         let mut out = Vec::new();
         for i in found.into_iter().filter(|i| overdue(i, &today).is_some()) {
             // A list's entry may lack the amount left: the invoice alone has it.
@@ -439,7 +441,7 @@ impl Compta {
                 "due": due, "days_late": days_between(&due, &today), "total_ttc": amount(&i, "total_ttc"), "remaining": format!("{:.2}", remaining(&i)),
             }));
         }
-        Ok(json!({ "today": today, "invoices": out }).to_string())
+        Ok(json!({ "today": today, "complete": complete, "invoices": out }).to_string())
     }
 
     #[tool(description = "Accounting (Dolibarr): the bank accounts and payment types, with the ids compta_add_payment needs.")]

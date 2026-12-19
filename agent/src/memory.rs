@@ -1081,6 +1081,12 @@ impl Memory {
         self.snapshot(&self.org, "assistant/context.md", true).await.map(|_| ())
     }
 
+    /// A file of the team's workspace as it is on main now (None: no such
+    /// file): the team's routines (routine.rs).
+    pub async fn team_file(&self, path: &str) -> Result<Option<String>, String> {
+        self.file(&self.org, path).await
+    }
+
     /// Writes the team's gate rules (None: the file goes, the operator's
     /// rules apply). An admin's change, on main, in their name.
     pub async fn save_permissions(&self, m: &Member, ask: Option<Vec<String>>) -> Result<String, String> {

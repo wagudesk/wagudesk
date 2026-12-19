@@ -35,6 +35,7 @@ const TOOLS = {
   github_pr_open: 'Ouverture d\'une pull request', github_pr_status: 'Suivi d\'une pull request',
   browser_open: 'Navigation', browser_handover: 'Main donnée à la personne', browser_close: 'Fermeture du navigateur',
   procedure_start: 'Procédure de relance',
+  routine_list: 'Routines', routine_run: 'Routine',
   task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
 
@@ -141,3 +142,6 @@ export const opensPr = (name) => /^(?:agent__)?github_pr_open$/.test(name ?? '')
 
 /** A call of the interactive browser (agent/src/browser.rs, docs/BACKLOG.md 12). */
 export const isBrowser = (name) => /^browser__browser_(open|handover|close)$/.test(name ?? '')
+/** A routine's run (routine_run, agent/src/routine.rs): its card opens on
+ *  its report, the result as wgd-agent computed it. */
+export const isRoutine = (name) => /^(?:agent__)?routine_run$/.test(name ?? '')

@@ -89,6 +89,10 @@ pub struct ToolsFile {
     /// with customer.toml [modules] procedures (and mail and compta).
     #[serde(default)]
     pub procedures: bool,
+    /// Routines run without the model (routine.rs, docs/BACKLOG.md 18): on
+    /// with customer.toml [modules] routines.
+    #[serde(default)]
+    pub routines: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -176,6 +180,11 @@ impl Calls {
         let key = (owner.to_string(), call.to_string());
         self.0.lock().unwrap().insert(key.clone(), thread);
         CallGuard(self.clone(), key)
+    }
+
+    /// The model's tool call id a call is tagged with (None: not from a run).
+    pub fn call_id(meta: &rmcp::model::RequestMetaObject) -> Option<String> {
+        meta.0 .0.get(CALL_ID).and_then(Value::as_str).map(str::to_string)
     }
 
     /// The thread of this member's call (None: not from a run).
@@ -325,12 +334,16 @@ impl Source {
         let mut list = configs(servers, &bearer, memory_writes);
         // No GitHub access on this server: no pull request tools (github.rs).
         // Procedures off for the team (procedure.rs): no procedure_start.
+        // Routines off for the team (routine.rs): no routine tools.
         let mut hidden: Vec<&str> = Vec::new();
         if crate::github::active(&self.0).is_none() {
             hidden.extend(crate::github::TOOLS);
         }
         if !crate::procedure::enabled(&self.0) {
             hidden.push(crate::procedure::TOOL);
+        }
+        if !crate::routine::enabled(&self.0) {
+            hidden.extend(crate::routine::TOOLS);
         }
         if !hidden.is_empty() {
             let keep: Vec<&str> = crate::builtin::TOOLS.iter().copied().filter(|t| !hidden.contains(t)).collect();
@@ -456,7 +469,8 @@ pub fn asks(rule: &str, name: &str, args: Option<&Map<String, Value>>) -> bool {
     }
 }
 
-/// The gate: a call matching a rule waits for the user's answer.
+/// The gate: a call matching a rule waits for the user's answer. A
+/// routine (routine.rs) asks when one of its steps would, before any runs.
 pub struct Gate(pub Arc<App>);
 
 #[async_trait]
@@ -465,13 +479,15 @@ impl ToolApproval<Session> for Gate {
         let (team, _) = rules(&self.0);
         let mut rules: Vec<&str> = team.iter().map(String::as_str).collect();
         rules.extend(ALWAYS_ASK);
-        Ok(requests
-            .iter()
-            .map(|r| match r.tool_call.as_ref() {
+        let mut out = Vec::with_capacity(requests.len());
+        for r in requests {
+            out.push(match r.tool_call.as_ref() {
                 Ok(c) if rules.iter().any(|rule| asks(rule, &c.name, c.arguments.as_ref())) => ApprovalDecision::Ask { prompt: None },
+                Ok(c) if crate::routine::is_run(&c.name) && crate::routine::gate_asks(&self.0, c.arguments.as_ref(), &rules).await => ApprovalDecision::Ask { prompt: None },
                 _ => ApprovalDecision::Allow,
-            })
-            .collect())
+            });
+        }
+        Ok(out)
     }
 }
 

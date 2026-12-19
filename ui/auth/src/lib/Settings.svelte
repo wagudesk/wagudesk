@@ -15,6 +15,7 @@
     ['procedures', 'Procédures', 'relance d\'une facture en plusieurs étapes, envoyée seulement après l\'accord de la personne (exige « Mail » et « Compta »)'],
     ['telegram', 'Telegram', 'le bot de l\'équipe : parler à l\'assistant et recevoir ses notifications dans Telegram (jeton : « Secrets »)'],
     ['voice', 'Dictée', 'notes vocales transcrites dans le champ du chat, à relire avant envoi (un modèle audio, sur le crédit IA de l\'équipe ; l\'audio n\'est pas gardé)'],
+    ['routines', 'Routines', 'des suites de lectures (compta, mail, DNS, site…) écrites une fois et faites sans le modèle entre les étapes, avec les droits et les confirmations de la personne'],
   ]
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)

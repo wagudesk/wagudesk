@@ -1,0 +1,74 @@
+# wagudesk's routines (docs/BACKLOG.md 18, agent/src/routine.rs): a
+# sequence of tool calls written once, run by wgd-agent without the model
+# between the steps (routine_run), as the person who asks (her bearer: the
+# servers check her rights), with the gate's rules and the journal as if
+# the model made each call.
+#
+# Built into wgd-agent (include_str!): a change here reaches the teams at
+# the next release; bump `version` when a routine's steps change.
+# AGENT_ROUTINES=<file> replaces it (tests, a trial). A team's own are in
+# its workspace, `assistant/routines.toml`, same format (`version`
+# optional there: the file's git history is its version).
+#
+# For now a routine only reads: each `call` must be one of the read tools
+# of routine.rs READS (lists and reads of compta, mail, dns, site, llm,
+# git). Nothing else is accepted, in this file or in a team's.
+#
+# [[routine]]
+#   id           a-z, 0-9 and - (2 to 60): what routine_run takes
+#   version      a number, 1 and up
+#   name         shown in the report (French)
+#   description  one sentence (French): what it gives
+#   max_seconds  the whole run at most (default 60, at most 300)
+#   max_rows     rows a step may give at most (default 1000, at most 5000)
+#   [[routine.step]]  in order (1 to 10), each with an `id` (a-z, 0-9, _
+#                and -) and a `title` (French), and one of:
+#     call = "<server>__<tool>", args = { … }   a tool call. With `rows`
+#                (a field of its JSON answer, "a.b" for a nested one): the
+#                answer is a list of rows for the next steps; with
+#                `complete` too, that field must be true (false: the list
+#                misses some, the routine stops). Without `rows`: its text
+#                goes into the report as is.
+#     from = "<step>", group_by = "<field>", count = "<name>",
+#                sum = ["<field>", …]   one row per value of the field,
+#                sorted, with how many rows and the sums (amounts with two
+#                decimals, counted in cents: no rounding drift).
+#     from = "<step>", csv = "<name>.csv", columns = [{ field, title }, …]
+#                a CSV of those rows (UTF-8 with BOM, `;`), handed to the
+#                person in the conversation.
+
+[[routine]]
+id = "factures-echues-par-echeance"
+version = 1
+name = "Factures échues : totaux par échéance"
+description = "Les factures validées dont l'échéance est passée et qui ont encore un reste à payer, regroupées par date d'échéance (nombre, total TTC, reste à payer), en CSV."
+max_seconds = 120
+max_rows = 1000
+
+[[routine.step]]
+id = "factures"
+title = "Lister les factures échues"
+call = "compta__compta_overdue_invoices"
+args = {}
+rows = "invoices"
+complete = "complete"
+
+[[routine.step]]
+id = "totaux"
+title = "Calculer les totaux par échéance"
+from = "factures"
+group_by = "due"
+count = "factures"
+sum = ["total_ttc", "remaining"]
+
+[[routine.step]]
+id = "csv"
+title = "Produire le CSV"
+from = "totaux"
+csv = "factures-echues-par-echeance.csv"
+columns = [
+  { field = "due", title = "Échéance" },
+  { field = "factures", title = "Factures" },
+  { field = "total_ttc", title = "Total TTC" },
+  { field = "remaining", title = "Reste à payer" },
+]
