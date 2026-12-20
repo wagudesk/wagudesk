@@ -84,6 +84,8 @@
   })
 
   $effect(() => { page.url.pathname; app.side = false; app.peek = null })
+  // A phone: Esc closes the menu (a search being cleared keeps it: Search.svelte).
+  const onkeydown = (e) => { if (e.key === 'Escape' && !e.defaultPrevented && app.side) { e.preventDefault(); app.side = false } }
 
   // Tâches: the badge (waiting for me); Notifications: unread (notify.rs); the thread on screen.
   const badge = $derived(count())
@@ -121,6 +123,7 @@
   </div>
 {/snippet}
 
+<svelte:window {onkeydown} />
 <svelte:head><title>{app.me?.team ? `${app.me.team} - WaguDesk` : 'WaguDesk'}</title></svelte:head>
 
 {#if app.error}

@@ -148,6 +148,30 @@ pub fn display_name(id: &str) -> &str {
     }
 }
 
+/// An image of a message, saved for image_read (api.rs `attach`):
+/// `<message id>-<n>.<ext>`.
+pub fn image_id(message: Uuid, n: usize, mime: &str) -> String {
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "gif",
+    };
+    format!("{message}-{n}.{ext}")
+}
+
+/// The name shown for a file of the thread with none given: an image of a
+/// message (pasted, or from before its name was kept) as `image-<n>.<ext>`,
+/// not its message id; else the id without its random prefix.
+pub fn shown_name(id: &str) -> String {
+    let image = id.rsplit_once('.').and_then(|(stem, ext)| {
+        let (msg, n) = stem.rsplit_once('-')?;
+        let n: usize = n.parse().ok()?;
+        (Uuid::parse_str(msg).is_ok() && ["png", "jpg", "webp", "gif"].contains(&ext)).then(|| format!("image-{}.{ext}", n + 1))
+    });
+    image.unwrap_or_else(|| display_name(id).to_string())
+}
+
 /// The type from the extension (only for serving and listing).
 pub fn mime_of(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -240,10 +264,13 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>)
     let mut names = std::collections::HashMap::new();
     if let Ok(conv) = app.db.conversation(thread).await {
         for m in conv.messages() {
-            if let Some(Value::Array(fs)) = m.metadata.operation_note("wgd", "files") {
-                for f in fs {
-                    if let (Some(i), Some(n)) = (f["id"].as_str(), f["name"].as_str()) {
-                        names.insert(i.to_string(), n.to_string());
+            // The images' names too (api.rs `send`, a model without vision).
+            for note in ["files", "images"] {
+                if let Some(Value::Array(fs)) = m.metadata.operation_note("wgd", note) {
+                    for f in fs {
+                        if let (Some(i), Some(n)) = (f["id"].as_str(), f["name"].as_str()) {
+                            names.insert(i.to_string(), n.to_string());
+                        }
                     }
                 }
             }
@@ -260,7 +287,7 @@ async fn list(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<String>)
                 continue;
             }
             let at = meta.modified().ok().map(chrono::DateTime::<chrono::Utc>::from);
-            let name = names.get(&id).cloned().unwrap_or_else(|| display_name(&id).to_string());
+            let name = names.get(&id).cloned().unwrap_or_else(|| shown_name(&id));
             files.push(json!({ "id": id, "name": name, "mime": mime_of(&id), "size": meta.len(), "at": at, "author": authors.get(&id) }));
         }
     }
@@ -289,7 +316,7 @@ async fn download(State(app): State<Arc<App>>, h: HeaderMap, Path((id, name)): P
     let Ok(bytes) = tokio::fs::read(dir.join(&name)).await else { return err(StatusCode::NOT_FOUND, "fichier inconnu") };
     let mime = mime_of(&name);
     let inline = mime.starts_with("image/") || mime == "application/pdf" || mime == "text/plain";
-    let disposition = format!("{}; filename=\"{}\"", if inline { "inline" } else { "attachment" }, display_name(&name));
+    let disposition = format!("{}; filename=\"{}\"", if inline { "inline" } else { "attachment" }, shown_name(&name));
     let ctype = match mime {
         "text/plain" => "text/plain; charset=utf-8",
         m if inline => m,
@@ -395,6 +422,12 @@ mod tests {
         assert!(valid_id("0a1b2c3d-a_b.txt") && !valid_id("../x") && !valid_id(".x") && !valid_id("a/b") && !valid_id(""));
         assert_eq!(display_name("0a1b2c3d-a_b.txt"), "a_b.txt");
         assert_eq!(display_name("6f1e…-0.png"), "6f1e…-0.png");
+        // An image of a message (QA #52): not its message id.
+        let id = image_id(Uuid::parse_str("73a68ea9-81e4-4be5-a814-8edb8723fa9a").unwrap(), 0, "image/png");
+        assert_eq!(id, "73a68ea9-81e4-4be5-a814-8edb8723fa9a-0.png");
+        assert_eq!(shown_name(&id), "image-1.png");
+        assert_eq!(shown_name("0a1b2c3d-a_b.txt"), "a_b.txt");
+        assert_eq!(shown_name("0a1b2c3d-photo-2.png"), "photo-2.png");
         assert_eq!(mime_of("X.PDF"), "application/pdf");
         assert_eq!(size_fr(1536), "2 Ko");
         assert_eq!(size_fr(3 << 20), "3,0 Mo");

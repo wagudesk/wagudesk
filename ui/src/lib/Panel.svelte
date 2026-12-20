@@ -27,7 +27,7 @@
         else if (p.type === 'tool_result') done.add(p.id)
       }
     }
-    return { names, current: running && last && !done.has(last.id) ? toolLabel(last.name).label : null, count }
+    return { names, current: running && last && !done.has(last.id) ? toolLabel(last.name, last.args).label : null, count }
   })
 
   // The run's steps (audit 9C): the actions since the last message of the
@@ -40,7 +40,7 @@
       for (const p of m.parts) {
         if (p.type !== 'tool_call') continue
         const r = results.get(p.id)
-        out.push({ id: p.id, label: toolLabel(p.name).label, state: r ? (r.ok ? 'ok' : 'fail') : gated.has(p.id) ? 'wait' : running ? 'run' : 'cut' })
+        out.push({ id: p.id, label: toolLabel(p.name, p.args).label, state: r ? (r.ok ? 'ok' : 'fail') : gated.has(p.id) ? 'wait' : running ? 'run' : 'cut' })
       }
     }
     return out.slice(-25)
@@ -79,6 +79,8 @@
   }
 </script>
 
+<!-- A phone: Esc closes the drawer (the menu first, when it is open over it: +layout.svelte). -->
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented && !app.side && narrow()) close() }} />
 <button class="scrim" aria-label="Fermer le panneau" onclick={close}></button>
 <aside class="panel" aria-label="Informations de la conversation">
   <header><strong>Infos</strong><button class="icon" aria-label="Fermer le panneau" title="Fermer" onclick={close}><Icon name="close" size={16} /></button></header>
@@ -90,7 +92,7 @@
       {:else if gates.length}
         <p class="st wait"><Icon name="shield" size={14} /> {gatesFor ? `En attente de l'accord de ${gatesFor}` : 'En attente de votre accord'}</p>
         <ul class="list">
-          {#each gates as g (g.id)}<li><button class="lnk" onclick={() => jump(g.id)}>{toolLabel(g.name).label}</button></li>{/each}
+          {#each gates as g (g.id)}<li><button class="lnk" onclick={() => jump(g.id)}>{toolLabel(g.name, g.args).label}</button></li>{/each}
         </ul>
       {:else if failure}
         <p class="st fail"><Icon name="alert" size={14} /> La dernière réponse a échoué</p>

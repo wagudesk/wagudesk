@@ -450,7 +450,8 @@ before the switch; the code is the reference).
   team-secret <id> set telegram` or the team page's « Secrets »; wgd
   gives `TELEGRAM_BOT_TOKEN` to compose only with the module on, compose
   passes it as `AGENT_TELEGRAM_TOKEN`; empty: no Telegram, `GET
-  /api/v1/telegram` says `on: false`). **Long polling** (`getUpdates`),
+  /api/v1/telegram` says `on: false`, `GET /api/v1/me` `telegram: false`
+  and the Notifications page does not ask). **Long polling** (`getUpdates`),
   outgoing only: no route opened on the gateway (it signs every request
   in through wgd-auth), no public webhook; one agent per bot. The token is
   only in the URLs to Telegram, never logged nor shown to the model.
@@ -805,7 +806,9 @@ before the switch; the code is the reference).
     headers limited to `accept`, `accept-language`, `content-type`. HTML
     comes back as text (title, headings, lists, links as `[address]`,
     image alts; scripts and styles dropped). GET without asking; any other
-    method is in `ALWAYS_ASK` (`http_fetch+method!=GET`).
+    method is in `ALWAYS_ASK` (`http_fetch+method!=GET`). The page labels
+    it « Lecture web », « Envoi web » when its method is not GET or HEAD
+    (`tools.js` `toolLabel`).
     A tool of the agent's own servers (built-in, memory, code workspace,
     browser, connectors) that panics answers with an error (`guard.rs`,
     logged `tool panicked`) instead of leaving the conversation running
@@ -878,7 +881,9 @@ Design notes for what the chat page does beyond messages.
   true}`; the SSE `message` event carries `queued: true` until the message
   is in the thread (then the same id again, without it); `GET` a thread
   lists the ones still waiting in `queued`. Stop (cancel): the waiting
-  messages are saved in the thread, unanswered. A steered message keeps its
+  messages are saved in the thread, unanswered; the page says « Réponse
+  arrêtée. » under the last turn while the thread's status is `cancelled`
+  (Arrêter, or the access a gate waited on taken back). A steered message keeps its
   client id (retries are duplicates). Why not cancel + resend: it would cut
   a tool call in flight (a half-done publication, mail, DNS change) and
   throw away the text being written; steering waits at most one step, and
@@ -896,7 +901,8 @@ Design notes for what the chat page does beyond messages.
   thread's links (from the answers and the tools' results, newest first;
   "Aperçu" for preview links), the thread's files, the display mode. A
   300 px column on a wide screen (open or closed is remembered); a drawer
-  over the chat under 860 px (top bar button; not remembered).
+  over the chat under 860 px (top bar button; not remembered; Esc closes
+  it, as it closes the menu).
 - **Files in the chat**: the page uploads each file to the thread first
   (`POST /api/v1/threads/{id}/files?name=…`, the raw bytes, 20 MB at most;
   answer `{file: {id, name, mime, size, author}}`), then sends the message with
@@ -912,7 +918,10 @@ Design notes for what the chat page does beyond messages.
   type, size and path `/workspace/attachments/<thread>/<id>`, and the
   content of a small text file (UTF-8, 64 KB at most). `GET …/files` lists
   everything in the thread's directory (the images kept for `image_read`
-  too, and what a tool writes there; `author` when known), `GET
+  too, and what a tool writes there; `author` when known); an image kept
+  for `image_read` (`<message id>-<n>.<ext>`) is listed under the name it
+  had on the device (the message's `images[].name`, kept in its note
+  `wgd.images`), else as `image-<n+1>.<ext>`, never its message id. `GET
   …/files/{id}` serves one to its
   owner and invitees (images, PDF, plain text shown; anything else downloaded as
   `application/octet-stream`, `nosniff`, CSP `sandbox`). Deleting the

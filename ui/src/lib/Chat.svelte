@@ -231,7 +231,7 @@
     try {
       const refs = []
       for (const f of attached) refs.push(await api.upload(id, f.file))
-      const r = await api.send(id, { id: mid, text, images: images.map(({ mime, data }) => ({ mime, data })), files: refs.map(({ id, name, mime }) => ({ id, name, mime })) })
+      const r = await api.send(id, { id: mid, text, images: images.map(({ mime, data, name }) => ({ mime, data, name })), files: refs.map(({ id, name, mime }) => ({ id, name, mime })) })
       const m = [...messages, ...queued].find((x) => x.id === mid)
       if (m) m.sending = false
       if (m && r?.queued && !queued.some((x) => x.id === mid)) place({ ...m, queued: true })
@@ -368,7 +368,7 @@
   function foldSummary(items) {
     const calls = items.filter((x) => x.p.type === 'tool_call').map((x) => x.p)
     const thoughts = items.length - calls.length
-    const labels = [...new Set(calls.map((c) => toolLabel(c.name).label))]
+    const labels = [...new Set(calls.map((c) => toolLabel(c.name, c.args).label))]
     const res = calls.map((c) => view.results.get(c.id))
     const state = calls.some((c, i) => !res[i] && running) ? 'running' : res.some((r) => r && !r.ok) ? 'error' : 'ok'
     const count = [calls.length && `${calls.length} action${calls.length > 1 ? 's' : ''}`, thoughts && `${thoughts > 1 ? `${thoughts} réflexions` : 'réflexion'}`].filter(Boolean).join(' · ')
@@ -381,7 +381,7 @@
     if (!running) return null
     const calls = [...messages, ...(partial ? [partial] : [])].slice(-6).flatMap((m) => m.parts).filter((p) => p.type === 'tool_call' && !view.results.get(p.id))
     const c = calls.at(-1)
-    return c ? toolLabel(c.name).label : 'Réflexion'
+    return c ? toolLabel(c.name, c.args).label : 'Réflexion'
   })
   let longRun = $state(false)
   $effect(() => {
@@ -472,6 +472,8 @@
             </div>
           {/if}
         {/each}
+        <!-- The last run stopped (Arrêter, or the access it waited on taken back): said, not just its reflection left. -->
+        {#if status === 'cancelled' && !running && !loading}<div class="stopped" role="status" data-testid="run-stopped"><Icon name="stop" size={13} /> Réponse arrêtée.</div>{/if}
         {#if thinkingNow && lastTurnIsUser}
           <div class="assistant"><div class="avatar" aria-hidden="true">{initial}</div><div class="body"><span class="working"><PanicDot />{#if longRun && stepNow}<span class="step">{stepNow}…</span>{/if}</span></div></div>
         {/if}
@@ -592,6 +594,7 @@
   @media (prefers-reduced-motion: reduce) { .found { animation: none; outline: 2px solid var(--accent); outline-offset: 4px; } }
   .user.queued .bubble { background: transparent; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line)); }
   .later { font-size: 12px; color: var(--accent-text); }
+  .stopped { display: flex; align-items: center; gap: 6px; margin: -6px 0 0 36px; font-size: 13px; color: var(--muted); }
   .files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
   .file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 13px; }
   a.file:hover { border-color: var(--accent); }

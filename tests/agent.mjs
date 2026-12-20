@@ -7219,6 +7219,99 @@ tools = ["search"]
   }
   check(script.length === 0, '#49: the fake model\'s script used up', script)
   i49Portal.closeAllConnections(); i49Portal.close()
+  // ---------- #52: chat polish (a stop said, Esc on a phone, images' names, a POST's label, Notifications without a 404) ----------
+  agent.kill(); await sleep(400)
+  await startAgent({ LLM_VISION: '0', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  const i52Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  const i52T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i52T}`)
+  // Images kept for image_read: listed under the name they had on the device (a pasted one: image-<n>).
+  let i52 = await turn(i52T, { text: 'Regarde ces images', images: [{ mime: 'image/png', data: i52Png, name: 'C:\\photos\\Vacances été.png' }, { mime: 'image/png', data: i52Png }] })
+  const i52Files = (await call('GET', `/api/v1/threads/${i52T}/files`)).json?.files ?? []
+  check(i52.end?.status === 'done' && i52Files.map((f) => f.name).sort().join('|') === 'Vacances été.png|image-2.png' && i52Files.every((f) => /^[0-9a-f-]{36}-\d\.png$/.test(f.id)),
+    '#52: the thread\'s images listed by their own name (a pasted one: image-2.png), not by the message id', i52Files)
+  const i52Dl = await fetch(`${BASE}/api/v1/threads/${i52T}/files/${i52Files.find((f) => f.name === 'image-2.png')?.id}`, { headers: H('ana') })
+  check(i52Dl.status === 200 && /filename="image-2\.png"/.test(i52Dl.headers.get('content-disposition') ?? ''), '#52: an image without a name downloads as image-2.png', i52Dl.headers.get('content-disposition'))
+  // A run stopped (Arrêter): the thread says cancelled.
+  const i52S = randomUUID()
+  await call('PUT', `/api/v1/threads/${i52S}`)
+  mode = 'slow'
+  const i52L = listen(i52S)
+  await sleep(150)
+  await call('POST', `/api/v1/threads/${i52S}/messages`, 'ana', { id: randomUUID(), text: 'Écris longtemps' })
+  await i52L.until((e) => e.event === 'delta', 8000)
+  await call('POST', `/api/v1/threads/${i52S}/cancel`)
+  await i52L.until((e) => e.event === 'run' && e.data.status === 'cancelled', 8000)
+  await i52L.stop()
+  mode = 'normal'
+  await sleep(300)
+  i52 = await call('GET', `/api/v1/threads/${i52S}`)
+  check(i52.json?.thread?.status === 'cancelled' && i52.json.running === false, '#52: a run stopped: the thread says cancelled', i52.json?.thread)
+  // A POST through http_fetch waits for a yes.
+  const i52G = randomUUID()
+  await call('PUT', `/api/v1/threads/${i52G}`)
+  script.push({ tool: 'agent__http_fetch', id: 'call_i52_post', args: { url: 'https://example.com/i52', method: 'POST', body: 'x' } })
+  i52 = await turn(i52G, { text: 'Envoie x à example.com' })
+  check(i52.end?.status === 'waiting', '#52: a POST through http_fetch waits for a yes', i52.end)
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i52B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i52Err = [], i52Bad = []
+    const i52Open = async (path, width) => {
+      const p = await (await i52B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => i52Err.push(e.message))
+      p.on('response', (r) => { if (r.status() >= 400) i52Bad.push(`${r.status()} ${r.url().replace(BASE, '')}`) })
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await p.setViewport({ width, height: 860, deviceScaleFactor: 1 })
+      await p.goto(`${BASE}${path}`, { waitUntil: 'networkidle2' })
+      await sleep(500)
+      return p
+    }
+    // The stopped answer: said so under it; an answer that ended well: nothing.
+    let p = await i52Open(`/t/${i52S}`, 1280)
+    const i52Stop = await p.evaluate(() => document.querySelector('[data-testid=run-stopped]')?.innerText ?? '')
+    check(/Réponse arrêtée/.test(i52Stop), '#52 browser: a stopped answer says « Réponse arrêtée »', i52Stop)
+    await snap(p, join(process.env.SHOTS, 'i52-stopped.png'))
+    p = await i52Open(`/t/${i52T}`, 1280)
+    check(await p.evaluate(() => !document.querySelector('[data-testid=run-stopped]')), '#52 browser: an answer that ended well: no « arrêtée »')
+    // The POST's confirmation: « Envoi web », not « Lecture web ».
+    p = await i52Open(`/t/${i52G}`, 1280)
+    const i52Gate = await p.evaluate(() => document.querySelector('.gate-head')?.innerText ?? '')
+    check(/Envoi web/.test(i52Gate) && !/Lecture web/.test(i52Gate), '#52 browser: a POST through http_fetch to confirm reads « Envoi web »', i52Gate)
+    await snap(p, join(process.env.SHOTS, 'i52-post-gate.png'))
+    // A phone: Esc closes the « Infos » drawer, then the menu.
+    p = await i52Open(`/t/${i52T}`, 390)
+    await p.click('button[aria-label="Infos de la conversation"]')
+    await p.waitForSelector('aside.panel', { timeout: 3000 }).catch(() => {})
+    const i52Before = await p.evaluate(() => !!document.querySelector('aside.panel'))
+    await p.keyboard.press('Escape')
+    await sleep(300)
+    const i52Panel = await p.evaluate(() => !!document.querySelector('aside.panel'))
+    await p.click('button[aria-label="Conversations"]')
+    await sleep(300)
+    const i52Menu = await p.evaluate(() => document.querySelector('.shell').classList.contains('side-open'))
+    await p.keyboard.press('Escape')
+    await sleep(300)
+    const i52MenuAfter = await p.evaluate(() => document.querySelector('.shell').classList.contains('side-open'))
+    check(i52Before && !i52Panel && i52Menu && !i52MenuAfter, '#52 browser (phone): Esc closes the « Infos » drawer and the menu', { i52Before, i52Panel, i52Menu, i52MenuAfter })
+    // Notifications (Telegram off for this team): no request in error.
+    i52Bad.length = 0
+    const i52Asked = []
+    p = await (await i52B.createBrowserContext()).newPage()
+    p.on('request', (r) => i52Asked.push(r.url().replace(BASE, '')))
+    p.on('response', (r) => { if (r.status() >= 400) i52Bad.push(`${r.status()} ${r.url().replace(BASE, '')}`) })
+    await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await p.goto(`${BASE}/activite?vue=notifications`, { waitUntil: 'networkidle2' })
+    await sleep(500)
+    check(i52Bad.length === 0 && !i52Asked.some((u) => u.startsWith('/api/v1/telegram')) && (await call('GET', '/api/v1/me')).json?.telegram === false,
+      '#52 browser: Notifications with Telegram off: /me says so, /telegram not even asked, no request in error', [i52Bad, i52Asked.filter((u) => u.startsWith('/api'))])
+    check(i52Err.length === 0, '#52 browser: no page error', i52Err)
+    await i52B.close()
+  }
+  // The POST refused: the run ends.
+  script.push({ text: 'Rien envoyé.' })
+  i52 = await turn(i52G, { gate: 'call_i52_post', allow: false })
+  check(i52.end?.status === 'done' && script.length === 0, '#52: the POST refused, the run ends', [i52.end, script])
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

@@ -169,7 +169,7 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let on = !app.auth_url.is_empty() && !app.team.is_empty();
     let team_url = (on && (m.role == "admin" || sup)).then(|| format!("{}/team/{}", app.auth_url, app.team));
     let admin_url = (on && sup).then(|| format!("{}/admin?team={}", app.auth_url, app.team));
-    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "server_vm": app.vm.as_ref().is_some_and(|v| v.server_on()), "server_chat": app.vm.as_ref().is_some_and(|v| v.server_chat()), "memory": app.memory.is_some(), "github": crate::github::active(&app).is_some(), "browser": app.browser.is_some(), "skills": app.memory.as_ref().and(crate::skill_catalog::mode().name()), "voice": crate::voice::on(), "issues_repo": issues_repo, "api_tokens": crate::tokens::enabled(), "trajectories": crate::trajectory::on(&app),
+    Json(json!({ "team_url": team_url, "admin_url": admin_url,  "login": m.login, "name": m.name, "email": m.email, "role": m.role, "assistant": app.name, "team": app.team, "images": app.model.supports_vision == Some(true) || app.attach_dir.is_some(), "files": app.attach_dir.is_some(), "file_max": crate::files::FILE_MAX, "code": app.vm.is_some(), "server_vm": app.vm.as_ref().is_some_and(|v| v.server_on()), "server_chat": app.vm.as_ref().is_some_and(|v| v.server_chat()), "memory": app.memory.is_some(), "github": crate::github::active(&app).is_some(), "browser": app.browser.is_some(), "skills": app.memory.as_ref().and(crate::skill_catalog::mode().name()), "voice": crate::voice::on(), "issues_repo": issues_repo, "api_tokens": crate::tokens::enabled(), "trajectories": crate::trajectory::on(&app), "telegram": app.telegram.is_some(),
         // Where the messages go (the model's host), for everyone (BACKLOG 22).
         "llm": { "host": app.llm_host, "own": app.llm_own } })).into_response()
 }
@@ -463,6 +463,10 @@ struct Image {
     mime: String,
     /// Base64 (standard alphabet).
     data: String,
+    /// The file's name on the user's device (none: pasted); shown in the
+    /// thread's files when the image is kept for image_read.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -544,6 +548,17 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
                 notes.push(note);
             }
             Err((code, msg)) => return err(code, msg),
+        }
+    }
+    // The images kept for image_read (below): their names for the thread's
+    // files (files.rs `list`), not the ids they are saved under.
+    if !req.images.is_empty() && app.model.supports_vision != Some(true) {
+        let named: Vec<Value> = req.images.iter().enumerate().filter_map(|(n, i)| {
+            let name: String = i.name.as_deref()?.rsplit(['/', '\\']).next()?.trim().chars().filter(|c| !c.is_control()).take(200).collect();
+            (!name.is_empty()).then(|| json!({ "id": crate::files::image_id(client, n, &i.mime), "name": name }))
+        }).collect();
+        if !named.is_empty() {
+            message.metadata.set_operation_note("wgd", "images", Value::Array(named));
         }
     }
     let message = message.with_id(client.to_string());
@@ -646,13 +661,7 @@ async fn attach(app: &App, login: &str, thread: Uuid, client: Uuid, list: &[Imag
     tokio::fs::create_dir_all(&dir).await?;
     let mut paths = Vec::new();
     for (n, i) in list.iter().enumerate() {
-        let ext = match i.mime.as_str() {
-            "image/png" => "png",
-            "image/jpeg" => "jpg",
-            "image/webp" => "webp",
-            _ => "gif",
-        };
-        let name = format!("{client}-{n}.{ext}");
+        let name = crate::files::image_id(client, n, &i.mime);
         tokio::fs::write(dir.join(&name), base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes())?).await?;
         paths.push(crate::files::model_path(thread, &name));
     }

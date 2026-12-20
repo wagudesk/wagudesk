@@ -39,11 +39,13 @@ const TOOLS = {
   task_start: 'Sous-agent', task_status: 'État des sous-agents', task_wait: 'Attente des sous-agents', task_cancel: 'Arrêt d\'un sous-agent',
 }
 
-export function toolLabel(name) {
+/** args: the call's, when known (an http_fetch that sends, not reads, says so). */
+export function toolLabel(name, args) {
   const [server, tool] = name?.includes('__') ? name.split('__', 2) : [null, name ?? '']
+  const sends = tool === 'http_fetch' && typeof args?.method === 'string' && !['GET', 'HEAD'].includes(args.method.trim().toUpperCase())
   return {
     server: server ? SERVERS[server] ?? server : null,
-    label: TOOLS[tool] ?? tool.replace(/_/g, ' '),
+    label: sends ? 'Envoi web' : TOOLS[tool] ?? tool.replace(/_/g, ' '),
     raw: name,
   }
 }
