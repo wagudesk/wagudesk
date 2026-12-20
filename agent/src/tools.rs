@@ -399,8 +399,18 @@ impl ExtensionSource<Session, ExtensionConfig> for Source {
     fn decorate(&self, session: &Session, request: &ToolRequest, mut result: ToolCallResult) -> ToolCallResult {
         use oi_kit_agent::machine::MachineSession;
         let Ok(thread) = Uuid::parse_str(session.id()) else { return result };
+        // A bug while preparing the call must not end the run (#56 review):
+        // not journaled as it should be, the call is not made.
+        let journaled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| request.tool_call.as_ref().ok().and_then(|c| crate::journal::entry(&c.name, c.arguments.as_ref())))) {
+            Ok(j) => j,
+            Err(p) => {
+                let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+                tracing::error!(session = session.id(), call = request.id, panic = %why, "tool call preparation panicked: not made");
+                result.result = Box::new(Box::pin(async { Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text("an internal error before this call (a bug, logged for the operators): it was not made; tell the user")])) }));
+                return result;
+            }
+        };
         let guard = self.0.calls.enter(&session.owner, &request.id, thread);
-        let journaled = request.tool_call.as_ref().ok().and_then(|c| crate::journal::entry(&c.name, c.arguments.as_ref()));
         let call = result.result;
         let (app, owner, id) = (self.0.clone(), session.owner.clone(), request.id.clone());
         // photo_upload: only an attachment this member may open (files.rs).
@@ -480,12 +490,39 @@ pub struct Gate(pub Arc<App>);
 #[async_trait]
 impl ToolApproval<Session> for Gate {
     async fn check(&self, session: &Session, conv: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
+        use oi_kit_agent::machine::MachineSession;
+        asks_on_panic(session.id(), requests.len(), self.decide(session, conv, requests)).await
+    }
+}
+
+/// The gate's answers; when deciding panicked, every call asks (the most
+/// careful answer), logged: a bug there must not end the run, which would
+/// leave the conversation "running" and fail again at each retry (#56
+/// review).
+async fn asks_on_panic<F>(session: &str, n: usize, decide: F) -> Result<Vec<ApprovalDecision>>
+where
+    F: std::future::Future<Output = Result<Vec<ApprovalDecision>>>,
+{
+    use futures::FutureExt;
+    match std::panic::AssertUnwindSafe(decide).catch_unwind().await {
+        Ok(r) => r,
+        Err(p) => {
+            let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+            tracing::error!(session, panic = %why, "tool gate panicked: every call of this turn asks");
+            Ok((0..n).map(|_| ApprovalDecision::Ask { prompt: None }).collect())
+        }
+    }
+}
+
+impl Gate {
+    async fn decide(&self, session: &Session, conv: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
+        use oi_kit_agent::machine::MachineSession;
         let (team, _) = rules(&self.0);
         let mut rules: Vec<&str> = team.iter().map(String::as_str).collect();
         rules.extend(ALWAYS_ASK);
         // An imported skill read in this conversation: whatever may send
         // data out asks too, until its end (skill_guard.rs, issue #45).
-        let imported = crate::skill_guard::imported_in(&self.0, &session.owner, conv).await;
+        let imported = crate::skill_guard::imported_in(&self.0, &session.owner, session.id(), conv).await;
         let base = rules.len();
         if imported {
             for r in crate::skill_guard::rules() {
@@ -517,6 +554,25 @@ mod tests {
 
     fn args(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn gate_panic_asks() {
+        use super::asks_on_panic;
+        use oi_kit_agent::tool_approval::ApprovalDecision;
+        // #56 review: a panic while deciding (a text cut inside a character)
+        // ends nothing: each call of the turn asks.
+        let r = asks_on_panic("t", 2, async {
+            if true {
+                panic!("start byte index 1 is not a char boundary");
+            }
+            Ok(vec![])
+        })
+        .await
+        .unwrap();
+        assert!(r.len() == 2 && r.iter().all(|d| matches!(d, ApprovalDecision::Ask { prompt: None })));
+        let ok = asks_on_panic("t", 1, async { Ok(vec![ApprovalDecision::Allow]) }).await.unwrap();
+        assert!(matches!(ok[..], [ApprovalDecision::Allow]));
     }
 
     #[test]

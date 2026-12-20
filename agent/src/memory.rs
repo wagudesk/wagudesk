@@ -1986,7 +1986,14 @@ impl Tools {
         let msg = message(a.message.as_deref(), format!("Mémoire : {p} supprimé"), &self.trace(&m, &meta));
         match self.mem.change(a.scope, &m, &msg, vec![json!({ "path": p, "content": null })], None).await? {
             r if r == "unchanged" => Err(format!("no file `{p}`")),
-            r => Ok(format!("{p} deleted: {r}")),
+            r => {
+                // A task deleted: its shares go now (#44; a member's
+                // proposal leaves the file there, and its shares).
+                if crate::schedule::task_path(&p) {
+                    crate::schedule::forget_task_shares_now(&self.app, (a.scope == Scope::Me).then_some(m.login.as_str()), &p).await;
+                }
+                Ok(format!("{p} deleted: {r}"))
+            }
         }
     }
 

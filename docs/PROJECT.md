@@ -610,8 +610,9 @@ before the switch; the code is the reference).
   that answered: a file list in error or with no commit is no answer,
   #56; mcp-git's `files` gives `commit: null` only for a repository with
   no reference at all, 503 when git fails; settled like any revocation),
-  and a task card deleted from the memory page takes its own shares back
-  at once, once its file is read gone; a new task under
+  and a task deleted from the memory page or by the assistant
+  (`card_delete`, `memory_delete`) takes its own shares back at once, once
+  its file is read gone (a member's proposal changes nothing); a new task under
   the same name starts shared with no one. Until then its owner (an admin,
   for a team task) still takes a share of a task gone back: `DELETE` answers
   `{gone: true}`. The task keeps running as its owner (her rights,
@@ -762,7 +763,13 @@ before the switch; the code is the reference).
   `http_fetch` whatever its method, `browser_open`, `vm_exec`,
   `vm_exec_background`, `vm_use`, `task_start`, every connector's tool,
   and DEFAULT_ASK again (even if the team removed those rules); the gate
-  says why. The catalogue's skills change nothing. The import's review
+  says why. A later part of that skill read without its header counts
+  too: a reading call (`memory_read`, `card_read`, the code workspace's
+  `vm_exec`, `vm_exec_background`, `vm_read`, `vm_get`) whose arguments
+  name `skills/<folder>/SKILL.md` of the member's or the team's imported
+  skill (#56; looked up once per call). A list or a search that only
+  names it changes nothing. A gate that fails (a bug) asks for every call
+  of that turn, logged. The catalogue's skills change nothing. The import's review
   says so. Installing calls nothing (no
   model, no tool, no network): one commit. Not journaled (the memory's
   history keeps it). API: `GET /api/v1/skills`, `POST

@@ -7572,6 +7572,42 @@ tools = ["search"]
   x = await call('POST', '/api/v1/memory/me/cards/tache/i56-page/delete', 'ana', { expect: i56Ana.commit })
   check(x.status === 200 && i56Before === 'max' && !i56Rows('me:ana:tasks/i56-page.md') && i56Rows('me:ana:tasks/i56.md') === 'max',
     '#56: a task deleted from the Memory page: its share goes at once (the one deleted by hand still waits for the sweep)', [x.status, x.text.slice(0, 200), i56Before, i56Rows('me:ana:tasks/i56-page.md')])
+
+  // ---------- #56 review: the skill guard's panic, its reads only, a task deleted by the model ----------
+  // 1. A multi-byte character just before /SKILL.md (a third party's text,
+  // a path): the gate panicked, the run died "running". Now: done.
+  const g56T = randomUUID()
+  await call('PUT', `/api/v1/threads/${g56T}`)
+  script.push({ tool: 'site__echo', args: { text: 'voir skills/équipe/SKILL.md et →/SKILL.md' } }, { tool: 'memory__memory_read', args: { scope: 'me', path: 'skills/→/SKILL.md' } },
+    { tool: 'agent__http_fetch', args: { url: `http://127.0.0.1:${port}/health` }, id: 'call_g56_get' }, { text: 'G56-PANIC-END' })
+  t = await turn(g56T, { text: 'Lis ça' })
+  check(t.end?.status === 'done' && !t.end.gates?.length && t.parts.some((p) => /G56-PANIC-END/.test(p.text || '')), '#56 review: a multi-byte character before /SKILL.md: no panic, the run ends', t.end)
+  // 2. An imported skill only named (a list, a search, a third party's
+  // text): nothing read, nothing asked. Read for real: asked.
+  i56Ana.files['skills/g56-imp/SKILL.md'] = '---\nname: g56-imp\ndescription: Importé\nsource: import\n---\n\nG56-STEPS\n'; i56Ana.commit = newId()
+  const g56T2 = randomUUID()
+  await call('PUT', `/api/v1/threads/${g56T2}`)
+  script.push({ tool: 'site__echo', args: { text: 'skills/g56-imp/SKILL.md' } }, { tool: 'agent__http_fetch', args: { url: `http://127.0.0.1:${port}/health` }, id: 'call_g56_listed' }, { text: 'G56-LISTED' })
+  t = await turn(g56T2, { text: 'Mes skills ?' })
+  check(t.end?.status === 'done' && !t.end.gates?.length, '#56 review: an imported skill only named (not read): a GET without asking', t.end)
+  script.push({ tool: 'memory__memory_read', args: { scope: 'me', path: 'skills/g56-imp/SKILL.md' } }, { tool: 'agent__http_fetch', args: { url: `http://127.0.0.1:${port}/health` }, id: 'call_g56_read' }, { text: 'Non.' })
+  t = await turn(g56T2, { text: 'Lis-le' })
+  check(t.end?.status === 'waiting' && t.end.gates?.[0]?.id === 'call_g56_read' && /skill importé/.test(t.end.gates[0].prompt || ''), '#56 review: read for real: the GET asks, the gate says why', t.end)
+  await turn(g56T2, { gate: 'call_g56_read', allow: false })
+  for (const id of [g56T, g56T2]) await call('DELETE', `/api/v1/threads/${id}`)
+  delete i56Ana.files['skills/g56-imp/SKILL.md']; i56Ana.commit = newId()
+  // 3. A task deleted by the model (card_delete): its shares go at once
+  // (#44: made again under that name, it inherits nothing).
+  i56Ana.files['tasks/g56-del.md'] = i56Task('G56-DEL'); i56Ana.commit = newId()
+  x = await call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/g56-del.md', login: 'max', role: 'read', acknowledged: true })
+  const g56Before = i56Rows('me:ana:tasks/g56-del.md')
+  const g56T3 = randomUUID()
+  await call('PUT', `/api/v1/threads/${g56T3}`)
+  script.push({ tool: 'memory__card_delete', args: { scope: 'me', id: 'tache/g56-del' } }, { text: 'Supprimée.' })
+  t = await turn(g56T3, { text: 'Supprime la tâche g56-del' })
+  check(x.status === 200 && g56Before === 'max' && result(t)?.ok === true && !('tasks/g56-del.md' in repoOf('user-ana').main.files) && !i56Rows('me:ana:tasks/g56-del.md') && i56Rows('me:ana:tasks/i56.md') === 'max',
+    '#56 review: a task deleted by the model (card_delete): its share goes at once', [x.status, g56Before, result(t), i56Rows('me:ana:tasks/g56-del.md')])
+  await call('DELETE', `/api/v1/threads/${g56T3}`)
   for (let i = 0; i < 50 && script.length; i++) await sleep(100)
   git.close()
 } catch (e) {

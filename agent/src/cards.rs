@@ -2381,6 +2381,11 @@ impl Tools {
                 None => Err(format!("no card {} (card_list)", r.id())),
             })
             .await?;
+        // A task deleted: its shares go now (#44; a member's proposal
+        // leaves the file there, and its shares).
+        if let Ref::Tache(_) = &r {
+            crate::schedule::forget_task_shares_now(&self.app, (a.scope == Scope::Me).then_some(m.login.as_str()), &r.path(a.scope == Scope::Team)).await;
+        }
         Ok(format!("{res}\ncard deleted: {}", r.id()))
     }
 }
