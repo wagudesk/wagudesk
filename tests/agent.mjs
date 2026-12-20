@@ -6619,6 +6619,85 @@ tools = ["search"]
   await sleep(50)
   x = await call('GET', '/api/v1/trajectories/standard.jsonl', 'ana')
   check(x.status === 404, `B24: the module off again: no route (${x.status})`)
+
+  // ---------- QA #30, #32: a shared thread's authors and « Retenu » cards ----------
+  // Ana keeps something in her memory, shares the thread with Léa (take
+  // part) and Max (read); Léa keeps something in hers from it.
+  const q30Members = readFileSync(join(dir, 'members.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify([
+    { login: 'ana', email: 'ana@atelier.example', name: 'Ana Lopes', role: 'admin', bearer: 'wmcp_ana_0123456789' },
+    { login: 'max', email: 'max@atelier.example', name: 'Max', role: 'member' },
+    { login: 'lea', email: 'lea@atelier.example', name: 'Léa', role: 'member', bearer: 'wmcp_lea_0123456789' },
+  ]))
+  await sleep(50)
+  const Q30T = randomUUID()
+  await call('PUT', `/api/v1/threads/${Q30T}`)
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- Aime le vert (Q32-ANA).' } }, { text: 'Noté pour Ana.' })
+  await turn(Q30T, { text: 'J\'aime le vert (Q30-ANA)' })
+  await call('PUT', `/api/v1/threads/${Q30T}/shares/lea`, 'ana', { role: 'write', acknowledged: true })
+  await call('PUT', `/api/v1/threads/${Q30T}/shares/max`, 'ana', { role: 'read', acknowledged: true })
+  script.push({ tool: 'memory__memory_append', args: { scope: 'me', path: 'context.md', text: '- Préfère le café serré (Q32-LEA).' } }, { text: 'Noté pour Léa.' })
+  const q30t = await turn(Q30T, { text: 'Je préfère le café serré (Q30-LEA)' }, 'lea')
+  check(q30t.end?.status === 'done' && /Q32-LEA/.test(repos['user-lea']?.main.files['context.md'] || '') && !/Q32-LEA/.test(repos['user-ana'].main.files['context.md'] || ''), 'QA #32: Léa\'s run keeps it in her memory, not Ana\'s', q30t.end)
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const q30b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const q30err = []
+    const q30open = async (who, width = 1280) => {
+      const p = await (await q30b.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => q30err.push(`${who}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': who })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(`${BASE}/t/${Q30T}`, { waitUntil: 'domcontentloaded' })
+      for (let i = 0; i < 80 && !(await p.evaluate(() => document.querySelectorAll('.note').length >= 2)); i++) await sleep(100)
+      return p
+    }
+    // Each « Retenu » card: its passage, its buttons and links, its note.
+    const q30cards = (p) => p.evaluate(() => [...document.querySelectorAll('.note')].filter((n) => /Retenu/i.test(n.textContent)).map((n) => ({
+      text: n.innerText, forget: [...n.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Oublier'), see: !!n.querySelector('a.see'),
+    })))
+    const q30card = (cards, tag) => cards.find((c) => c.text.includes(tag))
+    // Max, a reader: neither card is his; no « Oublier », no link to his memory.
+    let q30p = await q30open('max')
+    let q30c = await q30cards(q30p)
+    check(q30c.length === 2 && q30c.every((c) => !c.forget && !c.see) && /Dans la mémoire de Ana Lopes, pas la vôtre/.test(q30card(q30c, 'Q32-ANA')?.text) && /Dans la mémoire de Léa/.test(q30card(q30c, 'Q32-LEA')?.text),
+      'browser QA #32: a reader sees the « Retenu » cards without « Oublier » nor « Voir dans Mémoire », said whose memory', q30c)
+    await snap(q30p, join(process.env.SHOTS, 'qa32-reader.png'))
+    // Ana, the owner: hers to forget, not Léa's.
+    q30p = await q30open('ana')
+    q30c = await q30cards(q30p)
+    check(q30card(q30c, 'Q32-ANA')?.forget && q30card(q30c, 'Q32-ANA')?.see && !q30card(q30c, 'Q32-LEA')?.forget && !q30card(q30c, 'Q32-LEA')?.see,
+      'browser QA #32: the owner may forget her own card, not the participant\'s', q30c)
+    await snap(q30p, join(process.env.SHOTS, 'qa32-owner.png'))
+    // Léa, the participant: hers, and she forgets it in her memory.
+    q30p = await q30open('lea')
+    q30c = await q30cards(q30p)
+    check(q30card(q30c, 'Q32-LEA')?.forget && !q30card(q30c, 'Q32-ANA')?.forget, 'browser QA #32: the participant may forget her own card, not the owner\'s', q30c)
+    await q30p.evaluate(() => [...document.querySelectorAll('.note')].find((n) => n.textContent.includes('Q32-LEA'))?.querySelector('button')?.click())
+    for (let i = 0; i < 50 && /Q32-LEA/.test(repos['user-lea'].main.files['context.md'] || ''); i++) await sleep(100)
+    const q30body = await q30p.evaluate(() => document.body.innerText)
+    check(!/Q32-LEA/.test(repos['user-lea'].main.files['context.md'] || '') && /Oublié/.test(q30body) && !/changement inconnu/.test(q30body), 'browser QA #32: « Oublier » undoes it in her memory, no « changement inconnu »', q30body.slice(-600))
+    // #30: the invitations taken back, Léa's message still says hers.
+    await call('DELETE', `/api/v1/threads/${Q30T}/shares/lea`, 'ana')
+    await call('DELETE', `/api/v1/threads/${Q30T}/shares/max`, 'ana')
+    q30p = await q30open('ana')
+    const q30auth = await q30p.evaluate(() => [...document.querySelectorAll('.user')].map((u) => [u.querySelector('.author')?.textContent ?? null, u.querySelector('.bubble')?.textContent ?? '']))
+    check(q30auth.find((a) => /Q30-LEA/.test(a[1]))?.[0] === 'Léa' && q30auth.find((a) => /Q30-ANA/.test(a[1]))?.[0] === 'Vous',
+      'browser QA #30: no invitation left, each message still says who wrote it (Léa\'s not shown as Ana\'s)', q30auth)
+    await snap(q30p, join(process.env.SHOTS, 'qa30-unshared-authors.png'))
+    // A thread only its owner ever wrote in: no names, as before.
+    const Q30P = randomUUID()
+    await call('PUT', `/api/v1/threads/${Q30P}`)
+    script.push({ text: 'Seule.' })
+    await turn(Q30P, { text: 'Rien que moi (Q30-SOLO)' })
+    const q30s = await (await q30b.createBrowserContext()).newPage()
+    await q30s.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await q30s.goto(`${BASE}/t/${Q30P}`, { waitUntil: 'domcontentloaded' })
+    for (let i = 0; i < 50 && !/Q30-SOLO/.test(await q30s.evaluate(() => document.body.innerText)); i++) await sleep(100)
+    check(await q30s.evaluate(() => /Q30-SOLO/.test(document.body.innerText) && document.querySelectorAll('.user .author').length === 0) && q30err.length === 0, 'browser QA #30: a thread nobody else wrote in shows no names; no page error', q30err)
+    await q30b.close()
+  }
+  writeFileSync(join(dir, 'members.json'), q30Members)
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

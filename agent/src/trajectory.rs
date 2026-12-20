@@ -321,6 +321,20 @@ fn mask_value(v: &Value, r: &Rules, c: &mut Counts) -> Value {
 
 // ---------- a conversation as a case ----------
 
+/// The model that answered a message, when known: the one the provider
+/// resolved, else the one asked for unless it is an alias (the team's
+/// OpenRouter preset `@preset/wagudesk-team-<id>` is no model and names
+/// the team), else the runs' model when they had only one (the case's
+/// `models`, from `wgd_agent.runs.model`).
+fn answered_by(i: Option<&oi_kit_provider_types::conversation::message::InferenceMetadata>, runs: &[String]) -> Option<String> {
+    let real = |s: &String| !s.trim().is_empty() && !s.starts_with('@');
+    let i = i?;
+    i.resolved_model.clone().filter(real).or_else(|| Some(i.requested_model.clone()).filter(real)).or_else(|| match runs {
+        [one] => Some(one.clone()),
+        _ => None,
+    })
+}
+
 /// What is known of a conversation besides its messages.
 pub struct Meta {
     pub title: Option<String>,
@@ -343,7 +357,7 @@ pub fn case_of(conv: &Conversation, meta: &Meta, n: usize, r: &Rules) -> (Value,
             continue;
         }
         let parts = crate::view::parts(m);
-        let model = m.metadata.inference.as_ref().map(|i| i.resolved_model.clone().unwrap_or_else(|| i.requested_model.clone()));
+        let model = answered_by(m.metadata.inference.as_ref(), &meta.models);
         let assistant = serde_json::to_value(&m.role).ok().and_then(|v| v.as_str().map(str::to_string)).as_deref() == Some("assistant");
         let mut texts: Vec<String> = Vec::new();
         let mut calls: Vec<Value> = Vec::new();
@@ -928,6 +942,32 @@ mod tests {
             ids.push(v["id"].as_str().unwrap().to_string());
         }
         assert!(ids.len() >= 5);
+    }
+
+    #[test]
+    fn assistant_model_is_the_one_that_answered() {
+        use oi_kit_provider_types::conversation::message::{InferenceMetadata, Message};
+        let inf = |req: &str, res: Option<&str>| InferenceMetadata { provider: "openai".into(), requested_model: req.into(), resolved_model: res.map(str::to_string), provider_session_id: None };
+        let meta = |models: &[&str]| Meta { title: None, created: Utc::now(), models: models.iter().map(|s| s.to_string()).collect(), input_tokens: 0, output_tokens: 0 };
+        let model = |conv: &Conversation, models: &[&str]| {
+            let (case, _) = case_of(conv, &meta(models), 1, &R);
+            assert!(!case.to_string().contains("wagudesk-team-qa"), "{case}");
+            case["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap().get("model").cloned()
+        };
+        let one = |req: &str, res: Option<&str>| {
+            let mut c = Conversation::empty();
+            c.push(Message::user().with_text("Bonjour").with_id("u1"));
+            c.push(Message::assistant().with_text("Salut").with_id("a1").with_inference(inf(req, res)));
+            c
+        };
+        // An OpenRouter preset (it names the team): the runs' model, or nothing when they had several.
+        let preset = one("@preset/wagudesk-team-qa", None);
+        assert_eq!(model(&preset, &["deepseek/deepseek-v4.1-flash-1017"]), Some(json!("deepseek/deepseek-v4.1-flash-1017")));
+        assert_eq!(model(&preset, &["a/x", "b/y"]), None);
+        assert_eq!(model(&preset, &[]), None);
+        // What the provider resolved, else a real model asked for.
+        assert_eq!(model(&one("@preset/wagudesk-team-qa", Some("z/real")), &["a/x"]), Some(json!("z/real")));
+        assert_eq!(model(&one("m/asked", None), &["a/x", "b/y"]), Some(json!("m/asked")));
     }
 
     #[test]
