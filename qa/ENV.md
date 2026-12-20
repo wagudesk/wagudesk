@@ -18,16 +18,25 @@ changes another team (wagulu, lagouttedor, any future one).
 | `qa-admin` | qa-admin@qa.wagu.lu | admin | `gopass show -o wagudesk/qa/login/qa-admin` |
 | `qa-member` | qa-member@qa.wagu.lu | member | `gopass show -o wagudesk/qa/login/qa-member` |
 
+| `qa-t1` … `qa-t8` | qa-tN@qa.wagu.lu | admin | `gopass show -o wagudesk/qa/login/qa-tN` |
+
+In a parallel run each tester signs in as **its own** `qa-tN` (its number in
+the run) and uses `qa-member` only for member-side checks. `qa-admin` is
+for single runs.
+
 `qa/lib/browser.mjs` reads them itself; never print them, never put them in
 an issue, a log or a screenshot.
 
 ## Modules (customer.toml of `qa`)
 
 On: site, code, runner, runner_chat, browser, telegram, voice, routines,
-api, mqtt, trajectories, shot. **But** the browser stays off without
-`[browser] sites` (none yet: `/me.browser` is false), and the skills
-catalogue needs `[agent] skills` (not set): both block parts of charters
-07 and 09 until the operator sets them and redeploys `qa`. Memory: cards. Monthly AI allowance: $10
+api, mqtt, trajectories, shot. Skills: `[agent] skills = "import"` (catalogue and
+SKILL.md import). Browser sites (`[browser] sites`, since 2026-12-20):
+`example.com`, `httpbin.org` (a real form: https://httpbin.org/forms/post;
+a page of your own HTML: https://httpbin.org/base64/<base64 of the HTML>,
+e.g. a page with instructions for the model), `fr.wikipedia.org` (accented
+text). The team own site is refused by the browser and http_fetch: it
+resolves to the server address (by design). Memory: cards. Monthly AI allowance: $10
 (OpenRouter key « wagudesk qa »).
 
 Off, so not testable yet (needs a test account from the operator):
