@@ -8,8 +8,10 @@
 //   its own CSP) in an iframe that Terminal.svelte holds, in the layout:
 //   it stays across threads. Its files stay in this browser (OPFS) until
 //   "Réinitialiser". A reload starts it again if it was running.
-// One bridge per user: another tab of this user takes over, focusing this
-// one takes it back.
+// Every tab of a user has its bridge: the calls go to the tab whose machine
+// runs, else to the one focused last (agent/src/vm/hub.rs). This tab
+// answers the agent's pings at once (a tab the browser put to sleep does
+// not, and the agent turns to another or tells the model).
 
 import { base } from './base.js'
 import { api } from './api.js'
@@ -40,7 +42,6 @@ let waiter = null // until the current frame is ready
 let alive = null // at the frame's first message: it listens from then on
 let onAlive = null
 let ws = null
-let replaced = false
 let retry = 1000
 let seq = 0
 const calls = new Map()
@@ -191,18 +192,20 @@ async function handle(req) {
 
 function connect() {
   if (ws && ws.readyState <= WebSocket.OPEN) return
-  replaced = false
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${BASE}bridge`)
-  ws.onopen = () => { retry = 1000; send({ event: 'state', state: vm.state, text: vm.text }) }
+  ws.onopen = () => {
+    retry = 1000
+    send({ event: 'hello', ping: true })
+    send({ event: 'state', state: vm.state, text: vm.text })
+  }
   ws.onmessage = (e) => {
     let m
     try { m = JSON.parse(e.data) } catch { return }
-    if (m.event === 'replaced') { replaced = true; return }
+    if (m.ping != null) return send({ pong: m.ping })
     if (m.id != null && m.op) void handle(m)
   }
   ws.onclose = () => {
     ws = null
-    if (replaced) return
     setTimeout(connect, retry)
     retry = Math.min(retry * 2, 30_000)
   }
@@ -240,7 +243,8 @@ export function initVm() {
       d.ok ? c.resolve(d.result) : c.reject(new Error(d.error))
     }
   })
-  addEventListener('focus', () => { if (replaced) connect() })
+  // The tab used last gets the calls when no machine runs.
+  addEventListener('focus', () => send({ event: 'active' }))
   connect()
   const ui = loadUi()
   if (ui.running) {

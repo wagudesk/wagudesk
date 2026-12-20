@@ -318,7 +318,13 @@ volonté.
 - **Arrêt au repos** : une console ouverte où l'on tape compte comme une
   activité ; `RUNNER_MAX_S` ne s'applique qu'aux machines sans console.
   `RUNNER_MAX_VMS` (2 par défaut) reste le plafond : au-delà, le tiroir et
-  l'outil le disent clairement.
+  l'outil le disent clairement. Depuis #50 (2026-12-20) : la console du
+  tiroir le dit en français (quand une machine se libère, `RUNNER_IDLE_S`
+  après son dernier usage, et « Navigateur » en repli),
+  `POST /api/v1/vm/server/op` répond 429 `{error (français), code: "full"}`
+  (plus 502), et `GET /api/v1/vm/server` l'annonce avant d'essayer
+  (`machine.full`, `machine.max_vms`). L'outil garde le texte anglais pour
+  le modèle.
 - **Fait (2026-12-19, branche `feat/vm-switch`)**, testé :
   `tests/vm-runner.mjs` 55/55 (une vraie VM sous Bun : conversation sur
   le serveur, note au modèle une seule fois après un changement, défaut du

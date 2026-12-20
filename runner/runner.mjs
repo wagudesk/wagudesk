@@ -123,10 +123,22 @@ async function boot(login) {
   return { kernel, info }
 }
 
+/**
+ * The cap (MAX_VMS) reached: for the model in English (`message`), for the
+ * page in French (`fr`), with `code: 'full'` (the agent answers 429).
+ */
+function full() {
+  const min = Math.round(IDLE_S / 60)
+  const e = new Error(`the server's machines are all in use (${MAX_VMS} at once, other members'): one is free again when another stops, ${min} min after its last call (later if a background command runs there). Meanwhile the user can switch this conversation to their browser's machine (the Terminal drawer's selector); a task can try again later.`)
+  e.code = 'full'
+  e.fr = `les machines serveur sont toutes occupées (${MAX_VMS} à la fois, par d'autres membres). Une se libère quand une autre s'arrête, ${min} min après son dernier usage (plus tard si une commande de fond y tourne). En attendant, choisissez « Navigateur » dans le tiroir.`
+  return e
+}
+
 async function machine(login) {
   let m = vms.get(login)
   if (!m) {
-    if (vms.size >= MAX_VMS) throw new Error(`the server's machines are all in use (${MAX_VMS} at once): try again in a few minutes`)
+    if (vms.size >= MAX_VMS) throw full()
     m = { kernel: null, booting: null, last: Date.now(), busy: 0, started: Date.now(), info: null, jobs: new Set() }
     vms.set(login, m)
     m.booting = boot(login).then((b) => { m.kernel = b.kernel; m.info = b.info; return m }).catch((e) => {
@@ -256,7 +268,7 @@ async function consoleEvent(e) {
     if (e.event === 'pty_in') { m.last = Date.now(); await pty.write(Buffer.from(String(e.data ?? ''), 'base64')) }
     else if (e.event === 'pty_resize') pty.resize?.(Math.max(20, e.cols | 0), Math.max(5, e.rows | 0))
   } catch (err) {
-    send({ event: 'pty_end', login, text: String(err?.message ?? err) })
+    send({ event: 'pty_end', login, text: err?.fr ?? String(err?.message ?? err) })
   }
 }
 
@@ -317,7 +329,8 @@ async function handle({ id, login, op, args }) {
       try { const st = statSync(join(DATA, 'disks', `${login}.img`)); disk = { size: st.size, used: st.blocks * 512 } } catch {}
       let jobs = ''
       if (m?.kernel) jobs = await fileOps.job(m.kernel, {}).catch(() => '')
-      return reply(id, { ok: true, result: { state: !m ? 'off' : m.kernel ? 'ready' : 'booting', disk, jobs, idle_s: IDLE_S, max_s: MAX_S, jobs_days: JOBS_DAYS, started: m ? new Date(m.started).toISOString() : null, last: m ? new Date(m.last).toISOString() : null } })
+      // full: no machine of hers, and none can start now (MAX_VMS).
+      return reply(id, { ok: true, result: { state: !m ? 'off' : m.kernel ? 'ready' : 'booting', full: !m && vms.size >= MAX_VMS, max_vms: MAX_VMS, disk, jobs, idle_s: IDLE_S, max_s: MAX_S, jobs_days: JOBS_DAYS, started: m ? new Date(m.started).toISOString() : null, last: m ? new Date(m.last).toISOString() : null } })
     }
     if (op === 'reset') {
       await stop(login, 'reset')
@@ -331,7 +344,7 @@ async function handle({ id, login, op, args }) {
     try { reply(id, { ok: true, result: await f(m.kernel, args ?? {}, m) }) }
     finally { m.busy--; m.last = Date.now() }
   } catch (e) {
-    reply(id, { ok: false, error: String(e?.message ?? e) })
+    reply(id, { ok: false, error: String(e?.message ?? e), ...(e?.code === 'full' ? { code: 'full', text: e.fr } : {}) })
   }
 }
 

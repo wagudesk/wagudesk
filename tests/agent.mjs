@@ -7024,6 +7024,84 @@ tools = ["search"]
     check(qaErr.length === 0, 'browser: QA chat UI pages without page errors', qaErr)
     await qaB.close()
   }
+  // #51: two tabs of the same member. The calls go to the tab whose machine
+  // runs, a tab that does not answer its ping (put to sleep) is passed over
+  // within seconds, and when none can answer the model is told at once.
+  agent.kill(); await sleep(400)
+  await startAgent({ AGENT_VM: 'on', AGENT_VM_DIR: vmDir, AGENT_ATTACH_DIR: join(dir, 'attach') })
+  const i51Turn = async (thread, text) => {
+    const s = listen(thread)
+    await sleep(150)
+    const t0 = Date.now()
+    await call('POST', `/api/v1/threads/${thread}/messages`, 'ana', { id: randomUUID(), text })
+    await s.until((e) => e.event === 'run' && e.data.status !== 'running', 40000)
+    await s.stop()
+    const res = s.events.filter((e) => e.event === 'message').flatMap((e) => e.data.parts).find((p) => p.type === 'tool_result')
+    return { res, text: res?.text || '', ms: Date.now() - t0 }
+  }
+  // A fake page that answers pings (as vm.svelte.js does) until frozen.
+  const i51Page = async (name, state) => {
+    const p = { name, ops: [], frozen: false, ws: new WebSocket(wsUrl, { headers: H('ana') }) }
+    p.ws.onmessage = (e) => {
+      if (p.frozen) return
+      const m = JSON.parse(e.data)
+      if (m.ping != null) return p.ws.send(JSON.stringify({ pong: m.ping }))
+      if (!m.op) return
+      p.ops.push(m.op)
+      if (p.hang) { p.frozen = p.hang === 'freeze'; return }
+      p.ws.send(JSON.stringify(p.state === 'ready' || m.op === 'use' ? { id: m.id, ok: true, result: `${m.op} in ${name}` } : { id: m.id, ok: false, error: 'No workspace machine running: call vm_use first' }))
+    }
+    p.setState = (s) => { p.state = s; p.ws.send(JSON.stringify({ event: 'state', state: s, text: '' })) }
+    check(await opened(p.ws), `#51: tab ${name} connects`)
+    p.ws.send(JSON.stringify({ event: 'hello', ping: true }))
+    p.setState(state)
+    await sleep(100)
+    return p
+  }
+  const i51T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i51T}`)
+  const i51A = await i51Page('A', 'ready')
+  const i51B = await i51Page('B', 'off')
+  script.push({ tool: 'code__vm_exec', args: { command: 'echo hi-tabs' } }, { text: 'Fait.' })
+  let i51 = await i51Turn(i51T, 'Lance echo')
+  check(i51.res?.ok === true && /exec in A/.test(i51.text) && i51B.ops.length === 0, '#51: vm_exec goes to the tab whose machine runs (A), not to the last one opened (B)', [i51.text, i51A.ops, i51B.ops])
+  script.push({ tool: 'code__vm_use', args: {} }, { text: 'Fait.' })
+  i51 = await i51Turn(i51T, 'vm_use')
+  check(/use in A/.test(i51.text) && i51B.ops.length === 0, '#51: vm_use reuses A\'s machine (no hidden machine started in B)', [i51.text, i51B.ops])
+  script.push({ tool: 'code__vm_status', args: {} }, { text: 'Prête.' })
+  i51 = await i51Turn(i51T, 'Statut')
+  check(/page connected; machine: ready/.test(i51.text) && /2 tabs/.test(i51.text), '#51: vm_status: the machine that runs, two tabs open', i51.text)
+  // B asleep: no effect on the calls to A.
+  i51B.frozen = true
+  script.push({ tool: 'code__vm_exec', args: { command: 'echo again' } }, { text: 'Fait.' })
+  i51 = await i51Turn(i51T, 'Encore')
+  check(/exec in A/.test(i51.text) && i51.ms < 8000, `#51: B asleep, the call still goes to A at once (${i51.ms} ms)`, i51.text)
+  // A asleep (its machine with it), B awake: the model is told within seconds, nothing started in B.
+  i51B.frozen = false; i51A.frozen = true
+  script.push({ tool: 'code__vm_use', args: {} }, { text: 'Endormi.' })
+  i51 = await i51Turn(i51T, 'Et maintenant ?')
+  check(i51.res?.ok === false && /machine runs in a tab of their chat page that does not answer/.test(i51.text) && i51B.ops.length === 0 && i51.ms < 10000,
+    `#51: the tab with the machine asleep: told at once (${i51.ms} ms), no machine started in the other tab`, [i51.text, i51B.ops])
+  // No machine anywhere: the tab focused last (A, though B connected after it).
+  i51A.frozen = false
+  i51A.ws.send(JSON.stringify({ event: 'state', state: 'off', text: '' })); i51A.state = 'off'
+  i51A.ws.send(JSON.stringify({ event: 'active' }))
+  await sleep(100)
+  script.push({ tool: 'code__vm_use', args: {} }, { text: 'Fait.' })
+  i51 = await i51Turn(i51T, 'Démarre')
+  check(/use in A/.test(i51.text), '#51: no machine running: the tab focused last gets vm_use', [i51.text, i51B.ops])
+  i51A.frozen = true; i51B.frozen = true
+  script.push({ tool: 'code__vm_exec', args: { command: 'echo x' } }, { text: 'Personne.' })
+  i51 = await i51Turn(i51T, 'Et là ?')
+  check(i51.res?.ok === false && /chat page is open but does not answer/.test(i51.text) && i51.ms < 10000, `#51: no tab answers: told at once (${i51.ms} ms)`, i51.text)
+  // A tab put to sleep during a call: the call ends within seconds, not after its timeout.
+  i51A.frozen = false; i51B.frozen = false; i51A.state = 'ready'
+  i51A.ws.send(JSON.stringify({ event: 'state', state: 'ready', text: '' }))
+  i51A.hang = 'freeze'
+  script.push({ tool: 'code__vm_exec', args: { command: 'sleep 100', timeout_s: 600 } }, { text: 'Coupé.' })
+  i51 = await i51Turn(i51T, 'Long')
+  check(i51.res?.ok === false && /stopped answering during the call/.test(i51.text) && i51.ms < 25000, `#51: the tab asleep during a call: told within seconds (${i51.ms} ms), not after 600 s`, i51.text)
+  i51A.ws.close(); i51B.ws.close()
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)
