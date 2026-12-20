@@ -6954,11 +6954,14 @@ tools = ["search"]
       await call('PUT', `/api/v1/threads/${other}`)
       mode = 'error'
       await call('POST', `/api/v1/threads/${other}/messages`, 'ana', { id: randomUUID(), text: `QA37 notice ${w}` })
-      const seen = await qaUntil(p, () => document.querySelector('.toast')?.innerText)
+      // the failure takes the fake provider's retries first: up to 30 s under load
+      const seen = await qaUntil(p, () => /QA37 notice/.test(document.querySelector('.toast')?.innerText ?? '') && document.querySelector('.toast').innerText, 30000)
       mode = 'normal'
       const g = await p.evaluate(() => {
-        const t = document.querySelector('.toast').getBoundingClientRect(), c = document.querySelector('.composer').getBoundingClientRect()
-        const go = document.querySelector('.composer .go').getBoundingClientRect()
+        const tq = document.querySelector('.toast'), cq = document.querySelector('.composer'), gq = document.querySelector('.composer .go')
+        if (!tq || !cq || !gq) return { missing: [!!tq, !!cq, !!gq] }
+        const t = tq.getBoundingClientRect(), c = cq.getBoundingClientRect()
+        const go = gq.getBoundingClientRect()
         const hit = document.elementFromPoint(go.x + go.width / 2, go.y + go.height / 2)
         return { over: !(t.bottom <= c.top || t.top >= c.bottom || t.right <= c.left || t.left >= c.right), send: !!hit?.closest('.composer'), t: [t.x, t.y, t.width, t.height].map(Math.round), c: [c.x, c.y, c.width, c.height].map(Math.round) }
       })
