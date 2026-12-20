@@ -33,8 +33,8 @@ On: site, code, runner, runner_chat, browser, telegram, voice, routines,
 api, mqtt, trajectories, shot. Skills: `[agent] skills = "import"` (catalogue and
 SKILL.md import). Browser sites (`[browser] sites`, since 2026-12-20):
 `example.com`, `httpbin.org` (a real form: https://httpbin.org/forms/post;
-a page of your own HTML: https://httpbin.org/base64/<base64 of the HTML>,
-e.g. a page with instructions for the model), `fr.wikipedia.org` (accented
+a page of your own text: https://httpbin.org/base64/<base64> — served as
+text/plain, so fine for instructions to the model, but it shows no form), `fr.wikipedia.org` (accented
 text). The team own site is refused by the browser and http_fetch: it
 resolves to the server address (by design). Memory: cards. Monthly AI allowance: $10
 (OpenRouter key « wagudesk qa »).
