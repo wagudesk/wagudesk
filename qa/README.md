@@ -17,7 +17,7 @@ qa/
 
 ```sh
 # the kit works (both accounts sign in, the model answers):
-QA_RUN=smoke env -u LD_LIBRARY_PATH nix shell nixpkgs#nodejs -c node qa/scripts/smoke.mjs
+QA_RUN=smoke QA_LOGIN=qa-tN env -u LD_LIBRARY_PATH nix shell nixpkgs#nodejs -c node qa/scripts/smoke.mjs
 ```
 
 Then, in Claude Code: « lance l'agent qa sur les chartes 01 à 05 » (or all).

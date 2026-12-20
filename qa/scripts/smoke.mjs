@@ -2,13 +2,13 @@
 import { open, signIn, chat, shot, close, api, fits, log } from '../lib/browser.mjs'
 let bad = 0
 const ok = (c, what, extra = '') => { console.log(`${c ? 'ok  ' : 'FAIL'} ${what}${extra ? ` — ${extra}` : ''}`); if (!c) bad++ }
-for (const [login, width] of [['qa-admin', 1280], ['qa-member', 390]]) {
+for (const [login, width] of [[process.env.QA_LOGIN ?? 'qa-admin', 1280], ['qa-member', 390]]) {
   const s = await open({ width })
   try {
     await signIn(s.page, login)
     const me = await api(s.page, 'GET', '/me')
     ok(me.login === login, `${login}: signed in`, `role ${me.role ?? '?'}`)
-    if (login === 'qa-admin') {
+    if (login !== 'qa-member') {
       const r = await chat(s.page, 'Réponds juste « pong », sans rien d’autre.')
       ok(/pong/i.test(r.answer), 'chat: an answer', `${r.ms} ms: ${r.answer.slice(0, 80)}`)
       await api(s.page, 'DELETE', `/threads/${r.thread}`)
