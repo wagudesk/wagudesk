@@ -781,6 +781,10 @@ before the switch; the code is the reference).
     comes back as text (title, headings, lists, links as `[address]`,
     image alts; scripts and styles dropped). GET without asking; any other
     method is in `ALWAYS_ASK` (`http_fetch+method!=GET`).
+    A tool of the agent's own servers (built-in, memory, code workspace,
+    browser, connectors) that panics answers with an error (`guard.rs`,
+    logged `tool panicked`) instead of leaving the conversation running
+    until the server's timeout (issue #40).
     `AGENT_HTTP_ALLOW_PRIVATE=1` lifts the private ranges (tests only).
   - `improvement_note` (title, problem, proposal): a pain point of the
     assistant's own tools or workflow and an idea; the page shows the call
@@ -1387,7 +1391,9 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
   stack's `attach` volume, written by the agent, **read-only** here at
   `ATTACH_ROOT=/attach`, as `tenants/wgd/users/<login>/attachments/<thread>/<file>`
   (the thread directory is a random UUID: having the path is having the
-  attachment). jpg/png/webp/gif up to 10 MB; HEIC refused with advice
+  attachment). jpg/png/webp/gif up to 10 MB, the type **by the content**
+  (`photos::sniff`, never the name: a file that is not an image is refused
+  before any paid vision call, issue #41); HEIC refused with advice
   (send as JPEG). The model is called by mcp-site itself:
   `LLM_BASE_URL/chat/completions`, `VISION_MODEL` (wagudesk.toml `[llm]
   model`, not the team's preset: the team's model may not read images),
