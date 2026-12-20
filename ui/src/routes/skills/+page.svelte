@@ -42,14 +42,17 @@
 
   const WHERE = { team: "l'équipe", me: 'vous' }
   function where(st, scope) {
-    if (st.state === 'absent') return `Pas installé pour ${WHERE[scope]}`
-    if (st.state === 'other') return `Un autre skill porte ce nom pour ${WHERE[scope]} : il n'est pas remplacé d'ici`
-    return `Version ${st.version} installée pour ${WHERE[scope]}${st.modified ? ', modifiée depuis' : ''}`
+    // A member's proposal for the team, waiting for an admin.
+    const p = scope === 'team' && st.proposed ? ` · votre proposition${st.proposed.version ? ` (version ${st.proposed.version})` : ''} attend l'accord d'une admin (Mémoire › Propositions)` : ''
+    if (st.state === 'absent') return `Pas installé pour ${WHERE[scope]}${p}`
+    if (st.state === 'other') return `Un autre skill porte ce nom pour ${WHERE[scope]} : il n'est pas remplacé d'ici${p}`
+    return `Version ${st.version} installée pour ${WHERE[scope]}${st.modified ? ', modifiée depuis' : ''}${p}`
   }
 
   // The button of one scope for one version (null: nothing to do there).
   function action(st, scope, v) {
     if (st.state === 'other') return null
+    if (scope === 'team' && st.proposed) return st.proposed.version === v ? null : `Proposer plutôt la version ${v}`
     const who = scope === 'team' ? "l'équipe" : 'moi'
     const verb = scope === 'team' && !data.admin ? 'Proposer' : null
     if (st.state === 'absent') return verb ? `Proposer à l'équipe` : `Installer pour ${who}`
@@ -80,7 +83,7 @@
     reviewing = true
     importFail = ''
     imported = ''
-    try { review = await api.skillReview(text) } catch (e) { importFail = e.message; review = null } finally { reviewing = false }
+    try { review = await api.skillReview(text) } catch (e) { importFail = tooLong(e); review = null } finally { reviewing = false }
   }
 
   async function doImport(scope) {
@@ -90,23 +93,32 @@
       const r = await api.skillImport(text, scope, review[scope].hash)
       imported = outcome(r)
       review = await api.skillReview(text).catch(() => null)
-    } catch (e) { importFail = e.message } finally { busy = '' }
+    } catch (e) { importFail = tooLong(e) } finally { busy = '' }
   }
+
+  // The server's body limit (413) said as the review says it.
+  const tooLong = (e) => (e.status === 413 ? 'Trop long : 32 Kio au plus (seul SKILL.md entre, sans ses fichiers annexes).' : e.message)
 
   function importLabel(st, scope) {
     if (st.state === 'other') return null
+    if (scope === 'team' && st.proposed) return 'Remplacer ma proposition'
     const replace = st.state === 'installed'
     if (scope === 'team') return data.admin ? (replace ? "Remplacer l'import de l'équipe" : "Installer pour l'équipe") : (replace ? "Proposer le remplacement" : "Proposer à l'équipe")
     return replace ? 'Remplacer mon import' : 'Installer pour moi'
   }
 
   async function pick(e) {
-    const f = e.currentTarget.files?.[0]
+    // Kept before the await (currentTarget is null after it), emptied so
+    // that the same file chosen again is read again.
+    const input = e.currentTarget
+    const f = input.files?.[0]
+    input.value = ''
     if (!f) return
+    importFail = ''
+    imported = ''
+    review = null
     if (f.size > 64 * 1024) { importFail = 'Ce fichier est trop grand pour un SKILL.md.'; return }
     text = await f.text()
-    review = null
-    e.currentTarget.value = ''
   }
 </script>
 

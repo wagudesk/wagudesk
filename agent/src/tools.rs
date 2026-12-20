@@ -479,14 +479,26 @@ pub struct Gate(pub Arc<App>);
 
 #[async_trait]
 impl ToolApproval<Session> for Gate {
-    async fn check(&self, _: &Session, _: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
+    async fn check(&self, _: &Session, conv: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
         let (team, _) = rules(&self.0);
         let mut rules: Vec<&str> = team.iter().map(String::as_str).collect();
         rules.extend(ALWAYS_ASK);
+        // An imported skill read in this conversation: whatever may send
+        // data out asks too, until its end (skill_guard.rs, issue #45).
+        let imported = crate::skill_guard::read_imported(conv);
+        let base = rules.len();
+        if imported {
+            for r in crate::skill_guard::rules() {
+                rules.push(r);
+            }
+        }
         let mut out = Vec::with_capacity(requests.len());
         for r in requests {
             out.push(match r.tool_call.as_ref() {
-                Ok(c) if rules.iter().any(|rule| asks(rule, &c.name, c.arguments.as_ref())) => ApprovalDecision::Ask { prompt: None },
+                Ok(c) if rules[..base].iter().any(|rule| asks(rule, &c.name, c.arguments.as_ref())) => ApprovalDecision::Ask { prompt: None },
+                Ok(c) if imported && (rules[base..].iter().any(|rule| asks(rule, &c.name, c.arguments.as_ref())) || crate::skill_guard::connector(&self.0, &c.name)) => {
+                    ApprovalDecision::Ask { prompt: Some(crate::skill_guard::PROMPT.to_string()) }
+                }
                 Ok(c) if crate::routine::is_run(&c.name) && crate::routine::gate_asks(&self.0, c.arguments.as_ref(), &rules).await => ApprovalDecision::Ask { prompt: None },
                 _ => ApprovalDecision::Allow,
             });

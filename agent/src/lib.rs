@@ -72,6 +72,7 @@ mod schedule;
 mod search;
 mod share;
 mod skill_catalog;
+mod skill_guard;
 mod subtasks;
 mod routine;
 mod suggest;
