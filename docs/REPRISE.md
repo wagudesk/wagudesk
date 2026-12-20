@@ -7,7 +7,7 @@ Ce fichier sert à reprendre sans relire la conversation.
 **Tout est mergé dans `main` et poussé, mais PAS déployé** : la mise en
 production (`wgd --debug release`) a été refusée cette nuit par le
 garde-fou automatique de la session, elle attend ton feu vert. Toutes les
-suites vertes (agent 1281+ ; cp 190 ; git-mcp 95 ; vm-runner 68 ;
+suites vertes (agent 1288 ; cp 190 ; git-mcp 97 ; vm-runner 68 ;
 auth-logout 16 ; auth-password 6 ; admin-page 27 ; team-page 32 ;
 site-tools ; shot 26 ; cargo).
 
