@@ -752,7 +752,11 @@ impl Tools {
         }
         Ok(match self.hub.status(&c.login) {
             None => hub::NO_TAB.to_string(),
-            Some((state, text)) => format!("page connected; machine: {state}{}", if text.is_empty() { String::new() } else { format!(" ({text})") }),
+            Some((state, text, tabs)) => format!(
+                "page connected; machine: {state}{}{}",
+                if text.is_empty() { String::new() } else { format!(" ({text})") },
+                if tabs > 1 { format!(" [{tabs} tabs of the chat page are open: the calls go to the one whose machine runs, else to the one used last]") } else { String::new() }
+            ),
         })
     }
 }
@@ -829,9 +833,16 @@ async fn server_op(State(app): State<Arc<App>>, headers: HeaderMap, axum::Json(b
     if !OPS.contains(&op) {
         return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": format!("opération inconnue : {op:?}") }))).into_response();
     }
-    match vm.runner.call(&m.login, op, b["args"].clone(), Duration::from_secs(320)).await {
+    match vm.runner.call_raw(&m.login, op, b["args"].clone(), Duration::from_secs(320)).await {
         Ok(v) => axum::Json(json!({ "result": v })).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({ "error": e }))).into_response(),
+        // All the server's machines taken (RUNNER_MAX_VMS): 429, in French.
+        Err(e) if e["code"] == "full" => {
+            let text = e["text"].as_str().unwrap_or("les machines serveur sont toutes occupées : réessayez dans quelques minutes, ou choisissez « Navigateur » dans le tiroir.");
+            let mut c = text.chars();
+            let text: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+            (StatusCode::TOO_MANY_REQUESTS, axum::Json(json!({ "error": text, "code": "full" }))).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({ "error": e["error"] }))).into_response(),
     }
 }
 

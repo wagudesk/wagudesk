@@ -1927,8 +1927,15 @@ code = false`.
     ranges, port 25 and this server's own addresses, i.e. its public
     names, `PUBLIC_HOSTS`, resolved at start). Both are signed in by the
     gateway like the API (`X-Wgd-User` + the stack's key), same origin
-    only. The latest tab of a user gets the calls; another user's calls
-    never reach it.
+    only. Every tab of a user keeps its bridge; a call goes to the tab
+    whose machine runs (ready or booting), else to the tab focused last
+    (`{"event":"active"}`). A page that says `{"event":"hello","ping":true}`
+    is pinged first (3 s) and every 5 s during a call: a tab put to sleep
+    by the browser is passed over, and when none can answer the model is
+    told at once (the machine's tab asleep: nothing is started in another
+    tab; two missed pings during a call end it), never a silent wait to
+    the call's timeout (#51, 2026-12-20). Another user's calls never
+    reach it.
   - The frame's files (`AGENT_VM_DIR`, `/srv/vm` in the image) with the
     frame's CSP.
 - **Tools**: `vm_use(packages?, repo?)` (starts the machine or reuses the

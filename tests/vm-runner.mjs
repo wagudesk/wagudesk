@@ -257,6 +257,14 @@ try {
   check(x.status === 200 && String(x.json?.result).includes(kept), 'POST /vm/server/op exec: the server machine\'s files', [x.status, x.json])
   x = await call('POST', '/api/v1/vm/server/op', { op: 'use', args: {} })
   check(x.status === 400, `POST /vm/server/op of another operation: 400 (${x.status})`)
+  // #50: the cap (RUNNER_MAX_VMS, 1 here) reached by ana's machine: bob is
+  // told before trying (GET /vm/server), then refused with 429, in French.
+  const i50Get = async (login) => (await (await fetch(`${BASE}/api/v1/vm/server`, { headers: H(login) })).json())
+  x = await i50Get('bob')
+  check(x?.machine?.state === 'off' && x.machine.full === true && x.machine.max_vms === 1 && (await i50Get('ana'))?.machine?.full === false, '#50: GET /vm/server says the cap is reached (bob), not for the one who has a machine (ana)', x)
+  x = await fetch(`${BASE}/api/v1/vm/server/op`, { method: 'POST', headers: H('bob'), body: JSON.stringify({ op: 'exec', args: { command: 'true' } }) })
+  const i50 = await x.json().catch(() => null)
+  check(x.status === 429 && i50?.code === 'full' && /^Les machines serveur sont toutes occupées \(1 à la fois/.test(i50.error) && /10 min/.test(i50.error) && /Navigateur/.test(i50.error) && !/in use/.test(i50.error), `#50: over the cap: 429, in French, when and what instead (${x.status})`, i50)
 
   // ---------- background commands on the server machine (docs/BACKLOG.md 17) ----------
   const jobsOf = async (login = 'ana') => (await (await fetch(`${BASE}/api/v1/vm/jobs`, { headers: H(login) })).json())
@@ -342,6 +350,10 @@ try {
   con.ws.close()
   x = await upgrade('/vm/server/console', { ...H(), Origin: 'https://evil.example' })
   check(x === 403, `/vm/server/console from another site: refused (${x})`)
+  // #50: bob's console over the cap (ana's machine on): the drawer's text in French.
+  con = await openConsole(H('bob'))
+  check(await until(() => con.ended != null, 10_000) && /^les machines serveur sont toutes occupées/.test(con.ended) && !/in use/.test(con.ended), '#50: the console over the cap: told in French', con.ended)
+  con.ws.close()
   x = await upgrade('/vm/server/console', {})
   check(x === 401 || x === 403, `/vm/server/console without a member: refused (${x})`)
 
