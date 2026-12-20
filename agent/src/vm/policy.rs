@@ -71,6 +71,19 @@ impl Egress {
     }
 }
 
+impl Egress {
+    /// Denied as this server's own address (or `--wisp-deny`), not as a
+    /// private range: for a refusal that says so.
+    pub fn is_own(&self, ip: IpAddr) -> bool {
+        let ip = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+            v4 => v4,
+        };
+        let private = DENIED_NETS.iter().filter_map(|n| n.parse::<IpNet>().ok()).any(|net| net.contains(&ip));
+        !private && self.deny.iter().any(|net| net.contains(&ip))
+    }
+}
+
 /// The addresses this host goes out from (a UDP "connect" sends nothing: it
 /// only picks a route). On a VPS: its public addresses. Behind 1:1 NAT (some
 /// clouds) the public address is not local: give it with `--wisp-deny`.

@@ -152,9 +152,20 @@ pub struct PasswordBody {
     password: String,
 }
 
+/// Whose failures a password attempt counts in: the account's (its login
+/// and its email share one count), else, for no account, the text typed
+/// (refused after as many failures, so an unknown name is not told apart).
+fn fail_key(team: &str, m: Option<&crate::Member>, typed: &str) -> String {
+    match m {
+        Some(m) => format!("{team}/{}", m.login.to_lowercase()),
+        None => format!("{team}/?{}", typed.to_lowercase()),
+    }
+}
+
 /// The team's login (or email) and password (bcrypt, from wgd): signed in
 /// here, then `/go` back to the chat like after a provider. 5 failures for
-/// a login within 15 minutes: refused until the window ends.
+/// an account within 15 minutes (by its login or its email together):
+/// refused until the window ends.
 pub async fn password(State(app): St, Json(f): Json<PasswordBody>) -> Response {
     let users = app.users.get();
     let Some((id, c, _)) = users.by_url(&f.rd) else { return err(400, "form") };
@@ -162,7 +173,8 @@ pub async fn password(State(app): St, Json(f): Json<PasswordBody>) -> Response {
         return err(400, "form");
     }
     let typed = f.login.trim().to_string();
-    let key = format!("{id}/{}", typed.to_lowercase());
+    let m = c.users.iter().find(|m| !m.password_hash.is_empty() && (m.login.eq_ignore_ascii_case(&typed) || m.email.eq_ignore_ascii_case(&typed)));
+    let key = fail_key(id, m, &typed);
     {
         let mut fails = app.fails.lock().unwrap();
         let n = now();
@@ -172,7 +184,6 @@ pub async fn password(State(app): St, Json(f): Json<PasswordBody>) -> Response {
             return err(429, "throttled");
         }
     }
-    let m = c.users.iter().find(|m| !m.password_hash.is_empty() && (m.login.eq_ignore_ascii_case(&typed) || m.email.eq_ignore_ascii_case(&typed)));
     // Same work whether the login exists or not.
     let hash = m.map(|m| m.password_hash.clone()).unwrap_or_else(|| app.dummy.clone());
     let pw = f.password.clone();

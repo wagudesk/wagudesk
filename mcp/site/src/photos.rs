@@ -90,8 +90,10 @@ fn resolve(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
         return Err(deny(format!("{netloc}: port not allowed")));
     }
     if !allow_private() {
-        if let Some(a) = addrs.iter().find(|a| !public(a.ip())) {
-            return Err(deny(format!("{netloc} ({}) is a private or internal address: only public web addresses are read", a.ip())));
+        // The internal address a name resolves to is not given (the model
+        // would repeat it).
+        if addrs.iter().any(|a| !public(a.ip())) {
+            return Err(deny(format!("{netloc} is a private or internal address: only public web addresses are read")));
         }
     }
     Ok(addrs)
@@ -163,5 +165,8 @@ mod tests {
         assert!(fetch("ftp://x/y.jpg").is_err());
         let e = format!("{:#}", fetch("http://127.0.0.1:9/x.jpg").unwrap_err());
         assert!(e.contains("private or internal"), "{e}");
+        // A name: the internal address it resolves to is not given.
+        let e = format!("{:#}", fetch("http://localhost:9/x.jpg").unwrap_err());
+        assert!(e.contains("localhost:9 is a private or internal address") && !e.contains("127.0.0.1"), "{e}");
     }
 }

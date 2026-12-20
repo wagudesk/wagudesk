@@ -14,6 +14,7 @@
 //! names, one per line).
 
 mod audit;
+mod favicon;
 mod gitapi;
 mod internal;
 mod photos;

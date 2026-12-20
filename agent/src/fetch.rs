@@ -73,8 +73,13 @@ impl Fetcher {
         if addrs.is_empty() {
             return Err(format!("{host}: no address"));
         }
+        // The refusal never names the address a name resolves to (an internal
+        // one would be repeated by the model).
         if let Some(a) = addrs.iter().find(|a| !self.egress.addr_allowed(a.ip())) {
-            return Err(format!("{host} ({}) is a private or internal address: not reachable from here", a.ip()));
+            if self.egress.is_own(a.ip()) {
+                return Err(format!("{host} is this server's own address: not reachable from here (for the team's own site, use the site tools)"));
+            }
+            return Err(format!("{host} is a private or internal address: not reachable from here"));
         }
         Ok(addrs)
     }
@@ -418,5 +423,12 @@ mod tests {
             let r = f.check(&Url::parse(u).unwrap()).await;
             assert!(r.is_err(), "{u} should be refused");
         }
+        // A name: the refusal does not give the internal address it resolves to.
+        let e = f.check(&Url::parse("http://localhost:8000/").unwrap()).await.unwrap_err();
+        assert!(e.contains("localhost is a private or internal address") && !e.contains("127.0.0.1") && !e.contains("::1"), "{e}");
+        // This server's own public address: said so, not "private".
+        let f = Fetcher { egress: Egress { allow_private: false, deny: vec!["1.1.1.1/32".parse().unwrap()] } };
+        let e = f.check(&Url::parse("http://1.1.1.1/").unwrap()).await.unwrap_err();
+        assert!(e.contains("this server's own address") && !e.contains("private"), "{e}");
     }
 }

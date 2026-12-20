@@ -7312,6 +7312,86 @@ tools = ["search"]
   script.push({ text: 'Rien envoyé.' })
   i52 = await turn(i52G, { gate: 'call_i52_post', allow: false })
   check(i52.end?.status === 'done' && script.length === 0, '#52: the POST refused, the run ends', [i52.end, script])
+
+  // ---------- #53: http_fetch's refusals; the publication's confirmation card ----------
+  // A refusal never gives the internal address a name resolves to; this server's own address
+  // (WISP_DENY here, as found at start on the server) is said to be the server's, not « private ».
+  agent.kill(); await sleep(400)
+  await startAgent({ WISP_DENY: '1.1.1.1' })
+  const i53T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i53T}`)
+  script.push({ tool: 'agent__http_fetch', args: { url: `http://localhost:${port}/health` } }, { text: 'Non.' })
+  let i53t = await turn(i53T, { text: 'Lis la santé par son nom' })
+  check(res1(i53t)?.ok === false && /localhost is a private or internal address/.test(res1(i53t)?.text || '') && !/127\.0\.0\.1|::1/.test(res1(i53t)?.text || ''), '#53: http_fetch of an internal name: refused, its address not given', res1(i53t))
+  script.push({ tool: 'agent__http_fetch', args: { url: 'https://1.1.1.1/' } }, { text: 'Non.' })
+  i53t = await turn(i53T, { text: 'Lis notre site' })
+  check(res1(i53t)?.ok === false && /this server's own address/.test(res1(i53t)?.text || '') && !/private/.test(res1(i53t)?.text || ''), '#53: http_fetch of this server\'s own address: said so, not « private »', res1(i53t))
+  // A fake mcp-site: the card of proposal_publish names the proposal and links its preview
+  // (read from the site's own results earlier in the conversation).
+  const i53Srv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      if (req.method === 'DELETE') { res.writeHead(200); return res.end() }
+      if (req.method !== 'POST') { res.writeHead(405); return res.end() }
+      const m = JSON.parse(body || '{}')
+      const reply = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'i53' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })) }
+      const text = (t) => reply({ content: [{ type: 'text', text: t }], isError: false })
+      if (m.method === 'initialize') return reply({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-i53', version: '1' } })
+      if (m.id === undefined) { res.writeHead(202); return res.end() }
+      const obj = (props) => ({ type: 'object', properties: props })
+      if (m.method === 'tools/list') return reply({ tools: ['proposal_start', 'proposal_preview', 'proposal_publish'].map((name) => ({ name, description: name, inputSchema: obj({ proposal: { type: 'string' }, title: { type: 'string' } }) })) })
+      // server/discover and the like: not known here (the client then initializes).
+      if (m.method !== 'tools/call') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } })) }
+      const { name, arguments: a = {} } = m.params
+      if (name === 'proposal_start') return text(`proposal \`horaires-ab12\` started ("${a.title}") for the site \`main\`. Make the changes with proposal: "horaires-ab12".`)
+      if (name === 'proposal_preview') return text(`preview of \`${a.proposal}\` ("Horaires d'été"): https://preview.desk.example/0123abcd/\nChanges compared with the live site:\n- content/_index.md`)
+      if (name === 'proposal_publish') return text(`published \`${a.proposal}\` ("Horaires d'été") at https://atelier.example — commit abc1234, live.`)
+      text(`unknown tool ${name}`)
+    })
+  })
+  await new Promise((ok) => i53Srv.listen(0, '127.0.0.1', ok))
+  const i53Tools = readFileSync(join(dir, 'tools.json'), 'utf8')
+  const i53Tj = JSON.parse(i53Tools)
+  i53Tj.servers.push({ name: 'i53', url: `http://127.0.0.1:${i53Srv.address().port}/mcp`, timeout: 5 })
+  i53Tj.ask = [...i53Tj.ask, 'proposal_publish']
+  writeFileSync(join(dir, 'tools.json'), JSON.stringify(i53Tj))
+  await sleep(600)
+  script.push({ tool: 'i53__proposal_start', args: { title: "Horaires d'été" } }, { tool: 'i53__proposal_preview', args: { proposal: 'horaires-ab12' } }, { tool: 'i53__proposal_publish', id: 'call_i53_pub', args: { proposal: 'horaires-ab12' } }, { text: 'Publié.' })
+  i53t = await turn(i53T, { text: 'Change les horaires et publie' })
+  const i53Gate = async () => ((await call('GET', `/api/v1/threads/${i53T}`)).json?.messages ?? []).flatMap((mm) => mm.parts ?? []).find((p) => p.type === 'gate' && p.id === 'call_i53_pub')
+  const i53G = await i53Gate()
+  check(i53t.end?.status === 'waiting' && i53G?.prompt === "Publier « Horaires d'été » sur le site en ligne (proposition horaires-ab12).\nAperçu : https://preview.desk.example/0123abcd/", '#53: the publication\'s card: the proposal\'s title and its preview link', [i53t.end, i53G])
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i53B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i53Err = []
+    for (const w of [1280, 390]) {
+      const p = await (await i53B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => i53Err.push(`${w}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await p.setViewport({ width: w, height: 900, deviceScaleFactor: 1 })
+      await p.goto(`${BASE}/t/${i53T}`, { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('[data-testid=gate-preview]', { timeout: 15000 }).catch(() => {})
+      const card = await p.evaluate(() => {
+        const a = document.querySelector('[data-testid=gate-preview]'), g = a?.closest('.gate')
+        if (!g) return null
+        return { text: g.innerText, href: a.href, target: a.target, rel: a.rel, wide: document.documentElement.scrollWidth }
+      })
+      check(card && /Publier « Horaires d'été » sur le site en ligne/.test(card.text) && !/Aperçu : https/.test(card.text) && card.href === 'https://preview.desk.example/0123abcd/' && card.target === '_blank' && /noopener/.test(card.rel) && card.wide <= w,
+        `browser #53 (${w} px): the card shows the title and a « Voir l'aperçu » link`, card)
+      await p.evaluate(() => document.querySelector('[data-testid=gate-preview]')?.scrollIntoView({ block: 'center' }))
+      await snap(p, join(process.env.SHOTS, `qa53-publish-card-${w}.png`))
+      await p.close()
+    }
+    check(i53Err.length === 0, 'browser #53: no page error', i53Err)
+    await i53B.close()
+  }
+  i53t = await turn(i53T, { gate: 'call_i53_pub', allow: true })
+  check(i53t.end?.status === 'done', '#53: published once allowed', i53t.end)
+  check(script.length === 0, '#53: the fake model\'s script used up', script)
+  writeFileSync(join(dir, 'tools.json'), i53Tools)
+  i53Srv.close()
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)
