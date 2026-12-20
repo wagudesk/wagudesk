@@ -7388,11 +7388,12 @@ tools = ["search"]
   await new Promise((ok) => i53Srv.listen(0, '127.0.0.1', ok))
   const i53Tools = readFileSync(join(dir, 'tools.json'), 'utf8')
   const i53Tj = JSON.parse(i53Tools)
-  i53Tj.servers.push({ name: 'i53', url: `http://127.0.0.1:${i53Srv.address().port}/mcp`, timeout: 5 })
+  // The site server's own results only name the proposal (#56): the fake stands in for `site` here.
+  i53Tj.servers = [...i53Tj.servers.filter((x) => x.name !== 'site'), { name: 'site', url: `http://127.0.0.1:${i53Srv.address().port}/mcp`, timeout: 5 }]
   i53Tj.ask = [...i53Tj.ask, 'proposal_publish']
   writeFileSync(join(dir, 'tools.json'), JSON.stringify(i53Tj))
   await sleep(600)
-  script.push({ tool: 'i53__proposal_start', args: { title: "Horaires d'été" } }, { tool: 'i53__proposal_preview', args: { proposal: 'horaires-ab12' } }, { tool: 'i53__proposal_publish', id: 'call_i53_pub', args: { proposal: 'horaires-ab12' } }, { text: 'Publié.' })
+  script.push({ tool: 'site__proposal_start', args: { title: "Horaires d'été" } }, { tool: 'site__proposal_preview', args: { proposal: 'horaires-ab12' } }, { tool: 'site__proposal_publish', id: 'call_i53_pub', args: { proposal: 'horaires-ab12' } }, { text: 'Publié.' })
   i53t = await turn(i53T, { text: 'Change les horaires et publie' })
   const i53Gate = async () => ((await call('GET', `/api/v1/threads/${i53T}`)).json?.messages ?? []).flatMap((mm) => mm.parts ?? []).find((p) => p.type === 'gate' && p.id === 'call_i53_pub')
   const i53G = await i53Gate()
