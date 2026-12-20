@@ -276,6 +276,16 @@ COPY mcp/site/hugo-lock.toml /etc/mcp-site/hugo-lock.toml",
         paths: &[],
     },
     Part {
+        // wgd-auth's state (the signed-out cookies, revoked.rs): the
+        // directory is the app's, so the volume is too when Docker first fills it.
+        name: "auth-state",
+        stages: "",
+        apk: "",
+        run: "mkdir -p /var/lib/wgd-auth && chown app /var/lib/wgd-auth",
+        files: "",
+        paths: &[],
+    },
+    Part {
         name: "llm-state",
         stages: "",
         apk: "",

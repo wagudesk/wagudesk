@@ -114,6 +114,11 @@ try {
   check(!(await ctx.cookies(CHAT)).some((c) => c.name === 'wgd_session') && !(await ctx.cookies(AUTH)).some((c) => c.name === 'wgd_sso'), 'both cookies gone')
   await page.goto(`${CHAT}/`, { waitUntil: 'networkidle2' })
   check(page.url().startsWith(`${AUTH}/login`), 'after sign-out: the chat asks to sign in again', page.url())
+  // #34: a copy of the old cookies no longer works (revoked, not only cleared).
+  r = await get(`${CHAT}/api/v1/me`, { Cookie: cookie })
+  check(r.status === 401, 'after sign-out: a copy of the old chat cookie is refused', r.status)
+  r = await get(`${AUTH}/api/me`, { Cookie: `wgd_sso=${ssoCookie.value}` })
+  check(r.status === 401, "after sign-out: a copy of the old sign-in cookie is refused", r.status)
   await ctx.close()
 
   // --- someone not on the team

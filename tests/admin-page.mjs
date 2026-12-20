@@ -116,7 +116,10 @@ try {
 
   j = await getJ('/api/me', BOSS)
   check(j.v?.superadmin === true && j.v.count === 2, 'home: superadmin, every team')
-  check((await getJ('/api/me', ANA)).v?.superadmin === false, 'home: a team admin is not')
+  j = await getJ('/api/me', ANA)
+  check(j.v?.superadmin === false, 'home: a team admin is not')
+  // #35: how many teams wagudesk has: superadmins only.
+  check(j.status === 200 && !('count' in j.v), 'i35: home of a team admin: no total of teams', JSON.stringify(j.v))
   r = await get('/admin', BOSS)
   check(r.status === 200 && /frame-ancestors 'none'/.test(r.headers.get('content-security-policy') || '') && /<meta http-equiv="content-security-policy"/.test(await r.text()), 'admin page: the shell, CSP')
 

@@ -31,6 +31,7 @@
 
 mod api;
 mod oidc;
+mod revoked;
 mod token;
 mod web;
 
@@ -134,6 +135,10 @@ impl UsersFile {
 struct Sso {
     e: String,
     n: String,
+    /// Random: two sign-ins in the same second are two sessions, signed out
+    /// one at a time (revoked.rs). Empty in cookies signed before it.
+    #[serde(default)]
+    j: String,
     exp: u64,
 }
 #[derive(Serialize, Deserialize)]
@@ -147,6 +152,9 @@ struct Ticket {
 struct HostSession {
     c: String,
     e: String,
+    /// As Sso's.
+    #[serde(default)]
+    j: String,
     exp: u64,
 }
 #[derive(Serialize, Deserialize)]
@@ -185,6 +193,8 @@ struct App {
     cp: Option<(String, String)>,
     /// The pages (AUTH_UI_DIR).
     web: web::Web,
+    /// Signed-out cookies, refused until they expire (AUTH_STATE_DIR).
+    revoked: revoked::Revoked,
 }
 type St = State<Arc<App>>;
 
@@ -224,6 +234,7 @@ pub async fn main() -> Result<()> {
             _ => None,
         },
         web: web::Web::load(&std::env::var("AUTH_UI_DIR").unwrap_or_else(|_| "/usr/share/wgd-auth/ui".into())),
+        revoked: revoked::Revoked::load(&std::env::var("AUTH_STATE_DIR").unwrap_or_else(|_| "/var/lib/wgd-auth".into())),
     });
     let n = app.users.get().customers.len();
     tracing::info!("{} provider(s), {n} customer(s), public {}", app.providers.len(), app.public);
@@ -285,7 +296,15 @@ fn enc(s: &str) -> String {
 }
 
 fn session(app: &App, h: &HeaderMap) -> Option<Sso> {
-    app.signer.verify("sso", &cookie(h, SSO_COOKIE)?)
+    signed(app, h, SSO_COOKIE, "sso").map(|(s, _)| s)
+}
+
+/// A cookie's signed value, unless it was signed out (revoked.rs), with
+/// the cookie itself.
+fn signed<T: serde::de::DeserializeOwned + Expiring>(app: &App, h: &HeaderMap, name: &str, kind: &str) -> Option<(T, String)> {
+    let c = cookie(h, name)?;
+    let v = app.signer.verify(kind, &c)?;
+    (!app.revoked.is_revoked(kind, &c)).then_some((v, c))
 }
 
 /// The chat's host name, for a team's tile.
@@ -417,7 +436,7 @@ async fn callback(State(app): St, Path(pid): Path<String>, h: HeaderMap, Query(q
         Err(e) => return fail(&format!("{e:#}")),
     };
     tracing::info!("signed in: {} ({pid})", user.email);
-    let sso = Sso { e: user.email, n: user.name, exp: now() + SSO_TTL };
+    let sso = Sso { e: user.email, n: user.name, j: random(9), exp: now() + SSO_TTL };
     let mut r = redirect(&if st.rd.is_empty() { "/".into() } else { format!("/go?rd={}", enc(&st.rd)) });
     r.headers_mut().append(header::SET_COOKIE, set_cookie(SSO_COOKIE, &app.signer.sign("sso", &sso), "/", SSO_TTL, app.secure));
     r.headers_mut().append(header::SET_COOKIE, clear);
@@ -451,7 +470,12 @@ struct LogoutQ {
 }
 
 /// Signed out; the page says so (or, to switch accounts, the sign-in).
-async fn logout(State(app): St, Query(q): Query<LogoutQ>) -> Response {
+async fn logout(State(app): St, h: HeaderMap, Query(q): Query<LogoutQ>) -> Response {
+    // This sign-in no longer works, even from a copy of the cookie.
+    if let Some((s, c)) = signed::<Sso>(&app, &h, SSO_COOKIE, "sso") {
+        app.revoked.revoke("sso", &c, s.exp);
+        tracing::info!("signed out: {}", s.e);
+    }
     let mut r = if q.switch.is_empty() {
         app.web.shell(StatusCode::OK)
     } else if app.users.get().by_url(&q.rd).is_some() {
@@ -473,8 +497,8 @@ async fn verify(State(app): St, h: HeaderMap) -> Response {
     let Some(cid) = customer(&h) else { return (StatusCode::BAD_REQUEST, "no customer").into_response() };
     let users = app.users.get();
     let Some(c) = users.customers.get(&cid) else { return (StatusCode::FORBIDDEN, "unknown customer").into_response() };
-    let ok = cookie(&h, HOST_COOKIE)
-        .and_then(|v| app.signer.verify::<HostSession>("host", &v))
+    let ok = signed::<HostSession>(&app, &h, HOST_COOKIE, "host")
+        .map(|(s, _)| s)
         .filter(|s| s.c == cid)
         .and_then(|s| users.member(&cid, &s.e));
     if let Some(m) = ok {
@@ -526,7 +550,7 @@ async fn host_callback(State(app): St, h: HeaderMap, Query(q): Query<HostCb>) ->
     if users.member(&cid, &t.e).is_none() {
         return redirect(&format!("{}/go?rd={}", app.public, enc(&format!("{}/", c.origin.trim_end_matches('/')))));
     }
-    let s = HostSession { c: cid, e: t.e, exp: now() + HOST_TTL };
+    let s = HostSession { c: cid, e: t.e, j: random(9), exp: now() + HOST_TTL };
     let path = if q.rd.starts_with('/') && !q.rd.starts_with("//") && !q.rd.starts_with("/\\") { q.rd } else { "/".into() };
     let mut r = redirect(&path);
     r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, &app.signer.sign("host", &s), "/", HOST_TTL, c.origin.starts_with("https://")));
@@ -537,6 +561,12 @@ async fn host_logout(State(app): St, h: HeaderMap) -> Response {
     let users = app.users.get();
     let origin = customer(&h).and_then(|id| users.customers.get(&id)).map(|c| c.origin.trim_end_matches('/').to_string());
     let rd = origin.as_deref().map(|o| format!("?rd={}", enc(&format!("{o}/")))).unwrap_or_default();
+    // The chat's session no longer works, even from a copy of the cookie;
+    // then the sign-in's own (`/logout`).
+    if let Some((s, c)) = signed::<HostSession>(&app, &h, HOST_COOKIE, "host") {
+        app.revoked.revoke("host", &c, s.exp);
+        tracing::info!("signed out of {}: {}", s.c, s.e);
+    }
     let mut r = redirect(&format!("{}/logout{rd}", app.public));
     r.headers_mut().append(header::SET_COOKIE, set_cookie(HOST_COOKIE, "", "/", 0, origin.is_some_and(|o| o.starts_with("https://"))));
     r

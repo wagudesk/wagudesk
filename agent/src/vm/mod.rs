@@ -241,6 +241,7 @@ pub fn router(app: Arc<App>) -> Router {
         .layer(header("cross-origin-embedder-policy", "require-corp"))
         .layer(header("cross-origin-resource-policy", "same-origin"))
         .layer(header("x-content-type-options", "nosniff"))
+        .layer(header("x-frame-options", "SAMEORIGIN"))
         .layer(header("cache-control", "no-cache"))
         // The frame's policy: everything from here; WebAssembly (unkernel's
         // JIT) and its blob: workers; embedded by the chat page only.
