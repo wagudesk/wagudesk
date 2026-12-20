@@ -4825,8 +4825,31 @@ tools = ["search"]
   await turn(p06T, { text: 'Bonjour encore' })
   check(p06ToolNames().includes('agent__procedure_start'), 'B06: on with the setting (and mail and compta): the tool is listed', p06ToolNames())
   const p06Get = async (id) => (await call('GET', `/api/v1/procedures/${id}`)).json
-  const p06Wait = async (id, pred, ms = 12000) => { let p = null; const end = Date.now() + ms; while (Date.now() < end) { p = await p06Get(id); if (p && pred(p)) return p; await sleep(100) } return p }
+  // The state wanted, then (settled) its run over: the steps and « editable » are written as the run ends (up to 30 s under load).
+  const p06Wait = async (id, pred, ms = 30000, settled = true) => {
+    let p = null
+    const end = Date.now() + ms
+    while (Date.now() < end) { p = await p06Get(id); if (p && pred(p)) break; await sleep(100) }
+    if (!p || !pred(p) || !settled) return p
+    while (Date.now() < end && (await call('GET', `/api/v1/threads/${id}`)).json?.running) await sleep(100)
+    return p06Get(id)
+  }
   const p06Thread = async (id) => (await call('GET', `/api/v1/threads/${id}`)).json
+  // The procedure says « waiting » a moment before its run has put the confirmation in the thread
+  // and ended: wait for that (up to 30 s under load), the thread as it then is.
+  const p06Asked = async (id, pred = () => true, ms = 30000) => {
+    let th = null
+    const end = Date.now() + ms
+    while (Date.now() < end) { th = await p06Thread(id); const g = th?.gates?.[0]; if (g && !th.running && th.thread?.status === 'waiting' && pred(g)) return th; await sleep(100) }
+    return th
+  }
+  // Likewise once it is over: the procedure's state comes before its run ends and the thread records how.
+  const p06Ended = async (id, ms = 30000) => {
+    let th = null
+    const end = Date.now() + ms
+    while (Date.now() < end) { th = await p06Thread(id); if (th && !th.running && !['running', 'waiting'].includes(th.thread?.status)) return th; await sleep(100) }
+    return th
+  }
   const p06Start = async (invoice) => {
     script.push({ tool: 'agent__procedure_start', args: { invoice, mailbox: 'compta' } }, { text: 'Procédure lancée : elle attend votre accord.' })
     const t = await turn(p06T, { text: `Relance la facture ${invoice}` })
@@ -4841,7 +4864,8 @@ tools = ["search"]
   p06Ids.push(p06.id)
   let p06p = await p06Wait(p06.id, (p) => p.status === 'waiting')
   const p06Reqs = requests.length
-  let p06th = await p06Thread(p06.id)
+  let p06th = await p06Asked(p06.id)
+  p06p = await p06Get(p06.id) // its steps and « editable » as they are once the run is over
   let p06g = p06th?.gates?.[0]
   check(p06.id && p06p?.status === 'waiting' && p06p.steps.map((s) => s.state).join() === 'done,done,waiting,todo,todo' && p06th.thread.kind === 'procedure' && p06th.thread.status === 'waiting',
     'B06: started from the chat: invoice checked, mail prepared, waiting for the authorization', [p06.id, p06p?.steps, p06th?.thread])
@@ -4870,7 +4894,7 @@ tools = ["search"]
   let p06j = p06Journal(p06g.id)
   check(p06j.state === 'executed' && p06j.action === "Envoi d'un mail" && p06j.requester === 'ana' && p06j.approver === 'ana' && p06j.asked === true && p06j.origin === 'procedure' && /^Sent from compta@atelier\.example.*procédure de relance, facture FA2612-0021/.test(p06j.detail) && !/solde de/.test(JSON.stringify(p06j)),
     'B06: the send in the journal: asked and approved by Ana, executed, never the body', p06j)
-  p06th = await p06Thread(p06.id)
+  p06th = await p06Ended(p06.id)
   check(p06th.thread.status === 'done' && /Relance de FA2612-0021 envoyée/.test(p06th.thread.summary || '') && p06th.messages.some((m) => m.parts.some((x) => x.type === 'tool_result' && x.id === p06g.id && x.ok)), 'B06: the thread says it: done, the send\'s result under its confirmation', p06th.thread)
   check((await p06Answer(p06.id, p06g.id, true)).status === 404 && p06Tries.length === 1, 'B06: the same yes again: nothing (no second send)')
 
@@ -4878,18 +4902,18 @@ tools = ["search"]
   p06 = await p06Start('FA2612-0023')
   p06Ids.push(p06.id)
   await p06Wait(p06.id, (p) => p.status === 'waiting')
-  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  p06g = (await p06Asked(p06.id))?.gates?.[0]
   await p06Answer(p06.id, p06g.id, false)
   p06p = await p06Wait(p06.id, (p) => p.status !== 'waiting')
   p06j = p06Journal(p06g.id)
-  check(p06p?.status === 'refused' && p06p.steps[2].state === 'refused' && !p06Tries.some((t) => t.to?.[0] === 'a@refus.example') && p06j.state === 'refused' && p06j.approver === 'ana' && (await p06Thread(p06.id)).thread.status === 'done',
+  check(p06p?.status === 'refused' && p06p.steps[2].state === 'refused' && !p06Tries.some((t) => t.to?.[0] === 'a@refus.example') && p06j.state === 'refused' && p06j.approver === 'ana' && (await p06Ended(p06.id))?.thread?.status === 'done',
     'B06: refused: the procedure stops, nothing sent, the refusal journaled', [p06p, p06j])
 
   // Acceptance: the message changed, the old confirmation is worth nothing.
   p06 = await p06Start('27')
   p06Ids.push(p06.id)
   await p06Wait(p06.id, (p) => p.status === 'waiting')
-  const p06g1 = (await p06Thread(p06.id))?.gates?.[0]
+  const p06g1 = (await p06Asked(p06.id))?.gates?.[0]
   if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
     const p06B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
@@ -4924,7 +4948,7 @@ tools = ["search"]
   }
   p06x = await call('POST', `/api/v1/procedures/${p06.id}/message`, 'ana', { subject: 'Rappel FA2612-0027', body: 'Bonjour, petit rappel P06-EDIT : 90.00 restent à régler.' })
   p06p = await p06Wait(p06.id, (p) => p.status === 'waiting' && p.content?.body?.includes('P06-EDIT'))
-  const p06g2 = (await p06Thread(p06.id))?.gates?.[0]
+  const p06g2 = (await p06Asked(p06.id, (g) => g.id !== p06g1?.id))?.gates?.[0]
   check(p06x.status === 202 && p06g2 && p06g2.id !== p06g1.id && p06g2.args.body === 'Bonjour, petit rappel P06-EDIT : 90.00 restent à régler.' && p06g2.args.code === p06Code(p06g2.args) && p06g2.args.code !== p06g1.args.code,
     'B06: the message edited while it waits: a new confirmation for the new text (new code)', [p06x.json, p06g1?.id, p06g2])
   p06x = await p06Answer(p06.id, p06g1.id, true)
@@ -4938,11 +4962,11 @@ tools = ["search"]
   p06 = await p06Start('FA2612-0025')
   p06Ids.push(p06.id)
   await p06Wait(p06.id, (p) => p.status === 'waiting')
-  const p06c1 = (await p06Thread(p06.id))?.gates?.[0]
+  const p06c1 = (await p06Asked(p06.id))?.gates?.[0]
   p06Inv[25].remaining = '300.00'
   await p06Answer(p06.id, p06c1.id, true)
   p06p = await p06Wait(p06.id, (p) => p.status === 'waiting' && /300\.00/.test(p.content?.body || ''))
-  const p06c2 = (await p06Thread(p06.id))?.gates?.[0]
+  const p06c2 = (await p06Asked(p06.id, (g) => g.id !== p06c1?.id))?.gates?.[0]
   p06j = p06Journal(p06c1.id)
   check(p06p?.status === 'waiting' && p06c2 && p06c2.id !== p06c1.id && /solde de 300\.00/.test(p06c2.args.body) && !p06Tries.some((t) => t.to?.[0] === 'a@change.example') && p06j.state === 'failed' && /a changé/.test(p06j.detail || ''),
     'B06: the invoice changed after the yes: nothing sent, the message made again, a new confirmation asked', [p06p?.status, p06c2?.args?.body, p06j])
@@ -4953,7 +4977,7 @@ tools = ["search"]
   p06 = await p06Start('FA2612-0022')
   p06Ids.push(p06.id)
   await p06Wait(p06.id, (p) => p.status === 'waiting')
-  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  p06g = (await p06Asked(p06.id))?.gates?.[0]
   p06Inv[22].remaining = '0.00'
   await p06Answer(p06.id, p06g.id, true)
   p06p = await p06Wait(p06.id, (p) => p.status !== 'waiting')
@@ -4963,10 +4987,10 @@ tools = ["search"]
   p06 = await p06Start('FA2612-0024')
   p06Ids.push(p06.id)
   await p06Wait(p06.id, (p) => p.status === 'waiting')
-  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  p06g = (await p06Asked(p06.id))?.gates?.[0]
   await p06Answer(p06.id, p06g.id, true)
   p06p = await p06Wait(p06.id, (p) => !['waiting', 'running', 'sending'].includes(p.status))
-  p06th = await p06Thread(p06.id)
+  p06th = await p06Ended(p06.id)
   p06j = p06Journal(p06g.id)
   check(p06p?.status === 'uncertain' && p06p.steps[3].state === 'uncertain' && p06th.thread.status === 'failed' && /Résultat incertain/.test(p06th.thread.summary || '') && p06Tries.filter((t) => t.to?.[0] === 'a@lent.example').length === 1 && p06j.state === 'unknown',
     'B06: the mail server did not answer: « résultat incertain », said and journaled, tried once', [p06p, p06th.thread, p06j.state])
@@ -4976,15 +5000,15 @@ tools = ["search"]
   p06 = await p06Start('FA2612-0028')
   p06Ids.push(p06.id)
   await p06Wait(p06.id, (p) => p.status === 'waiting')
-  p06g = (await p06Thread(p06.id))?.gates?.[0]
+  p06g = (await p06Asked(p06.id))?.gates?.[0]
   await p06Answer(p06.id, p06g.id, true)
-  await p06Wait(p06.id, (p) => p.status === 'sending')
+  await p06Wait(p06.id, (p) => p.status === 'sending', 30000, false)
   await sleep(500)
   agent.kill('SIGKILL'); await sleep(400)
   await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
   await sleep(4500)
-  p06p = await p06Get(p06.id)
-  p06th = await p06Thread(p06.id)
+  p06p = await p06Wait(p06.id, (p) => !['waiting', 'running', 'sending'].includes(p.status))
+  p06th = await p06Ended(p06.id)
   p06j = p06Journal(p06g.id)
   check(p06p?.status === 'uncertain' && p06th.thread.status === 'failed' && /redémarré pendant l'envoi/.test(JSON.stringify(p06th.messages)) && p06Tries.filter((t) => t.to?.[0] === 'a@coupe.example').length === 1 && p06j.state === 'unknown' && !p06th.gates?.length,
     'B06: cut by a restart while sending: uncertain, said, never sent again', [p06p?.status, p06th?.thread, p06Tries.filter((t) => t.to?.[0] === 'a@coupe.example').length, p06j.state])
@@ -5281,10 +5305,13 @@ tools = ["search"]
   let i9n = i9Out.length
   mode = 'error'
   await call('POST', `/api/v1/threads/${i9N}/messages`, 'ana', { id: randomUUID(), text: 'Relance I9-TITRE' })
-  i9r = await i9Wait(I9ANA, i9n)
+  // the failure takes the fake provider's retries first: up to 30 s under load
+  i9r = await i9Wait(I9ANA, i9n, 30000)
   mode = 'normal'
   check(i9r === `Échec : Relance I9-TITRE\nhttps://chat-atelier.desk.example/t/${i9N}`, 'B07: a notification on Telegram: the state and the title with the link, nothing else', i9r)
   // /taches: the latest, their state and link (not what they came to).
+  // Her notification leaves before the thread records its end (tasks.rs finish): wait for that end (up to 30 s).
+  for (let i = 0; i < 300; i++) { const x = (await call('GET', `/api/v1/threads/${i9N}`)).json; if (x && !x.running && x.thread?.status === 'failed') break; await sleep(100) }
   i9r = await i9Say(I9ANA, '/taches')
   check(/Vos dernières tâches/.test(i9r ?? '') && /Échec : Relance I9-TITRE/.test(i9r) && i9r.includes(`/t/${i9N}`) && !/TG-ANSWER|erreur|boom/.test(i9r), 'B07: /taches: states, titles and links only', i9r)
   await call('PUT', '/api/v1/telegram', 'ana', { notify: false })
@@ -5444,8 +5471,10 @@ tools = ["search"]
     const i22Text = () => i22P.evaluate(() => document.querySelector('.composer')?.innerText ?? '')
     globalThis.i22Text = 'Rappelle-moi demain de relancer le fournisseur.'
     const i22N0 = globalThis.i22Req.length, i22Q0 = requests.length
+    await i22P.waitForSelector('button[aria-label="Dicter un message"]', { timeout: 15_000 }).catch(() => {})
     await i22P.click('button[aria-label="Dicter un message"]')
-    await sleep(1800)
+    // The counter moves past 0:00 once the microphone is on (up to 15 s under load).
+    await i22P.waitForFunction(() => /Enregistrement 0:0[1-9]/.test(document.querySelector('.composer')?.innerText ?? ''), { timeout: 15_000, polling: 100 }).catch(() => {})
     const i22RecUi = await i22Text()
     check(/Enregistrement 0:0[1-9]/.test(i22RecUi) && /il n'est gardé nulle part/.test(i22RecUi), 'browser #22: recording, its time and what happens to the audio shown', i22RecUi)
     await snap(i22P, join(process.env.SHOTS, 'voice-recording.png'))
@@ -5471,8 +5500,9 @@ tools = ["search"]
     const i22Sent = JSON.stringify(requests[i22Q0]?.messages?.filter((m) => m.role === 'user').at(-1) ?? {})
     check(i22Sent.includes('Rappelle-moi lundi de relancer le fournisseur. Et appelle Paul.') && !/demain/.test(i22Sent), 'browser #22: what was sent is the corrected text, as I sent it', i22Sent.slice(0, 300))
     const i22Ph = await i22Open(390)
+    await i22Ph.waitForSelector('button[aria-label="Dicter un message"]', { timeout: 15_000 }).catch(() => {})
     await i22Ph.click('button[aria-label="Dicter un message"]')
-    await sleep(1200)
+    await i22Ph.waitForFunction(() => /Enregistrement/.test(document.querySelector('.composer')?.innerText ?? ''), { timeout: 15_000, polling: 100 }).catch(() => {})
     check(await i22Ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser #22: recording on a phone, fits', await i22Ph.evaluate(() => document.documentElement.scrollWidth))
     await snap(i22Ph, join(process.env.SHOTS, 'voice-phone.png'))
     await i22Ph.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Annuler')?.click())
@@ -5904,7 +5934,8 @@ tools = ["search"]
     mode = 'error'
     await call('POST', `/api/v1/threads/${TT}/messages`, 'ana', { id: randomUUID(), text: 'Échoue pour la notice' })
     let toast = ''
-    for (let i = 0; i < 40 && !toast; i++) { await sleep(200); toast = await toastPage.evaluate(() => document.querySelector('.toast')?.innerText ?? '') }
+    // Its own notice (another may show first); the failure takes the fake provider's retries: up to 30 s under load.
+    for (let i = 0; i < 150 && !/Échoue pour la notice/.test(toast); i++) { await sleep(200); toast = await toastPage.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.innerText).find((t) => /Échoue pour la notice/.test(t)) ?? document.querySelector('.toast')?.innerText ?? '') }
     mode = 'normal'
     check(/Échoue pour la notice/.test(toast) && /Échec/.test(toast), 'browser: a notice in the page when a task of mine fails while I am elsewhere', toast)
     await shot(toastPage, 'toast')
