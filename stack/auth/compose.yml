@@ -19,9 +19,12 @@ services:
     env_file: ${AUTH_ENV:?}
     environment:
       AUTH_USERS_FILE: /etc/wgd-auth/users.json
+      AUTH_STATE_DIR: /var/lib/wgd-auth
     volumes:
       # The directory, not the file: wgd replaces the file atomically.
       - ${AUTH_DIR:?}:/etc/wgd-auth:ro
+      # Its state: the signed-out cookies, refused until they expire.
+      - auth-state:/var/lib/wgd-auth
     networks:
       default:
         # The public edge's upstream (cp/src/auth.rs AUTH_IP).
@@ -96,6 +99,7 @@ services:
         ipv4_address: 172.30.250.12
 
 volumes:
+  auth-state: {}
   llm-state: {}
 
 networks:

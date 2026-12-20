@@ -102,10 +102,15 @@ pub async fn me(State(app): St, h: HeaderMap) -> Response {
         .collect();
     let superadmin = users.is_superadmin(&s.e);
     let others: Vec<Value> = if superadmin { users.customers.iter().filter(|(_, c)| !mine(c)).map(|(id, c)| tile(id, c)).collect() } else { Vec::new() };
-    ok(json!({
+    let mut v = json!({
         "email": s.e, "name": s.n, "first": first_name(&s), "brand": app.brand,
-        "teams": teams, "managed": managed, "superadmin": superadmin, "others": others, "count": users.customers.len(),
-    }))
+        "teams": teams, "managed": managed, "superadmin": superadmin, "others": others,
+    });
+    // How many teams wagudesk has: the superadmins' tile only.
+    if superadmin {
+        v["count"] = json!(users.customers.len());
+    }
+    ok(v)
 }
 
 // ---------- sign-in ----------
@@ -181,7 +186,7 @@ pub async fn password(State(app): St, Json(f): Json<PasswordBody>) -> Response {
     };
     app.fails.lock().unwrap().remove(&key);
     tracing::info!("signed in with a password: {id}/{}", m.login);
-    let sso = Sso { e: m.email.to_lowercase(), n: m.name.clone(), exp: now() + SSO_TTL };
+    let sso = Sso { e: m.email.to_lowercase(), n: m.name.clone(), j: crate::token::random(9), exp: now() + SSO_TTL };
     let mut r = ok(json!({ "to": format!("/go?rd={}", enc(&f.rd)) }));
     r.headers_mut().append(header::SET_COOKIE, set_cookie(SSO_COOKIE, &app.signer.sign("sso", &sso), "/", SSO_TTL, app.secure));
     r

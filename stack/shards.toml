@@ -59,7 +59,7 @@ parts = ["agent", "chat-ui", "skills", "vm"]
 [bin.wgd-auth]
 service = "auth"
 srcs = ["stack/auth", "ui"]
-parts = ["auth-ui"]
+parts = ["auth-ui", "auth-state"]
 
 [bin.wgd-llm]
 service = "llm"

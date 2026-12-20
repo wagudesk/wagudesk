@@ -127,6 +127,7 @@ RUN --mount=type=cache,id=wagudesk-cargo-registry,target=/usr/local/cargo/regist
 FROM alpine:3.20 AS shard-central
 RUN apk add --no-cache tini ca-certificates \
  && adduser -D -u 1000 app \
+ && mkdir -p /var/lib/wgd-auth && chown app /var/lib/wgd-auth \
  && mkdir -p /var/lib/wgd-llm && chown app /var/lib/wgd-llm
 COPY --from=rust-central /out/ /usr/local/bin/
 COPY --from=ui-auth /ui/auth/build /usr/share/wgd-auth/ui
