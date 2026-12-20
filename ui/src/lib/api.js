@@ -12,8 +12,14 @@ export class ApiError extends Error {
   }
 }
 
+// No network (fetch itself fails, « Failed to fetch »): status 0, said in French.
+export const OFFLINE = 'Réseau injoignable : réessayez au retour du réseau.'
+async function reach(url, init) {
+  try { return await fetch(url, init) } catch { throw new ApiError(0, OFFLINE) }
+}
+
 async function call(method, path, body) {
-  const res = await fetch(`${base}/api/v1${path}`, {
+  const res = await reach(`${base}/api/v1${path}`, {
     method,
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -153,7 +159,7 @@ export const api = {
   file: (thread, file) => `${base}/api/v1/threads/${thread}/files/${encodeURIComponent(file)}`,
   /** A file for the thread, before the message that names it: {id, name, mime, size}. */
   upload: async (id, file) => {
-    const res = await fetch(`${base}/api/v1/threads/${id}/files?name=${encodeURIComponent(file.name)}`, {
+    const res = await reach(`${base}/api/v1/threads/${id}/files?name=${encodeURIComponent(file.name)}`, {
       method: 'POST',
       headers: { 'Content-Type': file.type || 'application/octet-stream' },
       body: file,

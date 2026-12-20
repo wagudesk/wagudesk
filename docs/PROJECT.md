@@ -946,7 +946,10 @@ Design notes for what the chat page does beyond messages.
   or the model until the person sends. The agent answers `POST /partage`
   itself only when the worker did not run: `303` to `./?partage=erreur`,
   the body not read (the page says to share again). With the page open, a
-  band says « Hors connexion » (`Offline.svelte`). On a touch screen the
+  band says « Hors connexion » (`Offline.svelte`); a message sent without
+  network is not lost: back in the field (text, images, files) with « Pas
+  de réseau : le message n'est pas parti », sent again by hand with the
+  same id (`POST …/messages` drops an id it already has: no double). On a touch screen the
   composer has « Prendre une photo » (`<input capture>`: the phone's
   camera, asked for when pressed only). iPhone: no share target (Safari
   has no Web Share Target), see docs/BACKLOG.md 21.

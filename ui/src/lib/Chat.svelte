@@ -45,6 +45,9 @@
   let partial = $state(null)
   let running = $state(false)
   let failure = $state('')
+  // A message that did not go: back in the composer (its draft), not lost.
+  let back = $state(null)
+  const unsent = (e) => e.status === 0 ? 'Pas de réseau : le message n\'est pas parti. Il est resté dans le champ : envoyez-le au retour du réseau.' : e.message
   let loading = $state(true)
   let missing = $state(false)
   /** A team task's run as another member, opened by an admin: its owner (read only). */
@@ -194,22 +197,22 @@
   }
 
   // ---------- writing ----------
-  async function send({ text, images, files = [] }) {
+  async function send({ id: mid, text, images, files = [] }) {
     failure = ''
     if (!id) {
       const tid = crypto.randomUUID()
-      try { await api.create(tid) } catch (e) { failure = e.message; return }
+      try { await api.create(tid) } catch (e) { failure = unsent(e); back = { text, images, files: files.map((f) => f.file) }; return }
       outbox = { id: tid, text, images, files }
       touchThread(tid, text.slice(0, 80) || (images.length ? 'Image' : `Fichier : ${files[0]?.name ?? ''}`))
       goto(`${base}/t/${tid}`)
       return
     }
-    await post(text, images, files)
+    await post(text, images, files, mid)
   }
 
   // While a run goes, the message is sent now and read at its next step.
-  async function post(text, images, attached = []) {
-    const mid = crypto.randomUUID()
+  async function post(text, images, attached = [], again = null) {
+    const mid = again ?? crypto.randomUUID()
     const parts = []
     images.forEach((img, n) => parts.push({ type: 'image', mime: img.mime, n, url: img.url }))
     if (text) parts.push({ type: 'text', text })
@@ -235,9 +238,12 @@
       if (attached.length) refreshFiles()
     } catch (e) {
       if (!now) running = false
-      failure = e.status === 409 && !shared ? 'Une réponse est déjà en cours.' : e.message
+      failure = e.status === 409 && !shared ? 'Une réponse est déjà en cours.' : unsent(e)
       messages = messages.filter((m) => m.id !== mid)
       queued = queued.filter((m) => m.id !== mid)
+      // Given back in the field (no network, or refused): sent again as is,
+      // with the same id (the agent drops a copy it already has, api.rs send).
+      back = { text, images, files: attached.map((f) => f.file), id: mid }
     }
   }
 
@@ -427,7 +433,7 @@
     <div class="foot">
       {#if draft?.lost}<div class="shared lost" role="status"><Icon name="alert" size={15} /> Le partage n'a pas pu être lu. Partagez-le à nouveau depuis votre téléphone.</div>
       {:else if draft}<div class="shared" role="status"><Icon name="info" size={15} /> Reçu depuis votre téléphone. Rien n'est envoyé : relisez, retirez ce qui ne doit pas partir, puis envoyez.</div>{/if}
-      <Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} voice={app.me?.voice} draft={app.me && !draft?.lost ? draft : null} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
+      <Composer images={app.me?.images} files={app.me?.files} fileMax={app.me?.file_max} voice={app.me?.voice} draft={back ?? (app.me && !draft?.lost ? draft : null)} onsend={send} autofocus />{#if failure}<div class="fail">{failure}</div>{/if}</div>
   {:else}
     <div class="scroll" bind:this={scroller} {onscroll}>
       <div class="col">
@@ -487,7 +493,7 @@
       {:else}
         {#if othersGates && gates.length && !running}<div class="note"><Icon name="shield" size={14} /> Une confirmation attend la réponse de {nameOf(othersGates)}.</div>{/if}
         {#if access === 'write'}<div class="note"><Icon name="users" size={14} /> Partagée par {nameOf(threadOwner)} : l'assistant agit ici avec vos accès, et tout reste visible des personnes de la conversation.</div>{/if}
-        <Composer images={app.me?.images} files={(access === 'owner' || access === 'write') && app.me?.files} fileMax={app.me?.file_max} voice={app.me?.voice} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
+        <Composer images={app.me?.images} files={(access === 'owner' || access === 'write') && app.me?.files} fileMax={app.me?.file_max} voice={app.me?.voice} draft={back} {running} waiting={gates.length > 0 && !running} onsend={send} onstop={cancel} autofocus />
       {/if}
     </div>
     {#if prefs.panel}

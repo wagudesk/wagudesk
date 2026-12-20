@@ -231,12 +231,13 @@
   .del { width: 28px; height: 28px; opacity: 0; position: absolute; right: 4px; background: var(--sand-2); }
   .thread:hover .del, .del:focus-visible { opacity: 1; }
   .none { font-size: 13px; color: var(--faint); padding: 8px; }
-  .toast { position: fixed; z-index: 50; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); max-width: min(380px, calc(100vw - 32px)); display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 14px; border-radius: 12px; border: 1px solid var(--wg-line); border-left: 3px solid var(--accent); background: var(--wg-surface); box-shadow: var(--shadow); animation: rise .2s ease both; }
+  /* Under the top bar, never over the composer and its Send/Stop (QA #37). */
+  .toast { position: fixed; z-index: 50; right: max(16px, env(safe-area-inset-right, 0px)); top: calc(64px + env(safe-area-inset-top, 0px)); max-width: min(380px, calc(100vw - 32px)); display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 14px; border-radius: 12px; border: 1px solid var(--wg-line); border-left: 3px solid var(--accent); background: var(--wg-surface); box-shadow: var(--shadow); animation: rise .2s ease both; }
   .toast[data-status='failed'], .toast[data-status='interrupted'] { border-left-color: var(--danger); }
   .toast[data-status='done'] { border-left-color: var(--ok); }
   .toast a { flex: 1; min-width: 0; display: grid; gap: 2px; color: var(--wg-text); text-decoration: none; font-size: 13px; }
   .toast a span { color: var(--wg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  @keyframes rise { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
+  @keyframes rise { from { transform: translateY(-8px); opacity: 0 } to { transform: none; opacity: 1 } }
   @media (prefers-reduced-motion: reduce) { .toast { animation: none } }
   .me { border-top: 1px solid var(--wg-rule); padding-top: 10px; display: grid; gap: 6px; }
   .credit { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }

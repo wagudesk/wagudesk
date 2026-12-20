@@ -861,6 +861,14 @@ try {
         await new Promise((r) => setTimeout(r, 600))
       }
       await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`), fullPage: true })
+      // QA #36: on a phone, the members' actions in view, not cut by the table's scroll.
+      if (name === 'cp-team-phone') {
+        const cut = await page.evaluate(() => [...document.querySelectorAll('#membres .acts .link')].map((b) => {
+          const r = b.getBoundingClientRect(), t = b.closest('.tbl').getBoundingClientRect()
+          return { b: b.textContent.trim(), right: Math.round(r.right), box: Math.round(t.right) }
+        }))
+        check(cut.length >= 2 && cut.every((x) => x.right <= x.box + 1 && x.right <= 390), 'team page (390 px): « Rendre admin » / « Retirer » in view', JSON.stringify(cut))
+      }
     }
     await browser.close()
     log('screenshots in', process.env.SHOTS)

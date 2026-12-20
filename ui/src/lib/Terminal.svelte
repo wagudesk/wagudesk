@@ -202,7 +202,8 @@
 </section>
 
 <style>
-  .drawer { position: relative; flex: none; z-index: 5; display: flex; flex-direction: column;
+  /* Sized by its own width (the sidebar takes 276px above 860px): its labels go before it overflows (QA #42). */
+  .drawer { position: relative; flex: none; z-index: 5; display: flex; flex-direction: column; container-type: inline-size;
     background: var(--wg-code-bg); border-top: 1px solid var(--wg-code-line); }
   .drawer[hidden] { display: none; }
   .grip { position: absolute; left: 0; right: 0; top: -4px; height: 9px; cursor: ns-resize; z-index: 1; touch-action: none; }
@@ -251,5 +252,6 @@
   .host button:disabled:not(.on):hover { background: transparent; color: var(--wg-code-note); }
   .off { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--wg-code-note); font-size: 14px; padding: 16px; text-align: center; }
   .off p { margin: 0; }
-  @media (max-width: 640px) { .reset span, .ghost span, .tabs span, .host span { display: none; } }
+  @container (max-width: 720px) { .reset span, .ghost span, .host span { display: none; } }
+  @container (max-width: 480px) { .tabs span { display: none; } }
 </style>
