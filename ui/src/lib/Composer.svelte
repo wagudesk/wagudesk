@@ -11,7 +11,9 @@
   // voice: dictation (docs/BACKLOG.md 20): a note recorded here, or an
   // audio file, becomes text in the field, to read and send by hand.
   // draft: what the phone shared ({text, files}, device.js), put in the
-  // input once, never sent by itself.
+  // input once, never sent by itself; or a message that did not go (no
+  // network: {text, images, files, id}), given back to send again; sent
+  // unchanged, it keeps its id so the agent drops a copy it already has.
   let { running = false, waiting = false, images: allowImages = false, files: allowFiles = false, fileMax = 20 << 20, voice = false, draft = null, onsend, onstop, autofocus = false } = $props()
   let text = $state('')
   let images = $state([])
@@ -24,6 +26,7 @@
   // before; refused, the rest works as before).
   const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
   let drafted = null
+  let resend = null
   let dragging = $state(false)
   let claw = $state(null)
   const OLD = /iron\s?claw/i
@@ -93,8 +96,10 @@
     if (!draft || draft === drafted) return
     drafted = draft
     untrack(() => {
-      if (draft.text) text = draft.text
+      if (draft.text) text = text.trim() ? `${draft.text}\n${text}` : draft.text
+      if (draft.images?.length) images.push(...draft.images)
       if (draft.files?.length) add(draft.files)
+      resend = draft.id ? { id: draft.id, text: draft.text ?? '', images: draft.images?.length ?? 0, files: draft.files?.length ?? 0 } : null
     })
   })
   $effect(() => {
@@ -127,7 +132,9 @@
 
   function send() {
     if (!can) return
-    onsend?.({ text: text.trim(), images: images.map(({ mime, data, url }) => ({ mime, data, url })), files: [...files] })
+    const same = resend && resend.text === text.trim() && resend.images === images.length && resend.files === files.length
+    onsend?.({ id: same ? resend.id : undefined, text: text.trim(), images: images.map(({ mime, data, url, name }) => ({ mime, data, url, name })), files: [...files] })
+    resend = null
     text = ''
     images = []
     files = []

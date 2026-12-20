@@ -586,7 +586,7 @@ rm -f "$a"; [ $s -le 1 ]`)
 </div>
 
 <style>
-  .ed { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(180px, 26%) 1fr; grid-template-rows: minmax(0, 1fr); background: var(--wg-code-bg); color: var(--wg-code-text); font-size: 13px; }
+  .ed { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(180px, 26%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--wg-code-bg); color: var(--wg-code-text); font-size: 13px; }
   .files { border-right: 1px solid var(--wg-code-line); overflow: auto; min-width: 0; min-height: 0; }
   .path { padding: 6px 10px; color: var(--wg-code-note); font: 12px var(--mono, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
   ul { list-style: none; margin: 0; padding: 0 4px 8px; }
@@ -617,10 +617,11 @@ rm -f "$a"; [ $s -le 1 ]`)
   .ftab .dot { color: var(--wg-accent-3, var(--wg-accent)); }
   .ftab .x { width: 22px; height: 22px; margin-right: 4px; border-radius: 5px; font-size: 14px; line-height: 1; color: var(--wg-code-note); }
   .ftab .x:hover { background: var(--wg-code-line); color: var(--wg-text); }
-  .bar { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 8px; border-bottom: 1px solid var(--wg-code-line); flex: none; }
-  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono, monospace); color: var(--wg-text); }
+  /* Too narrow for all its buttons: on two lines, never past the drawer (QA #42). */
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-height: 34px; padding: 4px 8px; border-bottom: 1px solid var(--wg-code-line); flex: none; }
+  .name { flex: 1 1 140px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono, monospace); color: var(--wg-text); }
   .err { color: var(--wg-error); font-size: 12px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .bar button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--wg-code-note); font: inherit; font-size: 12px; cursor: pointer; }
+  .bar button { display: inline-flex; flex: none; white-space: nowrap; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--wg-code-note); font: inherit; font-size: 12px; cursor: pointer; }
   .bar button:hover:not(:disabled) { background: var(--wg-surface); color: var(--wg-text); }
   .bar button:disabled { opacity: .45; cursor: default; }
   .bar button.active { background: var(--wg-surface); color: var(--wg-text); }

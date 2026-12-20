@@ -200,6 +200,9 @@ code { font: 13px var(--mono); }
   .acts { white-space: normal; }
   .acts .link { display: block; margin-left: auto; padding: 4px 0; }
   td.when { white-space: normal; font-size: 12px; min-width: 78px; }
+  /* The members' actions in view (QA #36): the cells wrap instead of pushing them out. */
+  th, td { padding-left: 5px; padding-right: 5px; }
+  td.who { overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 td.gh { white-space: nowrap; }
@@ -208,6 +211,7 @@ td.gh .ghl:hover { text-decoration: underline; }
 td.gh .link { border: 0; background: none; padding: 2px 4px; font: 600 13px var(--sans); cursor: pointer; color: var(--muted); vertical-align: middle; }
 td.gh .link:hover { color: var(--text); }
 td.gh .link[disabled] { opacity: .45; cursor: not-allowed; }
+@media (max-width: 480px) { td.gh { white-space: normal; } }
 form.ghedit { flex-direction: row; align-items: center; gap: 4px; }
 form.ghedit input { height: 32px; width: 140px; padding: 0 8px; font-size: 13px; }
 label small { color: var(--faint); font-weight: 500; }

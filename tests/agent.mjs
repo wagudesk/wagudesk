@@ -6619,6 +6619,108 @@ tools = ["search"]
   await sleep(50)
   x = await call('GET', '/api/v1/trajectories/standard.jsonl', 'ana')
   check(x.status === 404, `B24: the module off again: no route (${x.status})`)
+  // ---------- QA chat UI (issues #37, #38, #42) ----------
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    agent.kill(); await sleep(400)
+    await startAgent({ AGENT_VM: 'on', AGENT_VM_DIR: vmDir, AGENT_ATTACH_DIR: join(dir, 'attach') })
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const qaB = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const qaErr = []
+    const qaPage = async (w, path) => {
+      const p = await (await qaB.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => qaErr.push(`${path} ${w}: ${e.message}`))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await p.setViewport({ width: w, height: 900, deviceScaleFactor: 1 })
+      await p.goto(BASE + path, { waitUntil: 'domcontentloaded' })
+      await sleep(1500)
+      return p
+    }
+    const qaUntil = async (p, f, ms = 8000) => { let v; for (let i = 0; i < ms / 100; i++) { v = await p.evaluate(f); if (v) return v; await sleep(100) } return v }
+    const qaIdle = async (t) => { for (let i = 0; i < 100; i++) { const r = await call('GET', `/api/v1/threads/${t}`); if (r.json && !r.json.running) return r.json; await sleep(100) } }
+    const qaChat = randomUUID()
+    await call('PUT', `/api/v1/threads/${qaChat}`)
+    await call('POST', `/api/v1/threads/${qaChat}/messages`, 'ana', { id: randomUUID(), text: 'QA ouverture' })
+    await qaIdle(qaChat)
+
+    // #37: a notice (a task of mine failed elsewhere) never over the composer, nor takes its clicks.
+    for (const w of [1280, 920, 390]) {
+      const p = await qaPage(w, `/t/${qaChat}`)
+      await qaUntil(p, () => document.querySelector('.composer textarea'), 15000)
+      await p.type('.composer textarea', 'QA37 en cours')
+      const other = randomUUID()
+      await call('PUT', `/api/v1/threads/${other}`)
+      mode = 'error'
+      await call('POST', `/api/v1/threads/${other}/messages`, 'ana', { id: randomUUID(), text: `QA37 notice ${w}` })
+      const seen = await qaUntil(p, () => document.querySelector('.toast')?.innerText)
+      mode = 'normal'
+      const g = await p.evaluate(() => {
+        const t = document.querySelector('.toast').getBoundingClientRect(), c = document.querySelector('.composer').getBoundingClientRect()
+        const go = document.querySelector('.composer .go').getBoundingClientRect()
+        const hit = document.elementFromPoint(go.x + go.width / 2, go.y + go.height / 2)
+        return { over: !(t.bottom <= c.top || t.top >= c.bottom || t.right <= c.left || t.left >= c.right), send: !!hit?.closest('.composer'), t: [t.x, t.y, t.width, t.height].map(Math.round), c: [c.x, c.y, c.width, c.height].map(Math.round) }
+      })
+      check(/QA37 notice/.test(seen || '') && !g.over && g.send, `browser #37 (${w} px): the notice is shown, not over the composer; the Send button gets its click`, [seen, g])
+      await snap(p, join(process.env.SHOTS, `qa37-toast-${w}.png`))
+      await qaIdle(other)
+      await p.close()
+    }
+
+    // #38: sent without network: the text stays in the field, said in French; sent again once back, once only.
+    for (const w of [1280, 390]) {
+      const p = await qaPage(w, `/t/${qaChat}`)
+      await qaUntil(p, () => document.querySelector('.composer textarea'), 15000)
+      await p.setOfflineMode(true)
+      const words = `QA38 hors ligne ${w}`
+      await p.type('.composer textarea', words)
+      if (w === 390) await p.evaluate(() => document.querySelector('.composer .go:not(.stop)').click())
+      else await p.keyboard.press('Enter')
+      const fail = await qaUntil(p, () => document.querySelector('.fail')?.innerText)
+      const kept = await qaUntil(p, () => document.querySelector('.composer textarea')?.value)
+      check(kept === words && /Pas de réseau/.test(fail || '') && !/Failed to fetch/.test(fail || ''), `browser #38 (${w} px): offline, the message stays in the field, the error in French`, [kept, fail])
+      await snap(p, join(process.env.SHOTS, `qa38-offline-${w}.png`))
+      await p.setOfflineMode(false)
+      await p.evaluate(() => document.querySelector('.composer .go:not(.stop)').click())
+      await qaUntil(p, () => !document.querySelector('.fail') && document.querySelector('.composer textarea')?.value === '')
+      await qaIdle(qaChat)
+      // Sent a second time with the same id (a lost answer): not kept twice.
+      const th = (await call('GET', `/api/v1/threads/${qaChat}`)).json
+      const sent = th.messages.filter((m) => m.role === 'user' && m.parts.some((x) => x.type === 'text' && x.text === words))
+      const again = await call('POST', `/api/v1/threads/${qaChat}/messages`, 'ana', { id: sent[0]?.id, text: words })
+      const th2 = (await call('GET', `/api/v1/threads/${qaChat}`)).json
+      check(sent.length === 1 && again.json?.duplicate === true && th2.messages.filter((m) => m.role === 'user' && m.parts.some((x) => x.type === 'text' && x.text === words)).length === 1,
+        `browser #38 (${w} px): back online, sent once; the same id again is a duplicate, not kept`, [sent.length, again])
+      await snap(p, join(process.env.SHOTS, `qa38-online-${w}.png`))
+      await p.close()
+    }
+    // A new conversation offline: the text is kept too.
+    const qaNew = await qaPage(1280, '/')
+    await qaUntil(qaNew, () => document.querySelector('.composer textarea'), 15000)
+    await qaNew.setOfflineMode(true)
+    await qaNew.type('.composer textarea', 'QA38 nouvelle')
+    await qaNew.keyboard.press('Enter')
+    const qaNewKept = await qaUntil(qaNew, () => document.querySelector('.fail') && document.querySelector('.composer textarea')?.value)
+    check(qaNewKept === 'QA38 nouvelle' && /Pas de réseau/.test(await qaNew.evaluate(() => document.querySelector('.fail')?.innerText ?? '')), 'browser #38: a new conversation offline: the text kept, said in French', qaNewKept)
+    await qaNew.setOfflineMode(false)
+    await qaNew.close()
+
+    // #42: the code drawer (Terminal, Files) fits from 870 to 985 px (the sidebar takes its place).
+    for (const w of [1280, 920, 870, 950, 768, 390]) {
+      const p = await qaPage(w, `/t/${qaChat}`)
+      await qaUntil(p, () => document.querySelector('aside .term, header .icon[aria-label="Terminal"]'))
+      await p.evaluate((phone) => (phone ? document.querySelector('header .icon[aria-label="Terminal"]') : document.querySelector('aside button.term')).click(), w <= 860)
+      await qaUntil(p, () => document.querySelector('section.drawer:not([hidden]) .bar'))
+      const term = await p.evaluate(() => ({ w: document.documentElement.scrollWidth, close: Math.round(document.querySelector('.drawer button.close').getBoundingClientRect().right) }))
+      await snap(p, join(process.env.SHOTS, `qa42-terminal-${w}.png`))
+      await p.evaluate(() => [...document.querySelectorAll('.drawer .tabs button')].find((b) => b.textContent.includes('Fichiers')).click())
+      await qaUntil(p, () => document.querySelector('.ed .bar .save'))
+      const files = await p.evaluate(() => ({ w: document.documentElement.scrollWidth, save: Math.round(document.querySelector('.ed .bar .save').getBoundingClientRect().right), close: Math.round(document.querySelector('.drawer button.close').getBoundingClientRect().right) }))
+      check(term.w <= w && term.close <= w && files.w <= w && files.save <= w && files.close <= w, `browser #42 (${w} px): the code drawer fits (Terminal, Files: close and Save in view, no sideways scroll)`, [term, files])
+      await snap(p, join(process.env.SHOTS, `qa42-files-${w}.png`))
+      await p.close()
+    }
+    check(qaErr.length === 0, 'browser: QA chat UI pages without page errors', qaErr)
+    await qaB.close()
+  }
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)
