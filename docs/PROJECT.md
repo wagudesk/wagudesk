@@ -718,7 +718,8 @@ before the switch; the code is the reference).
   never applied; « Lire et installer »: a version chosen, what changed,
   what it asks, the whole text, then « Installer pour l'équipe » (an
   admin: on main) / « Proposer à l'équipe » (a member: her proposal
-  `wagu/memoire-<login>`, accepted in « Mémoire »), « Installer pour moi »;
+  `wagu/memoire-<login>`, accepted in « Mémoire »; shown pending with its
+  version, proposing another replaces it), « Installer pour moi »;
   an older version is the same click (« Revenir à … »). Written by
   `memory.rs` `save_skill`, the header rebuilt with `version` and `source:
   catalogue/<id>` (or `source: import`); refused when the file changed
@@ -727,12 +728,25 @@ before the switch; the code is the reference).
   refused for a secret, invisible characters, an HTML comment or raw
   `<script>`-like HTML, a long encoded block, and the dangerous
   instructions (replace the assistant's instructions, bypass a
-  confirmation, look for secrets, a destructive or piped command); shown:
-  the tools it names (those under a confirmation rule said so), the
-  addresses, the code blocks; left out: any header field but name,
-  description, license, version (`allowed-tools` grants nothing), the
-  scripts and annex files it cites (only the text of SKILL.md comes in);
-  warned: contact data, a skill like it. Installing calls nothing (no
+  confirmation, look for secrets, a destructive or piped command; matched
+  on the whole text folded, its spaces made one: a line break or a
+  no-break space does not split them); shown: the tools it names (those
+  under a confirmation rule said so, without promising « always »: some
+  rules ask only for some calls), the addresses, the code blocks; left
+  out: any header field but name, description, license, version
+  (`allowed-tools` grants nothing), the scripts and annex files it cites
+  (only the text of SKILL.md comes in); warned: contact data, a skill like
+  it, an import that makes the assistant contact outside (http_fetch, an
+  address). Messages in French, names between « » (plain text, no
+  backticks). **After an imported skill was read** (`skill_guard.rs`,
+  issue #45): once a tool result of a conversation carried a skill with
+  `source: import` (skill_read, memory_read, any read), every call that
+  may send data out asks the user, for the rest of that conversation:
+  `http_fetch` whatever its method, `browser_open`, `vm_exec`,
+  `vm_exec_background`, `vm_use`, `task_start`, every connector's tool,
+  and DEFAULT_ASK again (even if the team removed those rules); the gate
+  says why. The catalogue's skills change nothing. The import's review
+  says so. Installing calls nothing (no
   model, no tool, no network): one commit. Not journaled (the memory's
   history keeps it). API: `GET /api/v1/skills`, `POST
   /api/v1/skills/{id}/install {version, scope, expect}`, `POST

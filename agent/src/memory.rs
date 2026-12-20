@@ -1427,6 +1427,21 @@ impl Memory {
         }
     }
 
+    /// A member's pending proposal for the team (issue #46): None for an
+    /// admin (her writes go to main) or without a proposal branch; else
+    /// the skill's text on that branch (None: not there), where her next
+    /// write for the team lands (`save_skill` reads it there).
+    pub(crate) async fn skill_proposed(&self, m: &Member, path: &str) -> Result<Option<Option<String>>, String> {
+        if is_admin(m) {
+            return Ok(None);
+        }
+        let b = format!("{PROPOSAL}{}", m.login);
+        if !self.branches(&self.org).await?.iter().any(|(n, _)| *n == b) {
+            return Ok(None);
+        }
+        self.file_at(&self.org, &b, path).await.map(Some)
+    }
+
     /// A skill the user chose to keep, from its suggestion's card: the
     /// whole file, where `target` says (theirs: main; the team's: main
     /// from an admin, else their proposal). The file must not be there
