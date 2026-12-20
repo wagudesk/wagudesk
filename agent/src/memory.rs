@@ -797,13 +797,18 @@ impl Memory {
 
     /// Every task file's path on main now (tasks/*.md, past TASKS_MAX too,
     /// read fresh): the team's (None) or a member's own. Err: the memory
-    /// did not answer (nothing is known to be gone).
+    /// did not answer (nothing is known to be gone). Read with no commit:
+    /// an error too (#56; mcp-git makes a member's main on first read, and
+    /// the team's is never empty).
     pub(crate) async fn task_paths(&self, login: Option<&str>) -> Result<Vec<String>, String> {
         let repo = match login {
             Some(l) => personal(l),
             None => self.org.clone(),
         };
         let all = self.files(&repo, "").await?;
+        if all.commit.is_none() {
+            return Err(format!("`{repo}` read with no commit"));
+        }
         Ok(all.files.into_iter().map(|f| f.path).filter(|p| p.starts_with("tasks/") && p.ends_with(".md")).collect())
     }
 

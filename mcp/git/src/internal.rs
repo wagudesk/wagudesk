@@ -120,9 +120,10 @@ pub async fn get(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extract
     let r = blocking(move || -> anyhow::Result<Response> {
         let repo = rs.get(&q.repo)?;
         Ok(match what.as_str() {
-            "rev" => match rs.rev(&repo, q.rev.as_deref().unwrap_or("")) {
-                Some(c) => c.into_response(),
-                None => (StatusCode::NOT_FOUND, "no such revision").into_response(),
+            "rev" => match rs.try_rev(&repo, q.rev.as_deref().unwrap_or("")) {
+                Ok(Some(c)) => c.into_response(),
+                Ok(None) => (StatusCode::NOT_FOUND, "no such revision").into_response(),
+                Err(e) => (StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}")).into_response(),
             },
             "archive" => {
                 let c = rs.resolve(&repo, q.rev.as_deref())?;
@@ -149,13 +150,19 @@ pub async fn get(State(rs): State<Arc<Repos>>, headers: HeaderMap, axum::extract
                 }
             }
             "files" => {
-                // An empty repository (a personal one never written): nothing yet.
+                // An empty repository (a personal one never written): nothing
+                // yet. Any other failure is one (503), never an empty list:
+                // the agent would take every task for gone (#56).
                 match rs.resolve(&repo, q.rev.as_deref()) {
                     Ok(at) => {
                         let files = rs.files(&repo, &at, q.path.as_deref().filter(|p| !p.is_empty()))?;
                         Json(json!({ "commit": at, "files": files.into_iter().map(|(p, n)| json!({"path": p, "size": n})).collect::<Vec<_>>() })).into_response()
                     }
-                    Err(_) => Json(json!({ "commit": null, "files": [] })).into_response(),
+                    Err(e) => match rs.has_refs(&repo) {
+                        Ok(false) => Json(json!({ "commit": null, "files": [] })).into_response(),
+                        Ok(true) => (StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}")).into_response(),
+                        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}")).into_response(),
+                    },
                 }
             }
             "branches" => Json(rs.branches(&repo)?.into_iter().map(|(n, c)| json!({"name": n, "commit": c})).collect::<Vec<_>>()).into_response(),

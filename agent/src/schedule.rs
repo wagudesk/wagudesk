@@ -778,10 +778,13 @@ pub(crate) async fn all_defs(app: &App) -> Vec<Result<Def, (String, Option<Strin
 /// The invitations to tasks whose file is gone go (#44): the team's
 /// memory and each member's own, each only when it could be read (a
 /// memory that does not answer keeps its shares). Each invitee loses the
-/// runs they opened (share::settle) and her lists are told. The loop runs
-/// it each minute (so also at start: shares left from before go), and a
-/// task card deleted from the page runs it at once.
+/// runs they opened (share::settle) and her lists are told. A task goes
+/// only once seen gone at two sweeps in a row (#56: a memory answering
+/// wrong once takes nothing); its own task (`sweep_shares`, at start then
+/// every SHARES_SWEEP), apart from the runs. A task card deleted from the
+/// page: `forget_task_shares_now`.
 pub async fn forget_gone_shares(app: &Arc<App>) {
+    static SEEN_GONE: std::sync::Mutex<Option<std::collections::HashMap<String, std::collections::HashSet<String>>>> = std::sync::Mutex::new(None);
     let Some(mem) = app.memory.clone() else { return };
     let mut scopes: Vec<(String, Option<String>)> = vec![("team:".into(), None)];
     scopes.extend(app.members.get().iter().map(|m| (format!("me:{}:", m.login), Some(m.login.clone()))));
@@ -793,23 +796,89 @@ pub async fn forget_gone_shares(app: &Arc<App>) {
                 continue;
             }
         };
-        let alive: Vec<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
-        let (opened, gone) = match app.db.forget_gone_task_shares(&prefix, &alive).await {
+        let shared = match app.db.shared_task_keys(&prefix).await {
             Ok(x) => x,
             Err(e) => {
                 tracing::warn!(prefix, "task shares: {e:#}");
                 continue;
             }
         };
-        for (thread, l) in opened {
-            let owner: Option<String> = sqlx::query_scalar("select owner from wgd_agent.threads where id = $1").bind(thread).fetch_optional(app.db.pool()).await.ok().flatten();
-            crate::share::settle(app, &[thread], &l, owner.as_deref().unwrap_or("")).await;
-        }
-        for (key, l) in gone {
-            tracing::info!(task = key, login = l, "task gone: its share taken back");
-            app.tasks.send_to(&l, "threads", json!({ "task": key, "revoked": true }));
-        }
+        let alive: std::collections::HashSet<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
+        let gone = {
+            let mut g = SEEN_GONE.lock().unwrap_or_else(|e| e.into_inner());
+            confirm_gone(g.get_or_insert_with(Default::default).entry(prefix.clone()).or_default(), &shared, &alive)
+        };
+        forget_task_shares(app, &gone).await;
     }
+}
+
+/// The shared tasks gone now (`shared` not in `alive`) that were already
+/// gone at the last sweep (`seen`, updated: the ones gone for the first
+/// time). A task back meanwhile starts over.
+fn confirm_gone(seen: &mut std::collections::HashSet<String>, shared: &[String], alive: &std::collections::HashSet<String>) -> Vec<String> {
+    let now: std::collections::HashSet<String> = shared.iter().filter(|k| !alive.contains(*k)).cloned().collect();
+    let sure: Vec<String> = now.iter().filter(|k| seen.contains(*k)).cloned().collect();
+    *seen = now.into_iter().filter(|k| !sure.contains(k)).collect();
+    sure
+}
+
+/// A task card deleted from the page (#44): its shares go at once, once
+/// its file is read gone (a member's deletion of a team task is only
+/// proposed: the task stays, and so do its shares).
+pub async fn forget_task_shares_now(app: &Arc<App>, login: Option<&str>, path: &str) {
+    let Some(mem) = app.memory.clone() else { return };
+    let key = match login {
+        Some(l) => format!("me:{l}:{path}"),
+        None => format!("team:{path}"),
+    };
+    match mem.task_paths(login).await {
+        Ok(paths) if !paths.iter().any(|p| p == path) => forget_task_shares(app, &[key]).await,
+        Ok(_) => {}
+        Err(e) => tracing::warn!(task = key, "task shares: memory not read: {e}"),
+    }
+}
+
+/// The invitations to these tasks (their keys) go, each invitee's runs
+/// settled and her lists told.
+async fn forget_task_shares(app: &Arc<App>, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    let (opened, gone) = match app.db.forget_gone_task_shares(keys).await {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::warn!("task shares: {e:#}");
+            return;
+        }
+    };
+    for (thread, l) in opened {
+        let owner: Option<String> = sqlx::query_scalar("select owner from wgd_agent.threads where id = $1").bind(thread).fetch_optional(app.db.pool()).await.ok().flatten();
+        crate::share::settle(app, &[thread], &l, owner.as_deref().unwrap_or("")).await;
+    }
+    for (key, l) in gone {
+        tracing::info!(task = key, login = l, "task gone: its share taken back");
+        app.tasks.send_to(&l, "threads", json!({ "task": key, "revoked": true }));
+    }
+}
+
+/// How often the shares of tasks gone are looked for (#56: 5 minutes;
+/// AGENT_SHARES_SWEEP_SECS, for the tests).
+fn shares_sweep() -> std::time::Duration {
+    let s = std::env::var("AGENT_SHARES_SWEEP_SECS").ok().and_then(|s| s.trim().parse::<u64>().ok()).filter(|s| *s > 0).unwrap_or(300);
+    std::time::Duration::from_secs(s)
+}
+
+/// The sweep of the shares of tasks gone, on its own (#56: never in the
+/// way of the runs): at start, then every `shares_sweep()`.
+fn sweep_shares(app: Arc<App>) {
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(shares_sweep());
+        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            t.tick().await;
+            forget_gone_shares(&app).await;
+        }
+    });
 }
 
 /// The keys (`team:<path>`) of the team's tasks `login` is in charge of
@@ -951,6 +1020,7 @@ pub fn spawn(app: Arc<App>) {
     if app.memory.is_none() {
         return;
     }
+    sweep_shares(app.clone());
     tokio::spawn(async move {
         let mut last: Option<DateTime<Utc>> = None;
         let mut purged: Option<std::time::Instant> = None;
@@ -966,7 +1036,6 @@ pub fn spawn(app: Arc<App>) {
             };
             last = Some(minute);
             let defs = all_defs(&app).await;
-            forget_gone_shares(&app).await;
             let mut m = from;
             while m <= minute {
                 for d in defs.iter().flatten().filter(|d| d.enabled) {
@@ -1852,6 +1921,24 @@ mod tests {
         let c = "---\r\nschedule: 0 8 * * 1\r\ntitle: Stock\r\n---\r\nCompte.\r\n";
         assert_eq!(with_body(c, "Recompte.").unwrap(), "---\nschedule: 0 8 * * 1\ntitle: Stock\n---\nRecompte.\n");
         assert!(with_body("Pas d'en-tête.", "X").unwrap_err().contains("en-tête"));
+    }
+
+    #[test]
+    fn shares_go_on_second_sight() {
+        // #56: a task seen gone once (a memory answering wrong) keeps its
+        // shares; seen gone twice in a row, they go; back meanwhile, it starts over.
+        let mut seen = std::collections::HashSet::new();
+        let shared = ["team:tasks/a.md".to_string(), "team:tasks/b.md".to_string()];
+        let none = std::collections::HashSet::new();
+        let a_only: std::collections::HashSet<String> = ["team:tasks/a.md".to_string()].into();
+        assert!(confirm_gone(&mut seen, &shared, &none).is_empty());
+        assert!(confirm_gone(&mut seen, &shared, &a_only).iter().eq(["team:tasks/b.md"].iter()));
+        let both: std::collections::HashSet<String> = shared.iter().cloned().collect();
+        let mut seen = std::collections::HashSet::new();
+        assert!(confirm_gone(&mut seen, &shared, &none).is_empty());
+        assert!(confirm_gone(&mut seen, &shared, &both).is_empty());
+        assert!(confirm_gone(&mut seen, &shared, &none).is_empty(), "back meanwhile: starts over");
+        assert_eq!(confirm_gone(&mut seen, &shared, &none).len(), 2);
     }
 
     #[test]

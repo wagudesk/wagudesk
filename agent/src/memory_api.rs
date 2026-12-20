@@ -420,8 +420,9 @@ async fn card_action(State(app): St, Path((scope, rest)): Path<(String, String)>
     match mem.page_card(scope, &m, &app.members.get(), what, req).await {
         Ok(v) => {
             // A task deleted: its shares go now, not at the scheduler's next look (#44).
-            if action == "delete" && id.starts_with("tache/") {
-                crate::schedule::forget_gone_shares(&app).await;
+            if let Some(n) = id.strip_prefix("tache/").filter(|_| action == "delete") {
+                let login = (scope == Scope::Me).then_some(m.login.as_str());
+                crate::schedule::forget_task_shares_now(&app, login, &format!("tasks/{}.md", n.trim_end_matches(".md"))).await;
             }
             Json(v).into_response()
         }
