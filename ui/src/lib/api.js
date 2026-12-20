@@ -75,7 +75,7 @@ export const api = {
   browser: (t) => call('GET', `/browser/${t}`),
   browserControl: (t, take) => call('POST', `/browser/${t}/control`, { take }),
   browserOpen: (t, target) => call('POST', `/browser/${t}/open`, target),
-  browserSubmit: (t, form, values, button) => call('POST', `/browser/${t}/submit`, { form, values, button, confirmed: true }),
+  browserSubmit: (t, form, values, button) => call('POST', `/browser/${t}/submit`, { form, values, button, v: 2, confirmed: true }),
   browserClose: (t) => call('DELETE', `/browser/${t}`),
   // Personal API tokens (agent/src/tokens.rs, docs/BACKLOG.md 19): mine; a new one is shown once.
   tokens: () => call('GET', '/tokens'),

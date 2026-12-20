@@ -406,10 +406,11 @@ before the switch; the code is the reference).
   approved by her, the HTTP status). API: `GET`, `DELETE
   /api/v1/browser/{thread}` (my session there; the thread must be one I
   may open), `POST …/control {take}`, `POST …/open {url | link}` and `POST
-  …/submit {form, values, button?, confirmed}` (the person, with the
+  …/submit {form, values, button?, v?, confirmed}` (the person, with the
   control; `values`: name → value, a radio group's one value, or the
   list of the boxes checked for a group of check boxes; a name left out:
-  the page's own state). Each form says `plain` (its action is plain
+  the page's own state with `v: 2`, the window since #49; without `v`, an
+  older window, a box left out is not checked). Each form says `plain` (its action is plain
   http).
 - **Procedures in several steps** (`procedure.rs`, docs/BACKLOG.md 06,
   table `wgd_agent.procedures`: one row per thread of kind `procedure`,
@@ -2027,7 +2028,7 @@ code = false`.
     is pinged first (3 s) and every 5 s during a call: a tab put to sleep
     by the browser is passed over, and when none can answer the model is
     told at once (the machine's tab asleep: nothing is started in another
-    tab; two missed pings during a call end it), never a silent wait to
+    tab; three missed pings in a row during a call end it, the answer never held back by a ping), never a silent wait to
     the call's timeout (#51, 2026-12-20). Another user's calls never
     reach it.
   - The frame's files (`AGENT_VM_DIR`, `/srv/vm` in the image) with the

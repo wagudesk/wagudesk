@@ -34,7 +34,9 @@
 //!   error) returns a clear error to the model and marks the connector
 //!   « en panne » (with why and since when) on the page; nothing else waits
 //!   on it. A check every CHECK_EVERY (and « Vérifier » on the page) lists
-//!   the remote's tools again and clears the state when it answers.
+//!   the remote's tools again and clears the state when it answers. At
+//!   start, an active connector whose kept tools miss one the catalogue
+//!   approves (a tool renamed in a new release) is checked at once.
 //! - Not journaled (docs/BACKLOG.md 10 keeps actions that change something;
 //!   these only read); each call is logged (connector, tool, member,
 //!   duration, outcome; never its arguments).
@@ -685,10 +687,27 @@ pub async fn load(app: &Arc<App>) {
     *app.connectors.rows.write().unwrap() = map;
 }
 
-/// Every CHECK_EVERY: each active connector's tools listed again (a down
-/// one comes back by itself).
+/// Whether a row's kept tools miss one the catalogue approves (the
+/// catalogue changed since the last check): listed again at start.
+fn stale(e: &Entry, r: &Row) -> bool {
+    r.enabled && e.tools.iter().any(|a| !r.tools.iter().any(|t| t.name.as_ref() == a.as_str()))
+}
+
+/// At start, the stale connectors listed again; then every CHECK_EVERY,
+/// each active connector's (a down one comes back by itself).
 pub fn spawn(app: Arc<App>) {
     tokio::spawn(async move {
+        let ids: Vec<String> = {
+            let cat = app.connectors.catalogue.get();
+            let rows = app.connectors.rows.read().unwrap();
+            cat.connector.iter().filter(|e| rows.get(&e.id).is_some_and(|r| stale(e, r))).map(|e| e.id.clone()).collect()
+        };
+        for id in ids {
+            tracing::info!(connector = id, "catalogue changed: tools listed again");
+            if let Err(w) = app.connectors.check(&app, &id).await {
+                tracing::warn!(connector = id, "connector check: {w}");
+            }
+        }
         loop {
             tokio::time::sleep(CHECK_EVERY).await;
             let ids: Vec<String> = app.connectors.rows.read().unwrap().iter().filter(|(_, r)| r.enabled).map(|(k, _)| k.clone()).collect();
@@ -1006,6 +1025,21 @@ tools = ["search", "read_page"]
         assert_eq!(mask("abc", Some("")), "abc");
         assert!(why("HTTP status client error (401 Unauthorized)").starts_with("identifiant refusé"));
         assert!(why("error sending request: Connection refused").starts_with("serveur injoignable"));
+    }
+
+    #[test]
+    fn a_renamed_tool_makes_the_row_stale() {
+        let c = Catalogue::parse(BUILTIN).unwrap();
+        let dw = c.connector.iter().find(|e| e.id == "deepwiki").unwrap();
+        let tool = |n: &str| serde_json::from_value::<Tool>(serde_json::json!({"name": n, "inputSchema": {"type": "object"}})).unwrap();
+        // Kept before the rename (#31): ask_question, the new name dropped.
+        let mut r = Row { enabled: true, tools: vec![tool("read_wiki_structure"), tool("read_wiki_contents")], dropped: vec!["ask_wiki_question".into()], ..Default::default() };
+        assert!(stale(dw, &r));
+        r.tools.push(tool("ask_wiki_question"));
+        assert!(!stale(dw, &r));
+        r.enabled = false;
+        r.tools.clear();
+        assert!(!stale(dw, &r), "off: nothing to list");
     }
 
     #[test]

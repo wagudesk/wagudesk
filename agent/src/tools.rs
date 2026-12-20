@@ -479,13 +479,13 @@ pub struct Gate(pub Arc<App>);
 
 #[async_trait]
 impl ToolApproval<Session> for Gate {
-    async fn check(&self, _: &Session, conv: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
+    async fn check(&self, session: &Session, conv: &Conversation, requests: &[&ToolRequest]) -> Result<Vec<ApprovalDecision>> {
         let (team, _) = rules(&self.0);
         let mut rules: Vec<&str> = team.iter().map(String::as_str).collect();
         rules.extend(ALWAYS_ASK);
         // An imported skill read in this conversation: whatever may send
         // data out asks too, until its end (skill_guard.rs, issue #45).
-        let imported = crate::skill_guard::read_imported(conv);
+        let imported = crate::skill_guard::imported_in(&self.0, &session.owner, conv).await;
         let base = rules.len();
         if imported {
             for r in crate::skill_guard::rules() {

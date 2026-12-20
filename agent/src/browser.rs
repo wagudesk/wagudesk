@@ -977,8 +977,9 @@ fn plain_http(u: &Url) -> bool {
 /// The body of a form the person sends: the page's hidden fields, her
 /// values for the others (`values`: name -> value, or the values of the
 /// boxes checked for a group of check boxes; a name absent: the page's own
-/// state), the button she pressed. A radio group sends one value at most.
-fn form_body(f: &Form, values: &HashMap<String, FieldVal>, button: Option<usize>) -> Result<Vec<(String, String)>, Refusal> {
+/// state when `page_state`, else not checked), the button she pressed. A
+/// radio group sends one value at most.
+fn form_body(f: &Form, values: &HashMap<String, FieldVal>, button: Option<usize>, page_state: bool) -> Result<Vec<(String, String)>, Refusal> {
     let mut out = Vec::new();
     let mut radios: Vec<&str> = Vec::new();
     for x in &f.fields {
@@ -989,7 +990,7 @@ fn form_body(f: &Form, values: &HashMap<String, FieldVal>, button: Option<usize>
                 let on = match values.get(&x.name) {
                     Some(got) if x.kind == "radio" => got.one() == Some(v),
                     Some(got) => got.has(v),
-                    None => x.checked,
+                    None => page_state && x.checked,
                 };
                 if on && (x.kind == "checkbox" || !radios.contains(&x.name.as_str())) {
                     if x.kind == "radio" {
@@ -1266,6 +1267,11 @@ struct SubmitReq {
     values: HashMap<String, FieldVal>,
     #[serde(default)]
     button: Option<usize>,
+    /// The window's version: 2 (since #49) shows the page's checked boxes,
+    /// so a box left out keeps the page's state. A window loaded before
+    /// that (no `v`) showed every box unchecked: left out, it stays off.
+    #[serde(default)]
+    v: u32,
     /// The person said yes to sending it (the page asks first).
     #[serde(default)]
     confirmed: bool,
@@ -1295,7 +1301,7 @@ async fn submit(State(app): State<Arc<App>>, h: HeaderMap, Path(thread): Path<St
     if f.files {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "Ce formulaire envoie un fichier : pas depuis ce navigateur.");
     }
-    let pairs = match form_body(&f, &req.values, req.button) {
+    let pairs = match form_body(&f, &req.values, req.button, req.v >= 2) {
         Ok(p) => p,
         Err(r) => return err(StatusCode::UNPROCESSABLE_ENTITY, &r.fr),
     };
@@ -1388,9 +1394,9 @@ mod tests {
         assert_eq!(f.buttons[0].label, "Se connecter");
         // The body: hidden kept, her values, the box only when checked, the button.
         let values: HashMap<String, FieldVal> = [("email", "ana@x.ch"), ("pw", "s3cret"), ("lang", "de"), ("keep", "1")].iter().map(|(k, v)| (k.to_string(), FieldVal::One(v.to_string()))).collect();
-        let body = form_body(f, &values, Some(0)).unwrap();
+        let body = form_body(f, &values, Some(0), true).unwrap();
         assert_eq!(body, [("csrf", "T0K"), ("email", "ana@x.ch"), ("pw", "s3cret"), ("lang", "de"), ("keep", "1"), ("go", "1")].map(|(a, b)| (a.to_string(), b.to_string())));
-        let none = form_body(f, &HashMap::from([("lang".to_string(), FieldVal::One("xx".to_string()))]), None).unwrap();
+        let none = form_body(f, &HashMap::from([("lang".to_string(), FieldVal::One("xx".to_string()))]), None, true).unwrap();
         assert_eq!(none, [("csrf", "T0K"), ("email", "old@x.ch"), ("pw", ""), ("lang", "fr")].map(|(a, b)| (a.to_string(), b.to_string())));
     }
 
@@ -1417,18 +1423,20 @@ mod tests {
         let v = |pairs: &[(&str, FieldVal)]| pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<HashMap<_, _>>();
         let pairs = |b: Vec<(String, String)>| b.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
         // Nothing chosen: the page's own state (one radio, the box checked).
-        assert_eq!(pairs(form_body(f, &HashMap::new(), None).unwrap()), "custname=&size=medium&topping=cheese&delivery=");
+        assert_eq!(pairs(form_body(f, &HashMap::new(), None, true).unwrap()), "custname=&size=medium&topping=cheese&delivery=");
+        // A window loaded before #49 (no `v`) showed the boxes unchecked: none sent.
+        assert_eq!(pairs(form_body(f, &HashMap::new(), None, false).unwrap()), "custname=&delivery=");
         // One radio, two boxes of one name.
         let mine = v(&[("size", FieldVal::One("large".into())), ("topping", FieldVal::Many(vec!["bacon".into(), "onion".into()]))]);
-        assert_eq!(pairs(form_body(f, &mine, None).unwrap()), "custname=&size=large&topping=bacon&topping=onion&delivery=");
+        assert_eq!(pairs(form_body(f, &mine, None, true).unwrap()), "custname=&size=large&topping=bacon&topping=onion&delivery=");
         // Every box unchecked, no radio: none sent; an unknown radio value: none.
         let none = v(&[("size", FieldVal::One(String::new())), ("topping", FieldVal::Many(vec![]))]);
-        assert_eq!(pairs(form_body(f, &none, None).unwrap()), "custname=&delivery=");
+        assert_eq!(pairs(form_body(f, &none, None, true).unwrap()), "custname=&delivery=");
         let odd = v(&[("size", FieldVal::Many(vec!["xl".into(), "small".into()]))]);
-        assert_eq!(pairs(form_body(f, &odd, None).unwrap()), "custname=&topping=cheese&delivery=");
+        assert_eq!(pairs(form_body(f, &odd, None, true).unwrap()), "custname=&topping=cheese&delivery=");
         // The values as the page sends them (JSON).
         let j: HashMap<String, FieldVal> = serde_json::from_str(r#"{"size":"small","topping":["onion"]}"#).unwrap();
-        assert_eq!(pairs(form_body(f, &j, None).unwrap()), "custname=&size=small&topping=onion&delivery=");
+        assert_eq!(pairs(form_body(f, &j, None, true).unwrap()), "custname=&size=small&topping=onion&delivery=");
     }
 
     #[test]
@@ -1444,7 +1452,7 @@ mod tests {
         let p = parse(r#"<form method=post><input name="cardnumber"><input name=x autocomplete="cc-csc"></form><form><input type=file name=f></form>"#, &base);
         assert!(p.forms[0].payment && !p.forms[0].files);
         assert!(p.forms[1].files && !p.forms[1].payment);
-        assert!(form_body(&p.forms[1], &HashMap::new(), None).is_err());
+        assert!(form_body(&p.forms[1], &HashMap::new(), None, true).is_err());
     }
 
     #[test]

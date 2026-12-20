@@ -7169,8 +7169,12 @@ tools = ["search"]
   i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana', size: 'large', topping: ['bacon', 'onion'], delivery: '12:30' }, button: 0, confirmed: true })
   check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&size=large&topping=bacon&topping=onion&delivery=12%3A30', '#49: sent: one size, two toppings (bacon and onion, not the page\'s cheese)', [i49v.status, i49v.json?.error, i49Posts.at(-1)])
   await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}pizza` })
-  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana' }, confirmed: true })
+  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana' }, v: 2, confirmed: true })
   check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&topping=cheese&delivery=', '#49: untouched, the page\'s own state: no size, the box it checked', i49Posts.at(-1))
+  // #56: a window loaded before #49 (no v) showed every box unchecked: the page's checked box stays off.
+  await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}pizza` })
+  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana' }, confirmed: true })
+  check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&delivery=', '#56: an old window (no v): the box it showed unchecked is not sent', i49Posts.at(-1))
   // A sign-in form that would go over plain http (not this machine): refused, nothing sent.
   i49v = await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}plain` })
   check(i49v.json?.session?.page?.forms?.[0]?.plain === true && i49v.json.session.page.forms[0].login === true, '#49: a sign-in form to http://: said plain to the page', i49v.json?.session?.page?.forms)
