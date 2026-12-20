@@ -16,7 +16,8 @@
   let busy = $state(false)
   let open = $state(false)
   let address = $state('')
-  // The fields as she fills them, per form: {name: value}.
+  // The fields as she fills them, per form: {name: value}; a radio group:
+  // the value chosen; a group of check boxes: the values checked.
   let values = $state({})
   // The form waiting for her yes: {form, button}.
   let pending = $state(null)
@@ -61,6 +62,11 @@
   async function send() {
     const { form, button } = pending
     const vals = { ...(values[form] ?? {}) }
+    // The boxes and radios as shown (the page's own state if untouched).
+    for (const x of page.forms[form].fields) {
+      if (x.kind === 'checkbox') vals[x.name] = boxes(form, x.name)
+      else if (x.kind === 'radio') vals[x.name] = radio(form, x.name)
+    }
     pending = null
     await run(() => api.browserSubmit(thread, form, vals, button))
     // Never kept here once sent.
@@ -68,6 +74,15 @@
   }
   const val = (fi, name) => values[fi]?.[name] ?? ''
   const setVal = (fi, name, x) => { values = { ...values, [fi]: { ...(values[fi] ?? {}), [name]: x } } }
+  const own = (x) => x.value || 'on'
+  // A group of check boxes (one name): the values checked.
+  const boxes = (fi, name) => values[fi]?.[name] ?? page.forms[fi].fields.filter((x) => x.kind === 'checkbox' && x.name === name && x.checked).map(own)
+  const toggle = (fi, x, on) => setVal(fi, x.name, [...boxes(fi, x.name).filter((v) => v !== own(x)), ...(on ? [own(x)] : [])])
+  // A radio group: the one value chosen ('' none).
+  const radio = (fi, name) => { const v = values[fi]?.[name]; if (v !== undefined) return v; const c = page.forms[fi].fields.find((x) => x.kind === 'radio' && x.name === name && x.checked); return c ? own(c) : '' }
+  const on = (fi, x) => x.kind === 'radio' ? radio(fi, x.name) === own(x) : boxes(fi, x.name).includes(own(x))
+  // « Customer name: » shown with its own colon once.
+  const bare = (l) => (l ?? '').replace(/\s*:\s*$/, '')
 
   // The text with its links: "[#n]" becomes a button.
   const pieces = $derived.by(() => {
@@ -85,8 +100,10 @@
     return out
   })
   const time = (t) => t ? new Date(t).toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' }) : ''
-  const shown = (f, x) => x.kind === 'password' ? (val(f, x.name) ? '••••••••' : '(vide)') : (x.kind === 'checkbox' ? (val(f, x.name) ? 'coché' : 'non coché') : (val(f, x.name) || x.value || '(vide)'))
-  const INPUT = new Set(['text', 'email', 'password', 'number', 'tel', 'url', 'search', 'date'])
+  const shown = (f, x) => x.kind === 'password' ? (val(f, x.name) ? '••••••••' : '(vide)') : (x.kind === 'radio' ? 'choisi' : x.kind === 'checkbox' ? 'coché' : (val(f, x.name) || x.value || '(vide)'))
+  // What leaves, as the confirmation lists it: a box or a radio only when on.
+  const sent = (fi) => page.forms[fi].fields.filter((x) => (x.kind !== 'checkbox' && x.kind !== 'radio') || on(fi, x))
+  const INPUT = new Set(['text', 'email', 'password', 'number', 'tel', 'url', 'search', 'date', 'time', 'datetime-local', 'month', 'week'])
 </script>
 
 {#if v && v.session !== undefined}
@@ -159,20 +176,29 @@
             {:else}
               <form onsubmit={(e) => check(e, fi, f.buttons.length ? 0 : null)}>
                 {#each f.fields as x}
+                  {#if x.kind === 'checkbox' || x.kind === 'radio'}
+                  <label class="fld chk">
+                    {#if x.kind === 'radio'}
+                      <input type="radio" name={`f${fi}-${x.name}`} value={own(x)} checked={on(fi, x)} onchange={() => setVal(fi, x.name, own(x))} />
+                    {:else}
+                      <input type="checkbox" name={`f${fi}-${x.name}`} value={own(x)} checked={on(fi, x)} onchange={(e) => toggle(fi, x, e.currentTarget.checked)} />
+                    {/if}
+                    <span>{bare(x.label)}{x.required ? ' *' : ''}</span>
+                  </label>
+                  {:else}
                   <label class="fld">
-                    <span>{x.label}{x.required ? ' *' : ''}</span>
+                    <span>{bare(x.label)}{x.required ? ' *' : ''}</span>
                     {#if x.kind === 'select'}
                       <select value={val(fi, x.name) || (x.options.find((o) => o.selected) ?? x.options[0])?.value} onchange={(e) => setVal(fi, x.name, e.currentTarget.value)}>
                         {#each x.options as o}<option value={o.value}>{o.label}</option>{/each}
                       </select>
                     {:else if x.kind === 'textarea'}
                       <textarea name={x.name} value={val(fi, x.name) || x.value || ''} oninput={(e) => setVal(fi, x.name, e.currentTarget.value)}></textarea>
-                    {:else if x.kind === 'checkbox' || x.kind === 'radio'}
-                      <input type="checkbox" checked={!!val(fi, x.name)} onchange={(e) => setVal(fi, x.name, e.currentTarget.checked ? (x.value || 'on') : '')} />
                     {:else}
                       <input type={INPUT.has(x.kind) ? x.kind : 'text'} name={x.name} value={val(fi, x.name) || (x.kind === 'password' ? '' : x.value || '')} oninput={(e) => setVal(fi, x.name, e.currentTarget.value)} autocomplete={x.kind === 'password' ? 'current-password' : 'off'} />
                     {/if}
                   </label>
+                  {/if}
                 {/each}
                 <div class="actions">
                   {#if f.buttons.length}
@@ -185,10 +211,15 @@
               {#if pending?.form === fi}
                 <div class="confirm" role="alertdialog" aria-label="Avant d'envoyer" data-testid="browser-confirm">
                   <strong>Envoyer ce formulaire à {f.host} ?</strong>
-                  <ul>{#each f.fields as x}<li><span>{x.label}</span> {shown(fi, x)}</li>{/each}</ul>
+                  <ul>{#each sent(fi) as x}<li><span>{bare(x.label)}</span> {shown(fi, x)}</li>{:else}<li>Aucun champ rempli.</li>{/each}</ul>
+                  {#if f.plain && f.login}
+                    <p class="warn" data-testid="browser-plain">Ce formulaire partirait sans chiffrement (http) : un mot de passe ne s'envoie pas ainsi. Ouvrez l'adresse https du site.</p>
+                  {:else if f.plain}
+                    <p class="warn" data-testid="browser-plain">Attention : ce formulaire part sans chiffrement (http) ; ce que vous avez tapé peut être lu en route.</p>
+                  {/if}
                   <p class="hint">L'envoi est noté au journal (le site, le résultat ; jamais ce que vous avez tapé).</p>
                   <div class="actions">
-                    <button class="btn small" disabled={busy} onclick={send}>Envoyer</button>
+                    <button class="btn small" disabled={busy || (f.plain && f.login)} onclick={send}>Envoyer</button>
                     <button class="btn ghost small" onclick={() => (pending = null)}>Annuler</button>
                   </div>
                 </div>
@@ -230,7 +261,7 @@
   .bar span { flex: 1 1 260px; }
   .addr { display: flex; gap: 8px; }
   .addr input { flex: 1; min-width: 0; }
-  input, select, textarea { font: inherit; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg, var(--surface)); color: var(--ink); }
+  input, select, textarea { font: inherit; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--wg-line-2, var(--line)); background: var(--paper); color: var(--ink); }
   .url { display: flex; gap: 10px; align-items: baseline; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
   code { font: 12px var(--mono); }
   .page { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; max-height: 45vh; overflow: auto; }
@@ -242,6 +273,9 @@
   .fhead { font-weight: 600; font-size: 13.5px; }
   .fld { display: grid; gap: 3px; margin-top: 8px; font-size: 13px; }
   .fld span { color: var(--muted); }
+  .fld.chk { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; }
+  .fld.chk span { color: var(--ink); }
+  .fld.chk input { margin: 0; padding: 0; width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
   .confirm { margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent-soft); font-size: 13.5px; }
   .confirm ul { margin: 6px 0 0; padding-left: 18px; }
   .confirm li span { color: var(--muted); }
