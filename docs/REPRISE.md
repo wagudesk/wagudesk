@@ -4,7 +4,7 @@ Ce fichier sert à reprendre sans relire la conversation.
 
 ## État (20 décembre 2026, matin, après la nuit de QA)
 
-**Tout est mergé dans `main` et poussé, mais PAS déployé** : la mise en
+**Tout est mergé dans `main` et poussé, mais PAS déployé** (voir l'issue de la dernière relecture : ne pas déployer avant son correctif) : la mise en
 production (`wgd --debug release`) a été refusée cette nuit par le
 garde-fou automatique de la session, elle attend ton feu vert. Toutes les
 suites vertes (agent 1288 ; cp 190 ; git-mcp 97 ; vm-runner 68 ;
