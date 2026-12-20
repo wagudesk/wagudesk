@@ -17,13 +17,13 @@ Fait cette nuit :
   `wagudesk/qa/login/…`), kit `qa/` (chartes, aide navigateur, gabarits),
   agent `.claude/agents/qa.md`. 11 testeurs ont tourné ; rapports dans
   `qa/runs/`.
-- **28 issues `qa` trouvées et corrigées** (#30 à #57), chacune avec un
+- **29 issues `qa` trouvées et corrigées** (#30 à #58), chacune avec un
   test, commentées « en attente de mise en production » :
   - P1 : #34 déconnexion révoquée côté serveur, #37 toast sur le bouton
     Envoyer, #38 message hors connexion perdu, #40 panique sur texte
     accentué (http_fetch et navigateur ; une panique d'outil ne bloque plus
     la conversation), #44 partages de tâches supprimées, #45 skill importé →
-    confirmation des envois vers l'extérieur, #51 deux onglets, #56 (relecture), #57 (P0 : panique du garde-fou des skills, trouvée par la dernière relecture, corrigée).
+    confirmation des envois vers l'extérieur, #51 deux onglets, #56 (relecture), #57 (P0 : panique du garde-fou des skills, trouvée par la dernière relecture, corrigée), #58 (garde-fou renforcé).
   - P2 : #30 #31 #32 #33 #35 #36 #39 #41 #42 #43 #46 #47 #48 #49 #50 #52
     #53 #54 #55.
 - wagulu : les 15 modules allumés ; wgd-shot installé sur le serveur.
