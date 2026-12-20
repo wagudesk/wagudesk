@@ -684,6 +684,29 @@ impl Db {
         Ok((r.rows_affected() > 0).then_some(threads))
     }
 
+    /// The invitations to the tasks of one memory (`prefix`: `team:` or
+    /// `me:<login>:`) whose file is gone (not in `alive`, their keys) go:
+    /// a task deleted takes its shares with it, and one written again
+    /// under the same name starts unshared (#44). Each (thread, login)
+    /// they opened, to settle, and each (task, invitee) taken back.
+    pub async fn forget_gone_task_shares(&self, prefix: &str, alive: &[String]) -> Result<(Vec<(Uuid, String)>, Vec<(String, String)>)> {
+        let mut tx = self.0.begin().await?;
+        let opened: Vec<(Uuid, String)> = sqlx::query_as(
+            "select distinct thread_id, login from wgd_agent.shared_access where task is not null and left(task, length($1)) = $1 and task <> all($2)",
+        )
+        .bind(prefix)
+        .bind(alive)
+        .fetch_all(&mut *tx)
+        .await?;
+        let gone: Vec<(String, String)> = sqlx::query_as("delete from wgd_agent.task_shares where left(task, length($1)) = $1 and task <> all($2) returning task, login")
+            .bind(prefix)
+            .bind(alive)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok((opened, gone))
+    }
+
     /// A file attached in a thread, and who attached it.
     pub async fn add_thread_file(&self, thread: Uuid, id: &str, author: &str) -> Result<()> {
         sqlx::query("insert into wgd_agent.thread_files (thread_id, id, author) values ($1, $2, $3) on conflict do nothing").bind(thread).bind(id).bind(author).execute(&self.0).await?;

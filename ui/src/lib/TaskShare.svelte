@@ -70,7 +70,7 @@
   <div class="box share" aria-label="Partage de la tâche">
     <h2>Partage</h2>
     {#each s.mine as x (x.owner)}
-      <p class="sub"><Icon name="users" size={14} /> Partagée par <strong>{x.shared_by_name}</strong>{#if x.owner !== x.shared_by}, pour les passages au nom de <strong>{x.owner_name}</strong>{/if} · vous pouvez {x.role === 'write' ? 'participer' : 'lire'} à ses passages.</p>
+      <p class="sub"><Icon name="users" size={14} /> Partagée par <strong>{x.shared_by_name}</strong>{#if x.owner !== x.shared_by}, pour les passages au nom de <strong>{x.owner_name}</strong>{/if} · vous pouvez {x.role === 'write' ? 'participer à ses passages' : 'lire ses passages'}.</p>
       {#if x.role === 'write'}<p class="sub hint">Ce que vous demandez dans un passage s'exécute avec vos accès à vous ; la tâche, elle, tourne toujours au nom de {x.owner_name}, et ses confirmations l'attendent.</p>{/if}
     {/each}
     {#if s.manage}

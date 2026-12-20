@@ -42,7 +42,14 @@
   })
 
   const STATUS = { queued: 'en file', running: 'en cours', waiting: 'à confirmer', done: 'finie', failed: 'échec', cancelled: 'annulée', interrupted: 'interrompue' }
-  const day = (d) => new Date(d).toLocaleString('fr-CH', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  // A time in a zone (the team's, or the task's), never the browser's:
+  // « prochaine » and « dernière » read like the schedule next to them (#43).
+  const day = (d, zone) => {
+    const o = { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }
+    try { return new Date(d).toLocaleString('fr-CH', { ...o, timeZone: zone || undefined }) } catch { return new Date(d).toLocaleString('fr-CH', o) }
+  }
+  /** In the team's zone, or in the task's own, then said. */
+  const dayOf = (s, d) => (s.tz && s.tz !== tz ? `${day(d, s.tz)} (${s.tz})` : day(d, tz))
   const key = (s) => `${s.scope}:${s.of ?? ''}:${s.path}`
   // Its page (`of`: another member's own task shared with me, docs/BACKLOG.md 09).
   const pageOf = (s) => `${base}/activite/tache?${new URLSearchParams({ scope: s.scope, path: s.path, ...(s.of ? { of: s.of } : {}) })}`
@@ -199,11 +206,11 @@
             </div>
             <div class="meta">
               <span class="when" title={s.schedule ? `cron : ${s.schedule}` : s.at ? `at : ${s.at}` : `event : ${s.event}`}>{s.schedule_text ?? s.schedule}{#if s.tz && s.tz !== tz}{' '}<span class="zone">({s.tz})</span>{/if}</span>
-              {#if s.enabled && s.next}<span>prochaine : {s.tz && s.tz !== tz ? `${s.next_text} (${s.tz})` : day(s.next)}</span>{/if}
+              {#if s.enabled && s.next}<span>prochaine : {s.tz && s.tz !== tz ? `${s.next_text} (${s.tz})` : day(s.next, tz)}</span>{/if}
               {#if !s.owner_member}<span class="warn">{s.owner} n'est plus dans l'équipe</span>{/if}
               {#if s.last}
                 <span>
-                  dernière : {day(s.last.at)}{#if s.last.status}{' · '}{STATUS[s.last.status] ?? s.last.status}{/if}
+                  dernière : {dayOf(s, s.last.at)}{#if s.last.status}{' · '}{STATUS[s.last.status] ?? s.last.status}{/if}
                   {#if s.last.thread}{' · '}<a href="{base}/t/{s.last.thread}">ouvrir</a>{/if}
                 </span>
               {/if}

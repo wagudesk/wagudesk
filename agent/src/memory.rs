@@ -795,6 +795,18 @@ impl Memory {
         Ok((t.ok_or("tâche inconnue")?, at))
     }
 
+    /// Every task file's path on main now (tasks/*.md, past TASKS_MAX too,
+    /// read fresh): the team's (None) or a member's own. Err: the memory
+    /// did not answer (nothing is known to be gone).
+    pub(crate) async fn task_paths(&self, login: Option<&str>) -> Result<Vec<String>, String> {
+        let repo = match login {
+            Some(l) => personal(l),
+            None => self.org.clone(),
+        };
+        let all = self.files(&repo, "").await?;
+        Ok(all.files.into_iter().map(|f| f.path).filter(|p| p.starts_with("tasks/") && p.ends_with(".md")).collect())
+    }
+
     pub(crate) async fn task_files(&self, login: Option<&str>) -> Result<Vec<(String, String)>, String> {
         let s = match login {
             Some(l) => self.snapshot(&personal(l), "context.md", false).await?,
