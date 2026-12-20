@@ -510,7 +510,7 @@ impl Browser {
                             v
                         })
                         .collect();
-                    json!({ "method": f.method, "action": f.action, "host": Url::parse(&f.action).ok().and_then(|u| u.host_str().map(str::to_string)), "login": f.login, "payment": f.payment, "files": f.files, "fields": fields, "buttons": f.buttons })
+                    json!({ "method": f.method, "action": f.action, "host": Url::parse(&f.action).ok().and_then(|u| u.host_str().map(str::to_string)), "login": f.login, "payment": f.payment, "files": f.files, "plain": Url::parse(&f.action).is_ok_and(|u| plain_http(&u)), "fields": fields, "buttons": f.buttons })
                 })
                 .collect();
             json!({ "url": p.url.as_str(), "host": p.url.host_str(), "status": p.status, "title": p.title, "text": p.text, "links": p.links, "forms": forms, "note": p.note })
@@ -938,22 +938,68 @@ pub fn parse(html: &str, base: &Url) -> Page {
     Page { url: page_url, status: 0, title: one_line(&fetch::decode(&title)), text, links, forms, note: None }
 }
 
+/// A field's value as the page sends it: one (a text, a select, a radio
+/// group's choice) or several (a group of check boxes with one name).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+enum FieldVal {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl FieldVal {
+    fn one(&self) -> Option<&str> {
+        match self {
+            FieldVal::One(s) => Some(s),
+            FieldVal::Many(v) => v.first().map(String::as_str),
+        }
+    }
+    fn has(&self, v: &str) -> bool {
+        match self {
+            FieldVal::One(s) => s == v,
+            FieldVal::Many(l) => l.iter().any(|s| s == v),
+        }
+    }
+}
+
+/// A form that would go unencrypted (http, not to this machine): a
+/// password never leaves that way.
+fn plain_http(u: &Url) -> bool {
+    u.scheme() == "http"
+        && !match u.host() {
+            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
+}
+
 /// The body of a form the person sends: the page's hidden fields, her
-/// values for the others (`values`: name → value; a box checked: present
-/// with its value), the button she pressed.
-fn form_body(f: &Form, values: &HashMap<String, String>, button: Option<usize>) -> Result<Vec<(String, String)>, Refusal> {
+/// values for the others (`values`: name -> value, or the values of the
+/// boxes checked for a group of check boxes; a name absent: the page's own
+/// state), the button she pressed. A radio group sends one value at most.
+fn form_body(f: &Form, values: &HashMap<String, FieldVal>, button: Option<usize>) -> Result<Vec<(String, String)>, Refusal> {
     let mut out = Vec::new();
+    let mut radios: Vec<&str> = Vec::new();
     for x in &f.fields {
         match x.kind.as_str() {
             "hidden" => out.push((x.name.clone(), x.value.clone())),
             "checkbox" | "radio" => {
                 let v = if x.value.is_empty() { "on" } else { &x.value };
-                if values.get(&x.name).is_some_and(|got| got == v) {
+                let on = match values.get(&x.name) {
+                    Some(got) if x.kind == "radio" => got.one() == Some(v),
+                    Some(got) => got.has(v),
+                    None => x.checked,
+                };
+                if on && (x.kind == "checkbox" || !radios.contains(&x.name.as_str())) {
+                    if x.kind == "radio" {
+                        radios.push(&x.name);
+                    }
                     out.push((x.name.clone(), v.to_string()));
                 }
             }
             "select" => {
-                let chosen = values.get(&x.name).filter(|v| x.options.iter().any(|o| &o.value == *v)).cloned();
+                let chosen = values.get(&x.name).and_then(FieldVal::one).filter(|v| x.options.iter().any(|o| o.value == *v)).map(str::to_string);
                 let default = x.options.iter().find(|o| o.selected).or(x.options.first()).map(|o| o.value.clone());
                 if let Some(v) = chosen.or(default) {
                     out.push((x.name.clone(), v));
@@ -961,7 +1007,7 @@ fn form_body(f: &Form, values: &HashMap<String, String>, button: Option<usize>) 
             }
             "file" => return Err(refusal("file", "Ce formulaire envoie un fichier : pas depuis ce navigateur.")),
             _ => {
-                let v = values.get(&x.name).cloned().unwrap_or_else(|| if x.kind == "password" { String::new() } else { x.value.clone() });
+                let v = values.get(&x.name).and_then(FieldVal::one).map(str::to_string).unwrap_or_else(|| if x.kind == "password" { String::new() } else { x.value.clone() });
                 if v.len() > 10_000 {
                     return Err(refusal("too long", format!("Le champ « {} » est trop long.", x.label)));
                 }
@@ -1217,7 +1263,7 @@ struct SubmitReq {
     /// The form's index in the page (from 0).
     form: usize,
     #[serde(default)]
-    values: HashMap<String, String>,
+    values: HashMap<String, FieldVal>,
     #[serde(default)]
     button: Option<usize>,
     /// The person said yes to sending it (the page asks first).
@@ -1258,6 +1304,9 @@ async fn submit(State(app): State<Arc<App>>, h: HeaderMap, Path(thread): Path<St
     let Ok(mut action) = Url::parse(&f.action) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "Adresse du formulaire invalide.") };
     if let Err(r) = b.site(&action) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, &r.fr);
+    }
+    if f.login && plain_http(&action) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "Ce formulaire de connexion partirait sans chiffrement (http) : un mot de passe ne s'envoie pas ainsi. Ouvrez l'adresse https du site.");
     }
     let host = action.host_str().unwrap_or("").to_string();
     let (method, body) = if f.method == "POST" {
@@ -1338,10 +1387,10 @@ mod tests {
         assert!(f.fields[1].required && f.fields[3].options.len() == 2 && f.fields[3].options[0].selected);
         assert_eq!(f.buttons[0].label, "Se connecter");
         // The body: hidden kept, her values, the box only when checked, the button.
-        let values: HashMap<String, String> = [("email", "ana@x.ch"), ("pw", "s3cret"), ("lang", "de"), ("keep", "1")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let values: HashMap<String, FieldVal> = [("email", "ana@x.ch"), ("pw", "s3cret"), ("lang", "de"), ("keep", "1")].iter().map(|(k, v)| (k.to_string(), FieldVal::One(v.to_string()))).collect();
         let body = form_body(f, &values, Some(0)).unwrap();
         assert_eq!(body, [("csrf", "T0K"), ("email", "ana@x.ch"), ("pw", "s3cret"), ("lang", "de"), ("keep", "1"), ("go", "1")].map(|(a, b)| (a.to_string(), b.to_string())));
-        let none = form_body(f, &HashMap::from([("lang".to_string(), "xx".to_string())]), None).unwrap();
+        let none = form_body(f, &HashMap::from([("lang".to_string(), FieldVal::One("xx".to_string()))]), None).unwrap();
         assert_eq!(none, [("csrf", "T0K"), ("email", "old@x.ch"), ("pw", ""), ("lang", "fr")].map(|(a, b)| (a.to_string(), b.to_string())));
     }
 
@@ -1354,6 +1403,39 @@ mod tests {
         assert_eq!(names, want);
         // Nothing that sends a form: the assistant never does.
         assert!(!names.iter().any(|n| n.contains("submit") || n.contains("form") || n.contains("type")));
+    }
+
+    #[test]
+    fn radio_groups_and_check_boxes() {
+        // httpbin.org/forms/post: one radio group, one group of boxes (#49).
+        let base = Url::parse("https://httpbin.org/forms/post").unwrap();
+        let p = parse(r#"<form method="post" action="/post"><label>Customer name: <input name="custname"></label>
+          <label><input type="radio" name="size" value="small"> Small</label><label><input type="radio" name="size" value="medium" checked> Medium</label><label><input type="radio" name="size" value="large"> Large</label>
+          <label><input type="checkbox" name="topping" value="bacon"> Bacon</label><label><input type="checkbox" name="topping" value="cheese" checked> Extra Cheese</label><label><input type="checkbox" name="topping" value="onion"> Onion</label>
+          <input type="time" name="delivery"><button>Submit order</button></form>"#, &base);
+        let f = &p.forms[0];
+        let v = |pairs: &[(&str, FieldVal)]| pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<HashMap<_, _>>();
+        let pairs = |b: Vec<(String, String)>| b.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
+        // Nothing chosen: the page's own state (one radio, the box checked).
+        assert_eq!(pairs(form_body(f, &HashMap::new(), None).unwrap()), "custname=&size=medium&topping=cheese&delivery=");
+        // One radio, two boxes of one name.
+        let mine = v(&[("size", FieldVal::One("large".into())), ("topping", FieldVal::Many(vec!["bacon".into(), "onion".into()]))]);
+        assert_eq!(pairs(form_body(f, &mine, None).unwrap()), "custname=&size=large&topping=bacon&topping=onion&delivery=");
+        // Every box unchecked, no radio: none sent; an unknown radio value: none.
+        let none = v(&[("size", FieldVal::One(String::new())), ("topping", FieldVal::Many(vec![]))]);
+        assert_eq!(pairs(form_body(f, &none, None).unwrap()), "custname=&delivery=");
+        let odd = v(&[("size", FieldVal::Many(vec!["xl".into(), "small".into()]))]);
+        assert_eq!(pairs(form_body(f, &odd, None).unwrap()), "custname=&topping=cheese&delivery=");
+        // The values as the page sends them (JSON).
+        let j: HashMap<String, FieldVal> = serde_json::from_str(r#"{"size":"small","topping":["onion"]}"#).unwrap();
+        assert_eq!(pairs(form_body(f, &j, None).unwrap()), "custname=&size=small&topping=onion&delivery=");
+    }
+
+    #[test]
+    fn plain_http_forms() {
+        for (u, plain) in [("http://portail.example.ch/login", true), ("https://portail.example.ch/login", false), ("http://127.0.0.1:8080/login", false), ("http://localhost/x", false), ("http://[::1]/x", false)] {
+            assert_eq!(plain_http(&Url::parse(u).unwrap()), plain, "{u}");
+        }
     }
 
     #[test]

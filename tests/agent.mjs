@@ -7102,6 +7102,120 @@ tools = ["search"]
   i51 = await i51Turn(i51T, 'Long')
   check(i51.res?.ok === false && /stopped answering during the call/.test(i51.text) && i51.ms < 25000, `#51: the tab asleep during a call: told within seconds (${i51.ms} ms), not after 600 s`, i51.text)
   i51A.ws.close(); i51B.ws.close()
+  // ---------- #49: the browser's radio groups and check boxes; a sign-in over plain http ----------
+  const i49Posts = []
+  const i49Portal = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x')
+      const html = (title, inner) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(`<!doctype html><html><head><title>${title}</title></head><body>${inner}</body></html>`) }
+      if (u.pathname === '/pizza') return html('Pizza I49', `<form method="post" action="/post"><p><label>Customer name: <input name="custname"></label></p>
+        <fieldset><legend>Pizza Size</legend><p><label><input type="radio" name="size" value="small"> Small </label></p><p><label><input type="radio" name="size" value="medium"> Medium </label></p><p><label><input type="radio" name="size" value="large"> Large </label></p></fieldset>
+        <fieldset><legend>Pizza Toppings</legend><p><label><input type="checkbox" name="topping" value="bacon"> Bacon </label></p><p><label><input type="checkbox" name="topping" value="cheese" checked> Extra Cheese </label></p><p><label><input type="checkbox" name="topping" value="onion"> Onion </label></p></fieldset>
+        <p><label>Preferred delivery time: <input type="time" name="delivery"></label></p><p><button>Submit order</button></p></form>`)
+      if (u.pathname === '/post' && req.method === 'POST') { i49Posts.push(body); return html('Commande I49', '<p>Commande reçue.</p>') }
+      if (u.pathname === '/plain') return html('Connexion I49', '<form method="post" action="http://plain.i49.example/login"><label>Identifiant <input name="user"></label><label>Mot de passe <input type="password" name="pw"></label><button>Entrer</button></form>')
+      res.writeHead(404); res.end('no')
+    })
+  })
+  await new Promise((ok) => i49Portal.listen(0, '127.0.0.1', ok))
+  const i49Home = `http://127.0.0.1:${i49Portal.address().port}/`
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_BROWSER_SITES: '127.0.0.1, plain.i49.example', AGENT_HTTP_ALLOW_PRIVATE: '1' })
+  const i49T = randomUUID()
+  await call('PUT', `/api/v1/threads/${i49T}`)
+  script.push({ tool: 'browser__browser_open', id: 'call_i49_pizza', args: { url: `${i49Home}pizza` } }, { tool: 'browser__browser_handover', id: 'call_i49_hand', args: { reason: 'Choisissez votre pizza.' } }, { text: 'À vous.' })
+  await turn(i49T, { text: 'Commande une pizza' })
+  let i49v = await call('GET', `/api/v1/browser/${i49T}`)
+  const i49F = i49v.json?.session?.page?.forms?.[0]
+  check(i49F?.fields?.map((x) => `${x.name}:${x.kind}:${x.value ?? ''}:${x.checked}`).join() === 'custname:text::false,size:radio:small:false,size:radio:medium:false,size:radio:large:false,topping:checkbox:bacon:false,topping:checkbox:cheese:true,topping:checkbox:onion:false,delivery:time::false' && i49F.plain === false,
+    '#49: the form: one radio group, one group of boxes (one checked by the page), a time field; not plain http (this machine)', i49F?.fields)
+  // The API: one radio value, two boxes of one name, both sent.
+  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana', size: 'large', topping: ['bacon', 'onion'], delivery: '12:30' }, button: 0, confirmed: true })
+  check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&size=large&topping=bacon&topping=onion&delivery=12%3A30', '#49: sent: one size, two toppings (bacon and onion, not the page\'s cheese)', [i49v.status, i49v.json?.error, i49Posts.at(-1)])
+  await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}pizza` })
+  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana' }, confirmed: true })
+  check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&topping=cheese&delivery=', '#49: untouched, the page\'s own state: no size, the box it checked', i49Posts.at(-1))
+  // A sign-in form that would go over plain http (not this machine): refused, nothing sent.
+  i49v = await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}plain` })
+  check(i49v.json?.session?.page?.forms?.[0]?.plain === true && i49v.json.session.page.forms[0].login === true, '#49: a sign-in form to http://: said plain to the page', i49v.json?.session?.page?.forms)
+  const i49Before = i49Posts.length
+  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { user: 'ana', pw: 'pw-I49' }, confirmed: true })
+  check(i49v.status === 422 && /sans chiffrement \(http\)/.test(i49v.json?.error) && i49Posts.length === i49Before, '#49: a password over plain http: refused, nothing sent', i49v.json)
+  await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}pizza` })
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const i49B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const i49Err = []
+    const i49Open = async (width) => {
+      const p = await (await i49B.createBrowserContext()).newPage()
+      p.on('pageerror', (e) => i49Err.push(e.message))
+      await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+      await p.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await p.goto(`${BASE}/t/${i49T}`, { waitUntil: 'domcontentloaded' })
+      await p.waitForSelector('[data-testid=browser-card]', { timeout: 10_000 }).catch(() => {})
+      await sleep(600)
+      await p.evaluate(() => [...document.querySelectorAll('[data-testid=browser-card] button')].find((b) => /Ouvrir le navigateur/.test(b.textContent))?.click())
+      await p.waitForSelector('[data-testid=browser-form] input[type=radio]', { timeout: 5000 }).catch(() => {})
+      return p
+    }
+    const i49Click = (p, label) => p.evaluate((l) => [...document.querySelectorAll('[data-testid=browser-form] label')].find((x) => x.innerText.trim() === l)?.querySelector('input')?.click(), label)
+    const i49State = (p) => p.evaluate(() => [...document.querySelectorAll('[data-testid=browser-form] input[type=radio], [data-testid=browser-form] input[type=checkbox]')].map((i) => `${i.type[0]}:${i.value}:${i.checked ? 1 : 0}`).join())
+    const bp = await i49Open(1280)
+    const i49Init = await i49State(bp)
+    await i49Click(bp, 'Large'); await i49Click(bp, 'Bacon'); await i49Click(bp, 'Onion'); await i49Click(bp, 'Extra Cheese'); await i49Click(bp, 'Medium')
+    await bp.type('[data-testid=browser-form] input[name=custname]', 'Ana')
+    await sleep(200)
+    const i49After = await i49State(bp)
+    const i49Kinds = await bp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-form] input')].map((i) => i.type).join())
+    // The box next to its label; the text field with a visible border.
+    const i49Look = await bp.evaluate(() => {
+      const l = [...document.querySelectorAll('[data-testid=browser-form] label')].find((x) => x.innerText.trim() === 'Bacon')
+      const i = l.querySelector('input').getBoundingClientRect(), t = l.querySelector('span').getBoundingClientRect()
+      const f = getComputedStyle(document.querySelector('[data-testid=browser-form] input[name=custname]'))
+      const win = getComputedStyle(document.querySelector('[data-testid=browser-window]'))
+      return { gap: Math.round(t.left - i.right), border: f.borderTopColor, bg: f.backgroundColor, winBg: win.backgroundColor }
+    })
+    check(i49Init === 'r:small:0,r:medium:0,r:large:0,c:bacon:0,c:cheese:1,c:onion:0' && i49After === 'r:small:0,r:medium:1,r:large:0,c:bacon:1,c:cheese:0,c:onion:1',
+      'browser #49: radios one at a time (Large then Medium: Medium alone), boxes each their own (Bacon and Onion, Cheese unchecked)', [i49Init, i49After])
+    check(/(^|,)time($|,)/.test(i49Kinds) && i49Look.gap >= 0 && i49Look.gap <= 16 && i49Look.border !== i49Look.winBg && i49Look.bg !== i49Look.winBg, 'browser #49: a time field, the box beside its label, text fields with a border and a background', [i49Kinds, i49Look])
+    await snap(bp, join(process.env.SHOTS, 'browser-radios.png'))
+    await bp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-form] button')].find((b) => /Submit order/.test(b.textContent))?.click())
+    await bp.waitForSelector('[data-testid=browser-confirm]', { timeout: 5000 }).catch(() => {})
+    const i49Conf = await bp.evaluate(() => document.querySelector('[data-testid=browser-confirm]')?.innerText ?? '')
+    check(/Customer name\s*:?\s*Ana/.test(i49Conf) && await bp.evaluate(() => [...document.querySelectorAll("[data-testid=browser-confirm] li span")].every((s) => !/:\s*$/.test(s.textContent))) && /Medium\s*:?\s*choisi/.test(i49Conf) && /Bacon\s*:?\s*coché/.test(i49Conf) && /Onion\s*:?\s*coché/.test(i49Conf) && !/Small|Large|Extra Cheese/.test(i49Conf) && !/browser-plain/.test(await bp.evaluate(() => document.querySelector('[data-testid=browser-confirm]').innerHTML)),
+      'browser #49: the confirmation lists what leaves: the name (one colon), Medium, Bacon and Onion; not the others', i49Conf)
+    await snap(bp, join(process.env.SHOTS, 'browser-radios-confirm.png'))
+    const i49N = i49Posts.length
+    await bp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-confirm] button')].find((b) => b.textContent.trim() === 'Envoyer')?.click())
+    await sleep(1500)
+    check(i49Posts.length === i49N + 1 && i49Posts.at(-1) === 'custname=Ana&size=medium&topping=bacon&topping=onion&delivery=', 'browser #49: sent exactly what the confirmation said', i49Posts.at(-1))
+    // The phone: the form and its confirmation fit.
+    await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}pizza` })
+    const ph = await i49Open(390)
+    await i49Click(ph, 'Small'); await i49Click(ph, 'Onion')
+    await snap(ph, join(process.env.SHOTS, 'browser-radios-phone.png'))
+    await ph.evaluate(() => [...document.querySelectorAll('[data-testid=browser-form] button')].find((b) => /Submit order/.test(b.textContent))?.click())
+    await ph.waitForSelector('[data-testid=browser-confirm]', { timeout: 5000 }).catch(() => {})
+    await ph.evaluate(() => document.querySelector('[data-testid=browser-confirm]')?.scrollIntoView())
+    const i49PhConf = await ph.evaluate(() => document.querySelector('[data-testid=browser-confirm]')?.innerText ?? '')
+    check(/Small\s*:?\s*choisi/.test(i49PhConf) && /Extra Cheese\s*:?\s*coché/.test(i49PhConf) && /Onion\s*:?\s*coché/.test(i49PhConf) && await ph.evaluate(() => document.documentElement.scrollWidth <= 390), 'browser #49 (phone): the confirmation, no horizontal scroll', i49PhConf)
+    await snap(ph, join(process.env.SHOTS, 'browser-radios-phone-confirm.png'))
+    // A sign-in over plain http: warned, « Envoyer » disabled.
+    await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}plain` })
+    const pp = await i49Open(1280)
+    await pp.waitForSelector('[data-testid=browser-form] input[type=password]', { timeout: 5000 }).catch(() => {})
+    await pp.evaluate(() => [...document.querySelectorAll('[data-testid=browser-form] button')].find((b) => /Entrer/.test(b.textContent))?.click())
+    await pp.waitForSelector('[data-testid=browser-plain]', { timeout: 5000 }).catch(() => {})
+    const i49Plain = await pp.evaluate(() => ({ warn: document.querySelector('[data-testid=browser-plain]')?.innerText ?? '', off: [...document.querySelectorAll('[data-testid=browser-confirm] button')].find((b) => b.textContent.trim() === 'Envoyer')?.disabled }))
+    check(/sans chiffrement \(http\)/.test(i49Plain.warn) && i49Plain.off === true, 'browser #49: a sign-in over plain http: said so, « Envoyer » disabled', i49Plain)
+    await snap(pp, join(process.env.SHOTS, 'browser-plain.png'))
+    check(i49Err.length === 0, 'browser #49: no page error', i49Err)
+    await i49B.close()
+  }
+  check(script.length === 0, '#49: the fake model\'s script used up', script)
+  i49Portal.closeAllConnections(); i49Portal.close()
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

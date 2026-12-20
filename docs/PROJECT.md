@@ -390,9 +390,12 @@ before the switch; the code is the reference).
   `BrowserCard.svelte`, and its window) sees the page, takes or gives
   back the control (giving back sends « J'ai rendu la main… » to the
   assistant), follows links, opens an address, and sends a form after a
-  « Envoyer ce formulaire à … ? » step (password masked; the server wants
+  « Envoyer ce formulaire à … ? » step (it lists what leaves: a radio or
+  a box only when chosen; password masked; the server wants
   `confirmed`); a payment form (card number, CVC, IBAN) or a file upload
-  is refused. What she types goes to the site only: never logged, kept,
+  is refused, and so is a sign-in form (a password field) whose action is
+  plain `http://` (not this machine); another form to `http://` is sent
+  with a warning in that step. What she types goes to the site only: never logged, kept,
   shown to the assistant (it never sees a field's value, nor a hidden
   one) or journaled; the sending is journaled (kind `web`, « Envoi d'un
   formulaire (navigateur) », target `POST <host>[ · connexion]`, asked and
@@ -400,7 +403,10 @@ before the switch; the code is the reference).
   /api/v1/browser/{thread}` (my session there; the thread must be one I
   may open), `POST …/control {take}`, `POST …/open {url | link}` and `POST
   …/submit {form, values, button?, confirmed}` (the person, with the
-  control).
+  control; `values`: name → value, a radio group's one value, or the
+  list of the boxes checked for a group of check boxes; a name left out:
+  the page's own state). Each form says `plain` (its action is plain
+  http).
 - **Procedures in several steps** (`procedure.rs`, docs/BACKLOG.md 06,
   table `wgd_agent.procedures`: one row per thread of kind `procedure`,
   its status, step, input, invoice, message, digest, mcp-mail code, open
