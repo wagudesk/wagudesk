@@ -4,10 +4,10 @@ Ce fichier sert à reprendre sans relire la conversation.
 
 ## État (20 décembre 2026, matin, après la nuit de QA)
 
-**Tout est mergé dans `main` et poussé, mais PAS déployé** (voir l'issue de la dernière relecture : ne pas déployer avant son correctif) : la mise en
+**Tout est mergé dans `main` et poussé, mais PAS déployé** : la mise en
 production (`wgd --debug release`) a été refusée cette nuit par le
 garde-fou automatique de la session, elle attend ton feu vert. Toutes les
-suites vertes (agent 1288 ; cp 190 ; git-mcp 97 ; vm-runner 68 ;
+suites vertes (agent 1292 ; cp 190 ; git-mcp 97 ; vm-runner 68 ;
 auth-logout 16 ; auth-password 6 ; admin-page 27 ; team-page 32 ;
 site-tools ; shot 26 ; cargo).
 
@@ -17,13 +17,13 @@ Fait cette nuit :
   `wagudesk/qa/login/…`), kit `qa/` (chartes, aide navigateur, gabarits),
   agent `.claude/agents/qa.md`. 11 testeurs ont tourné ; rapports dans
   `qa/runs/`.
-- **27 issues `qa` trouvées et corrigées** (#30 à #56), chacune avec un
+- **28 issues `qa` trouvées et corrigées** (#30 à #57), chacune avec un
   test, commentées « en attente de mise en production » :
   - P1 : #34 déconnexion révoquée côté serveur, #37 toast sur le bouton
     Envoyer, #38 message hors connexion perdu, #40 panique sur texte
     accentué (http_fetch et navigateur ; une panique d'outil ne bloque plus
     la conversation), #44 partages de tâches supprimées, #45 skill importé →
-    confirmation des envois vers l'extérieur, #51 deux onglets, #56 (relecture).
+    confirmation des envois vers l'extérieur, #51 deux onglets, #56 (relecture), #57 (P0 : panique du garde-fou des skills, trouvée par la dernière relecture, corrigée).
   - P2 : #30 #31 #32 #33 #35 #36 #39 #41 #42 #43 #46 #47 #48 #49 #50 #52
     #53 #54 #55.
 - wagulu : les 15 modules allumés ; wgd-shot installé sur le serveur.
