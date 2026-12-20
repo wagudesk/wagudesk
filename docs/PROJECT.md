@@ -767,7 +767,14 @@ before the switch; the code is the reference).
   too: a reading call (`memory_read`, `card_read`, the code workspace's
   `vm_exec`, `vm_exec_background`, `vm_read`, `vm_get`) whose arguments
   name `skills/<folder>/SKILL.md` of the member's or the team's imported
-  skill (#56; looked up once per call). A list or a search that only
+  skill (#56), a workspace command with `SKILL.md` alone or a glob next
+  to `skills/<folder>` (`cd skills/x && sed -n 1,9p SKILL.md`, `cat
+  skills/x/*.md`; a glob over the folders, `skills/*/…`: every skill of
+  the member's and the team's), or a tool result showing its lines
+  (`skills/<folder>/SKILL.md:<n>:`, memory_search, grep -n). Each skill
+  file is looked up once per read of it (by conversation and path, not
+  call id), at most 20 per check: more, or a memory that does not answer,
+  counts as imported (#57 review). A list or a search result that only
   names it changes nothing. A gate that fails (a bug) asks for every call
   of that turn, logged. The catalogue's skills change nothing. The import's review
   says so. Installing calls nothing (no
