@@ -47,6 +47,8 @@
   let failure = $state('')
   // A message that did not go: back in the composer (its draft), not lost.
   let back = $state(null)
+  // Another conversation: nothing given back from the previous one.
+  $effect(() => { id; untrack(() => { back = null }) })
   const unsent = (e) => e.status === 0 ? 'Pas de réseau : le message n\'est pas parti. Il est resté dans le champ : envoyez-le au retour du réseau.' : e.message
   let loading = $state(true)
   let missing = $state(false)
@@ -202,6 +204,7 @@
     if (!id) {
       const tid = crypto.randomUUID()
       try { await api.create(tid) } catch (e) { failure = unsent(e); back = { text, images, files: files.map((f) => f.file) }; return }
+      back = null
       outbox = { id: tid, text, images, files }
       touchThread(tid, text.slice(0, 80) || (images.length ? 'Image' : `Fichier : ${files[0]?.name ?? ''}`))
       goto(`${base}/t/${tid}`)
@@ -232,6 +235,8 @@
       const refs = []
       for (const f of attached) refs.push(await api.upload(id, f.file))
       const r = await api.send(id, { id: mid, text, images: images.map(({ mime, data, name }) => ({ mime, data, name })), files: refs.map(({ id, name, mime }) => ({ id, name, mime })) })
+      // Sent: nothing left to give back (a composer drawn again stays empty).
+      back = null
       const m = [...messages, ...queued].find((x) => x.id === mid)
       if (m) m.sending = false
       if (m && r?.queued && !queued.some((x) => x.id === mid)) place({ ...m, queued: true })

@@ -7174,8 +7174,12 @@ tools = ["search"]
   i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana', size: 'large', topping: ['bacon', 'onion'], delivery: '12:30' }, button: 0, confirmed: true })
   check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&size=large&topping=bacon&topping=onion&delivery=12%3A30', '#49: sent: one size, two toppings (bacon and onion, not the page\'s cheese)', [i49v.status, i49v.json?.error, i49Posts.at(-1)])
   await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}pizza` })
-  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana' }, confirmed: true })
+  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana' }, v: 2, confirmed: true })
   check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&topping=cheese&delivery=', '#49: untouched, the page\'s own state: no size, the box it checked', i49Posts.at(-1))
+  // #56: a window loaded before #49 (no v) showed every box unchecked: the page's checked box stays off.
+  await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}pizza` })
+  i49v = await call('POST', `/api/v1/browser/${i49T}/submit`, 'ana', { form: 0, values: { custname: 'Ana' }, confirmed: true })
+  check(i49v.status === 200 && i49Posts.at(-1) === 'custname=Ana&delivery=', '#56: an old window (no v): the box it showed unchecked is not sent', i49Posts.at(-1))
   // A sign-in form that would go over plain http (not this machine): refused, nothing sent.
   i49v = await call('POST', `/api/v1/browser/${i49T}/open`, 'ana', { url: `${i49Home}plain` })
   check(i49v.json?.session?.page?.forms?.[0]?.plain === true && i49v.json.session.page.forms[0].login === true, '#49: a sign-in form to http://: said plain to the page', i49v.json?.session?.page?.forms)
@@ -7389,11 +7393,12 @@ tools = ["search"]
   await new Promise((ok) => i53Srv.listen(0, '127.0.0.1', ok))
   const i53Tools = readFileSync(join(dir, 'tools.json'), 'utf8')
   const i53Tj = JSON.parse(i53Tools)
-  i53Tj.servers.push({ name: 'i53', url: `http://127.0.0.1:${i53Srv.address().port}/mcp`, timeout: 5 })
+  // The site server's own results only name the proposal (#56): the fake stands in for `site` here.
+  i53Tj.servers = [...i53Tj.servers.filter((x) => x.name !== 'site'), { name: 'site', url: `http://127.0.0.1:${i53Srv.address().port}/mcp`, timeout: 5 }]
   i53Tj.ask = [...i53Tj.ask, 'proposal_publish']
   writeFileSync(join(dir, 'tools.json'), JSON.stringify(i53Tj))
   await sleep(600)
-  script.push({ tool: 'i53__proposal_start', args: { title: "Horaires d'été" } }, { tool: 'i53__proposal_preview', args: { proposal: 'horaires-ab12' } }, { tool: 'i53__proposal_publish', id: 'call_i53_pub', args: { proposal: 'horaires-ab12' } }, { text: 'Publié.' })
+  script.push({ tool: 'site__proposal_start', args: { title: "Horaires d'été" } }, { tool: 'site__proposal_preview', args: { proposal: 'horaires-ab12' } }, { tool: 'site__proposal_publish', id: 'call_i53_pub', args: { proposal: 'horaires-ab12' } }, { text: 'Publié.' })
   i53t = await turn(i53T, { text: 'Change les horaires et publie' })
   const i53Gate = async () => ((await call('GET', `/api/v1/threads/${i53T}`)).json?.messages ?? []).flatMap((mm) => mm.parts ?? []).find((p) => p.type === 'gate' && p.id === 'call_i53_pub')
   const i53G = await i53Gate()

@@ -6,7 +6,8 @@
 //! answers pings (`hello`) is pinged first: if it does not answer within
 //! `PING` (a background tab the browser put to sleep), the next one is
 //! tried, and the model is told at once when none can answer. During a
-//! call it is pinged every `WATCH`: two missed pings end the call.
+//! call it is pinged every `WATCH`, beside the wait for the answer (a
+//! ping never holds it back): `MISSES` missed pings in a row end the call.
 //!
 //! Protocol (JSON text frames):
 //!   server -> tab  {"id": n, "op": "exec", "args": {...}} | {"ping": n}
@@ -33,6 +34,8 @@ pub const STALLED: &str = "The workspace tab stopped answering during the call (
 const PING: Duration = Duration::from_secs(3);
 /// How often a tab is pinged during a call.
 const WATCH: Duration = Duration::from_secs(5);
+/// Missed pings in a row before a call is given up (STALLED).
+const MISSES: u32 = 3;
 
 type Reply = Result<Value, String>;
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Reply>>>>;
@@ -121,25 +124,29 @@ impl Hub {
         }
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);
-        let mut watch = tokio::time::interval_at(tokio::time::Instant::now() + WATCH, WATCH);
-        let mut missed = 0;
-        loop {
-            tokio::select! {
-                r = &mut orx => return match r {
-                    Ok(reply) => reply,
-                    Err(_) => Err("The workspace tab was closed or reloaded during the call: the VM is gone (nothing is kept). Call vm_use again once the chat page is open.".into()),
-                },
-                _ = &mut deadline => {
-                    tab.pending.lock().unwrap().remove(&id);
-                    return Err(format!("No answer from the workspace within {} s.", timeout.as_secs()));
-                }
-                _ = watch.tick() => {
-                    missed = if tab.alive(&self.next).await { 0 } else { missed + 1 };
-                    if missed >= 2 {
-                        tab.pending.lock().unwrap().remove(&id);
-                        return Err(STALLED.into());
-                    }
-                }
+        // The pings, beside the wait: an answer arriving during a ping is
+        // taken at once.
+        let watcher = async {
+            let mut watch = tokio::time::interval_at(tokio::time::Instant::now() + WATCH, WATCH);
+            let mut missed = 0;
+            while missed < MISSES {
+                watch.tick().await;
+                missed = if tab.alive(&self.next).await { 0 } else { missed + 1 };
+            }
+        };
+        tokio::pin!(watcher);
+        tokio::select! {
+            r = &mut orx => match r {
+                Ok(reply) => reply,
+                Err(_) => Err("The workspace tab was closed or reloaded during the call: the VM is gone (nothing is kept). Call vm_use again once the chat page is open.".into()),
+            },
+            _ = &mut deadline => {
+                tab.pending.lock().unwrap().remove(&id);
+                Err(format!("No answer from the workspace within {} s.", timeout.as_secs()))
+            }
+            _ = &mut watcher => {
+                tab.pending.lock().unwrap().remove(&id);
+                Err(STALLED.into())
             }
         }
     }
@@ -488,5 +495,62 @@ impl Runner {
             }
         }
         tracing::info!(login, id, "server console closed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tab that pongs only the first `pongs` pings and answers the call
+    /// `after` its first ping during the call (none: never).
+    fn fake(hub: &Hub, pongs: usize, after: Option<Duration>) {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        let pending: Pending = Arc::default();
+        let tab = Tab { id: 1, tx, pending: pending.clone(), state: Arc::new(Mutex::new(("ready".into(), String::new()))), active: Arc::default(), pings: Arc::new(AtomicBool::new(true)) };
+        hub.tabs.lock().unwrap().insert("ana".into(), vec![tab]);
+        tokio::spawn(async move {
+            let (mut seen, mut call) = (0, None);
+            while let Some(Message::Text(t)) = rx.recv().await {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if let Some(id) = v["id"].as_u64() {
+                    call = Some(id);
+                } else if let Some(p) = v["ping"].as_u64() {
+                    seen += 1;
+                    if seen <= pongs {
+                        if let Some(w) = pending.lock().unwrap().remove(&p) {
+                            let _ = w.send(Ok(Value::Null));
+                        }
+                    } else if let (Some(id), Some(after)) = (call, after) {
+                        let pending = pending.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(after).await;
+                            if let Some(w) = pending.lock().unwrap().remove(&id) {
+                                let _ = w.send(Ok(json!("done")));
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_during_a_ping_is_not_held_back() {
+        let hub = Hub::default();
+        // The pick's ping answered; the answer comes 1 s into the first unanswered watch ping.
+        fake(&hub, 1, Some(Duration::from_secs(1)));
+        let t = tokio::time::Instant::now();
+        assert_eq!(hub.call("ana", "exec", json!({}), Duration::from_secs(60)).await, Ok(json!("done")));
+        assert!(t.elapsed() < WATCH + PING, "{:?}", t.elapsed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_after_missed_pings_in_a_row() {
+        let hub = Hub::default();
+        fake(&hub, 1, None);
+        let t = tokio::time::Instant::now();
+        assert_eq!(hub.call("ana", "exec", json!({}), Duration::from_secs(600)).await, Err(STALLED.to_string()));
+        assert!(t.elapsed() >= WATCH * MISSES, "{:?}", t.elapsed());
     }
 }
