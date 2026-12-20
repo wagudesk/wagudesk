@@ -17,15 +17,17 @@ use std::time::Duration;
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 
-pub fn mime(name: &str) -> Result<&'static str> {
-    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    Ok(match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
+/// The image's type by its content (photos::sniff), never by its name: a
+/// file that is not an image is refused before any (paid) vision call.
+pub fn mime(name: &str, bytes: &[u8]) -> Result<&'static str> {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    let kind = crate::photos::sniff(bytes).map_err(|e| anyhow!("`{file}`: {e:#}; nothing was sent to the vision model"))?;
+    Ok(match kind {
+        "jpg" => "image/jpeg",
         "png" => "image/png",
         "webp" => "image/webp",
         "gif" => "image/gif",
-        "heic" | "heif" => bail!("HEIC photos (iPhone) are not readable: ask for the photo as JPEG (iPhone: Settings > Camera > Formats > Most Compatible, or share it as JPEG)"),
-        _ => bail!("not an image this tool reads (jpg, png, webp, gif): `{name}`"),
+        _ => bail!("`{file}` is an {kind} image, which this tool does not read (jpg, png, webp, gif): ask for it as JPEG or PNG"),
     })
 }
 
@@ -59,7 +61,7 @@ pub fn attachment(path: &str) -> Result<Option<PathBuf>> {
 
 /// Ask the vision model about an image.
 pub fn describe(name: &str, bytes: &[u8], question: Option<&str>) -> Result<String> {
-    let mime = mime(name)?;
+    let mime = mime(name, bytes)?;
     if bytes.len() > MAX_BYTES {
         bail!("image too large ({} MB, at most 10)", bytes.len() / (1024 * 1024));
     }
@@ -104,4 +106,21 @@ pub fn describe(name: &str, bytes: &[u8], question: Option<&str>) -> Result<Stri
         bail!("the vision model gave no answer");
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn type_by_content_not_name() {
+        // Issue #41: a text file named .jpg is refused before any vision call
+        // (the key and model are checked after: none is set here).
+        let e = describe("/attach/t/g4-fake.jpg", b"not an image at all", None).unwrap_err().to_string();
+        assert!(e.contains("`g4-fake.jpg`: not an image") && e.contains("nothing was sent"), "{e}");
+        assert_eq!(mime("photo.txt", b"\x89PNG\r\n\x1a\n....").unwrap(), "image/png");
+        assert_eq!(mime("x.png", &[0xff, 0xd8, 0xff, 0xe0]).unwrap(), "image/jpeg");
+        let avif = b"\0\0\0\x1cftypavif\0\0\0\0";
+        assert!(mime("web.avif", avif).unwrap_err().to_string().contains("does not read"), "avif");
+    }
 }

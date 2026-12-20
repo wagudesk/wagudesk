@@ -305,7 +305,8 @@ pub fn html_text(html: &str, base: Option<&Url>) -> (String, String) {
         }
         // Text up to the next tag ('<' then a letter, '/' or '!').
         let mut next = rest.len();
-        let mut from = 1;
+        // Past the first character, whatever its length (issue #40: `<p>École`).
+        let mut from = rest.chars().next().map_or(1, char::len_utf8);
         while let Some(k) = rest[from..].find('<').map(|k| k + from) {
             if rest[k + 1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!') {
                 next = k;
@@ -370,6 +371,16 @@ mod tests {
         assert!(text.contains("Des bagues en argent , 2 < 3.") || text.contains("Des bagues en argent, 2 < 3."), "{text}");
         assert!(text.contains("- Bague\n- Collier [https://atelier.example/collier]"), "{text}");
         assert!(text.contains("[image: Une bague]") && text.contains("ext [https://ex.ch/a]") && !text.contains("javascript"), "{text}");
+    }
+
+    #[test]
+    fn html_text_starting_with_non_ascii() {
+        // Issue #40: a text right after a tag starting with a multi-byte character.
+        let (title, text) = html_text("<title>École</title><p>École</p><li>Été <b>à</b> l'ombre</li><p>हिन्दी</p>", None);
+        assert_eq!(title, "École");
+        assert_eq!(text, "École\n\n- Été à l'ombre\nहिन्दी");
+        let (_, text) = html_text("<p>é<</p><p>«<b>x</b>»", None);
+        assert!(text.contains("é<") && text.contains("«x»"), "{text}");
     }
 
     #[test]

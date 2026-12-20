@@ -728,7 +728,8 @@ impl ServerHandler for Proxy {
 
     async fn call_tool(&self, req: CallToolRequestParams, cx: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let (m, id) = target(&cx)?;
-        Ok(self.0.connectors.call(&self.0, &id, &m, &req.name, req.arguments).await.into())
+        let name = req.name.to_string();
+        crate::guard::call(&name, async { Ok(self.0.connectors.call(&self.0, &id, &m, &req.name, req.arguments).await.into()) }).await
     }
 }
 
@@ -938,6 +939,10 @@ tools = ["search", "read_page"]
         let c = Catalogue::parse(BUILTIN).unwrap();
         assert!(!c.connector.is_empty());
         assert!(c.connector.iter().all(|e| e.access == "read"));
+        // DeepWiki's tool names as its server lists them (2026-12-20): it renamed
+        // ask_question to ask_wiki_question (issue #31).
+        let dw = c.connector.iter().find(|e| e.id == "deepwiki").unwrap();
+        assert_eq!(dw.tools, ["read_wiki_structure", "read_wiki_contents", "ask_wiki_question"]);
     }
 
     #[test]

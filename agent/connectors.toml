@@ -40,5 +40,5 @@ data = [
   "Le nom du dépôt consulté (owner/repo) et les questions posées par l'assistant partent chez DeepWiki.",
   "Aucun identifiant, aucun fichier ni aucune donnée de l'équipe n'est envoyé d'office : seulement ce que l'assistant écrit dans la question.",
 ]
-tools = ["read_wiki_structure", "read_wiki_contents", "ask_question"]
+tools = ["read_wiki_structure", "read_wiki_contents", "ask_wiki_question"]
 timeout = 60

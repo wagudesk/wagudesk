@@ -55,6 +55,7 @@ mod dunning;
 mod fetch;
 mod files;
 mod github;
+mod guard;
 mod journal;
 mod run;
 mod store;
