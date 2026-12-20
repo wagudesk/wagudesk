@@ -859,16 +859,7 @@ pub fn parse(html: &str, base: &Url) -> Page {
             }
             continue;
         }
-        // Text up to the next tag ('<' then a letter, '/' or '!').
-        let mut next = rest.len();
-        let mut from = 1;
-        while let Some(k) = rest[from..].find('<').map(|k| k + from) {
-            if rest[k + 1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!') {
-                next = k;
-                break;
-            }
-            from = k + 1;
-        }
+        let next = fetch::text_end(rest);
         let raw = &rest[..next];
         i += next;
         if skip.as_deref().is_some_and(|s| s != "head") || (skip.is_some() && !in_title) {
@@ -1318,6 +1309,17 @@ mod tests {
         <input type="checkbox" name="keep" value="1"> Rester connecté
         <button type="submit" name="go" value="1">Se connecter</button></form>
       <a href="mailto:a@b.ch">mail</a> <a href="https://ailleurs.example/x">Ailleurs</a></body></html>"#;
+
+    #[test]
+    fn text_starting_with_non_ascii() {
+        // Issue #40: any fr.wikipedia.org page panicked here (text after a tag starting with « É »).
+        let base = Url::parse("https://fr.wikipedia.org/wiki/%C3%89cole").unwrap();
+        let p = parse(r#"<title>École — Wikipédia</title><h1>École</h1><p>Été <a href="/wiki/Ét%C3%A9">été</a> हिन्दी</p><form><label>Âge <input name=a></label><option>x</option><textarea name=t>Éa</textarea><button>Él</button></form>"#, &base);
+        assert_eq!(p.title, "École — Wikipédia");
+        assert!(p.text.contains("# École") && p.text.contains("Été été [#1] हिन्दी"), "{}", p.text);
+        let f = &p.forms[0];
+        assert_eq!((f.fields[0].label.as_str(), f.fields[1].value.as_str(), f.buttons[0].label.as_str()), ("Âge", "Éa", "Él"));
+    }
 
     #[test]
     fn a_page_its_links_and_forms() {
