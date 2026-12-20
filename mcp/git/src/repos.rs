@@ -457,10 +457,31 @@ impl Repos {
     // ------------------------------------------------------------- reading
 
     pub fn rev(&self, repo: &Repo, rev: &str) -> Option<String> {
+        self.try_rev(repo, rev).ok().flatten()
+    }
+
+    /// A revision as a commit id: Ok(None) only when git says there is no
+    /// such one (exit 1, nothing said); git failing otherwise (not run, the
+    /// repository unreadable…) is an error, not « no such revision » (#56).
+    pub fn try_rev(&self, repo: &Repo, rev: &str) -> Result<Option<String>> {
         if rev.starts_with('-') {
-            return None;
+            return Ok(None);
         }
-        self.git(repo, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok().filter(|s| !s.is_empty())
+        let mut c = self.command(repo);
+        c.args(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]);
+        let out = c.stdin(Stdio::null()).output().context("git: cannot run")?;
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        match out.status.code() {
+            Some(0) if !said.is_empty() => Ok(Some(said)),
+            Some(1) if out.stderr.is_empty() => Ok(None),
+            _ => bail!("git rev-parse failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
+        }
+    }
+
+    /// The repository has at least one reference (a branch, a tag): false
+    /// only for a repository really empty (a personal one never written).
+    pub fn has_refs(&self, repo: &Repo) -> Result<bool> {
+        Ok(!self.git(repo, &["for-each-ref", "--count=1", "--format=%(refname)"])?.trim().is_empty())
     }
 
     pub fn branch_head(&self, repo: &Repo, branch: &str) -> Result<String> {
@@ -475,12 +496,12 @@ impl Repos {
     pub fn resolve(&self, repo: &Repo, rev: Option<&str>) -> Result<String> {
         let r = rev.map(str::trim).filter(|r| !r.is_empty()).unwrap_or(&repo.cfg.default_branch);
         if valid_branch(r) {
-            if let Some(s) = self.rev(repo, &format!("refs/heads/{r}")) {
+            if let Some(s) = self.try_rev(repo, &format!("refs/heads/{r}"))? {
                 return Ok(s);
             }
         }
         if r.len() >= 7 && r.len() <= 40 && r.chars().all(|c| c.is_ascii_hexdigit()) {
-            if let Some(s) = self.rev(repo, r) {
+            if let Some(s) = self.try_rev(repo, r)? {
                 return Ok(s);
             }
         }

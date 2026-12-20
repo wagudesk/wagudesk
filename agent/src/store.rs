@@ -684,25 +684,20 @@ impl Db {
         Ok((r.rows_affected() > 0).then_some(threads))
     }
 
-    /// The invitations to the tasks of one memory (`prefix`: `team:` or
-    /// `me:<login>:`) whose file is gone (not in `alive`, their keys) go:
+    /// The tasks of one memory (`prefix`: `team:` or `me:<login>:`) shared
+    /// now (their keys).
+    pub async fn shared_task_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar("select distinct task from wgd_agent.task_shares where left(task, length($1)) = $1").bind(prefix).fetch_all(&self.0).await?)
+    }
+
+    /// The invitations to tasks whose file is gone (`gone`, their keys) go:
     /// a task deleted takes its shares with it, and one written again
     /// under the same name starts unshared (#44). Each (thread, login)
     /// they opened, to settle, and each (task, invitee) taken back.
-    pub async fn forget_gone_task_shares(&self, prefix: &str, alive: &[String]) -> Result<(Vec<(Uuid, String)>, Vec<(String, String)>)> {
+    pub async fn forget_gone_task_shares(&self, gone: &[String]) -> Result<(Vec<(Uuid, String)>, Vec<(String, String)>)> {
         let mut tx = self.0.begin().await?;
-        let opened: Vec<(Uuid, String)> = sqlx::query_as(
-            "select distinct thread_id, login from wgd_agent.shared_access where task is not null and left(task, length($1)) = $1 and task <> all($2)",
-        )
-        .bind(prefix)
-        .bind(alive)
-        .fetch_all(&mut *tx)
-        .await?;
-        let gone: Vec<(String, String)> = sqlx::query_as("delete from wgd_agent.task_shares where left(task, length($1)) = $1 and task <> all($2) returning task, login")
-            .bind(prefix)
-            .bind(alive)
-            .fetch_all(&mut *tx)
-            .await?;
+        let opened: Vec<(Uuid, String)> = sqlx::query_as("select distinct thread_id, login from wgd_agent.shared_access where task = any($1)").bind(gone).fetch_all(&mut *tx).await?;
+        let gone: Vec<(String, String)> = sqlx::query_as("delete from wgd_agent.task_shares where task = any($1) returning task, login").bind(gone).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         Ok((opened, gone))
     }

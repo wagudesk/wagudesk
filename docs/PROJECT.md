@@ -602,10 +602,15 @@ before the switch; the code is the reference).
   as `owner`, past and to come; `PUT|DELETE /api/v1/schedules/shares`, `GET
   /schedules/task?…&of=<her>` for an invitee, `GET /schedules` lists it
   with `of`, `shared`). A task deleted takes its invitations with it
-  (#44): the scheduler's loop, each minute and at start, takes back the
-  shares of every task whose file is gone (`schedule::forget_gone_shares`,
-  per memory, only one that answered; settled like any revocation), and a
-  task card deleted from the memory page does it at once; a new task under
+  (#44): a sweep of its own, at start then every 5 minutes
+  (`AGENT_SHARES_SWEEP_SECS`, for the tests), apart from the runs' loop,
+  takes back the shares of every task whose file is seen gone at two
+  sweeps in a row (`schedule::forget_gone_shares`, per memory, only one
+  that answered: a file list in error or with no commit is no answer,
+  #56; mcp-git's `files` gives `commit: null` only for a repository with
+  no reference at all, 503 when git fails; settled like any revocation),
+  and a task card deleted from the memory page takes its own shares back
+  at once, once its file is read gone; a new task under
   the same name starts shared with no one. Until then its owner (an admin,
   for a team task) still takes a share of a task gone back: `DELETE` answers
   `{gone: true}`. The task keeps running as its owner (her rights,

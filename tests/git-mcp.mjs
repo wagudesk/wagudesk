@@ -3,7 +3,7 @@
 // the internal API and git over HTTP with the hooks.
 // env: MCP_GIT_BIN (the mcp-git binary), PORT (default 18790)
 import { spawn, execFileSync, execFile } from 'node:child_process'
-import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { gunzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
@@ -407,6 +407,15 @@ try {
   check(i.status === 404, `internal: no such file, 404 (${i.status})`)
   i = await internal('GET', 'files?repo=workspace&path=sites/main/content')
   check(i.status === 200 && JSON.parse(i.text).files.some((f) => f.path.endsWith('.md')), 'internal: the files of a folder', i.text)
+  // #56: git failing for a moment (the repository unreadable) is an error,
+  // never « empty » (the agent would take every task for gone).
+  const wsDir = join(T, 'repos', 'workspace.git'), wsMode = statSync(wsDir).mode & 0o777
+  chmodSync(wsDir, 0o000)
+  const i56 = [await internal('GET', 'files?repo=workspace'), await internal('GET', 'rev?repo=workspace&rev=main')]
+  chmodSync(wsDir, wsMode)
+  check(i56.every((x) => x.status === 503) && !/"commit":\s*null/.test(i56[0].text), `#56: git failing: files and rev are 503, no empty list (${i56.map((x) => x.status)})`, i56.map((x) => x.text))
+  i = await internal('GET', 'files?repo=workspace')
+  check(i.status === 200 && JSON.parse(i.text).commit?.length === 40, '#56: …and fine again once git is', i.text)
   // Backlog 13: the team's repositories for wgd-agent's pull requests (local "GitHubs" here: no github name).
   i = await internal('GET', 'repos')
   const repoList = i.status === 200 ? JSON.parse(i.text) : []

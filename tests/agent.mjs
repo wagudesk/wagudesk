@@ -865,6 +865,9 @@ try {
   const under = (paths, filter) => !filter || filter.split(',').some((f) => paths.some((p) => p === f || p.startsWith(`${f}/`)))
   // Backlog 13: the repositories as mcp-git describes them (/internal/repos), set by its block.
   const g13Repos = [{ name: 'workspace', github: null, default_branch: 'main', protected: ['main'], description: 'Le site' }]
+  // #56: mcp-git failing for a moment: its file lists in error ('503') or,
+  // as it did, empty with no commit ('null'). Set by its block.
+  let i56Fault = null
   const git = http.createServer((req, res) => {
     let body = ''
     req.on('data', (d) => { body += d })
@@ -879,6 +882,7 @@ try {
       const r = repoOf(name)
       for (const x of Object.values(r)) if (!commits[x.commit]) keep(x, name)
       const br = r[q.rev ?? 'main'] ?? resolve(name, q.rev)
+      if (what === 'files' && i56Fault) return i56Fault === 'null' ? send(200, { commit: null, files: [] }) : send(503, 'git rev-parse failed')
       if (what === 'files') return send(200, { commit: br.commit, files: Object.keys(br.files).filter((p) => p.startsWith(q.path ? `${q.path}/` : '')).map((p) => ({ path: p, size: br.files[p].length })) })
       if (what === 'file') return !br ? send(422, `no branch or commit ${q.rev}`) : q.path in br.files ? send(200, br.files[q.path], { 'x-commit': br.commit }) : send(404, 'no such file', { 'x-commit': br.commit })
       if (what === 'branches') return send(200, Object.entries(r).map(([n, x]) => ({ name: n, commit: x.commit })))
@@ -6693,7 +6697,8 @@ tools = ["search"]
   ])
   check(x.every((r) => r.status === 404), '#44: …twice, or by someone who never shared it: 404', x.map((r) => [r.status, r.json?.error]))
   // Shared again, then deleted without taking it back; an orphan from before
-  // in the base too: both go when the agent starts (and each minute after);
+  // in the base too: both go when the agent starts (seen gone at the
+  // sweep at start and the next one: every second here, 5 min for real, #56);
   // a share of a task still there stays.
   q44Write('tasks/q44.md', '---\nschedule: 0 6 1 1 *\ntitle: Tâche Q44\n---\nAncienne consigne (Q44-OLD).\n')
   x = await Promise.all([q44Share('tasks/q44.md', 'lea'), q44Share('tasks/q44-keep.md', 'max')])
@@ -6701,7 +6706,7 @@ tools = ["search"]
   q44Drop('tasks/q44.md')
   q44Psql(`insert into wgd_agent.task_shares (task, owner, shared_by, login, role) values ('me:ana:tasks/q44-orphan.md', 'ana', 'ana', 'max', 'read')`)
   agent.kill(); await sleep(400)
-  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_SHARES_SWEEP_SECS: '1' })
   for (let i = 0; i < 100 && (q44Rows('tasks/q44.md') || q44Rows('tasks/q44-orphan.md')); i++) await sleep(100)
   check(!q44Rows('tasks/q44.md') && !q44Rows('tasks/q44-orphan.md') && q44Rows('tasks/q44-keep.md') === 'max',
     '#44: at start, the shares of tasks gone are taken back (also one left from before); the share of a task still there stays', [q44Rows('tasks/q44.md'), q44Rows('tasks/q44-orphan.md'), q44Rows('tasks/q44-keep.md')])
@@ -7514,6 +7519,55 @@ tools = ["search"]
   x = await call('POST', i54Url, 'ana', { text: 'a' })
   check(x.status === 404 && typeof x.json?.error === 'string', `#54: a handler's own JSON error untouched (${x.status})`, x.text.slice(0, 120))
   check(script.length === 0, '#54: the fake model\'s script used up', script)
+
+  // ---------- GitHub #56: task shares never lost to mcp-git failing; the sweep apart from the runs ----------
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1', AGENT_SHARES_SWEEP_SECS: '1' })
+  const i56Ana = repoOf('user-ana').main, i56Team = repoOf('workspace').main
+  const i56Task = (title) => `---\nschedule: 0 6 1 1 *\ntitle: ${title}\n---\nConsigne (${title}).\n`
+  const i56Rows = (task) => q44Psql(`select string_agg(login, ',' order by login) from wgd_agent.task_shares where task = '${task}'`)
+  i56Ana.files['tasks/i56.md'] = i56Task('I56-ME'); i56Ana.commit = newId()
+  i56Team.files['tasks/i56-team.md'] = i56Task('I56-TEAM').replace('---\n', '---\nowner: ana\n'); i56Team.commit = newId()
+  x = await Promise.all([
+    call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/i56.md', login: 'max', role: 'read', acknowledged: true }),
+    call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'team', path: 'tasks/i56-team.md', login: 'max', role: 'read', acknowledged: true }),
+  ])
+  check(x.every((r) => r.status === 200) && i56Rows('me:ana:tasks/i56.md') === 'max' && i56Rows('team:tasks/i56-team.md') === 'max', '#56: Ana shares her task and a team task with Max', x.map((r) => [r.status, r.text.slice(0, 120)]))
+  // mcp-git fails for a few sweeps (one a second here): in error, then
+  // empty with no commit (as it said for any failure); nothing is taken back.
+  for (const fault of ['503', 'null']) {
+    i56Fault = fault
+    await sleep(3500)
+    i56Fault = null
+    check(i56Rows('me:ana:tasks/i56.md') === 'max' && i56Rows('team:tasks/i56-team.md') === 'max', `#56: mcp-git failing (${fault}) for three sweeps: no share taken back`, [i56Rows('me:ana:tasks/i56.md'), i56Rows('team:tasks/i56-team.md')])
+  }
+  // The guard still lets a task really gone take its shares with it (seen gone twice).
+  delete i56Team.files['tasks/i56-team.md']; i56Team.commit = newId()
+  for (let i = 0; i < 60 && i56Rows('team:tasks/i56-team.md'); i++) await sleep(100)
+  check(!i56Rows('team:tasks/i56-team.md') && i56Rows('me:ana:tasks/i56.md') === 'max', '#56: a team task really deleted: its share goes (two sweeps), the other stays', [i56Rows('team:tasks/i56-team.md'), i56Rows('me:ana:tasks/i56.md')])
+  // Point 2: the runs' loop does not look for shares (every 5 min, on its
+  // own). A task deleted by hand, a one-off due now: at start, the one-off
+  // runs while the deleted task, seen gone once, keeps its share.
+  agent.kill(); await sleep(400)
+  delete i56Ana.files['tasks/i56.md']
+  const i56Now = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map((p) => [p.type, p.value]))
+  i56Ana.files['tasks/i56-once.md'] = `---\nat: ${i56Now.year}-${i56Now.month}-${i56Now.day} ${i56Now.hour}:${i56Now.minute}\ntitle: I56-ONCE\n---\nUne fois (I56-ONCE).\n`
+  i56Ana.commit = newId()
+  script.push({ text: 'Fait (I56-ONCE).' })
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MEMORY_CARDS: '1' })
+  const i56Ran = () => q44Psql(`select count(*) from wgd_agent.schedule_runs where task = 'me:ana:tasks/i56-once.md'`)
+  for (let i = 0; i < 150 && i56Ran() === '0'; i++) await sleep(100)
+  await sleep(1500)
+  check(i56Ran() === '1' && i56Rows('me:ana:tasks/i56.md') === 'max', '#56: the one-off due runs at start; a task deleted by hand keeps its share until the next sweep (not in the runs\' loop)', [i56Ran(), i56Rows('me:ana:tasks/i56.md')])
+  // Deleted from the Memory page (Ana's memory in cards): its shares go at once.
+  i56Ana.files['fiches/README.md'] ??= '# Les fiches\n'
+  i56Ana.files['tasks/i56-page.md'] = i56Task('I56-PAGE'); i56Ana.commit = newId()
+  x = await call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/i56-page.md', login: 'max', role: 'read', acknowledged: true })
+  const i56Before = i56Rows('me:ana:tasks/i56-page.md')
+  x = await call('POST', '/api/v1/memory/me/cards/tache/i56-page/delete', 'ana', { expect: i56Ana.commit })
+  check(x.status === 200 && i56Before === 'max' && !i56Rows('me:ana:tasks/i56-page.md') && i56Rows('me:ana:tasks/i56.md') === 'max',
+    '#56: a task deleted from the Memory page: its share goes at once (the one deleted by hand still waits for the sweep)', [x.status, x.text.slice(0, 200), i56Before, i56Rows('me:ana:tasks/i56-page.md')])
+  for (let i = 0; i < 50 && script.length; i++) await sleep(100)
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)
