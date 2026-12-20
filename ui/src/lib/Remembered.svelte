@@ -9,7 +9,9 @@
   import { base } from './base.js'
   import { remembered } from './tools.js'
 
-  let { call, result = null, live = false } = $props()
+  // of: whose memory it went to, by name, when not mine (a shared
+  // thread, another member's run): hers to undo or open, not mine.
+  let { call, result = null, live = false, of = null } = $props()
 
   const r = $derived(remembered(call, result))
   // idle, busy, done, error: in this page only (after a reload the server
@@ -37,17 +39,19 @@
   <Tool {call} {result} {live} />
 {:else}
   <div class="note" class:gone={phase === 'done'}>
-    <div class="head"><Icon name="brain" size={16} /> <span>Retenu</span> {#if r.title}<span class="card">{r.title}{#if r.kind} <em>({r.kind})</em>{/if}</span>{:else}<code>{r.path}</code>{/if}</div>
+    <div class="head"><Icon name="brain" size={16} /> <span>Retenu</span> {#if r.title}<span class="card">{r.title}{#if r.kind}{' '}<em>({r.kind})</em>{/if}</span>{:else}<code>{r.path}</code>{/if}</div>
     {#if r.whole}<div class="lbl">Fichier réécrit</div>{/if}
     <p class="pass">{r.passage}</p>
     {#if r.old}<div class="lbl">à la place de :</div><p class="pass old">{r.old}</p>{/if}
     <div class="actions">
-      {#if phase === 'done'}
+      {#if of}
+        <span class="whose">Dans la mémoire de {of}, pas la vôtre.</span>
+      {:else if phase === 'done'}
         <span class="ok"><Icon name="check" size={15} /> Oublié : l'assistant ne le saura plus à partir du prochain message</span>
       {:else}
         <button class="btn ghost" disabled={phase === 'busy'} onclick={forget}>{phase === 'busy' ? 'Oubli…' : 'Oublier'}</button>
       {/if}
-      <a class="see" href="{base}/memoire?scope=me&path={encodeURIComponent(r.path)}">Voir dans Mémoire</a>
+      {#if !of}<a class="see" href="{base}/memoire?scope=me&path={encodeURIComponent(r.path)}">Voir dans Mémoire</a>{/if}
     </div>
     {#if phase === 'error'}<p class="err"><Icon name="alert" size={14} /> {error}</p>{/if}
   </div>
@@ -64,6 +68,7 @@
   .pass { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .pass.old { color: var(--muted); }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 10px; }
+  .whose { font-size: 13px; color: var(--muted); }
   .see { font-size: 13px; color: var(--accent-text); }
   .ok { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ok); }
   .err { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 13px; color: var(--danger); }

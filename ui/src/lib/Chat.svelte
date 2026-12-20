@@ -59,7 +59,9 @@
   let gatesFor = $state(null)
   let actor = $state(null)
   const me = $derived(app.me?.login ?? null)
-  const shared = $derived(access === 'write' || access === 'read' || shares.length > 0)
+  // Shared now, or once: someone else wrote in it (her invitation since
+  // removed, or she left): who wrote what stays shown.
+  const shared = $derived(access === 'write' || access === 'read' || shares.length > 0 || messages.some((m) => m.author && threadOwner && m.author !== threadOwner))
   const nameOf = (l) => (l === me ? 'Vous' : names[l] ?? l)
   // The gates wait for someone else: not mine to answer.
   const othersGates = $derived(gatesFor && gatesFor !== me ? gatesFor : null)
@@ -307,7 +309,7 @@
       }
       const parts = m.parts
         .filter((p) => p.type !== 'gate' || !calls.has(p.id))
-        .map((p) => ({ ...p, mid: m.id, streaming: m === partial }))
+        .map((p) => ({ ...p, mid: m.id, streaming: m === partial, author: m.author ?? (m === partial ? actor : null) }))
       const last = turns.at(-1)
       if (last?.role === 'assistant') last.parts.push(...parts)
       else turns.push({ role: 'assistant', key: m.id, parts })
@@ -540,7 +542,10 @@
   {:else if p.type === 'tool_call' && isNote(p.name)}
     <Improvement call={p} result={view.results.get(p.id)} live={running} />
   {:else if p.type === 'tool_call' && remembered(p, view.results.get(p.id))}
-    <Remembered call={p} result={view.results.get(p.id)} live={running} />
+    {@const whose = p.author ?? threadOwner}
+    <!-- Whose memory it went to: the member the run was for. -->
+
+    <Remembered call={p} result={view.results.get(p.id)} live={running} of={whose && whose !== me ? nameOf(whose) : null} />
   {:else if p.type === 'tool_call' && suggestionId(p, view.results.get(p.id))}
     <SkillSuggestion call={p} result={view.results.get(p.id)} id={suggestionId(p, view.results.get(p.id))} live={running} />
   {:else if p.type === 'tool_call' && pullRequest(p, view.results.get(p.id))}

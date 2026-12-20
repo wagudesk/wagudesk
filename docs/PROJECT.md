@@ -541,7 +541,9 @@ before the switch; the code is the reference).
   `tools` (OpenAI function definitions; from a conversation: the names
   and argument names seen, no schema), `messages` (OpenAI chat
   completions: `user`, `assistant` with `tool_calls` and the `model` that
-  answered when known, `tool` with `tool_call_id`, `error: true` when the
+  answered when known (never an alias such as the team's OpenRouter
+  preset `@preset/…`: then the runs' model when there was only one,
+  `trajectory::answered_by`), `tool` with `tool_call_id`, `error: true` when the
   call failed or was refused; `system` only in the standard cases),
   `expected` {tools (called, in order), forbidden_tools, answer, note},
   `redactions` {secrets, emails, phones, results_cut}. Standard cases:
@@ -614,7 +616,10 @@ before the switch; the code is the reference).
   only the run's member steers or stops it (the owner may stop any). Not
   for an invitee: deleting, sharing, the follow-up, sub-agents
   (`subtasks::parent_of`).
-  Each message says who wrote it (`author`, on the API and the stream).
+  Each message says who wrote it (`author`, on the API and the stream);
+  the page shows the names as long as the thread is shared or someone
+  other than its owner wrote in it (after her invitation is taken back
+  or she left too).
   Notifications: an invitation (`shared`), a follow-up (`follow`), and
   who follows it up (else the owner) hears of the end of a run someone
   else asked for (`notify::also_told`); pushed to all her devices for
@@ -1784,7 +1789,10 @@ files (M11); a memory in cards has the card editor (« Memory as cards »).
 Same rules and functions as the tools (memory.rs). In the chat, a write
 to the member's own memory shows as a « Retenu » card (file, passage)
 with « Oublier » (the same revert, through the API, not the model): it
-reads the tool's result `<path>: saved (<commit>)`. Sub-agents (M9, none
+reads the tool's result `<path>: saved (<commit>)`. In a shared thread
+the card is only its run's member's (the message's `author`): for
+anyone else, no « Oublier » nor « Voir dans Mémoire », « Dans la
+mémoire de <nom> » instead. Sub-agents (M9, none
 yet): `/mcp/memory-ro` has no write tools (`memory::READ_ONLY`, `WRITES`);
 `tools::Source::set_for(owner, false)` points the `memory` server there
 and lists only the reads, keeps only mcp-git's reads (`GIT_READS`: the
