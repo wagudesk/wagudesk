@@ -74,7 +74,17 @@ pub fn router(app: Arc<App>) -> Router {
         None => r,
     };
     // Personal API tokens (tokens.rs): a token's request becomes its member's, within its scope.
-    r.layer(axum::middleware::from_fn_with_state(app, crate::tokens::guard))
+    let r = r.layer(axum::middleware::from_fn_with_state(app, crate::tokens::guard));
+    // No other page may frame the chat (clickjacking: the gates' buttons;
+    // the page's CSP is a <meta>, where frame-ancestors does nothing). On
+    // every answer unless a route set its own: the workspace's frames
+    // (vm/mod.rs) are framed by the chat itself ('self', SAMEORIGIN).
+    use axum::http::{HeaderName, HeaderValue, header};
+    use tower_http::set_header::SetResponseHeaderLayer;
+    let unless_set = |name: HeaderName, value: &'static str| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));
+    r.layer(unless_set(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"))
+        .layer(unless_set(header::X_FRAME_OPTIONS, "DENY"))
+        .layer(unless_set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
 }
 
 /// The chat page (ui/build): its files, index.html for any other path (a

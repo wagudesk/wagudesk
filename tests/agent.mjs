@@ -660,6 +660,9 @@ try {
   let r = await fetch(`${BASE}/vm/frame.html`)
   check(r.status === 200 && (await r.text()).includes('FRAME') && /wasm-unsafe-eval/.test(r.headers.get('content-security-policy') || '') && r.headers.get('cross-origin-embedder-policy') === 'require-corp',
     'frame served with its own CSP, cross-origin isolated', [r.status, r.headers.get('content-security-policy')])
+  // #39: the chat frames it: 'self' kept, not the chat's 'none'.
+  check(/frame-ancestors 'self'/.test(r.headers.get('content-security-policy') || '') && !/'none'/.test(r.headers.get('content-security-policy').split('frame-ancestors')[1]) && r.headers.get('x-frame-options') === 'SAMEORIGIN',
+    'i39: the workspace frame may be framed by the chat only (frame-ancestors self, SAMEORIGIN)', [r.headers.get('content-security-policy'), r.headers.get('x-frame-options')])
   const vmMcp = (bearer) => fetch(`${BASE}/mcp/vm`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
@@ -6619,6 +6622,16 @@ tools = ["search"]
   await sleep(50)
   x = await call('GET', '/api/v1/trajectories/standard.jsonl', 'ana')
   check(x.status === 404, `B24: the module off again: no route (${x.status})`)
+
+  // #39: no other page may frame the chat: the headers (a <meta> CSP cannot
+  // say frame-ancestors), on the page and the API.
+  for (const i39Path of ['/', '/api/v1/me', '/api/v1/threads']) {
+    const i39r = await fetch(`${BASE}${i39Path}`, { headers: H('ana') })
+    const i39h = ['content-security-policy', 'x-frame-options', 'x-content-type-options'].map((k) => i39r.headers.get(k))
+    check(i39h[0] === "frame-ancestors 'none'" && i39h[1] === 'DENY' && i39h[2] === 'nosniff', `i39: ${i39Path}: frame-ancestors 'none', X-Frame-Options DENY, nosniff (${i39r.status})`, i39h)
+  }
+  const i39dl = await fetch(`${BASE}/api/v1/nope`, { headers: H('ana') })
+  check(i39dl.headers.get('x-frame-options') === 'DENY', `i39: an unknown path too (${i39dl.status})`, i39dl.headers.get('x-frame-options'))
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)
