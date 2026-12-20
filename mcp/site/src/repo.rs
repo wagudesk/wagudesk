@@ -193,7 +193,8 @@ fn hugo(cfg: &Cfg, source: &Path, dest: &Path, base_url: &str, cache: &str) -> R
         .arg(cfg.work.join(cache));
     let r = output(c, "hugo build").map(|_| ());
     let _ = fs::remove_file(&conf);
-    r.map_err(|e| anyhow!("{}", tidy(source, &format!("{e:#}"))))
+    r.map_err(|e| anyhow!("{}", tidy(source, &format!("{e:#}"))))?;
+    crate::favicon::ensure(source, dest).context("favicon.ico")
 }
 
 /// Hugo errors name container paths: show them relative to the site.

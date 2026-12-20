@@ -495,7 +495,9 @@ impl ToolApproval<Session> for Gate {
         let mut out = Vec::with_capacity(requests.len());
         for r in requests {
             out.push(match r.tool_call.as_ref() {
-                Ok(c) if rules[..base].iter().any(|rule| asks(rule, &c.name, c.arguments.as_ref())) => ApprovalDecision::Ask { prompt: None },
+                Ok(c) if rules[..base].iter().any(|rule| asks(rule, &c.name, c.arguments.as_ref())) => ApprovalDecision::Ask {
+                    prompt: crate::publish_gate::is_publish(&c.name).then(|| crate::publish_gate::prompt(conv, c.arguments.as_ref())).flatten(),
+                },
                 Ok(c) if imported && (rules[base..].iter().any(|rule| asks(rule, &c.name, c.arguments.as_ref())) || crate::skill_guard::connector(&self.0, &c.name)) => {
                     ApprovalDecision::Ask { prompt: Some(crate::skill_guard::PROMPT.to_string()) }
                 }

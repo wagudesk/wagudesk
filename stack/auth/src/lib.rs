@@ -3,7 +3,7 @@
 //! Public, at AUTH_PUBLIC_URL (auth.<domain>): the sign-in page (one button
 //! per OpenID Connect provider: Infomaniak, Google; and, for a team, its
 //! own logins and passwords: bcrypt hashes from wgd, at most 5 failures per
-//! login in 15 min), the provider's return, the user's teams, sign-out.
+//! account in 15 min, its login and email together), the provider's return, the user's teams, sign-out.
 //! Its own session: cookie `wgd_sso`, host-only. Pages: ui/auth (SvelteKit,
 //! web.rs) on a JSON API (api.rs).
 //!
@@ -182,7 +182,7 @@ struct App {
     http: reqwest::Client,
     /// Tickets already used (jti -> exp): each works once.
     used: Mutex<HashMap<String, u64>>,
-    /// Password failures per team/login: (count, since).
+    /// Password failures per team/account (api.rs `fail_key`): (count, since).
     fails: Mutex<HashMap<String, (u32, u64)>>,
     /// bcrypt of a random string (cost as wgd's): checked when the login is
     /// unknown, so both cases take the same time.

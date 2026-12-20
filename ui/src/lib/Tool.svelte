@@ -22,6 +22,12 @@
   // The display mode ("ouvert": details open) sets it; a click still toggles.
   // A routine's report opens by itself: it is the result, not a detail.
   $effect(() => { open = expanded || (isRoutine(call.name) && !!result) })
+  // A publication's card (agent/src/publish_gate.rs): its last line
+  // « Aperçu : <url> » becomes a link.
+  const gatePrompt = $derived.by(() => {
+    const m = /\nAperçu : (https?:\/\/\S+)$/.exec(gate?.prompt || '')
+    return m ? { text: gate.prompt.slice(0, m.index), preview: m[1] } : { text: gate?.prompt || '', preview: null }
+  })
   let busy = $state(false)
   const args = $derived(argLines(call.args))
   // A file handed to the user (vm_get): its download, even if the answer forgets the link.
@@ -38,7 +44,8 @@
     <div class="gate">
       <div class="gate-head"><Icon name="shield" size={16} /> <strong>{t.label}</strong>{#if t.server}<span class="srv">{t.server}</span>{/if}</div>
       <!-- A gate's own words when it has some (a procedure's: agent/src/procedure.rs). -->
-      <p>{gate?.prompt || 'L\'assistant demande votre accord avant de continuer.'}</p>
+      <p>{gatePrompt.text || 'L\'assistant demande votre accord avant de continuer.'}</p>
+      {#if gatePrompt.preview}<p class="gate-link"><a href={gatePrompt.preview} target="_blank" rel="noopener noreferrer" data-testid="gate-preview"><Icon name="external" size={14} /> Voir l'aperçu</a></p>{/if}
       {#if args.length}
         <dl>{#each args as [k, v]}<dt>{k}</dt><dd>{v}</dd>{/each}</dl>
       {/if}
@@ -98,6 +105,7 @@
   .gate-head { display: flex; align-items: center; gap: 8px; color: var(--accent-text); }
   .gate-head strong { color: var(--ink); }
   .gate p { margin: 6px 0 8px; color: var(--muted); }
+  .gate-link a { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-text); font-weight: 500; }
   .gate dl { background: var(--wg-code-bg); border: 1px solid var(--wg-code-line); border-radius: var(--wg-radius-sm); padding: 8px 10px; }
   .gate-actions { display: flex; gap: 8px; }
   .dl { display: inline-flex; align-items: center; gap: 6px; margin: 0 10px 8px 38px; padding: 4px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-text); font-size: 13px; font-weight: 550; text-decoration: none; }

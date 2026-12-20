@@ -805,7 +805,10 @@ before the switch; the code is the reference).
     headers limited to `accept`, `accept-language`, `content-type`. HTML
     comes back as text (title, headings, lists, links as `[address]`,
     image alts; scripts and styles dropped). GET without asking; any other
-    method is in `ALWAYS_ASK` (`http_fetch+method!=GET`).
+    method is in `ALWAYS_ASK` (`http_fetch+method!=GET`). A refusal names
+    the host typed, never the address a name resolves to (the model would
+    repeat an internal one); this server's own address is said to be the
+    server's, not « private ».
     A tool of the agent's own servers (built-in, memory, code workspace,
     browser, connectors) that panics answers with an error (`guard.rs`,
     logged `tool panicked`) instead of leaving the conversation running
@@ -1071,8 +1074,9 @@ the only state is the list of signed-out cookies (below).
   "Identifiant et mot de passe" on the sign-in page (a team given: logins
   are per team). wgd-auth checks it itself against bcrypt hashes in
   users.json (from gopass `<id>/login/<login>`, 16 chars min. when
-  public; the login or the email), 5 failures per login in 15 min at most,
-  the same time for an unknown login; then the same hand-off as a
+  public; the login or the email), 5 failures per account in 15 min at
+  most (its login and its email count together; an unknown name, by the
+  text typed, is held after as many), the same time for an unknown login; then the same hand-off as a
   provider (the page posts JSON to `/api/password`, then goes to `/go`).
   For people without an Infomaniak or Google account under their address.
 - **Look** (`ui/auth/`, SvelteKit, built into the image and served by
@@ -1526,9 +1530,9 @@ or an admin.
 | `page_edit proposal path [set] [unset] [body] [create] [summary]` | merge front matter fields (`null` removes), replace the body; `set` also accepted as a JSON string |
 | `piece_upsert proposal collection slug [set] [body] [summary]` | a product in `creations/<collection>/`; `price` must be a number (CHF); whole floats stored as integers |
 | `page_delete proposal path` | not the home page, not a section that still has pages |
-| `proposal_preview proposal` | Hugo build to `/www/preview/<token>/` (token: 128 random bits, kept for the proposal), returns `https://preview-<id>.<domain>/<token>/` and the changed files |
+| `proposal_preview proposal` | Hugo build (every build: a default `favicon.ico`, a dot in `params.theme.accent_deep`, when the site has none: `favicon.rs`) to `/www/preview/<token>/` (token: 128 random bits, kept for the proposal), returns `https://preview-<id>.<domain>/<token>/` and the changed files |
 | `proposal_list` | for an admin choosing: each proposal's author(s), age, kind (content / DESIGN), changed files, preview link and whether it is OUTDATED, whether the live site moved since |
-| `proposal_publish proposal` | admin/owner only; mcp-git makes the merge commit (not applied), mcp-site **builds it into a new release (failure: nothing published)**, then `main` moves to it only if it did not move meanwhile (pushed by mcp-git), then `current` switches; the proposal and its preview are removed |
+| `proposal_publish proposal` | admin/owner only; mcp-git makes the merge commit (not applied), mcp-site **builds it into a new release (failure: nothing published)**, then `main` moves to it only if it did not move meanwhile (pushed by mcp-git), then `current` switches; the proposal and its preview are removed. Its confirmation card (agent `publish_gate.rs`) gives the proposal's title and a « Voir l'aperçu » link, read from this conversation's `proposal_start` / `proposal_preview` / `publication_revert` results |
 | `proposal_discard proposal` | its author or an admin; remove the branch (also on GitHub), the preview |
 | `site_history` | the last 15 changes of `main` (first parent: one per publication) |
 | `publication_revert commit` | a new proposal whose commit undoes a publication (mcp-git: `merge-tree` against its first parent; checked); previewed and published like any other |

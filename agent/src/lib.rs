@@ -68,6 +68,7 @@ mod models;
 mod mqtt;
 mod notify;
 mod procedure;
+mod publish_gate;
 mod push;
 mod schedule;
 mod search;
