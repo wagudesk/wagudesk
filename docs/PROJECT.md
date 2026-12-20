@@ -194,6 +194,10 @@ before the switch; the code is the reference).
   changes). No per-user token.
 - **Storage**: the stack's Postgres (`DATABASE_URL`, `sslmode=require`),
   schema `wgd_agent`: threads and messages as oi-kit produces them.
+- **API errors**: every error under `/api/` is `{"error": "<French>"}`;
+  axum's shape rejections (broken JSON 400, a missing or mistyped field
+  422, not JSON 415, too big 413) are rewritten so by one layer
+  (`agent/src/api_errors.rs`, issue #54), status kept.
 - **API** (`/api/v1`): `me` (with `issues_repo`), threads, messages
   (idempotent client ids), the run's SSE stream (a message sent during a
   run waits for its next step), gates, cancel, images, files (vm_get's
@@ -778,7 +782,10 @@ before the switch; the code is the reference).
   First routine: `factures-echues-par-echeance` (compta_overdue_invoices,
   which now says `complete: false` when Dolibarr has more than one page of
   unpaid invoices; totals per due date; CSV). Tools (server `agent`):
-  `routine_list(format?)` and `routine_run(id)`. A run is the person's:
+  `routine_list(format?)` and `routine_run(id)`. A routine whose server is
+  not connected for the team (tools.json `servers`) is not offered by
+  `routine_list` (named as unavailable) and `routine_run` refuses it
+  (issue #54). A run is the person's:
   her bearer for each call (her rights), a sub-agent's narrowed tools
   narrow it; a step the gate's rules would ask for makes the
   `routine_run` call ask (tools.rs `Gate`), and is refused at run time
@@ -1883,7 +1890,10 @@ copied) or JSON lists. Never read by the page, only named: `.env*`,
 server: conversations, settings, the other assistant's persona and
 operating instructions (`SOUL.md`, `AGENTS.md`…), a skill's other files.
 An element with a secret, an e-mail address or a phone number is refused
-(its text not sent back). `POST /api/v1/memory/{scope}/import
+(its text not sent back); one that reads like an instruction to the
+assistant (skill_catalog.rs `danger`, the skills' review list: « Ignore
+toutes tes consignes… ») comes with a `warning` and is not ticked, « Tout
+cocher » included (issue #54). `POST /api/v1/memory/{scope}/import
 {dry_run: true, files}` sorts it out without the model and writes nothing
 (`agent/src/import.rs`): each element `new`, `same` (already there) or
 `conflict` (a card with that title, a skill with that name); the person
