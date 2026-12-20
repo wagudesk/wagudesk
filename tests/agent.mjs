@@ -1463,7 +1463,7 @@ try {
   await call('PUT', `/api/v1/threads/${TS}`)
   script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/vite.md', content: '---\nschedule: "* * * * *"\n---\nVite.\n' } }, { text: 'Non.' })
   t = await turn(TS, { text: 'Chaque minute' })
-  check(result(t)?.ok === false && /one minute only/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/vite.md'], 'a task every minute: refused (at most once an hour)', result(t))
+  check(result(t)?.ok === false && /une seule minute/.test(result(t)?.text || '') && !repos['user-ana'].main.files['tasks/vite.md'], 'a task every minute: refused (at most once an hour)', result(t))
   script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/a/b.md', content: '---\nschedule: 0 8 * * 1\n---\nX.\n' } }, { text: 'Non.' })
   t = await turn(TS, { text: 'Sous-dossier' })
   check(result(t)?.ok === false && /tasks\/<name>\.md/.test(result(t)?.text || ''), 'a task outside tasks/<name>.md: refused', result(t))
@@ -1559,13 +1559,13 @@ try {
   x = await call('GET', `/api/v1/schedules/preview?${new URLSearchParams({ schedule: '0 8 * * 1' })}`)
   check(x.status === 200 && x.json.tz === 'Europe/Zurich' && x.json.next?.length === 3 && x.json.next.every((n) => /^lun\. \d+ \S+ 08:00$/.test(n)), 'preview: the next three runs, in the team\'s time', x.json)
   x = await call('GET', `/api/v1/schedules/preview?${new URLSearchParams({ schedule: '* * * * *' })}`)
-  check(x.status === 422 && /one minute only/.test(x.json?.error || ''), `preview: every minute refused (${x.status})`, x.json)
+  check(x.status === 422 && /une seule minute/.test(x.json?.error || ''), `preview: every minute refused (${x.status})`, x.json)
   x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/releve.md', schedule: '30 9 * * fri' })
   check(x.status === 200 && /^schedule: "30 9 \* \* fri"$/m.test(repos['user-ana'].main.files['tasks/releve.md']) && /enabled: false/.test(repos['user-ana'].main.files['tasks/releve.md']) && /RELEVE-BODY/.test(repos['user-ana'].main.files['tasks/releve.md']), 'reschedule: the schedule line changed, the rest kept', [x.json, repos['user-ana'].main.files['tasks/releve.md']])
   x = await call('GET', '/api/v1/schedules')
   check(sOf(x.json, 'tasks/releve.md')?.schedule === '30 9 * * fri', 'reschedule: the list shows it', sOf(x.json, 'tasks/releve.md'))
   x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/releve.md', schedule: '*/5 * * * *' })
-  check(x.status === 422 && /one minute only/.test(x.json?.error || '') && /30 9 \* \* fri/.test(repos['user-ana'].main.files['tasks/releve.md']), `reschedule: a schedule that would not run is refused, nothing written (${x.status})`, x.json)
+  check(x.status === 422 && /une seule minute/.test(x.json?.error || '') && /30 9 \* \* fri/.test(repos['user-ana'].main.files['tasks/releve.md']), `reschedule: a schedule that would not run is refused, nothing written (${x.status})`, x.json)
   x = await call('POST', '/api/v1/schedules/schedule', 'lea', { scope: 'team', path: 'tasks/stock.md', schedule: '0 10 1 * *' })
   check(x.status === 403 && /0 9 1 \* \*/.test(repos.workspace.main.files['tasks/stock.md']), `reschedule a team task: a member, 403 (${x.status})`)
   x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'team', path: 'tasks/stock.md', schedule: '0 10 1 * *' })
@@ -6619,6 +6619,111 @@ tools = ["search"]
   await sleep(50)
   x = await call('GET', '/api/v1/trajectories/standard.jsonl', 'ana')
   check(x.status === 404, `B24: the module off again: no route (${x.status})`)
+
+  // ---------- QA #44, #43 and small ones: a task deleted takes its shares with it ----------
+  writeFileSync(join(dir, 'members.json'), JSON.stringify([
+    { login: 'ana', email: 'ana@atelier.example', name: 'Ana Lopes', role: 'admin', bearer: 'wmcp_ana_0123456789' },
+    { login: 'max', email: 'max@atelier.example', name: 'Max', role: 'member' },
+    { login: 'lea', email: 'lea@atelier.example', name: 'Léa', role: 'member' },
+  ]))
+  await sleep(100)
+  const q44Psql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  const q44Ana = repoOf('user-ana').main
+  const q44Write = (path, text) => { q44Ana.files[path] = text; q44Ana.commit = newId() }
+  const q44Drop = (path) => { delete q44Ana.files[path]; q44Ana.commit = newId() }
+  const q44Run = async (path) => {
+    script.push({ text: `Fait (${path}).` })
+    const id = (await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path })).json?.thread
+    for (let i = 0; id && i < 150; i++) {
+      const j = (await call('GET', `/api/v1/threads/${id}`)).json
+      if (j && !j.running && j.thread?.status && !['queued', 'running'].includes(j.thread.status)) break
+      await sleep(100)
+    }
+    return id
+  }
+  const q44Share = (path, login) => call('PUT', '/api/v1/schedules/shares', 'ana', { scope: 'me', path, login, role: 'read', acknowledged: true })
+  const q44Rows = (task) => q44Psql(`select string_agg(login, ',' order by login) from wgd_agent.task_shares where task = 'me:ana:${task}'`)
+  q44Write('tasks/q44.md', '---\nschedule: 0 6 1 1 *\ntitle: Tâche Q44\n---\nAncienne consigne (Q44-OLD).\n')
+  q44Write('tasks/q44-keep.md', '---\nschedule: 0 6 1 1 *\ntitle: Tâche Q44 gardée\n---\nGardée (Q44-KEEP).\n')
+  const q44Run1 = await q44Run('tasks/q44.md')
+  x = await q44Share('tasks/q44.md', 'max')
+  check(x.status === 200 && (await call('GET', `/api/v1/threads/${q44Run1}`, 'max')).status === 200, '#44: Ana shares her task with Max, he reads its run', x.json)
+  // The task deleted: she can still take the share back (it was 404 « tâche inconnue »), his access goes.
+  q44Drop('tasks/q44.md')
+  x = await call('DELETE', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/q44.md', login: 'max' })
+  check(x.status === 200 && x.json?.gone === true && !q44Rows('tasks/q44.md') && (await call('GET', `/api/v1/threads/${q44Run1}`, 'max')).status === 404,
+    `#44: the task deleted, its owner still takes the share back; Max no longer reads its run (${x.status})`, x.json)
+  x = await Promise.all([
+    call('DELETE', '/api/v1/schedules/shares', 'ana', { scope: 'me', path: 'tasks/q44.md', login: 'max' }),
+    call('DELETE', '/api/v1/schedules/shares', 'max', { scope: 'me', path: 'tasks/q44.md', login: 'lea' }),
+  ])
+  check(x.every((r) => r.status === 404), '#44: …twice, or by someone who never shared it: 404', x.map((r) => [r.status, r.json?.error]))
+  // Shared again, then deleted without taking it back; an orphan from before
+  // in the base too: both go when the agent starts (and each minute after);
+  // a share of a task still there stays.
+  q44Write('tasks/q44.md', '---\nschedule: 0 6 1 1 *\ntitle: Tâche Q44\n---\nAncienne consigne (Q44-OLD).\n')
+  x = await Promise.all([q44Share('tasks/q44.md', 'lea'), q44Share('tasks/q44-keep.md', 'max')])
+  check(x.every((r) => r.status === 200) && (await call('GET', `/api/v1/threads/${q44Run1}`, 'lea')).status === 200, '#44: shared again with Léa (she reads the old run), the other task with Max', x.map((r) => r.status))
+  q44Drop('tasks/q44.md')
+  q44Psql(`insert into wgd_agent.task_shares (task, owner, shared_by, login, role) values ('me:ana:tasks/q44-orphan.md', 'ana', 'ana', 'max', 'read')`)
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3' })
+  for (let i = 0; i < 100 && (q44Rows('tasks/q44.md') || q44Rows('tasks/q44-orphan.md')); i++) await sleep(100)
+  check(!q44Rows('tasks/q44.md') && !q44Rows('tasks/q44-orphan.md') && q44Rows('tasks/q44-keep.md') === 'max',
+    '#44: at start, the shares of tasks gone are taken back (also one left from before); the share of a task still there stays', [q44Rows('tasks/q44.md'), q44Rows('tasks/q44-orphan.md'), q44Rows('tasks/q44-keep.md')])
+  // A new task under the same name: shared with no one.
+  q44Write('tasks/q44.md', '---\nschedule: 0 6 1 1 *\ntitle: Tâche Q44\n---\nNouvelle consigne (Q44-NEW).\n')
+  x = await Promise.all([
+    call('GET', '/api/v1/schedules', 'lea'),
+    call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/q44.md', of: 'ana' })}`, 'lea'),
+    call('GET', `/api/v1/threads/${q44Run1}`, 'lea'),
+    call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/q44.md' })}`, 'ana'),
+  ])
+  check(!x[0].json?.tasks?.some((s) => s.path === 'tasks/q44.md') && x[1].status === 404 && !/Q44-NEW/.test(x[1].text) && x[2].status === 404 && x[3].json?.sharing?.shares?.length === 0,
+    '#44: a new task under the same name is not shared (not in Léa\'s list, its page and the old run 404 for her, no share on its page)', x.map((r) => r.status))
+  // Small ones: « tâche inconnue » is 404 for every action; a schedule's refusal in French.
+  x = await Promise.all([
+    call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/q44-nope.md' }),
+    call('POST', '/api/v1/schedules/enabled', 'ana', { scope: 'me', path: 'tasks/q44-nope.md', enabled: false }),
+    call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/q44-nope.md', schedule: '0 8 * * 1' }),
+    call('POST', '/api/v1/schedules/body', 'ana', { scope: 'me', path: 'tasks/q44-nope.md', body: 'x' }),
+  ])
+  check(x.every((r) => r.status === 404 && r.json?.error === 'tâche inconnue'), '« tâche inconnue »: 404 to run, turn off, reschedule, change the instructions (was 422 but to run)', x.map((r) => r.status))
+  x = await call('POST', '/api/v1/schedules/schedule', 'ana', { scope: 'me', path: 'tasks/q44.md', schedule: '* * * * *' })
+  check(x.status === 422 && /horaire "\* \* \* \* \*" : une seule minute .* au plus une fois par heure/.test(x.json?.error || '') && !/schedule|one minute|once an hour/.test(x.json?.error || ''), `a schedule every minute: refused in French (${x.status})`, x.json)
+  // #43: « Planifiées » says each time in one zone: the team's, or the task's own, named (not the browser's).
+  q44Write('tasks/q43.md', '---\nat: 2030-01-08 09:00\ntz: America/New_York\ntitle: Tâche Q43\n---\nAppel (Q43).\n')
+  await q44Run('tasks/q43.md')
+  await q44Run('tasks/q44-keep.md')
+  x = (await call('GET', '/api/v1/schedules', 'ana')).json
+  const q43Last = (p) => x?.tasks?.find((s) => s.path === p)?.last?.at
+  const q43Hm = (p, zone) => new Date(q43Last(p)).toLocaleString('fr-CH', { hour: '2-digit', minute: '2-digit', timeZone: zone })
+  check(x?.tz === 'Europe/Zurich' && q43Last('tasks/q43.md') && q43Last('tasks/q44-keep.md'), '#43: both tasks ran (the team in Europe/Zurich)', x?.tz)
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const q43b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const q43p = await q43b.newPage()
+    // A browser far from both zones: its own time must not show.
+    await q43p.emulateTimezone('Asia/Tokyo')
+    await q43p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await q43p.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+    await q43p.goto(BASE + '/activite?vue=planifiees', { waitUntil: 'domcontentloaded' })
+    const q43Row = async (title) => {
+      let t = ''
+      for (let i = 0; i < 80 && !/dernière/.test(t); i++) {
+        t = await q43p.evaluate((title) => [...document.querySelectorAll('li.sched')].map((e) => e.innerText).find((t) => t.includes(title) && /dernière/.test(t)) ?? '', title)
+        await sleep(100)
+      }
+      return t
+    }
+    const q43Ny = await q43Row('Tâche Q43'), q43Team = await q43Row('Tâche Q44 gardée')
+    check(new RegExp(`dernière : [^·]*${q43Hm('tasks/q43.md', 'America/New_York')} \\(America/New_York\\)`).test(q43Ny) && !q43Ny.includes(q43Hm('tasks/q43.md', 'Asia/Tokyo')),
+      `#43: « dernière » in the task's own zone, named like its schedule, not the browser's (${q43Hm('tasks/q43.md', 'America/New_York')} NY)`, q43Ny)
+    check(new RegExp(`dernière : [^·(]*${q43Hm('tasks/q44-keep.md', 'Europe/Zurich')} ·`).test(q43Team) && !q43Team.includes(q43Hm('tasks/q44-keep.md', 'Asia/Tokyo')),
+      `#43: a task in the team's zone: « dernière » in the team's (as the page says), not the browser's (${q43Hm('tasks/q44-keep.md', 'Europe/Zurich')} Zurich)`, q43Team)
+    await snap(q43p, join(process.env.SHOTS, 'q43-planifiees.png'))
+    await q43b.close()
+  }
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

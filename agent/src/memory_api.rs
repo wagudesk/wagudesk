@@ -418,7 +418,13 @@ async fn card_action(State(app): St, Path((scope, rest)): Path<(String, String)>
     let Ok(req) = serde_json::from_value::<PageCardReq>(body) else { return err(StatusCode::BAD_REQUEST, "expect, title, kind, body, tags (une liste), pin (oui ou non)") };
     let what = if action == "delete" { PageWrite::Delete(id) } else { PageWrite::Edit(id) };
     match mem.page_card(scope, &m, &app.members.get(), what, req).await {
-        Ok(v) => Json(v).into_response(),
+        Ok(v) => {
+            // A task deleted: its shares go now, not at the scheduler's next look (#44).
+            if action == "delete" && id.starts_with("tache/") {
+                crate::schedule::forget_gone_shares(&app).await;
+            }
+            Json(v).into_response()
+        }
         Err(e) => page(e),
     }
 }

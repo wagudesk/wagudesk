@@ -231,7 +231,9 @@ before the switch; the code is the reference).
   run). `GET /api/v1/schedules`, `POST /api/v1/schedules/run` (« Lancer
   maintenant »: the owner, or an admin for the team's), `POST
   /api/v1/schedules/enabled` (one's own; the team's: an admin); the page
-  « Tâches » shows them (« Planifiées »). The runs of a team task: its
+  « Tâches » shows them (« Planifiées »: the next and last runs in the
+  team's time, or in the task's own zone, named, never the browser's,
+  #43; an unknown task is 404 for every action). The runs of a team task: its
   owner and the admins see the last one (M4), the thread opens for the
   owner only. `scripts/` is kept, not run (needs the server VM, lot 4).
   The same loop deletes the threads of a login gone from the members for
@@ -586,7 +588,14 @@ before the switch; the code is the reference).
   `owner`, settled like any revocation): its instructions and every run of it that ran
   as `owner`, past and to come; `PUT|DELETE /api/v1/schedules/shares`, `GET
   /schedules/task?…&of=<her>` for an invitee, `GET /schedules` lists it
-  with `of`, `shared`). The task keeps running as its owner (her rights,
+  with `of`, `shared`). A task deleted takes its invitations with it
+  (#44): the scheduler's loop, each minute and at start, takes back the
+  shares of every task whose file is gone (`schedule::forget_gone_shares`,
+  per memory, only one that answered; settled like any revocation), and a
+  task card deleted from the memory page does it at once; a new task under
+  the same name starts shared with no one. Until then its owner (an admin,
+  for a team task) still takes a share of a task gone back: `DELETE` answers
+  `{gone: true}`. The task keeps running as its owner (her rights,
   her memory); its gates wait for her. A sub-agent is never shared alone:
   whoever may open its parent reads it (read only). Every access check
   reads the view `wgd_agent.shared_access` (thread, login, role,

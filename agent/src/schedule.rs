@@ -109,17 +109,25 @@ const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "au
 const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 fn field(s: &str, lo: u32, hi: u32, names: &[&str], what: &str) -> Result<(u64, bool), String> {
+    // The field as the person reads it (these errors are shown on the page).
+    let name = match what {
+        "minute" => "minute",
+        "hour" => "heure",
+        "day of month" => "jour du mois",
+        "month" => "mois",
+        _ => "jour de la semaine",
+    };
     let num = |t: &str| -> Result<u32, String> {
         let t = t.to_ascii_lowercase();
         if let Some(i) = names.iter().position(|n| *n == t) {
             return Ok(i as u32 + if names.len() == 12 { 1 } else { 0 });
         }
-        t.parse::<u32>().map_err(|_| format!("{what}: {t:?} is not a number"))
+        t.parse::<u32>().map_err(|_| format!("horaire, {name} : {t:?} n'est pas un nombre"))
     };
     let mut bits = 0u64;
     for item in s.split(',') {
         let (range, step) = match item.split_once('/') {
-            Some((r, st)) => (r, st.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| format!("{what}: step {st:?}"))?),
+            Some((r, st)) => (r, st.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| format!("horaire, {name} : pas de {st:?} invalide"))?),
             None => (item, 1),
         };
         let (a, b) = if range == "*" {
@@ -133,7 +141,7 @@ fn field(s: &str, lo: u32, hi: u32, names: &[&str], what: &str) -> Result<(u64, 
         // Sunday is 0 or 7.
         let (a, b) = if what == "day of week" { (a, b.min(7)) } else { (a, b) };
         if a < lo || b > hi.max(if what == "day of week" { 7 } else { hi }) || a > b {
-            return Err(format!("{what}: {range:?} out of {lo}-{hi}"));
+            return Err(format!("horaire, {name} : {range:?} hors de {lo}-{hi}"));
         }
         let mut v = a;
         while v <= b {
@@ -157,12 +165,12 @@ impl Cron {
         };
         let f: Vec<&str> = expanded.split_whitespace().collect();
         if f.len() != 5 {
-            return Err(format!("schedule {s:?}: five fields (minute hour day month weekday), e.g. \"0 8 * * 1\" for Mondays at 8:00"));
+            return Err(format!("horaire {s:?} : cinq champs (minute heure jour mois jour-de-la-semaine), par exemple \"0 8 * * 1\" pour le lundi à 8 h"));
         }
         let (min, _) = field(f[0], 0, 59, &[], "minute")?;
         // Once an hour at most: each run costs the team's credit.
         if min.count_ones() != 1 {
-            return Err(format!("schedule {s:?}: one minute only (e.g. 0 or 30): a task runs at most once an hour"));
+            return Err(format!("horaire {s:?} : une seule minute (par exemple 0 ou 30) : une tâche tourne au plus une fois par heure"));
         }
         let (hour, _) = field(f[1], 0, 23, &[], "hour")?;
         let (dom, dom_any) = field(f[2], 1, 31, &[], "day of month")?;
@@ -767,6 +775,43 @@ pub(crate) async fn all_defs(app: &App) -> Vec<Result<Def, (String, Option<Strin
     out
 }
 
+/// The invitations to tasks whose file is gone go (#44): the team's
+/// memory and each member's own, each only when it could be read (a
+/// memory that does not answer keeps its shares). Each invitee loses the
+/// runs they opened (share::settle) and her lists are told. The loop runs
+/// it each minute (so also at start: shares left from before go), and a
+/// task card deleted from the page runs it at once.
+pub async fn forget_gone_shares(app: &Arc<App>) {
+    let Some(mem) = app.memory.clone() else { return };
+    let mut scopes: Vec<(String, Option<String>)> = vec![("team:".into(), None)];
+    scopes.extend(app.members.get().iter().map(|m| (format!("me:{}:", m.login), Some(m.login.clone()))));
+    for (prefix, login) in scopes {
+        let paths = match mem.task_paths(login.as_deref()).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(prefix, "task shares: memory not read: {e}");
+                continue;
+            }
+        };
+        let alive: Vec<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
+        let (opened, gone) = match app.db.forget_gone_task_shares(&prefix, &alive).await {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::warn!(prefix, "task shares: {e:#}");
+                continue;
+            }
+        };
+        for (thread, l) in opened {
+            let owner: Option<String> = sqlx::query_scalar("select owner from wgd_agent.threads where id = $1").bind(thread).fetch_optional(app.db.pool()).await.ok().flatten();
+            crate::share::settle(app, &[thread], &l, owner.as_deref().unwrap_or("")).await;
+        }
+        for (key, l) in gone {
+            tracing::info!(task = key, login = l, "task gone: its share taken back");
+            app.tasks.send_to(&l, "threads", json!({ "task": key, "revoked": true }));
+        }
+    }
+}
+
 /// The keys (`team:<path>`) of the team's tasks `login` is in charge of
 /// now (their `owner:`): the journal shows her their runs (journal.rs).
 pub async fn team_tasks_of(app: &App, login: &str) -> Vec<String> {
@@ -921,6 +966,7 @@ pub fn spawn(app: Arc<App>) {
             };
             last = Some(minute);
             let defs = all_defs(&app).await;
+            forget_gone_shares(&app).await;
             let mut m = from;
             while m <= minute {
                 for d in defs.iter().flatten().filter(|d| d.enabled) {
@@ -994,6 +1040,13 @@ pub fn router(app: Arc<App>) -> Router {
 
 fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
+}
+
+/// A change the memory refused: 422, but an unknown task is 404 like
+/// everywhere else (def_of).
+fn refused(e: &str) -> Response {
+    let code = if e == "tâche inconnue" { StatusCode::NOT_FOUND } else { StatusCode::UNPROCESSABLE_ENTITY };
+    err(code, e)
 }
 
 fn is_admin(m: &Member) -> bool {
@@ -1160,7 +1213,7 @@ async fn enabled(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Which>
     let scope = if w.scope == "team" { Scope::Team } else { Scope::Me };
     match mem.set_task_enabled(scope, &m, &w.path, on).await {
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
-        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        Err(e) => refused(&e),
     }
 }
 
@@ -1184,7 +1237,7 @@ async fn reschedule(State(app): State<Arc<App>>, h: HeaderMap, Json(w): Json<Whi
     let scope = if w.scope == "team" { Scope::Team } else { Scope::Me };
     match mem.set_task_schedule(scope, &m, &w.path, cron.as_deref(), at.as_deref(), filled(&w.tz).as_deref()).await {
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
-        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        Err(e) => refused(&e),
     }
 }
 
@@ -1571,6 +1624,27 @@ async fn unshare_task(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<T
     } else {
         let d = match def_of(&app, &m, &r.which()).await {
             Ok(d) => d,
+            // The task is gone (#44): whoever could share it still takes
+            // its invitations back (her own task; an admin, the team's),
+            // before the scheduler's next look does.
+            Err(e) if e.status() == StatusCode::NOT_FOUND && matches!(r.scope.as_str(), "me" | "team") => {
+                let key = if r.scope == "me" { format!("me:{}:{}", m.login, r.path) } else { format!("team:{}", r.path) };
+                // Whose runs: hers; an admin's on a team task, anyone's (`owner`, else all).
+                let owner = if r.scope == "team" && is_admin(&m) {
+                    r.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()).map(str::to_string)
+                } else {
+                    Some(m.login.clone())
+                };
+                let threads = match app.db.task_unshare(&key, owner.as_deref(), &r.login).await {
+                    Ok(Some(t)) => t,
+                    Ok(None) => return e,
+                    Err(e) => return internal(e),
+                };
+                tracing::info!(task = key, by = m.login, login = r.login, runs = threads.len(), "share of a task gone taken back");
+                crate::share::settle(&app, &threads, &r.login, &m.login).await;
+                app.tasks.send_to(&r.login, "threads", json!({ "task": key, "revoked": true }));
+                return Json(json!({ "gone": true, "shares": [] })).into_response();
+            }
             Err(r) => return r,
         };
         // Whose runs the invitation opens: the current owner's, or a former one's.
@@ -1636,7 +1710,7 @@ async fn set_body(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<BodyC
     let members = app.members.get();
     match mem.set_task_body(scope, &m, &members, &b.path, &b.body, &b.expect).await {
         Ok((message, proposal)) => Json(json!({ "ok": true, "message": message, "proposal": proposal })).into_response(),
-        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        Err(e) => refused(&e),
     }
 }
 
@@ -1795,7 +1869,7 @@ mod tests {
         assert_eq!(n, "---\nschedule: \"30 9 * * fri\"\nowner: lea\nenabled: false\n---\nCorps.\n");
         let d = parse("tasks/x.md", &n, None).unwrap();
         assert_eq!((d.src().as_str(), d.enabled, d.body.trim()), ("30 9 * * fri", false, "Corps."));
-        assert!(set_when(t, Some("* * * * *"), None, None).unwrap_err().contains("one minute only"));
+        assert!(set_when(t, Some("* * * * *"), None, None).unwrap_err().contains("une seule minute"));
         assert!(set_when(t, Some("0 8 * *"), None, None).is_err());
         assert!(set_when(t, Some("0 8 * * 1\"\nowner: max"), None, None).is_err());
     }
