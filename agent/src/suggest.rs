@@ -162,7 +162,23 @@ fn check(s: &Suggestion) -> Result<(), String> {
     if slug(&s.name).is_empty() {
         return Err("name: a few words, letters or digits (e.g. \"relance facture\")".into());
     }
+    // Filled for form's sake (« x » everywhere, GitHub #54): each part says something.
+    for (k, v) in [("name", &s.name), ("description", &s.description), ("when", &s.when), ("steps", &s.steps), ("checks", &s.checks), ("stop", &s.stop)] {
+        if !says_something(v) {
+            return Err(format!("{k} says nothing (« {} »): write real words in all six parts, or suggest nothing", v.trim().chars().take(40).collect::<String>()));
+        }
+    }
     Ok(())
+}
+
+/// Whether a part has a word: three letters or more, not one letter
+/// repeated (« x », « aaa », « 1. a », « ... » say nothing).
+fn says_something(s: &str) -> bool {
+    s.split(|c: char| !c.is_alphabetic()).any(|w| {
+        let mut c = w.chars();
+        let first = c.next();
+        w.chars().count() >= 3 && c.any(|x| Some(x) != first)
+    })
 }
 
 /// skill_suggest: the suggestion recorded for its owner's card; nothing
@@ -376,7 +392,7 @@ mod tests {
     }
 
     fn sug(name: &str) -> Suggestion {
-        Suggestion { name: name.into(), description: "d".into(), when: "w".into(), steps: "1. a".into(), checks: "c".into(), stop: "s".into(), update: None }
+        Suggestion { name: name.into(), description: "Quand une facture est échue".into(), when: "Une facture échue".into(), steps: "1. Ouvrir".into(), checks: "Montant juste".into(), stop: "Litige".into(), update: None }
     }
 
     #[test]
@@ -421,6 +437,18 @@ mod tests {
         assert!(check(&s).unwrap_err().contains("over"));
         let c = compose("Relance", "Quand une facture\nest échue", &sug("Relance"));
         assert!(c.starts_with("---\nname: Relance\ndescription: Quand une facture est échue\n---\n"));
-        assert!(["## Quand l'utiliser", "## Étapes\n\n1. a", "## Contrôles", "## Quand s'arrêter\n\ns\n"].iter().all(|p| c.contains(p)));
+        assert!(["## Quand l'utiliser", "## Étapes\n\n1. Ouvrir", "## Contrôles", "## Quand s'arrêter\n\nLitige\n"].iter().all(|p| c.contains(p)));
+        // Filled for form's sake (GitHub #54): refused, the part named.
+        let x = Suggestion { name: "x".into(), description: "x".into(), when: "x".into(), steps: "x".into(), checks: "x".into(), stop: "x".into(), update: None };
+        assert!(check(&x).unwrap_err().starts_with("name says nothing"));
+        let mut s = sug("Relance");
+        s.steps = "1. a\n2. b".into();
+        assert!(check(&s).unwrap_err().starts_with("steps says nothing"));
+        s.steps = "aaa ...".into();
+        assert!(check(&s).unwrap_err().starts_with("steps says nothing"));
+        // A short real word is enough (« Appeler », « WHEN-03 »).
+        s.steps = "Appeler".into();
+        s.stop = "WHEN-03".into();
+        assert!(check(&s).is_ok());
     }
 }

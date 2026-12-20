@@ -75,6 +75,8 @@ pub fn router(app: Arc<App>) -> Router {
     };
     // Personal API tokens (tokens.rs): a token's request becomes its member's, within its scope.
     let r = r.layer(axum::middleware::from_fn_with_state(app, crate::tokens::guard));
+    // axum's shape rejections (400, 413, 415, 422) as {"error": "<French>"} (api_errors.rs).
+    let r = r.layer(axum::middleware::from_fn(crate::api_errors::layer));
     // No other page may frame the chat (clickjacking: the gates' buttons;
     // the page's CSP is a <meta>, where frame-ancestors does nothing). On
     // every answer unless a route set its own: the workspace's frames

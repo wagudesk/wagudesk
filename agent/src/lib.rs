@@ -48,6 +48,7 @@
 //! replayed with simulated tools (trajectory.rs, docs/BACKLOG.md 24).
 
 mod api;
+mod api_errors;
 mod browser;
 mod builtin;
 mod connectors;

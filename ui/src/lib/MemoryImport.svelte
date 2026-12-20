@@ -45,8 +45,9 @@
   }
 
   function all(on) {
-    // A conflict stays as chosen: replacing or adding next to a card is said one by one.
-    for (const i of items) if (i.status !== 'conflict') i.choice = on ? 'add' : 'skip'
+    // A conflict stays as chosen: replacing or adding next to a card is said one by one;
+    // one that reads like an instruction (warning) is ticked only by itself.
+    for (const i of items) if (i.status !== 'conflict' && !(on && i.warning)) i.choice = on ? 'add' : 'skip'
   }
 
   async function write() {
@@ -129,6 +130,7 @@
               {#if it.status === 'conflict'}<span class="chip warn">une fiche porte ce titre</span>{/if}
             </div>
             <div class="ifrom">{it.from}{#if it.dropped?.length}{' · laissés de côté : '}{it.dropped.join(', ')}{/if}</div>
+            {#if it.warning}<p class="iwarn" role="note"><Icon name="alert" size={14} /> {it.warning}</p>{/if}
             <details>
               <summary>{KIND[it.kind]} : le texte</summary>
               {#if it.description}<p class="small"><strong>Quand l'utiliser :</strong> {it.description}</p>{/if}
@@ -186,6 +188,7 @@
   .chip { flex: none; font-size: 11.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--sand); color: var(--muted); }
   .chip.kind { background: var(--accent-soft); color: var(--accent-text); }
   .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .iwarn { margin: 4px 0 0; font-size: 13px; color: var(--warn); display: flex; gap: 6px; align-items: flex-start; }
   details summary { cursor: pointer; font-size: 13px; color: var(--muted); margin-top: 4px; }
   .content { margin-top: 4px; overflow-wrap: anywhere; }
   .left { margin-top: 10px; font-size: 13px; }

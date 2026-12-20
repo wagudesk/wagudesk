@@ -381,6 +381,25 @@ pub async fn all(app: &App) -> Listing {
     Listing { routines, problems, team_file }
 }
 
+/// The servers a routine calls that the team has not connected (tools.json
+/// `servers`: its modules), in order, once each (GitHub #54: such a
+/// routine is not offered, and not run).
+fn unconnected(r: &Routine, connected: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in &r.steps {
+        if let Kind::Call { server, .. } = &s.kind {
+            if !connected.contains(&server.as_str()) && !out.contains(server) {
+                out.push(server.clone());
+            }
+        }
+    }
+    out
+}
+
+fn connected(app: &App) -> Vec<String> {
+    app.tools.get().servers.iter().map(|s| s.name.clone()).collect()
+}
+
 /// The routine `id`, or why there is none to run.
 async fn find(app: &App, id: &str) -> Result<Routine, String> {
     let l = all(app).await;
@@ -603,6 +622,11 @@ pub async fn run(app: &Arc<App>, login: &str, thread: Uuid, call: Option<&str>, 
         return Err("routines are not on for this team (an operator turns them on)".into());
     }
     let r = find(app, id.trim()).await?;
+    let servers = connected(app);
+    let off = unconnected(&r, &servers.iter().map(String::as_str).collect::<Vec<_>>());
+    if !off.is_empty() {
+        return Err(format!("Routine « {} » indisponible : le module {} n'est pas branché pour l'équipe. Rien n'a été fait.", r.name, off.join(", ")));
+    }
     // A sub-agent's narrowed tools narrow its routines (tools.rs Scope).
     if *scope != crate::tools::Scope::default() {
         for (i, s) in r.steps.iter().enumerate() {
@@ -816,11 +840,15 @@ pub async fn list(app: &App, format: bool) -> Result<String, String> {
     }
     let l = all(app).await;
     let rules = rules_now(app);
+    let servers = connected(app);
+    let servers: Vec<&str> = servers.iter().map(String::as_str).collect();
+    // Those whose server is not connected for the team are not offered (GitHub #54).
+    let (usable, off): (Vec<&Routine>, Vec<&Routine>) = l.routines.iter().partition(|r| unconnected(r, &servers).is_empty());
     let mut out = vec!["Routines: run one with routine_run { id }; wgd-agent makes its steps itself, as the user (their rights), with the team's confirmations, and gives the result. Prefer it to making the same calls yourself.".to_string()];
-    if l.routines.is_empty() {
+    if usable.is_empty() {
         out.push("(none)".into());
     }
-    for r in &l.routines {
+    for r in usable {
         let source = match r.source {
             Source::Wagudesk => format!("wagudesk, v{}", r.version.unwrap_or(1)),
             Source::Team => format!("team, {TEAM_FILE}"),
@@ -838,6 +866,10 @@ pub async fn list(app: &App, format: bool) -> Result<String, String> {
             .collect::<Vec<_>>()
             .join("; ");
         out.push(format!("- {} ({source}): {} — {}{note}\n  steps: {steps}", r.id, r.name, r.description));
+    }
+    if !off.is_empty() {
+        let ids = off.iter().map(|r| format!("{} (needs {})", r.id, unconnected(r, &servers).join(", "))).collect::<Vec<_>>().join("; ");
+        out.push(format!("Not available to this team, a module they need is not connected (do not offer them): {ids}."));
     }
     if !l.team_file {
         out.push(format!("The team has no routines of its own ({TEAM_FILE})."));
@@ -890,6 +922,14 @@ mod tests {
         }
         // A wagudesk routine needs its version; a team's does not.
         assert!(parse("[[routine]]\nid = \"x1\"\nname = \"X\"\n[[routine.step]]\nid = \"a\"\ntitle = \"A\"\ncall = \"compta__compta_invoices\"\n", Source::Wagudesk).unwrap().1[0].1.contains("version"));
+    }
+
+    #[test]
+    fn unconnected_servers() {
+        let r = one("[[routine]]\nid = \"x1\"\nname = \"X\"\n[[routine.step]]\nid = \"a\"\ntitle = \"A\"\ncall = \"compta__compta_invoices\"\n[[routine.step]]\nid = \"b\"\ntitle = \"B\"\ncall = \"dns__dns_zones\"\n[[routine.step]]\nid = \"c\"\ntitle = \"C\"\ncall = \"compta__compta_products\"\n").unwrap();
+        assert_eq!(unconnected(&r, &["compta", "dns"]), Vec::<String>::new());
+        assert_eq!(unconnected(&r, &["dns", "site"]), vec!["compta".to_string()]);
+        assert_eq!(unconnected(&r, &[]), vec!["compta".to_string(), "dns".to_string()]);
     }
 
     #[test]
