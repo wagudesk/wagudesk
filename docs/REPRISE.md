@@ -1,56 +1,69 @@
-# Reprise : où on en est (19 décembre 2026)
+# Reprise : où on en est (20 décembre 2026)
 
 Ce fichier sert à reprendre sans relire la conversation.
 
-## État (19 décembre 2026, soir)
+## État (20 décembre 2026, matin, après la nuit de QA)
 
-Tout est **mergé dans `main` (`0492973`), poussé et déployé** (6 releases
-dans la journée, toutes vertes). Plus aucune issue GitHub ouverte. Aucune
-branche hors de `main`, aucun worktree. Derniers tests (integ/8) :
-`tests/agent.mjs` 1175/1175, `tests/cp.mjs` 190/190, `tests/git-mcp.mjs`
-95/95, `tests/vm-runner.mjs` 65/65 (76 avec Chromium), `tests/shot.mjs`
-26/26, `tests/site-tools.sh` sans échec ; cargo vert.
+**Tout est mergé dans `main` et poussé, mais PAS déployé** : la mise en
+production (`wgd --debug release`) a été refusée cette nuit par le
+garde-fou automatique de la session, elle attend ton feu vert. Toutes les
+suites vertes (agent 1281+ ; cp 190 ; git-mcp 95 ; vm-runner 68 ;
+auth-logout 16 ; auth-password 6 ; admin-page 27 ; team-page 32 ;
+site-tools ; shot 26 ; cargo).
 
-Fait aujourd'hui (détails : docs/BACKLOG.md, docs/PROJECT.md) :
-- **VM navigateur ou serveur au choix** par conversation (docs/BACKGROUND.md
-  §6b, module `runner_chat`), console serveur dans le tiroir.
-- **Bug corrigé** : `apk` « BAD signature » sur l'aarch64 émulé
-  (`OPENSSL_armcap=0`, voir Pièges).
-- Pull requests : Checks devenu facultatif (l'App n'a que Commit statuses).
-- Issues #1 à #29 toutes fermées : photos du chat vers le site et
-  `image_read` par adresse web (#29, #2), `page_check` et captures
-  `page_screenshot` (#3), sources `src/` (#4), procédures (#8), Telegram
-  (#9), navigateur sans JavaScript (#14), modèle par tâche et secours (#16),
-  catalogue de skills (#17), import d'un autre assistant (#18), jobs serveur
-  (#19), routines (#20), jetons API et `scripts/wgd-chat` (#21), dictée (#22),
-  PWA téléphone (#23), point d'accès vérifié et docs/SELF-HOSTING.md (#24),
-  MQTT (#25), export de trajectoires (#26).
-- **Tous éteints par défaut par équipe** (`[modules]` de customer.toml ou
-  page superadmin) : runner_chat, browser, procedures, telegram, voice,
-  routines, api, mqtt, trajectories, shot ; `[agent] skills`.
+Fait cette nuit :
+- **Testeur QA IA** : équipe `qa` sur le serveur (comptes qa-admin,
+  qa-member, qa-t1…qa-t8 ; mots de passe dans le gopass local
+  `wagudesk/qa/login/…`), kit `qa/` (chartes, aide navigateur, gabarits),
+  agent `.claude/agents/qa.md`. 11 testeurs ont tourné ; rapports dans
+  `qa/runs/`.
+- **27 issues `qa` trouvées et corrigées** (#30 à #56), chacune avec un
+  test, commentées « en attente de mise en production » :
+  - P1 : #34 déconnexion révoquée côté serveur, #37 toast sur le bouton
+    Envoyer, #38 message hors connexion perdu, #40 panique sur texte
+    accentué (http_fetch et navigateur ; une panique d'outil ne bloque plus
+    la conversation), #44 partages de tâches supprimées, #45 skill importé →
+    confirmation des envois vers l'extérieur, #51 deux onglets, #56 (relecture).
+  - P2 : #30 #31 #32 #33 #35 #36 #39 #41 #42 #43 #46 #47 #48 #49 #50 #52
+    #53 #54 #55.
+- wagulu : les 15 modules allumés ; wgd-shot installé sur le serveur.
 
-## À décider / faire par l'utilisateur
+## À faire par toi (dans l'ordre)
 
-1. Allumer les modules voulus par équipe, puis les essayer en vrai.
-2. **Captures (#3)** : installer le service partagé wgd-shot sur le serveur
-   (docs/deploy.md « Page screenshots ») : pas fait, attend ton accord.
-3. **Pull requests** : connecter le GitHub de l'équipe (installer l'App sur
-   son org, `wgd github <id> connect`, `add` des dépôts) : wagulu n'a aucun
-   dépôt sur son GitHub aujourd'hui.
-4. **wagulu** : depuis #24, son point d'accès compte comme le sien (coûts par
-   tâche plus affichés, jetons comptés) ; `wgd byok wagulu set-endpoint` de
-   nouveau ferait passer les vérifications (outils, images).
-5. Permissions trop larges du jeton/App GitHub (administration, secrets,
-   création de dépôts) : à réduire (voir la conversation du 19).
-6. Choix par défaut pris par les agents, à confirmer : listés dans chaque
-   fiche de docs/BACKLOG.md (« choix par défaut, à confirmer »).
-7. Toujours : wagulu en fiches à essayer, puis lagouttedor ; notifications sur
-   téléphone ; fiche 04 en vrai.
+1. **Mise en production** : `nix develop -c target/debug/wgd --debug release`
+   (reconstruire `wgd` d'abord : `nix develop -c cargo build -p wgd`). Elle
+   installe le nouveau wgd-cp, passe `auth up` (crée le volume `auth-state`
+   de wgd-auth, nécessaire à #34), puis redéploie les équipes.
+   Après : une déconnexion puis l'ancien cookie doit donner 401 ;
+   `ls -l /var/lib/wgd-auth` dans le conteneur auth (écrit par `app`).
+2. Puis fermer #30 à #56 (ou me le demander : je relance un passage QA sur
+   `qa` pour vérifier, puis je ferme).
+3. **Choix pris à ta place, à confirmer** :
+   - #34 : la déconnexion révoque les cookies de ce navigateur (liste
+     persistante), pas de déconnexion forcée au déploiement ; les chats
+     d'autres équipes ouverts par le même SSO ne sont pas coupés ; pas de HSTS.
+   - #45 : après lecture d'un skill importé, http_fetch (toute méthode),
+     browser_open, vm_exec/vm_use, task_start et les connecteurs demandent
+     confirmation jusqu'à la fin de la conversation.
+   - #49 : un mot de passe vers une adresse http est refusé (pas seulement
+     signalé).
+   - #38 : un message non parti reste dans le champ, renvoi à la main.
+   - #37 : le toast est en haut à droite.
+   - #51 : l'onglet qui a la machine passe avant ; onglet en veille → refus
+     clair plutôt qu'une machine temporaire ailleurs.
+   - #53 : favicon des sites = un rond couleur `accent_deep`.
+4. Pour tester le reste sur `qa` : une boîte mail, un Dolibarr et une zone
+   DNS de test (mail, compta, dns, procédures), un bot Telegram, un broker
+   MQTT, l'App GitHub ; une page HTML de test (formulaires de paiement et de
+   fichier pour le navigateur) sur un site autorisé.
+5. Toujours en attente d'avant : connecter le GitHub de wagulu (PR) ;
+   coûts de wagulu depuis #24 ; réduire les permissions de l'App GitHub ;
+   choix par défaut des fiches de docs/BACKLOG.md ; lagouttedor.
 
 ## Prochaines tâches
 
-À choisir à la reprise : plus d'issue ouverte ; partir de « À décider »
-ci-dessus (essais réels, modules à allumer) ou de nouvelles fiches.
+Après la mise en production : un passage QA de vérification sur `qa`
+(8 testeurs, un compte chacun, voir qa/README.md), puis fermer les issues.
 
 ## Décisions prises (2026-12-12)
 
