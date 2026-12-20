@@ -131,5 +131,8 @@ export function log(line) {
 
 /** Layout check: no horizontal scroll (phones). */
 export async function fits(page) {
-  return page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+  // Compare with the width asked for: with isMobile, innerWidth grows with
+  // an overflowing content, so it cannot tell.
+  const w = page.viewport()?.width ?? 1280
+  return page.evaluate((w) => document.documentElement.scrollWidth <= w + 1, w)
 }
