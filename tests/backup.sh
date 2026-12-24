@@ -24,7 +24,7 @@ ok() { echo "ok - $*"; pass=$((pass + 1)); }
 die() { echo "FAIL - $*" >&2; exit 1; }
 cleanup() {
 	docker rm -f wgd-bkt-s3 $P-postgres-1 $P-agent-1 >/dev/null 2>&1 || true
-	docker volume rm -f ${P}_home >/dev/null 2>&1 || true
+	docker volume rm -f ${P}_attach >/dev/null 2>&1 || true
 	rm -rf "$T"
 }
 trap cleanup EXIT
@@ -93,16 +93,18 @@ echo "[]" >"$C/mcp/users.json"
 echo "deploy key" >"$C/git/deploy_key"; chmod 600 "$C/git/deploy_key"
 echo "persona" >"$C/persona/SYSTEM.md"
 echo "users" >"$C/gateway/users.caddy"
-echo "CUSTOMER=bkt" >"$C/customer.env"; chmod 600 "$C/customer.env"
+printf "CUSTOMER=bkt\nPOSTGRES_PASSWORD=x\n" >"$C/customer.env"; chmod 600 "$C/customer.env"
 echo "LLM_API_KEY=x" >"$C/secrets.env"; chmod 600 "$C/secrets.env"
 cp -a "$C" "$T/original"
 
-# The stack: Postgres (pgvector), an "agent", the attach volume.
+# The stack: Postgres (pgvector), an "agent", the attach volume. Postgres
+# as a team made before the rename has it (role and database `ironclaw`):
+# the first backup dumps that one, then stack/pg-rename.sh renames it.
 L="--label com.docker.compose.project=$P"
 docker run -d --name $P-postgres-1 $L --label com.docker.compose.service=postgres \
 	-e POSTGRES_USER=ironclaw -e POSTGRES_DB=ironclaw -e POSTGRES_PASSWORD=x pgvector/pgvector:pg16 >/dev/null
-docker volume create ${P}_home >/dev/null
-docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'mkdir -p /h/tenants && echo memory-v1 > /h/tenants/notes && chown -R 1000:1000 /h/tenants'
+docker volume create ${P}_attach >/dev/null
+docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'mkdir -p /h/users && echo memory-v1 > /h/users/notes && chown -R 1000:1000 /h/users'
 docker run -d --name $P-agent-1 $L --label com.docker.compose.service=agent -v ${P}_attach:/attach alpine:3.20 sleep infinity >/dev/null
 for _ in $(seq 60); do docker exec $P-postgres-1 pg_isready -U ironclaw -q 2>/dev/null && break; sleep 1; done
 sleep 2
@@ -122,6 +124,15 @@ ok "backup.sh: one line, ok"
 obj=$(R lsf wgd:wgdtest/test/bkt/)
 [ "$(echo "$obj" | wc -l)" = 1 ] || die "objects: $obj"
 ok "object test/bkt/$obj in the bucket"
+# The database renamed (as `wgd deploy` does), the agent started again;
+# the next backups dump `wagudesk` (the container's env still says ironclaw).
+out=$(bash "$HERE/stack/pg-rename.sh" bkt "$C" 2>&1) || die "pg-rename.sh: $out"
+echo "$out" | grep -q "done: role and database wagudesk" || die "pg-rename: $out"
+docker start $P-agent-1 >/dev/null
+psql() { docker exec -i $P-postgres-1 psql -U wagudesk -qtAX -d wagudesk "$@"; }
+[ "$(psql -c "select count(*) from notes")" = 2 ] || die "data after the rename"
+rm -f "$C"/pg-rename-*.dump
+ok "database renamed to wagudesk (stack/pg-rename.sh), data kept"
 # Again the same day: the day keeps its newest only.
 sleep 1
 out=$(WGD_BACKUP_CONF="$CONF" bash "$HERE/stack/backup/backup.sh" bkt 2>&1) || die "backup.sh (2): $out"
@@ -157,7 +168,7 @@ W backup restore bkt latest --to "$T/out" --identity "$T/key.txt" >/dev/null
 diff -r --no-dereference "$T/original" "$T/out/files" || die "files differ"
 [ "$(stat -c %a "$T/out/files/git/deploy_key")" = 600 ] || die "mode of deploy_key"
 grep -qx customer=bkt "$T/out/MANIFEST" || die MANIFEST
-tar -xOf "$T/out/home.tar" ./tenants/notes | grep -qx memory-v1 || die "attach volume"
+tar -xOf "$T/out/home.tar" ./users/notes | grep -qx memory-v1 || die "attach volume"
 docker exec -i $P-postgres-1 pg_restore -l <"$T/out/postgres.dump" | grep -q "TABLE DATA public notes" || die "dump"
 ok "wgd backup restore --to: identical files (modes, links), dump, home volume"
 W backup restore bkt latest --to "$T/out2" --identity "$T/other.txt" >/dev/null 2>&1 && die "restore with another key"
@@ -166,14 +177,14 @@ ok "wgd backup restore with another key fails"
 # 5. Changes, then restore --apply.
 psql -c "update notes set body = 'changed'; insert into notes values (3, 'new', '[0,0,0]'); create table extra(x int);"
 rm -rf "$C/work/p1"; echo "changed" >"$C/ws/customer.toml"; echo junk >"$C/newfile"
-docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'echo memory-v2 > /h/tenants/notes; echo x > /h/stray'
+docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'echo memory-v2 > /h/users/notes; echo x > /h/stray'
 out=$(W backup restore bkt latest --apply --identity "$T/key.txt" 2>&1) || die "apply: $out"
 echo "$out" | grep -q "stopping 1 containers" || die "agent not stopped: $out"
 [ "$(psql -c "select string_agg(id || ':' || body || ':' || emb::text, ',' order by id) from notes")" = "1:hello:[1,2,3],2:world:[4,5,6]" ] || die "database not restored"
 [ -z "$(psql -c "select 1 from pg_tables where tablename = 'extra'")" ] || die "extra table left"
-[ -n "$(psql -d postgres -c "select 1 from pg_database where datname like 'ironclaw_pre_restore_%'")" ] || die "previous database not kept"
+[ -n "$(psql -d postgres -c "select 1 from pg_database where datname like 'wagudesk_pre_restore_%'")" ] || die "previous database not kept"
 ok "--apply: database as backed up (pgvector)"
-docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'cat /h/tenants/notes; ls /h; stat -c %u /h/tenants/notes' | tr '\n' ' ' | grep -qx 'memory-v1 1000 ' || die "attach volume not restored"
+docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'cat /h/users/notes; ls /h; stat -c %u /h/users/notes' | tr '\n' ' ' | grep -qx 'memory-v1 1000 ' || die "attach volume not restored"
 ok "--apply: home volume as backed up (owner kept, stray file gone)"
 for f in work/p1/index.md ws/customer.toml; do cmp -s "$T/original/$f" "$C/$f" || die "$f not restored"; done
 pre=$(ls -d "$C"/.pre-restore-*)

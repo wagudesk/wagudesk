@@ -63,12 +63,6 @@ import /etc/caddy/customer/users.caddy
 		}
 	}
 
-	# Former addresses of the chat (/v2/, until 2026-12): to the same path
-	# at the root.
-	redir /v2 / 308
-	@v2 path_regexp v2 ^/v2(/.*)$
-	redir @v2 {re.v2.1} 308
-
 	# The page's icons and app manifest: public (browsers fetch the manifest
 	# without credentials).
 	handle /brand/* {

@@ -562,13 +562,18 @@ try {
   // A model without vision: the images go to mcp-site's image_read (a file
   // where it reads chat attachments, a note only the model sees).
   agent.kill(); await sleep(400)
+  // An attach volume in the older layout (tenants/wgd/users/): moved at start.
+  const oldAtt = join(dir, 'attach', 'tenants/wgd/users/zoe/attachments/t-old')
+  mkdirSync(oldAtt, { recursive: true }); writeFileSync(join(oldAtt, 'old.png'), 'old')
   await startAgent({ LLM_VISION: '0', AGENT_ATTACH_DIR: join(dir, 'attach') })
+  const movedAtt = join(dir, 'attach', 'users/zoe/attachments/t-old/old.png')
+  check(existsSync(movedAtt) && readFileSync(movedAtt, 'utf8') === 'old' &&!existsSync(join(dir, 'attach', 'tenants')), 'attach volume: older layout moved to users/ at start')
   x = await call('GET', '/api/v1/me')
   check(x.json.images === true, 'me: images (through image_read)', x.json)
   reqs0 = requests.length
   t = await turn(T2, { text: 'Et celle-ci ?', images: [img] })
   const um = t.events.find((e) => e.event === 'message' && e.data.role === 'user')?.data
-  const file = join(dir, 'attach', 'tenants/wgd/users/ana/attachments', T2, `${um?.id}-0.png`)
+  const file = join(dir, 'attach', 'users/ana/attachments', T2, `${um?.id}-0.png`)
   check(existsSync(file) && readFileSync(file).equals(Buffer.from(img.data, 'base64')), 'image saved where image_read finds it', file)
   const sent = JSON.stringify(requests[reqs0]?.messages || [])
   check(sent.includes(`/workspace/attachments/${T2}/${um?.id}-0.png`) && sent.includes('image_read') && !sent.includes(`base64,${img.data}`), 'model told to use image_read (no image to it)', requests[reqs0]?.messages?.slice(-2))
@@ -595,7 +600,7 @@ try {
   check((await up('x.txt', Buffer.from('x'), 'text/plain', 'max')).status === 404, 'upload to someone else\'s thread: 404')
   check((await up('big.bin', Buffer.alloc((20 << 20) + 1))).status === 413, 'upload over 20 MB: 413')
   check((await up('vide.txt', Buffer.alloc(0))).status === 422, 'empty upload: 422')
-  const fdir = join(dir, 'attach', 'tenants/wgd/users/ana/attachments', T7)
+  const fdir = join(dir, 'attach', 'users/ana/attachments', T7)
   check(readFileSync(join(fdir, pdf.json.file.id)).equals(pdfBytes), 'stored in the attach volume, thread directory', fdir)
   reqs0 = requests.length
   t = await turn(T7, { text: 'Voici mes fichiers', files: [txt.json.file, pdf.json.file] })
@@ -707,7 +712,7 @@ try {
   // vm_put: a chat attachment (by the path the model was given) or base64,
   // to the page as base64; only the caller's own attachments.
   const blob = randomBytes(5000); blob[0] = 0; blob[1] = 0xff
-  const attDir = join(dir, 'attach/tenants/wgd/users/ana/attachments', T4)
+  const attDir = join(dir, 'attach/users/ana/attachments', T4)
   mkdirSync(attDir, { recursive: true })
   writeFileSync(join(attDir, 'plan.pdf'), blob)
   ops.length = 0
@@ -3638,7 +3643,7 @@ try {
   const c09bUp = (login, thread = c09bT) => fetch(`${BASE}/api/v1/threads/${thread}/files?name=${encodeURIComponent('Liste Léa.txt')}`, { method: 'POST', headers: { ...H(login), 'Content-Type': 'text/plain' }, body: 'Prix relevés (C09B-FICHIER-LEA)' }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }))
   c09bx = await Promise.all([c09bUp('lea'), c09bUp('max'), c09bUp('lea', c09Priv)])
   const c09bFile = c09bx[0].json?.file
-  check(c09bx[0].status === 200 && c09bFile?.author === 'lea' && c09bx[1].status === 403 && c09bx[2].status === 404 && existsSync(join(dir, 'attach', 'tenants/wgd/users/ana/attachments', c09bT, c09bFile?.id ?? 'x')) && c09Psql(`select author from wgd_agent.thread_files where thread_id = '${c09bT}'`) === 'lea',
+  check(c09bx[0].status === 200 && c09bFile?.author === 'lea' && c09bx[1].status === 403 && c09bx[2].status === 404 && existsSync(join(dir, 'attach', 'users/ana/attachments', c09bT, c09bFile?.id ?? 'x')) && c09Psql(`select author from wgd_agent.thread_files where thread_id = '${c09bT}'`) === 'lea',
     'C09b: a participant attaches a file (in the thread\'s directory, her name recorded); a reader cannot (403), nor anyone not invited (404)', c09bx.map((r) => [r.status, r.json?.error]))
   script.push({ text: 'J\'ai lu la liste de Léa.' })
   let c09bReq = requests.length

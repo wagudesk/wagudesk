@@ -1,7 +1,7 @@
 # ui/ : l'interface de chat de wgd-agent (SvelteKit, Svelte 5)
 
-Une page statique (SPA) qui parle l'API de `wgd-agent` (`docs/AGENT.md`
-§4) sur la même origine. La passerelle connecte les gens (wgd-auth) et
+Une page statique (SPA) qui parle l'API de `wgd-agent` (`docs/PROJECT.md`
+§4, « Agent container ») sur la même origine. La passerelle connecte les gens (wgd-auth) et
 ajoute qui parle (`X-Wgd-User`, `X-Wgd-Gateway-Key`) : la page ne porte
 aucun jeton.
 
@@ -22,8 +22,8 @@ esteban`. Réglages : `AGENT_URL`, `AGENT_GATEWAY_KEY`, `AGENT_USER`.
 pastille de crédit ni de déconnexion, c'est normal.
 
 `bun run build` sort la page dans `build/` (`index.html` en repli).
-`UI_BASE=/v2` la place sous `/v2/`, comme dans l'image de l'agent
-(`build/Dockerfile`, shard agent, qui la sert). Les chemins viennent alors de
+`UI_BASE=/chemin` la place sous ce chemin (l'image de l'agent la sert à la racine,
+`build/Dockerfile`, shard agent). Les chemins viennent alors de
 `$lib/base.js`. La CSP est une balise meta.
 
 ## Ce que fait la page

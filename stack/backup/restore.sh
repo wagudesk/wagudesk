@@ -43,16 +43,19 @@ if [ ${#others[@]} -gt 0 ]; then
 fi
 
 # Into a new database, then swapped: the current one is kept as
-# ironclaw_pre_restore_<time> (nothing lost if the restore fails half-way;
-# objects made after the backup do not stay).
+# wagudesk_pre_restore_<time> (nothing lost if the restore fails half-way;
+# objects made after the backup do not stay). Dumps taken before the
+# database was renamed (stack/pg-rename.sh) restore the same (--no-owner).
 now=$(date -u +%Y%m%dT%H%M%SZ)
-old="ironclaw_pre_restore_${now,,}"
-sql() { docker exec -i "$pg" psql -U ironclaw -d postgres -qtAX -v ON_ERROR_STOP=1 "$@"; }
+old="wagudesk_pre_restore_${now,,}"
+sql() { docker exec -i "$pg" psql -U wagudesk -d postgres -qtAX -v ON_ERROR_STOP=1 "$@"; }
+[ "$(sql -c "select 1 from pg_database where datname = 'wagudesk'" 2>/dev/null)" = 1 ] \
+	|| { echo "no database wagudesk in $p (the next wgd deploy renames it: deploy first)" >&2; exit 1; }
 echo "restore $id: database (the current one kept as $old)"
-sql -c "DROP DATABASE IF EXISTS ironclaw_restore" -c "CREATE DATABASE ironclaw_restore OWNER ironclaw"
-docker exec -i "$pg" pg_restore -U ironclaw -d ironclaw_restore --no-owner --single-transaction --exit-on-error <"$st/postgres.dump"
-sql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'ironclaw' AND pid <> pg_backend_pid()" >/dev/null
-sql -c "ALTER DATABASE ironclaw RENAME TO \"$old\"" -c "ALTER DATABASE ironclaw_restore RENAME TO ironclaw"
+sql -c "DROP DATABASE IF EXISTS wagudesk_restore" -c "CREATE DATABASE wagudesk_restore OWNER wagudesk"
+docker exec -i "$pg" pg_restore -U wagudesk -d wagudesk_restore --no-owner --single-transaction --exit-on-error <"$st/postgres.dump"
+sql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'wagudesk' AND pid <> pg_backend_pid()" >/dev/null
+sql -c "ALTER DATABASE wagudesk RENAME TO \"$old\"" -c "ALTER DATABASE wagudesk_restore RENAME TO wagudesk"
 
 if docker volume inspect "${p}_attach" >/dev/null 2>&1; then
 	echo "restore $id: attach volume"

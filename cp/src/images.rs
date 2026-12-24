@@ -419,7 +419,7 @@ fn prune_script(keep: usize, current: &[Ref], known: &[String], dry_run: bool) -
          \t\t{rm} || true\n\
          \tdone\n\
          done\n\
-         docker image ls --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -E '^(wagudesk-[a-z0-9-]+-(agent|ironclaw|mcp-[a-z]+|auth|llm)|wagudesk/mcp-[a-z]+):' | while read -r ref; do\n\
+         docker image ls --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -E '^(wagudesk-[a-z0-9-]+-(agent|mcp-[a-z]+|auth|llm)|wagudesk/mcp-[a-z]+):' | while read -r ref; do\n\
          \t{rm} || true\n\
          done\n\
          true"

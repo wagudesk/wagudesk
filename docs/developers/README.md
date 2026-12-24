@@ -60,7 +60,6 @@ final reference: each section names its files.
 | AI credit, models, wgd-llm, mcp-llm, Stripe | `mcp/llm/`, `stack/llm/` | [§11g](../PROJECT.md#11g-llm-credit-and-model-mcpllm-stackllm) |
 | Background runs, sub-agents, scheduled tasks | `agent/src/tasks.rs`, `subtasks.rs`, `schedule.rs` | [Background tasks design](../BACKGROUND.md) |
 | Tests: every suite and its command | `tests/` | [§13](../PROJECT.md#13-tests) |
-| History: why our own agent replaced IronClaw | — | [§12](../PROJECT.md#12-ironclaw-what-we-learned-history), [wgd-agent design](../AGENT.md) |
 | Decisions | — | [§17](../PROJECT.md#17-decision-log) |
 
 A visual tour of the request path, a task's life, tools and deployment

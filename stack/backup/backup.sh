@@ -43,7 +43,10 @@ one() {
 
 	pg=$(docker ps -q --filter "label=com.docker.compose.project=$p" --filter label=com.docker.compose.service=postgres)
 	[ -n "$pg" ] || { err "backup $id: FAILED (postgres of $p not running)"; return 1; }
-	docker exec "$pg" pg_dump -U ironclaw -d ironclaw -Fc >"$st/postgres.dump" \
+	# The database `wagudesk`; a stack not deployed since it was renamed
+	# (stack/pg-rename.sh) still has the one its container was made with.
+	docker exec "$pg" pg_dump -U wagudesk -d wagudesk -Fc >"$st/postgres.dump" 2>/dev/null \
+		|| docker exec "$pg" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' >"$st/postgres.dump" \
 		|| { err "backup $id: FAILED (pg_dump)"; return 1; }
 	if docker volume inspect "${p}_attach" >/dev/null 2>&1; then
 		docker run --rm --network none -v "${p}_attach:/v:ro" "$IMAGE" tar-out >"$st/home.tar" \

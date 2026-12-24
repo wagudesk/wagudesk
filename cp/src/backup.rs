@@ -10,7 +10,7 @@
 //!   cp/src/images.rs; named wagudesk-backup there: age,
 //!   zstd, rclone). Deploy runs it again when [backup] enabled.
 //! - Archive: MANIFEST, postgres.dump (pg_dump -Fc), home.tar (the `attach`
-//!   volume: the chat's images; before wgd-agent, IronClaw's `home`), files.tar (customers/<id>/ but the pki volume), tar ->
+//!   volume: the chat's images and files; the name is the archive format's), files.tar (customers/<id>/ but the pki volume), tar ->
 //!   zstd -> age -> <bucket>/<prefix>/<id>/<UTC time>.tar.zst.age.
 //!   Retention: the newest of each of the last keep_daily days,
 //!   keep_weekly ISO weeks and keep_monthly months.

@@ -321,6 +321,27 @@ writeFileSync(join(DIR, 'customers/acme/customer.env'), 'CUSTOMER=acme\nLLM_BASE
 
 let serve, auth
 try {
+  // ---------- the previous agent's leftovers (cp/src/legacy.rs) ----------
+  {
+    const OLDK = ['IRONCLAW_MASTER_KEY', 'IRONCLAW_WEBUI_TOKEN']
+    put('wagudesk/acme/users/ana@acme.test', 'tok\n')
+    put('wagudesk/acme/gwkey/ana', 'wgk_x\n')
+    put('wagudesk/acme/stack-env', `CUSTOMER=acme\n${OLDK[0]}=m\nPOSTGRES_PASSWORD=pw\n${OLDK[1]}=t\n`)
+    const envs = [join(LC, 'customer.env'), join(DIR, 'customers/acme/customer.env')]
+    const before = envs.map((f) => readFileSync(f, 'utf8'))
+    for (const f of envs) writeFileSync(f, `${readFileSync(f, 'utf8')}${OLDK[0]}=m\n${OLDK[1]}=t\n`)
+    let r = tryRun(() => laptop(['cleanup-legacy', 'acme', '--remote']))
+    const listed = r.out.includes('would remove secret wagudesk/acme/users/ana@acme.test') && r.out.includes('would remove secret wagudesk/acme/gwkey/ana') && (r.out.match(/would remove IRONCLAW_MASTER_KEY, IRONCLAW_WEBUI_TOKEN from/g) ?? []).length === 3 && /8 leftovers; run again with --apply/.test(r.out)
+    check(r.ok && listed && existsSync(join(STORE, 'wagudesk/acme/gwkey/ana')) && readFileSync(envs[1], 'utf8').includes(OLDK[0]), 'cleanup-legacy: lists the secrets and the keys (stack-env, local, server), changes nothing', r.out)
+    r = tryRun(() => laptop(['cleanup-legacy', 'acme', '--remote', '--apply']))
+    const senv = readFileSync(join(STORE, 'wagudesk/acme/stack-env'), 'utf8')
+    check(r.ok && /8 leftovers removed/.test(r.out) && !existsSync(join(STORE, 'wagudesk/acme/users/ana@acme.test')) && !existsSync(join(STORE, 'wagudesk/acme/gwkey/ana')) && senv === 'CUSTOMER=acme\nPOSTGRES_PASSWORD=pw\n' && envs.every((f, i) => readFileSync(f, 'utf8') === before[i]) && existsSync(join(STORE, 'wagudesk/acme/mcp/ana')),
+      'cleanup-legacy --apply: secrets removed, keys out of stack-env and both customer.env, the rest kept', r.out)
+    r = tryRun(() => laptop(['cleanup-legacy', 'acme', '--remote']))
+    check(r.ok && /nothing left from the previous agent/.test(r.out), 'cleanup-legacy again: nothing left', r.out)
+    rmSync(join(STORE, 'wagudesk/acme/stack-env'))
+  }
+
   // ---------- secrets ----------
   const opKey = sh('age-keygen 2>/dev/null')
   writeFileSync(p('operator.key'), opKey)

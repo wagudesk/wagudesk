@@ -1,4 +1,4 @@
-//! wgd-agent (docs/AGENT.md), the team's own agent server and its chat page.
+//! wgd-agent (docs/PROJECT.md §4, Agent container), the team's own agent server and its chat page.
 //!
 //! Its files (AGENT_DIR = <customer>/agent, 0600: the bearers):
 //! - members.json: [{login, email, name, role, bearer}], the team's users

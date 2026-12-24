@@ -1,6 +1,6 @@
 import { base } from './base.js'
 
-// wgd-agent's API (docs/AGENT.md §4), same origin: the gateway signs people
+// wgd-agent's API (docs/PROJECT.md §4, Agent container), same origin: the gateway signs people
 // in and adds who speaks; in dev, vite's proxy does (vite.config.js).
 
 export class ApiError extends Error {

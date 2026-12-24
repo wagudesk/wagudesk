@@ -18,6 +18,7 @@ mod gh;
 mod gh_app;
 mod gh_sync;
 mod images;
+mod legacy;
 mod llm;
 mod dns;
 mod docs;
@@ -81,6 +82,21 @@ enum Command {
     Restore { id: String },
     /// Save the portable part of customer.env to gopass (`stack-env`).
     BackupEnv { id: String },
+    /// What the previous agent left for a team: its secrets (`users/<email>`,
+    /// `gwkey/<login>`) and its customer.env keys (`stack-env`, the local
+    /// file, the server's with --remote). Lists only, unless --apply.
+    CleanupLegacy {
+        id: String,
+        /// Also the server's customer.env (over ssh).
+        #[arg(long)]
+        remote: bool,
+        /// Remove what is listed.
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        /// List only (the default).
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Start a customer's stack locally and wait for its agent.
     Up { id: String },
     /// Stop a customer's local stack (volumes kept).
@@ -1341,6 +1357,8 @@ const LOCAL_DIRS: [&str; 9] =
 fn portable_env(full: &str) -> String {
     full.lines()
         .filter(|l| !LOCAL_DIRS.iter().any(|k| l.starts_with(k)))
+        // The previous agent's keys (legacy.rs): not carried any more.
+        .filter(|l| !legacy::is_legacy_line(l))
         // The LLM slot comes from wagudesk.toml (Ctx::llm_env).
         .filter(|l| !["LLM_PROVIDER=", "LLM_BASE_URL=", "LLM_MODEL=", "VISION_MODEL=", "LLM_OWN="].iter().any(|k| l.starts_with(k)))
         .map(|l| format!("{l}\n"))
@@ -1452,6 +1470,7 @@ fn main() -> Result<()> {
     match cli.cmd {
         Command::PublishTemplate => publish_template(&ctx),
         Command::NewCustomer { id, name, domain, memory } => new_customer(&ctx, &id, &name, &domain, memory),
+        Command::CleanupLegacy { id, remote, apply, dry_run: _ } => legacy::cleanup(&ctx, &id, remote, apply),
         Command::Restore { id } => restore(&ctx, &id),
         Command::BackupEnv { id } => backup_env(&ctx, &id),
         Command::Up { id } => up(&ctx, &id),
@@ -1812,6 +1831,8 @@ fn up(ctx: &Ctx, id: &str) -> Result<()> {
     if let Ok(cf) = ctx.customer_file(id) {
         render_gateway(ctx, id, &cf, false)?;
     }
+    // A Postgres volume from before 2026-12-24: renamed first (legacy.rs).
+    legacy::pg_rename_local(ctx, id)?;
     run(ctx.compose(id, true)?.args(["up", "-d", "--build", "--quiet-pull", "--remove-orphans"]))?;
     if ctx.sso(false) {
         // The local wgd-auth (`wgd auth up`) on this network, and its users.
@@ -2071,7 +2092,7 @@ fn persona(ctx: &Ctx, id: &str, remote_stack: bool) -> Result<()> {
     fs::create_dir_all(ctx.persona_dir(id))?;
     let file = ctx.persona_dir(id).join("AGENT.md");
     fs::write(&file, &agent)?;
-    // IronClaw's, from before wgd-agent: gone.
+    // The persona's former file name: gone.
     let _ = fs::remove_file(ctx.persona_dir(id).join("SYSTEM.md"));
     println!("persona {} ({} bytes), team {team}; name, tone and memory read live", file.display(), agent.len());
     if remote_stack {

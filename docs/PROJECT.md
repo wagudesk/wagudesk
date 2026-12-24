@@ -1,13 +1,9 @@
 # wagudesk — project documentation
 
-State: 2026-12-10, `main` (IronClaw replaced by our own agent, wgd-agent;
-production still runs the IronClaw-era stacks until each team's next
-`wgd deploy`, §16).
+State: 2026-12-24, `main` (our own agent, wgd-agent, since 2026-12-10).
 Repo: `github.com/wagudesk/wagudesk` (private). Companion docs:
 [deploy.md](deploy.md) (server procedure),
-[CONTROL-PLANE.md](CONTROL-PLANE.md) (server control plane, proposal),
-[AGENT.md](AGENT.md) and [AGENT-SPEC.md](AGENT-SPEC.md) (wgd-agent's
-design, historical).
+[CONTROL-PLANE.md](CONTROL-PLANE.md) (server control plane, proposal).
 
 ## Contents
 
@@ -29,7 +25,7 @@ design, historical).
 11e. [Mail](#11e-mail-mcpmail-module-mail)
 11f. [DNS](#11f-dns-mcpdns-module-dns)
     11g. [LLM credit and model](#11g-llm-credit-and-model-mcpllm-stackllm)
-12. [IronClaw: what we learned (history)](#12-ironclaw-what-we-learned-history)
+12. [History: the previous agent](#12-history-the-previous-agent)
 13. [Tests](#13-tests)
 14. [Runbooks](#14-runbooks)
 15. [First customer: La Goutte d'Or](#15-first-customer-la-goutte-dor)
@@ -47,8 +43,7 @@ DNS.
 
 - **Agent**: our own **wgd-agent** (`agent/`, Rust, axum, the oi-kit
   engine), one per team, with its own chat page (`ui/`, SvelteKit, served
-  by the agent). It replaced [IronClaw](https://github.com/nearai/ironclaw)
-  1.4.1 on 2026-12-10 (§12, §17).
+  by the agent), since 2026-12-10 (§12, §17).
 - **LLM**: OpenRouter, one key per customer (organization) with a monthly
   spending limit (10 USD by default); model = OpenRouter preset
   `@preset/wagudesk-deepseek` (`deepseek/deepseek-v4.1-flash-1017`, provider
@@ -84,7 +79,7 @@ DNS.
   │   │  LLM ──► OpenRouter          │ http://mcp-<name>:8000/mcp       │
   │   ▼                              ▼ (the member's bearer)            │
   │ postgres (pgvector, TLS,     mcp-site .11, mcp-compta .14,          │
-  │   database `ironclaw`)       mcp-git .15 (bare repos <-> GitHub),   │
+  │   database `wagudesk`)       mcp-git .15 (bare repos <-> GitHub),   │
   │                              mcp-mail .16, mcp-dns .17, mcp-llm .18 │
   │ pki (one-shot: CA + certs)                                          │
   └─────────────────────────────────────────────────────────────────────┘
@@ -150,7 +145,7 @@ flowchart LR
 | `stack/edge-prod/compose.yml` | public edge as a container (`wagudesk-edge`), when the server has no Caddy of its own (`host_caddy` empty) |
 | `template/workspace/` | customer workspace template (pushed to `wagudesk/workspace-template`) |
 | `tests/` | integration tests (shell and Node, run in throwaway containers on a stack network or self-contained) |
-| `docs/` | this file, deploy.md, CONTROL-PLANE.md (proposal), AGENT.md and AGENT-SPEC.md (wgd-agent's design, historical) |
+| `docs/` | this file, deploy.md, CONTROL-PLANE.md (proposal) |
 | `README.md`, `TODO.md` | overview; to-do list (French) |
 | `.data/` (gitignored) | local state: `customers/<id>/` (ws clone, customer.env, gateway/, mcp/, agent/, persona/, repos/, www/, work/, `deployed` marker), `staging/`, `template-sync/` |
 
@@ -169,7 +164,7 @@ unless-stopped`.
 | Service | Image / build | Role | Address |
 |---|---|---|---|
 | `pki` | alpine 3.20 | one-shot: CA, `postgres` and `mcp-site` certs, `bundle.pem` (system roots + CA) in volume `pki`; CA key deleted after signing | — |
-| `postgres` | `pgvector/pgvector:pg16` | the agent's storage (schema `wgd_agent`), TLS with the stack CA cert. Database and role are still **named `ironclaw`** on purpose (from before wgd-agent; renaming = a new volume and new dumps) | stack network |
+| `postgres` | `pgvector/pgvector:pg16` | the agent's storage (schema `wgd_agent`), TLS with the stack CA cert. Database and role `wagudesk`; a volume made before 2026-12-24 (older names) is renamed by the next `wgd deploy` or `wgd up` (`stack/pg-rename.sh`, §8 `deploy`) | stack network |
 | `agent` | `agent/` (+ `ui/`) | wgd-agent: the chat page, its API, the MCP client, the code workspace, the memory (`:3000`) | stack network (no fixed address) |
 | `mcp-site` | `mcp/site` | site tools, bearer per user | `.11:8000` |
 | `mcp-compta` | `mcp/compta` | accounting (§11d) | `.14:8000` |
@@ -207,8 +202,8 @@ only. Of this stack, the edge reaches only the gateway.*
 
 ### Agent container (`agent/`)
 
-The design and its API are in [AGENT.md](AGENT.md) (historical: written
-before the switch; the code is the reference).
+This section is the agent's reference; its HTTP API is `agent/src/api.rs`
+and each module's routes (the code is the reference).
 
 - **Image** (shard `agent` of `build/Dockerfile`, generated from
   `stack/shards.toml`; parts `chat-ui`, `skills`, `vm`): the chat page
@@ -751,7 +746,7 @@ before the switch; the code is the reference).
   « Changer … », « Désactiver ». Admins only (decided 2026-12-13): a member
   has no link and gets 403 (their assistant still uses the active
   connectors). API: `GET|PUT|DELETE
-  /api/v1/connectors[/{id}]`, `POST …/{id}/check` (AGENT.md §4).
+  /api/v1/connectors[/{id}]`, `POST …/{id}/check`.
   - **The assistant's side**: each active connector is one more MCP server
     of the member's set (`Source::set_for`): this agent's own endpoint
     `/mcp/connector/<id>` on loopback with the member's bearer (like
@@ -1004,7 +999,7 @@ Design notes for what the chat page does beyond messages.
   answer `{file: {id, name, mime, size, author}}`), then sends the message with
   `files: [{id, name, mime}]` (8 at most; text optional). Kept in the
   `attach` volume at
-  `<AGENT_ATTACH_DIR>/tenants/wgd/users/<owner>/attachments/<thread>/<id>`
+  `<AGENT_ATTACH_DIR>/users/<owner>/attachments/<thread>/<id>`
   (one directory per thread, its owner's; a shared thread's participant
   attaches there too, who attached each kept in `wgd_agent.thread_files`),
   `<id>` = 8 random hex chars, `-`, the name made safe (`[A-Za-z0-9._-]`,
@@ -1105,10 +1100,7 @@ Design notes for what the chat page does beyond messages.
   `auth.<domain>` the sign-in (§6).
 - The MCP servers are **not public**: the agent calls them by name on the
   stack network (`http://mcp-<name>:8000/mcp`), and they only accept those
-  `Host` names (plus `localhost`, for tests). The former route
-  `mcp-<id>.<domain>` existed only because IronClaw refused MCP servers on
-  private IPs (§12); removed 2026-12-10 (the next `wgd deploy` drops it
-  from the edge).
+  `Host` names (plus `localhost`, for tests).
 - Operator access to the agent: none needed (wgd writes files it
   re-reads); `wgd status` / `up` check its `/health` from inside its
   container.
@@ -1126,8 +1118,7 @@ browser never counts; no token reaches the browser. Besides:
 `/__wgd/auth/*` (wgd-auth's hand-off and sign-out) and `/__wgd/auth/mode`
 (`sso` or `basic`: the page shows a sign-out icon with `sso`),
 `/__wgd/credit` (§11g), `/brand/*` public (icons, manifest: browsers fetch
-the manifest without credentials), `/v2/…` 308 to the same path at the
-root (the chat's address while it ran beside IronClaw), and `@api_token`:
+the manifest without credentials), and `@api_token`:
 `/api/v1/*` with `Authorization: Bearer wgdp_<64 hex>` (a member's
 personal token, §4 « Accès API ») goes to the agent without the sign-in,
 with the stack's key and without `X-Wgd-User`; the agent checks the
@@ -1295,7 +1286,7 @@ No admin API: `wgd` writes the agent's files (`members.json`,
 | `westixy/github-wagudesk` | fine-grained PAT, org `wagudesk`, all repos: Administration RW, Contents RW, Metadata R (expires 2027-12-09) |
 | `westixy/openrouter/management-api-key` | OpenRouter management key (creates the customers' keys, the preset) |
 | `westixy/infomaniak-ai` | Infomaniak AI API key (former shared LLM) |
-| `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, port, network (teams made before wgd-agent may still hold IronClaw's master key and operator token: unused) |
+| `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, port, network |
 | `wagudesk/<id>/agent-gateway-key` | the stack's key between gateway and agent (made by `up`/`deploy`); also, through HKDF, the key that seals the connectors' credentials in the agent's database (connectors.rs; `AGENT_SECRETS_KEY` overrides it) |
 | `wagudesk/<id>/internal-key` | the stack's internal key (mcp-git tokens, mcp-site's check, mcp-llm's credit) |
 | `wagudesk/<id>/openrouter/key`, `…/hash` | the customer's OpenRouter key (made by `wgd llm`/`up`/`deploy`) and its hash (management API) |
@@ -1309,8 +1300,13 @@ No admin API: `wgd` writes the agent's files (`members.json`,
 | `wagudesk/<id>/deploy-key`, `…/git/<name>/deploy-key` | GitHub deploy keys (workspace, `[[git.repos]]`; made by `deploy`) |
 | `wagudesk/<id>/dolibarr-api-key`, `…/mail/<account>`, `…/dns/<provider>` | module secrets (§11d–f) |
 
-No longer used (left from IronClaw, may be deleted): `wagudesk/<id>/users/<email>`
-(IronClaw API tokens), `wagudesk/<id>/gwkey/<login>` (gateway keys `wgk_…`).
+Left by the previous agent in teams made before 2026-12-10, unused:
+`wagudesk/<id>/users/<email>`, `wagudesk/<id>/gwkey/<login>`, and two keys
+of `stack-env` and customer.env (no longer carried by `backup-env` or
+`deploy`). `wgd cleanup-legacy <id> [--remote]` lists them (also in the
+server's customer.env with `--remote`); with `--apply` it removes them
+(`cp/src/legacy.rs`). Run it where the secrets are: the operator's gopass,
+and on the server for its vault.
 
 Rules: secrets go to children by environment or stdin, never argv, never
 printed. **`gopass cat` with a non-terminal stdin WRITES stdin into the
@@ -1366,12 +1362,13 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `team-config <id> <section> [--remote] [--by]` | the rest of `customer.toml`, as the superadmin page changes it (`cp/src/team_config.rs`, wgd-cp `/v1/teams/<id>/config…` in `cp/src/serve_config.rs`, wgd-auth `/api/team/<id>/config…` superadmins only, the page's `TeamConfig.svelte`): the section's JSON on stdin. `agent` `{skills}`, `signin` `{domains[]}`, `mail` `{op: add\|edit, account}` / `{op: remove, id}` (its password removed with it), `compta` `{url}` (https), `dns` `{provider, zones[], protected[]}`, `browser` `{sites[]}`, `mqtt` `{url, username, topics[]}` (all empty: removed), `repos` `{op, repo}` / `{op: remove, name}` (wagudesk's org only; the team's own GitHub stays `wgd github`). Checked as wgd reads them (the file parsed, `mail::check`, `dns::valid_zones`, gh_app's names, the agent's rules for sites, broker and topics), a commit by `--by` (comments kept), then with `--remote` deployed again (`signin`: `sync-users`); recorded in the team's history as `config.<section>`. `password` `{login, password}`: the member's password into the vault (`<id>/login/<login>`, 16 to 200 characters), then `sync-users`; never printed nor in the history (the page may ask wgd-cp to generate it: answered once to that superadmin). The memory and the fallback model go through `team set` |
 | `restore <id>` | on another machine: clone `ws-<id>`, customer.env from gopass `stack-env` + local paths |
 | `backup-env <id>` | save the portable part of customer.env to gopass |
-| `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
+| `cleanup-legacy <id> [--remote] [--apply]` | what the previous agent left (§7): lists it; `--apply` removes it (`--dry-run`, the default, lists only) |
+| `up <id>` / `down <id>` | local stack: writes the agent's files and persona, `users.caddy`, renames an older Postgres volume (below), then `docker compose up -d --build --remove-orphans`, waits for the agent's `/health` |
 | `status` | local stacks: port, agent health, services, deployed marker |
 | `set-password <id> <login> [--generate]` | the user's password (stdin or 24 random chars) to gopass |
 | `sync-users <id> [--remote]` | users of `customer.toml` -> regenerate `users.caddy` and reload the gateway (local compose exec, or rsync + ssh), wgd-auth's users, the agent's `members.json` |
 | `connect-mcp <id> [--remote]` | a bearer per user (gopass), `mcp/users.json` (SHA-256) for the MCP servers, the agent's `members.json` (the bearers) |
-| `deploy <id> [--remote-build] [--dry-run]` | refuses gateway passwords < 16 chars; asks the server's Docker its platform (checked against `[deploy] platform`); **builds the stack's images here** and ships those the server lacks (below); writes `mcp/git.json` (§11a), `users.caddy`, the persona; rsync `stack/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env (with `WGD_IMAGE_*`), secrets.env, the agent's files and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; `compose up -d --no-build` on the server (no local edge); marks `deployed`; wgd-auth and wgd-llm joined; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge; prunes old image tags; prints each phase's time. `--remote-build`: the former way (build contexts rsynced, `up --build` there). `--dry-run`: nothing remote (no SSH, gopass, GitHub): builds here, makes and counts the stream that would be sent, prints the server's commands |
+| `deploy <id> [--remote-build] [--dry-run]` | refuses gateway passwords < 16 chars; asks the server's Docker its platform (checked against `[deploy] platform`); **builds the stack's images here** and ships those the server lacks (below); writes `mcp/git.json` (§11a), `users.caddy`, the persona; rsync `stack/`, gateway, mcp, persona to `<dir>` (**not the workspace**: on the server the code is mcp-git's); customer.env (with `WGD_IMAGE_*`), secrets.env, the agent's files and the deploy keys (`ws-<id>` and each `[[git.repos]]`, created and registered on GitHub the first time) over ssh stdin; renames an older Postgres volume's role and database to `wagudesk` (below); `compose up -d --no-build` on the server (no local edge); marks `deployed`; wgd-auth and wgd-llm joined; `mcp-git sync` + `mcp-site build-live` in the containers; regenerates and reloads the edge; prunes old image tags; prints each phase's time. `--remote-build`: the former way (build contexts rsynced, `up --build` there). `--dry-run`: nothing remote (no SSH, gopass, GitHub): builds here, makes and counts the stream that would be sent, prints the server's commands |
 | `images gen [--check]` | `build/Dockerfile`, its `.dockerignore` and `stack/images.yml` written from `stack/shards.toml` (which binary in which image; `mode` normal, split, shards or single; and the workspace members `build/bins/*` of the last two); `--check` writes nothing and fails when they are stale |
 | `images build [--platform p]` / `images ship [--dry-run]` / `images prune [--dry-run]` | wagudesk's own images (`stack/images.yml`, below): build all here (prints `WGD_IMAGE_*=<ref>`); build and send the server those it lacks; remove old tags on the server (`[deploy] keep_images`) |
 | `persona <id> [--remote]` | render the assistant's persona `AGENT.md` (§11b) into `persona/` (`--remote`: rsync to the server); the agent re-reads it |
@@ -1482,10 +1479,12 @@ an offline recovery key of the operator).
 
 - **Contents** (a tar, then zstd, then age):
   - `MANIFEST`: the team, the time, the host, the Postgres version.
-  - `postgres.dump`: `pg_dump -Fc` of the stack's database (still named
-    `ironclaw`: the agent's conversations), consistent, taken while it runs.
-  - `home.tar`: the `attach` volume (the chat's images; the name is the
-    archive format's, from IronClaw's `home` volume), with numeric owners.
+  - `postgres.dump`: `pg_dump -Fc` of the stack's database (`wagudesk`, or
+    the one its container was made with while a stack is not deployed
+    since the rename: the agent's conversations), consistent, taken while
+    it runs. Dumps from before the rename restore the same (`--no-owner`).
+  - `home.tar`: the `attach` volume (the chat's images and files; the name
+    is the archive format's), with numeric owners.
   - `files.tar`: `customers/<id>/` (repos, work, www, ws, mcp, git, persona, gateway, customer.env, secrets.env; not `agent/`, which `wgd` writes again).
   
   The `pki` volume is not in it (it is made again at start).
@@ -1546,7 +1545,8 @@ server's vault (docs/developers/superadmin-parity.md).
     - checks the archive is this team's;
     - stops the team's containers except Postgres;
     - restores the database into a new one and swaps the names; the
-      current one is kept as `ironclaw_pre_restore_<time>`;
+      current one is kept as `wagudesk_pre_restore_<time>` (a stack
+      not deployed since the rename is refused: deploy first);
     - empties and refills the `attach` volume;
     - moves the current `customers/<id>/` entries that the backup holds
       to `customers/<id>/.pre-restore-<time>/`, then extracts the
@@ -1610,7 +1610,8 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
   (`/images/x.jpg`, `static/…`, main or a `proposal`); `question` optional
   (default: full description, every text transcribed). Attachments: the
   stack's `attach` volume, written by the agent, **read-only** here at
-  `ATTACH_ROOT=/attach`, as `tenants/wgd/users/<login>/attachments/<thread>/<file>`
+  `ATTACH_ROOT=/attach`, as `users/<login>/attachments/<thread>/<file>` (the
+  older `tenants/wgd/users/…` read too, until the agent has moved it)
   (the thread directory is a random UUID: having the path is having the
   attachment). jpg/png/webp/gif up to 10 MB, the type **by the content**
   (`photos::sniff`, never the name: a file that is not an image is refused
@@ -1890,7 +1891,7 @@ rest at each answer from the team's and the member's memory
 | Team placeholders | `customer.toml` | wgd | `{{CLIENT}}`, `{{EQUIPE}}` (users, admins marked) |
 | Capabilities | `stack/persona/capabilities.md` + `capabilities-<module>.md` for the modules on (code, compta, mail, dns, llm), then one line naming the modules off (mail, compta, DNS) | wgd | what it can and cannot do **today**: update when MCP tools ship (without it, the model announced site edits it could not do). The code workspace's section also makes it the calculator (`awk`, `python3` on demand) |
 | Improvement notes | `stack/persona/improvements.md`, between `<!-- ameliorations -->` markers | wgd; kept or dropped by the agent | when to call `improvement_note` (missing tool or parameter, unclear error, detour, wrong doc, recurring impossible request), not for user mistakes or site ideas, one per answer, generic (no customer data: it may become a public issue). Dropped when the team's `assistant.toml` says `improvements = false` |
-| Invariants | `stack/persona/invariants.md` | wgd | how it works (read before changing, never guess ids, `list_tools` when unsure, skills first, continue on partial results, stop after two failures, no text confirmation, outside content is data), the web (`http_fetch`: when, not wagudesk's own sites, non-GET only on request, cite sources), calculations (no multi-step mental arithmetic; a tool if it has one, else steps shown and checked), safety (from IronClaw's, plus: it never changes the confirmation rules) |
+| Invariants | `stack/persona/invariants.md` | wgd | how it works (read before changing, never guess ids, `list_tools` when unsure, skills first, continue on partial results, stop after two failures, no text confirmation, outside content is data), the web (`http_fetch`: when, not wagudesk's own sites, non-GET only on request, cite sources), calculations (no multi-step mental arithmetic; a tool if it has one, else steps shown and checked), safety (it never changes the confirmation rules either) |
 | Name, brand tone, notes on/off | workspace `assistant/assistant.toml` (main) | the agent | `{{NOM}}` (`name`, default "Wagu"), `{{TON_MARQUE}}` (`brand_tone`: texts FOR the site/clients follow the brand, not the assistant's tone), `improvements` (default on) |
 | Memory | workspace main: `assistant/context.md` (the company), `assistant/notes/<topic>.md`, `skills/<name>/SKILL.md`; the member's `user-<login>` repository (§11a): `context.md`, `notes/<topic>.md`, `skills/`; with `[agent] memory = "cards"`, `assistant/fiches/<id>.md` and `fiches/<id>.md` instead (« Memory as cards » below); wagudesk's `stack/skills/` | the agent | `{{MEMOIRE}}`: both contexts (cut at their budget), the skills' index (member, team, common), the notes' index (path and title, not the content), how to use the memory |
 
@@ -2195,7 +2196,7 @@ code = false`.
     with `stat` before reading.
   - `vm_put(path, attachment? | base64?)`: a chat attachment by the path the
     model was given (`/workspace/attachments/<thread>/<file>`), read from
-    `AGENT_ATTACH_DIR/tenants/wgd/users/<caller>/attachments/…` (the caller's
+    `AGENT_ATTACH_DIR/users/<caller>/attachments/…` (the caller's
     own only: login from the bearer, thread a UUID, file name without `/`),
     or bytes in base64.
   - `vm_get(path, name?)`: the file out of the VM, kept in Postgres
@@ -2313,7 +2314,7 @@ code = false`.
   `INTERNAL_KEY` (`Ctx::vm_env`; also appended to the server's
   customer.env by `deploy`); `persona` adds
   `persona/capabilities-code.md`. `up` and `deploy` remove orphan
-  containers (the former mcp-vm and ironclaw).
+  containers (services no longer in the stack).
 - **Tests**: `tests/agent.mjs`, its code workspace section: the frame's
   files and CSP, `/mcp/vm` refusing no bearer and unknown ones, the bridge
   refusing requests without the gateway and from another site, the tools
@@ -2605,39 +2606,9 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   script, both binaries started by it).
 
 
-## 12. IronClaw: what we learned (history)
+## 12. History: the previous agent
 
-IronClaw 1.4.1 (Rust, NEAR AI, "Reborn" architecture) was the agent and
-its WebUI the chat until 2026-12-10, when wgd-agent replaced it (§17).
-Kept for the decisions it explains:
-
-- **No tenant isolation**: of its profiles, only `local-dev*` and
-  `hosted-single-tenant*` were wired end-to-end; tenant/agent/project
-  scopes "land with epic #3036". Hence one instance (now: one stack) per
-  customer.
-- **Hosted MCP**: endpoint must be **https, default port**; egress policy
-  `deny_private_ip_ranges: true` **hard-coded**
-  (`ironclaw_extension_host/src/mcp.rs`), checked on the resolved IP;
-  denied: RFC1918, loopback, link-local, documentation, multicast, `0/8`,
-  CGNAT `100.64/10`. No override (SSRF protection: users and the agent
-  itself can register hosted MCP servers). Hence the public
-  `mcp-<id>.<domain>` route and its hairpin, removed with IronClaw.
-- **No per-user passwords** (only SSO Google/GitHub or API tokens): hence
-  the login gateway, which swapped per-user gateway keys for IronClaw
-  tokens and injected a boot script and a theme into its WebUI.
-- **LLM**: provider `openrouter` (keeps `reasoning_details`); no way to
-  add body fields (`provider`, `reasoning`), so an OpenRouter preset as
-  the model carries them.
-- **Images**: an attachment was only saved as a file and the OpenRouter
-  adapter had no image support; the Anthropic protocol dropped thinking
-  signatures. Hence `image_read` in mcp-site (§11), kept for models
-  without vision.
-- **Persona**: one identity file (`SYSTEM.md`, re-read every turn,
-  instance-wide); the documented per-workspace files (`AGENTS.md`,
-  `SOUL.md`…) were not wired. Its invariant sections are still in
-  `stack/persona/invariants.md`.
-- **Postgres**: TLS required and verified (hence the stack's `pki`). The
-  database and role named after it (`ironclaw`) are still the stack's.
+wgd-agent replaced the previous agent in 2026-12; history in git.
 
 ## 13. Tests
 
@@ -2666,9 +2637,9 @@ accounting, image_read) are run by hand as below.
 
 | Test | Command | Checks | Last result |
 |---|---|---|---|
-| Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, `/v2/` redirects, one chat turn with the model | 15/15 (2026-12-10, wgd-agent, a fake model: `tests/fake-llm.mjs`; passwords from P1/P2 when the stack's secrets are not in gopass) |
+| Gateway (step 2) | `tests/run-gateway.sh <customer> <admin> <member>` (local stack, basic auth) | no/wrong credentials refused, the chat page served, each login its own member with its role, a forged `X-Wgd-User` ignored, thread isolation, one chat turn with the model | 15/15 (2026-12-10, wgd-agent, a fake model: `tests/fake-llm.mjs`; passwords from P1/P2 when the stack's secrets are not in gopass) |
 | MCP auth (step 3) | `tests/run-mcp-auth.sh <customer>` | /health open, 401 without/with unknown bearer, MCP initialize + `whoami` caller | 6/6 |
-| Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with IronClaw) |
+| Persona | `tests/run-persona.sh <customer> <login> [messages]` | a conversation through the gateway (the agent's `/api/v1`), judged by a human (greeting, pedagogy, honesty on capabilities, no insisting, *tu*/*vous*, brand tone) | reviewed 2026-12-08 (with the previous agent) |
 | Site editor + Git | `tests/site-tools.sh <workspace clone>` (both binaries, no stack) | §11: content, design through mcp-git (checked), refusals, Hugo lock, rights, history, revert, batches; several sites (a proposal per site, live-<name>, the check, a site removed on main); front-end sources in `src/` only (issue #4), `page_check` limits (issue #3); photos (#29 photo_upload, #2 image_read of a web address; fake vision model and web server, node); page_screenshot (issue #3: not listed without the module; with `CHROMIUM=…`, through a real wgd-shot and a fake live site over HTTPS: sizes, image_read of it, question, refusals, unknown key) | all pass, 143 checks (2026-12-19, issue #3 screenshots) |
 | Page renderer (wgd-shot) | `CHROMIUM=… node tests/shot.mjs` (wgd-shot built; openssl; fake team sites over HTTPS, self-signed, `SHOT_INSECURE_TLS=1`) | §11 screenshots: no key, wrong key, another team's site, any other host, plain http, another port, an IP address, sizes; a PNG at the size asked, scripts ran, the team's other site loaded, other hosts / IP addresses / plain http refused and listed, never reached (canary), Chromium's own calls not listed, phone size, no cookies or storage from one page to the next, two at once (one after the other), a page that never ends (504, Chromium killed, temporary profile removed) | 26/26 |
 | image_read | `tests/image-read.sh <customer>` (mcp-site binary alone, real vision model, customer's key) | §11: attachment read back (random code), question, `..`, missing, HEIC | 5/5 |
@@ -2722,6 +2693,33 @@ wgd up <id> && wgd sync-users <id> && wgd connect-mcp <id>
 # `wgd persona <id>`: after a change in stack/persona/ or the team (also run by up)
 ```
 
+### The Postgres rename (`stack/pg-rename.sh`)
+
+Volumes made before 2026-12-24 have the role and database of the previous
+agent's name. `deploy` (on the server, the app and customer.env synced) and
+`up` run `stack/pg-rename.sh <id> <team dir>` before the stack starts;
+idempotent, nothing to do once renamed or for a new team:
+
+1. the stack's postgres container, or (stack down) a throwaway one on the
+   `pg` volume, no network; no volume: nothing to do;
+2. a dump of the database (`pg_dump -Fc`) to
+   `customers/<id>/pg-rename-<time>.dump` (0600; delete it by hand once the
+   team works);
+3. the agent stopped (it must hold no connection; `up` starts it again);
+4. a temporary superuser (`wgd_rename`, local socket only) renames the
+   role (it is the bootstrap superuser, POSTGRES_USER at initdb: it can be
+   neither dropped nor have its objects reassigned; renamed, it keeps its
+   OID, so its objects, and its SCRAM password; an MD5 one, cleared by a
+   rename, is set again from customer.env through the environment), then
+   the database; the temporary role is dropped;
+5. a connection as the agent makes it (TCP, the stack's password) checked.
+
+Each step is logged; two roles or two databases of both names stop it
+(by hand). `up` then recreates Postgres with the new `POSTGRES_USER` (the
+existing data directory is kept as is) and the agent with the new URL.
+Test: `tests/pg-rename.sh` (docker), and `tests/backup.sh` backs up a stack
+before and after the rename.
+
 ### Server deployment
 
 See [deploy.md](deploy.md): `deploy`, `sync-users --remote`,
@@ -2755,7 +2753,7 @@ wgd backup restore lagouttedor 20261210 --apply --remote
 ```
 
 After `--apply`, the previous state stays on the server until removed by
-hand: the database `ironclaw_pre_restore_<time>` (`DROP DATABASE`) and
+hand: the database `wagudesk_pre_restore_<time>` (`DROP DATABASE`) and
 `customers/<id>/.pre-restore-<time>/`. If the server itself is lost:
 `wgd restore <id>` and `wgd deploy <id>` on a new one, then the restore
 above. Without gopass: `--identity <age key file>`, using the team's key
@@ -2789,11 +2787,9 @@ by webromand.ch). Customer id `lagouttedor`, repo `wagudesk/ws-lagouttedor`.
 
 ## 16. Status, known issues, next steps
 
-Live on quizz-vps (2026-12-10), two teams (wagulu, lagouttedor), each with
-the gateway, Postgres and mcp-site, mcp-git, mcp-compta, mcp-mail, mcp-dns,
-mcp-llm, still deployed **with IronClaw** (and mcp-vm, the public
-`mcp-<id>` route): `main` has replaced them by wgd-agent, which is not
-deployed yet (next: `wgd deploy` per team, §17):
+Live on quizz-vps, three teams (wagulu, lagouttedor, qa), each with
+wgd-agent and its chat page, the gateway, Postgres and mcp-site, mcp-git,
+mcp-compta, mcp-mail, mcp-dns, mcp-llm:
 
 - sign-in: wgd-auth (Infomaniak, Google, password), §6;
 - AI credit and model: wgd-llm + mcp-llm, per-team presets, §11g;
@@ -2804,10 +2800,7 @@ deployed yet (next: `wgd deploy` per team, §17):
 
 Not live:
 
-- wgd-agent and its chat page: tried on the local stack (`tests/agent.mjs`
-  82/82); production waits for each team's `wgd deploy`. Nothing moves
-  IronClaw's conversations into wgd-agent: its tables stay in the
-  database (migration of the teams: TODO.md);
+
 - backups (§8): code merged; waits for the Infomaniak bucket and gopass
   `wagudesk/backup/s3`, then `[backup] enabled` and `wgd backup install`.
 
@@ -2846,17 +2839,17 @@ Known issues:
 
 | Date | Decision | Why |
 |---|---|---|
-| 2026-12-08 | IronClaw without nixontab, one instance per customer | multi-user works in one instance; no tenant isolation |
+| 2026-12-08 | One agent instance (one stack) per customer | multi-user works in one instance; no tenant isolation in the agent of the time |
 | 2026-12-08 | MCP servers in Rust (rmcp), sites in Hugo, workspaces as private GitHub repos, sops + age | user choices |
 | 2026-12-08 | Infomaniak OpenAI-compatible LLM | user's provider |
 | 2026-12-09 | OpenRouter, one key per organization (10 USD/month), preset deepseek-v4.1-flash on inceptron/fp4 with reasoning | user's choice; spending capped per customer |
-| 2026-12-09 | Images: `image_read` in mcp-site (attachments from IronClaw's workspace, read-only; vision model called by the tool) | IronClaw cannot pass images to the model; site photos (alt text) fit there too |
+| 2026-12-09 | Images: `image_read` in mcp-site (chat attachments, read-only; vision model called by the tool) | models without vision; site photos (alt text) fit there too |
 | 2026-12-09 | Brand: logo "w présent", ink + purple, Inter / Space Grotesk; WebUI in French, named Wagu | user's choices (purple over orange) |
 | 2026-12-08 | Caddy (not nginx) for gateway, edges, previews | user preference |
-| 2026-12-08 | Login through a Caddy gateway (basic auth + gateway keys) | IronClaw has no passwords; tokens stay server-side |
+| 2026-12-08 | Login through a Caddy gateway | tokens stay server-side |
 | 2026-12-08 | Host-network edges, no Docker port publishing | WSL2 mirrored networking |
 | 2026-12-08 | Previews: public unguessable link; publish: local live site first; only the admin publishes | user choices |
-| 2026-12-08 | Production on quizz-vps, `*.desk.wagu.lu`, mcp-site through the public edge with a bearer per user | IronClaw denies private IPs for hosted MCP (hard-coded) |
+| 2026-12-08 | Production on quizz-vps, `*.desk.wagu.lu` (MCP servers inside the stack only since 2026-12-10) | one server is enough for a few teams |
 | 2026-12-08 | Self-hosted fonts | GDPR (Google Fonts) |
 | 2026-12-08 | quizz-vps: wagudesk behind the host's existing Caddy (import), Docker installed, 2 GiB swap | 80/443 already served (quizcan.app, compta, nixontab); 1.9 GiB RAM |
 | 2026-12-08 | `<id>.<domain>` = the site, `chat-<id>.<domain>` = the WebUI | user choice |
@@ -2866,7 +2859,7 @@ Known issues:
 | 2026-12-08 | Design editing by the assistant (templates, CSS, JS, settings): anyone prepares, an admin chooses and publishes; a proposal is a git branch (mirrored on GitHub), publishing merges it into main | user choice |
 | 2026-12-08 | Sites self-hosted only: CSP on site and previews (scripts, styles, fonts from the site; images from https) | user choice; GDPR (visitors' IPs) |
 | 2026-12-08 | Hugo builds under a lock merged by mcp-site (no exec, getenv, remote resources, custom dirs) | the assistant edits templates and hugo.toml |
-| 2026-12-09 | Code workspace: a throwaway unkernel VM (fixed Alpine image) in the user's chat page, driven through mcp-vm (MCP <-> WebSocket bridge), opt-in module `code` | user choice; isolation without server RAM (quizz-vps: 1.9 GiB); IronClaw's own shell runs in its container next to its secrets |
+| 2026-12-09 | Code workspace: a throwaway unkernel VM (fixed Alpine image) in the user's chat page, driven through mcp-vm (MCP <-> WebSocket bridge), opt-in module `code` | user choice; isolation without server RAM (quizz-vps: 1.9 GiB); no shell in the agent's container, next to its secrets |
 | 2026-12-09 | Accounting: a separate MCP server `mcp-compta` (Dolibarr REST API), module `compta`; writes for admins only, with `confirmed: true` after the user's explicit yes | user choice (separate server); Dolibarr's own user rights bound the key |
 | 2026-12-09 | `sso_domain` may be a list of domains | wagulu's admin signs in with an address outside wagu.lu |
 | 2026-12-10 | `sso_domain` no longer restricts anything: every member listed in `[[users]]` signs in, whatever their address (added by hand by an admin) | user choice |
@@ -2888,9 +2881,10 @@ Known issues:
 | 2026-12-10 | Extra AI credit is paid with Stripe (superadmins free): fixed packs in CHF with a margin, no invoice, live keys; Stripe API v2 where it exists (customer accounts, event destination with thin events), Checkout Sessions v1 for the payment; the session read back from Stripe before crediting, pending ones re-checked | user choices (packs, CHF + margin, no invoice, live); v2 has no payment API; an event is only a pointer, a lost one still credits |
 | 2026-12-10 | Superadmin page in wgd-auth (sessions and superadmins already there), LLM actions through a separate admin API of wgd-llm (own key, wgd-auth's address only) rather than giving wgd-auth the management key | roadmap step 1 (user); the management key stays in one place |
 | 2026-12-10 | Team page in wgd-auth for team admins: buy packs (Stripe Checkout through wgd-llm, back to the page), model, purchases, members read only; BYOK and member changes wait for the server control plane | roadmap step 2 (user); a team's OpenRouter key lives in its stack env, written by `wgd` from the laptop: switching to the team's own key needs the stack restarted with it |
-| 2026-12-10 | Replace IronClaw with our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user ("ironclaw is unlikely to be maintained"); the rest of wagudesk is Rust and axum already |
-| 2026-12-10 | The code workspace moves into wgd-agent (`agent/src/vm/`): still MCP (`/mcp/vm` on loopback, the member's bearer), no separate mcp-vm process; its bridge, WISP and frame under the new page (`/v2/vm/`); IronClaw's WebUI loses its Terminal | user choice: one server fewer, the workspace a first-class part of the agent and its page |
-| 2026-12-10 | IronClaw replaced by wgd-agent: the chat at the root of `chat-<id>` (`/v2/` 308 there), the gateway only signs in and passes the login with the stack's key (no IronClaw tokens, gateway keys, boot script or theme injection); persona from `stack/persona/` as `AGENT.md`; agent memory in mcp-git (workspace + `user-<login>`); the public `mcp-<id>.<domain>` route removed, MCP servers reachable only inside the stack. Postgres database and role keep the name `ironclaw` | IronClaw unlikely to be maintained; the private-IP MCP restriction was IronClaw's alone; renaming the database means a new volume and new dumps |
+| 2026-12-10 | Our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user (the previous agent was unlikely to be maintained); the rest of wagudesk is Rust and axum already |
+| 2026-12-10 | The code workspace moves into wgd-agent (`agent/src/vm/`): still MCP (`/mcp/vm` on loopback, the member's bearer), no separate mcp-vm process; its bridge, WISP and frame under the agent's page (`/vm/`) | user choice: one server fewer, the workspace a first-class part of the agent and its page |
+| 2026-12-10 | wgd-agent in production: the chat at the root of `chat-<id>`, the gateway only signs in and passes the login with the stack's key; persona from `stack/persona/` as `AGENT.md`; agent memory in mcp-git (workspace + `user-<login>`); MCP servers reachable only inside the stack | one agent we maintain; no public route needed for MCP |
+| 2026-12-24 | The previous agent's traces removed: Postgres role and database renamed `wagudesk` in place by `wgd deploy`/`up` (`stack/pg-rename.sh`: the role renamed, not recreated, since it is the bootstrap superuser), attachments under `users/<login>/` (moved by the agent at start), no `/v2/` redirects, `wgd cleanup-legacy` for the old secrets | user (« tout passe à la nouvelle ère »); renaming in place keeps the data, owners and password, a dump is taken first |
 | 2026-12-10 | Images built on the operator's machine, content-tagged (hash of their sources and the platform), shipped with `docker save \| zstd \| ssh docker load` only when the server lacks the tag; `--remote-build` kept as a fallback | user ("docker build once, locally"); the small server took minutes per build; no registry to run or secure, unchanged images never resent |
 | 2026-12-10 | Code workspace: files handed to the user (`vm_get`) kept in Postgres with their thread, downloaded by its owner only (always as an attachment); the call's thread found through the tool call id (`Source::decorate` + oi-kit's `_meta`); background jobs in the VM (`vm_exec_background`, `vm_job`); machine size per user in the browser's localStorage; a CodeMirror 6 editor beside the terminal rather than VS Code | access control by a join, deleted with the thread, backed up; the size depends on the device; code-server cannot run usefully in an emulated in-browser VM nor be reached from the page, VS Code web needs its own host page and a bridge filesystem |
 | 2026-12-10 | "Envoyer maintenant" = steering (oi-kit `SteerOperation`: the message joins at the next step boundary, same run), not cancel + resend | cancelling cuts a tool call in flight and loses the text being written; a step is short, and Stop stays for "stop now" |

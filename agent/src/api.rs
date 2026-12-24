@@ -1,4 +1,4 @@
-//! The HTTP API (docs/AGENT.md §4). Every /api/v1 route needs the gateway:
+//! The HTTP API (docs/PROJECT.md §4, Agent container). Every /api/v1 route needs the gateway:
 //! X-Wgd-Gateway-Key (the stack's secret) and X-Wgd-User (a member's login).
 
 use crate::{App, Member, run};
@@ -655,7 +655,7 @@ async fn send(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(req): J
 }
 
 /// The images of a message, saved where mcp-site's image_read finds chat
-/// attachments (AGENT_ATTACH_DIR, shared with it: tenants/wgd/users/<login>/
+/// attachments (AGENT_ATTACH_DIR, shared with it: users/<login>/
 /// attachments/<thread>/…, the layout it knows, files.rs), and the note
 /// only the model sees with their paths.
 async fn attach(app: &App, login: &str, thread: Uuid, client: Uuid, list: &[Image]) -> anyhow::Result<Message> {
