@@ -20,6 +20,12 @@
 //!   a bad request. Only the model's turn is asked again: no tool call is
 //!   in it (tools run in their own step after the answer), so no write is
 //!   replayed. The thread says so (a note the model does not see).
+//! - The team's own providers (providers.rs, AGENT_LLM_USAGE set): the
+//!   list is the usage's `tasks`, each choice named `provider:model` (as
+//!   written on the team page) and run on that provider's client; the
+//!   fallback is the usage's `fallback` (any registered provider, not
+//!   necessarily in the list). AGENT_LLM_MODELS and AGENT_LLM_FALLBACK are
+//!   then unused. No credit is counted (tokens only).
 
 use oi_kit_provider_types::{
     base::{MessageStream, Provider},
@@ -47,6 +53,13 @@ pub struct Choice {
     pub allow_fallbacks: bool,
     #[serde(default)]
     pub reasoning: bool,
+    /// The team's provider it runs on (providers.rs); None: the team's
+    /// endpoint (LLM_*), as the chat.
+    #[serde(skip)]
+    pub provider: Option<String>,
+    /// Whether it is given images (the team's images usage); None: oi-kit guesses.
+    #[serde(skip)]
+    pub vision: Option<bool>,
 }
 
 impl Choice {
@@ -64,8 +77,18 @@ impl Choice {
         if self.reasoning {
             params.insert("reasoning".into(), json!({ "enabled": true }));
         }
-        let c = ModelConfig::new(&self.model);
+        let mut c = ModelConfig::new(&self.model);
+        if let Some(v) = self.vision {
+            c = c.with_vision_support(v);
+        }
         if params.is_empty() { c } else { c.with_merged_request_params(params) }
+    }
+
+    /// One of the team's own `provider:model` (providers.rs).
+    fn of_team(t: &crate::providers::Team, choice: &str) -> Option<Choice> {
+        let (p, m) = t.usable(choice)?;
+        let vision = t.usable(&t.usage.images).is_some_and(|i| i == (p.clone(), m.clone()));
+        Some(Choice { name: format!("{p}:{m}"), label: format!("{m} ({p})"), model: m, providers: vec![], allow_fallbacks: false, reasoning: false, provider: Some(p), vision: Some(vision) })
     }
 }
 
@@ -74,9 +97,33 @@ pub struct Models {
     pub list: Vec<Choice>,
     /// The fallback's name (one of `list`).
     pub fallback: Option<String>,
+    /// The team's own providers: the fallback (the usage's, in the list or not).
+    pub team_fallback: Option<Choice>,
+    /// Whether the choices are on the team's own providers.
+    pub team: bool,
 }
 
 impl Models {
+    /// From the team's usages (providers.rs): `tasks` and `fallback`.
+    pub fn from_team(t: &crate::providers::Team) -> Models {
+        let mut list: Vec<Choice> = vec![];
+        for c in &t.usage.tasks {
+            match Choice::of_team(t, c) {
+                Some(c) if !list.iter().any(|l| l.name == c.name) => list.push(c),
+                Some(_) => {}
+                None => tracing::warn!("AGENT_LLM_USAGE: tasks: {c:?} is not on a registered provider (left out)"),
+            }
+        }
+        let team_fallback = match t.usage.fallback.trim() {
+            "" => None,
+            f => Choice::of_team(t, f).or_else(|| {
+                tracing::warn!("AGENT_LLM_USAGE: fallback {f:?} is not on a registered provider (no fallback)");
+                None
+            }),
+        };
+        Models { list, fallback: team_fallback.as_ref().map(|c| c.name.clone()), team_fallback, team: true }
+    }
+
     pub fn parse(list: &str, fallback: &str) -> Models {
         let list: Vec<Choice> = match list.trim() {
             "" => vec![],
@@ -94,7 +141,7 @@ impl Models {
             }
             None => None,
         };
-        Models { list, fallback }
+        Models { list, fallback, ..Default::default() }
     }
 
     pub fn find(&self, name: &str) -> Option<&Choice> {
@@ -123,7 +170,7 @@ impl Models {
 
     /// The fallback, as a choice.
     pub fn fallback(&self) -> Option<&Choice> {
-        self.fallback.as_deref().and_then(|f| self.find(f))
+        self.team_fallback.as_ref().or_else(|| self.fallback.as_deref().and_then(|f| self.find(f)))
     }
 
     /// A line for the assistant's instructions (memory.rs): the names it
@@ -133,14 +180,18 @@ impl Models {
             return String::new();
         }
         let names: Vec<String> = self.list.iter().map(|c| format!("{} ({})", c.name, c.label())).collect();
+        let bill = if self.team { "Chaque passage est facturé par le fournisseur de l'équipe." } else { "Chaque passage compte sur le crédit de l'équipe." };
         format!(
-            "\n\nModèles au choix pour une tâche planifiée (`model: <nom>` dans son en-tête) ou un sous-agent (task_start, `model`) : {}. Sans rien, c'est le modèle de l'équipe ; n'en choisis un autre que si la personne le demande ou si la tâche le justifie (plus simple : moins cher ; plus difficile : plus capable), et dis-le. Chaque passage compte sur le crédit de l'équipe.",
+            "\n\nModèles au choix pour une tâche planifiée (`model: <nom>` dans son en-tête) ou un sous-agent (task_start, `model`) : {}. Sans rien, c'est le modèle de l'équipe ; n'en choisis un autre que si la personne le demande ou si la tâche le justifie (plus simple : moins cher ; plus difficile : plus capable), et dis-le. {bill}",
             names.join(", ")
         )
     }
 }
 
-static MODELS: LazyLock<Models> = LazyLock::new(|| Models::parse(&std::env::var("AGENT_LLM_MODELS").unwrap_or_default(), &std::env::var("AGENT_LLM_FALLBACK").unwrap_or_default()));
+static MODELS: LazyLock<Models> = LazyLock::new(|| match crate::providers::team() {
+    Some(t) => Models::from_team(t),
+    None => Models::parse(&std::env::var("AGENT_LLM_MODELS").unwrap_or_default(), &std::env::var("AGENT_LLM_FALLBACK").unwrap_or_default()),
+});
 
 /// The team's models (read once: wgd recreates the agent when they change).
 pub fn get() -> &'static Models {
@@ -172,18 +223,22 @@ pub struct Routed {
     /// What the thread calls the model asked for (« le modèle de l'équipe »).
     pub primary: String,
     pub fallback: Option<Choice>,
+    /// The fallback's provider when it is not `inner` (the team's own
+    /// providers: another one); None: `inner`.
+    pub fallback_provider: Option<Arc<dyn Provider>>,
     pub notice: Notice,
 }
 
 impl Routed {
     async fn to_fallback(&self, asked: &ModelConfig, e: &ProviderError, system: &str, messages: &[Message], tools: &[Tool]) -> Option<Result<MessageStream, ProviderError>> {
         let fb = self.fallback.as_ref()?;
-        if !passing(e) || fb.model == asked.model_name {
+        let to = self.fallback_provider.as_ref().unwrap_or(&self.inner);
+        if !passing(e) || (fb.model == asked.model_name && Arc::ptr_eq(to, &self.inner)) {
             return None;
         }
         tracing::warn!(model = asked.model_name, fallback = fb.model, "model turn failed ({e}): fallback");
         (self.notice)(format!("{} ne répond pas ({}) : cette réponse vient du modèle de secours de l'équipe, {}.", self.primary, why_fr(e), fb.label())).await;
-        Some(self.inner.stream(&fb.config(), system, messages, tools).await)
+        Some(to.stream(&fb.config(), system, messages, tools).await)
     }
 }
 
@@ -260,6 +315,28 @@ mod tests {
         // No list: no choice, no fallback, nothing said to the model.
         let none = Models::parse("", "mistral");
         assert!(none.check("mistral").is_err() && none.fallback.is_none() && none.prompt_line().is_empty());
+    }
+
+    #[test]
+    fn team_choices() {
+        let defs = r#"[{"id":"a","kind":"openai-compatible","url":"http://127.0.0.1:1/v1"},{"id":"b","kind":"anthropic","url":"http://127.0.0.1:2"}]"#;
+        let usage = r#"{"chat":"a:big","images":"b:claude-eye","tasks":["b:claude-small","a:qwen3:14b","ghost:x","b:claude-small"],"fallback":"b:claude-fb"}"#;
+        let t = crate::providers::Team::parse(defs, usage, |_| None).unwrap().unwrap();
+        let m = Models::from_team(&t);
+        assert_eq!(m.names(), "b:claude-small, a:qwen3:14b");
+        assert_eq!(m.check("B:Claude-Small").unwrap(), "b:claude-small");
+        assert!(m.check("claude-small").is_err());
+        let c = m.find("a:qwen3:14b").unwrap();
+        assert_eq!((c.provider.as_deref(), c.model.as_str(), c.config().model_name.as_str()), (Some("a"), "qwen3:14b", "qwen3:14b"));
+        assert_eq!(c.config().supports_vision, Some(false));
+        // The fallback: the usage's, not in the list.
+        let fb = m.fallback().unwrap();
+        assert_eq!((fb.provider.as_deref(), fb.model.as_str()), (Some("b"), "claude-fb"));
+        assert!(m.prompt_line().contains("facturé par le fournisseur") && !m.prompt_line().contains("crédit"));
+        // No tasks, no fallback: no choice.
+        let t = crate::providers::Team::parse(defs, r#"{"chat":"a:big"}"#, |_| None).unwrap().unwrap();
+        let m = Models::from_team(&t);
+        assert!(m.list.is_empty() && m.fallback().is_none() && m.prompt_line().is_empty());
     }
 
     #[test]

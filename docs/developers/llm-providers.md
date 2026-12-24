@@ -95,6 +95,51 @@ Kinds and their protocol: `openrouter`, `openai`, `mistral`, `infomaniak`,
 OpenAI chat completions; `anthropic`: Anthropic Messages; `azure`: Azure
 OpenAI (header `api-key`, resource URL, `api_version`).
 
+### How the agent reads it
+
+`agent/src/providers.rs` (lot 2):
+
+- **Read once at start**, keys included (`LLM_KEY_<ID>`; empty: no auth
+  header, a local server). Set but unreadable, or `chat` on a provider not
+  registered or of an unknown kind: the agent does not start (nothing goes
+  to wagudesk's credit instead). `LLM_*`, `LLM_PARAMS`, `LLM_VISION`,
+  `AGENT_LLM_MODELS`, `AGENT_LLM_FALLBACK` are then unused.
+- **Clients** (oi-kit-providers): `anthropic` → `AnthropicProvider`
+  (`x-api-key`, `anthropic-version`; `url` with or without `/v1`);
+  `openrouter` → `OpenRouterProvider`; the other OpenAI-protocol kinds
+  (`openai`, `mistral`, `infomaniak`, `groq`, `mammouth`, `gemini`,
+  `bedrock`, `openai-compatible`) → `OpenAiCompatibleProvider` (Bearer,
+  `url` + `chat/completions`); `azure` → `OpenAiCompatibleProvider` with
+  header `api-key`: with `api_version`,
+  `<resource>/openai/deployments/<model>/chat/completions?api-version=…`
+  (the usage's model is the deployment name), without, Azure's v1 API
+  `<resource>/openai/v1/chat/completions`. Default choice, to confirm:
+  not oi-kit's `azure_foundry` (it discovers Foundry deployments and picks
+  Responses or Messages by itself) nor `google` (the preset uses Gemini's
+  OpenAI-compatible endpoint).
+- **Routing**: a conversation → `chat`; a scheduled task's `model:` and
+  `task_start`'s `model` → one of `tasks`, named `provider:model` exactly
+  (split at the first `:`, so `local:qwen3:14b` works), on that
+  provider's client; `fallback` → any registered `provider:model`, tried
+  once on a passing failure as before (models.rs), even when it is the
+  same model on another provider; dictation → `dictation` through an
+  OpenAI chat completion with `input_audio` (empty, or an `anthropic`
+  provider: dictation off, `me.voice` false, even with the module on).
+- **Images**: the chat model is given images itself only when `images`
+  is the chat usage (same provider and model). Otherwise images are files
+  read by mcp-site's `image_read`, which calls `VISION_PROVIDER`
+  (OpenAI chat completions with a data URL; Anthropic Messages with a
+  base64 image block; Azure with `api-key`) with `VISION_API_KEY`.
+  `images` empty: `me.images` false (the page offers none). wgd-cp
+  should then leave `VISION_PROVIDER` empty and set `VISION_MODEL=none`,
+  so `image_read` sends nothing anywhere.
+- **Costs**: none counted (tokens only), as `LLM_OWN`.
+- **`me.llm`**: `{host, own: true, team: true, provider, kind, model}`
+  (the chat usage); the sidebar's « IA » shows « <provider name> · <model> ».
+- **Keys**: never logged nor in `me`; a provider error that echoes the key
+  is masked (`••••`) before it reaches a log, the thread or the model;
+  same in mcp-site's `image_read` errors.
+
 ## Lots
 
 1. **wgd-cp and the configuration**: `[llm] byok`, `[[llm.providers]]`,
@@ -116,6 +161,10 @@ OpenAI (header `api-key`, resource URL, `api_version`).
    through the vision usage (`image_read` in mcp-site calls the vision
    provider: OpenAI-compatible or Anthropic formats); `GET /api/v1/me`
    and the sidebar's « IA » show the chat provider.
+   **Done (2026-12-24)**: `agent/src/providers.rs`, models.rs, voice.rs,
+   mcp-site `vision.rs`, the « IA » label; see « How the agent reads it »
+   above. Left: oi-kit's `google` (native Gemini) and `azure_foundry`
+   unused (see there); nothing for the operator.
 3. **The pages**: the team page's « Modèles IA » section (above), the
    superadmin's « BYOK autorisé » toggle, all in French, at 390 px too.
 

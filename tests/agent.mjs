@@ -16,6 +16,7 @@ import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv, crea
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fakeOpenAi, fakeAnthropic } from './fake-providers.mjs'
 
 const t0 = Date.now()
 if (process.env.SHOTS) mkdirSync(process.env.SHOTS, { recursive: true })
@@ -159,7 +160,9 @@ writeFileSync(join(dir, 'SYSTEM.md'), 'Tu es Wagu (PERSONA-V1), l\'assistant de 
 const port = 27000 + Math.floor(Math.random() * 2000)
 const BASE = `http://127.0.0.1:${port}`
 let agent
-const startAgent = async (extra = {}) => {
+// `log`: an array that gets the agent's output (still printed), for a block
+// that checks what the agent logs.
+const startAgent = async (extra = {}, { log } = {}) => {
   agent = spawn(process.env.WGD_AGENT_BIN ?? 'target/release/wgd-agent', [], {
     env: {
       ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY,
@@ -172,8 +175,9 @@ const startAgent = async (extra = {}) => {
       AGENT_CONNECTORS: join(dir, 'connectors.toml'),
       ...extra,
     },
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: ['ignore', log ? 'pipe' : 'inherit', log ? 'pipe' : 'inherit'],
   })
+  if (log) for (const s of [agent.stdout, agent.stderr]) s.on('data', (d) => { log.push(String(d)); process.stdout.write(d) })
   for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/health`)).ok) return } catch {} await sleep(100) }
   throw new Error('agent did not start')
 }
@@ -7609,6 +7613,108 @@ tools = ["search"]
     '#56 review: a task deleted by the model (card_delete): its share goes at once', [x.status, g56Before, result(t), i56Rows('me:ana:tasks/g56-del.md')])
   await call('DELETE', `/api/v1/threads/${g56T3}`)
   for (let i = 0; i < 50 && script.length; i++) await sleep(100)
+
+  // ---------- BYOK: the team's own providers (agent/src/providers.rs, docs/developers/llm-providers.md) ----------
+  // Three fakes: A (OpenAI-compatible, kind mistral) for the chat, B
+  // (Anthropic Messages) in the tasks list, C (OpenAI-compatible) the
+  // fallback and dictation. Wagudesk's OpenRouter (the fake above) never called.
+  agent.kill(); await sleep(400)
+  const byKeys = { A: 'sk-team-A-0123456789abcdef', B: 'sk-ant-team-B-fedcba9876543210', C: 'sk-team-C-5555aaaa5555bbbb' }
+  const byA = await fakeOpenAi({ name: 'A', key: byKeys.A })
+  const byB = await fakeAnthropic({ name: 'B', key: byKeys.B })
+  const byC = await fakeOpenAi({ name: 'C', key: byKeys.C })
+  const byProviders = [{ id: 'prov-a', kind: 'mistral', url: byA.url, region: null, api_version: null }, { id: 'claude', kind: 'anthropic', url: byB.url }, { id: 'local', kind: 'openai-compatible', url: byC.url }]
+  const byUsage = { chat: 'prov-a:big-a', images: '', dictation: 'local:whisper-c', tasks: ['claude:claude-small', 'local:qwen3:14b'], fallback: 'local:qwen3:14b' }
+  const byEnv = (usage = byUsage, keys = byKeys) => ({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach'), AGENT_VOICE: 'on',
+    AGENT_LLM_PROVIDERS: JSON.stringify(byProviders), AGENT_LLM_USAGE: JSON.stringify(usage), LLM_KEY_PROV_A: keys.A, LLM_KEY_CLAUDE: keys.B, LLM_KEY_LOCAL: keys.C,
+    // Wagudesk's own list and fallback: unused with the team's providers.
+    AGENT_LLM_MODELS: JSON.stringify([{ name: 'eco', label: 'Éco Test', model: 'test/eco' }]), AGENT_LLM_FALLBACK: 'eco' })
+  const byLog = []
+  await startAgent(byEnv(), { log: byLog })
+  const byLegacy = requests.length
+  x = await call('GET', '/api/v1/me')
+  check(JSON.stringify(x.json?.llm) === JSON.stringify({ host: new URL(byA.url).host, own: true, team: true, provider: 'prov-a', kind: 'mistral', model: 'big-a' }), 'BYOK: me.llm names the chat provider (host, kind, model)', x.json?.llm)
+  check(x.json?.voice === true && x.json?.images === false && !Object.values(byKeys).some((k) => x.text.includes(k)), 'BYOK: me: dictation on (its usage), no images (no images usage), no key', [x.json?.voice, x.json?.images])
+  // The chat on A, with A's key; the prompt lists the team's tasks models.
+  const byT = randomUUID()
+  await call('PUT', `/api/v1/threads/${byT}`)
+  let byN = byA.requests.length
+  let by = await turn(byT, { text: 'Bonjour (BY-CHAT)' })
+  const byReq = byA.requests[byN]
+  check(by.end?.status === 'done' && by.parts.some((p) => p.text === 'Réponse de A.') && byReq?.model === 'big-a' && byReq?.headers?.authorization === `Bearer ${byKeys.A}` && requests.length === byLegacy, 'BYOK: a conversation goes to the chat usage (provider A, its model, its key), never to wagudesk\'s endpoint', [by.end, byReq?.model, requests.length - byLegacy])
+  const bySys = JSON.stringify(byReq?.messages?.[0] ?? '')
+  check(/claude:claude-small \(claude-small \(claude\)\), local:qwen3:14b/.test(bySys) && /facturé par le fournisseur/.test(bySys) && !/Éco Test/.test(bySys), 'BYOK: the prompt lists the tasks usage (provider:model), not wagudesk\'s list', bySys.match(/Modèles au choix.{0,200}/)?.[0])
+  check(psql(`select cost from wgd_agent.runs where thread_id = '${byT}' order by started_at desc limit 1`) === '0' && psql(`select input_tokens from wgd_agent.runs where thread_id = '${byT}' order by started_at desc limit 1`) === '21', 'BYOK: no cost counted (the provider bills the team), tokens kept', psql(`select cost, input_tokens from wgd_agent.runs where thread_id = '${byT}'`))
+  // A sub-agent on « claude:claude-small »: on B (Anthropic Messages, its key); wagudesk's « eco » refused.
+  byA.script.push({ tool: 'agent__task_start', args: { title: 'Éco', instructions: 'SOUS-Z', model: 'eco' } }, { text: 'Refusé.' })
+  by = await turn(byT, { text: 'Un sous-agent sur eco' })
+  check(results(by)[0]?.ok === false && /not one of the team's models \(claude:claude-small, local:qwen3:14b\)/.test(results(by)[0]?.text || ''), 'BYOK: wagudesk\'s list unused: « eco » refused with the team\'s list', results(by)[0])
+  byB.script.push({ text: 'Fait par B (BY-SUB).' })
+  byA.script.push({ tool: 'agent__task_start', args: { title: 'Par B', instructions: 'Fais-le (BY-SUB-INS).', model: 'claude:claude-small' } }, { tool: 'agent__task_wait', args: {} }, { text: 'Fini.' })
+  byN = byB.requests.length
+  by = await turn(byT, { text: 'Un sous-agent sur Claude' })
+  const bySub = byB.requests[byN]
+  check(bySub?.model === 'claude-small' && bySub?.headers?.['x-api-key'] === byKeys.B && /BY-SUB-INS/.test(JSON.stringify(bySub?.messages)) && /BY-SUB/.test(results(by)[1]?.text || ''), 'BYOK: a sub-agent on a tasks model goes to its provider (B, Anthropic Messages, B\'s key)', [bySub?.model, bySub?.url, results(by).map((r) => r.text?.slice(0, 120))])
+  // A scheduled task with `model: claude:claude-small`: written, then run on B.
+  byA.script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/by.md', content: '---\nschedule: 0 7 * * 1\nmodel: claude:claude-small\n---\n# Veille\nFais la veille (BY-TASK).\n' } }, { text: 'Planifié.' })
+  by = await turn(byT, { text: 'Une tâche sur Claude' })
+  byB.script.push({ text: 'Veille faite par B (BY-RUN).' })
+  byN = byB.requests.length
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/by.md' })
+  const byRun = x.json?.thread
+  for (let i = 0; i < 80 && (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === byRun)?.status !== 'done'; i++) await sleep(100)
+  check(results(by)[0]?.ok === true && byRun && byB.requests.slice(byN).some((q) => q.model === 'claude-small' && /BY-TASK/.test(JSON.stringify(q.messages))), 'BYOK: a scheduled task with a tasks model runs on its provider (B)', [results(by)[0], byB.requests.slice(byN).map((q) => q.model)])
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/by.md' })}`)
+  check(x.json?.model?.allowed === true && x.json.model.label === 'claude-small (claude)', 'BYOK: the task\'s page names its model', x.json?.model)
+  delete repos['user-ana'].main.files['tasks/by.md']; repos['user-ana'].main.commit = newId()
+  // A down (503): the fallback usage (C) answers, said in the thread; A's key never sent to C.
+  byA.fail = 503
+  const byF = randomUUID()
+  await call('PUT', `/api/v1/threads/${byF}`)
+  byN = byC.requests.length
+  by = await turn(byF, { text: 'A est en panne ?' })
+  byA.fail = 0
+  const byFb = byC.requests.slice(byN).find((q) => q.stream)
+  const byFText = JSON.stringify((await call('GET', `/api/v1/threads/${byF}`)).json?.messages ?? [])
+  check(by.end?.status === 'done' && /Réponse de C\./.test(byFText) && byFb?.model === 'qwen3:14b' && byFb?.headers?.authorization === `Bearer ${byKeys.C}`, 'BYOK: the chat provider down: the fallback usage answers (provider C, its key)', [by.end, byFb?.model])
+  check(/modèle de secours de l'équipe, qwen3:14b \(local\)/.test(byFText), 'BYOK: the thread says the fallback answered', byFText.slice(0, 600))
+  // Dictation: the dictation usage (C), its model and key.
+  globalThis.i22Req = []
+  byN = byC.requests.length
+  let byV = await i22Post('ana', i22Wav())
+  const byVReq = byC.requests[byN]
+  check(byV.status === 200 && byV.json?.text === 'Transcription de C.' && byVReq?.model === 'whisper-c' && !byVReq?.stream && byVReq?.headers?.authorization === `Bearer ${byKeys.C}` && JSON.stringify(byVReq?.messages).includes('input_audio') && globalThis.i22Req.length === 0, 'BYOK: dictation goes to the dictation usage (provider C, its model, its key)', [byV, byVReq?.model])
+  check(requests.length === byLegacy, 'BYOK: nothing went to wagudesk\'s endpoint', requests.length - byLegacy)
+  check(!Object.values(byKeys).some((k) => byLog.join('').includes(k)), 'BYOK: no key in the agent\'s log')
+  // A refused key (the provider echoes it back): the run fails, the key masked everywhere.
+  agent.kill(); await sleep(400)
+  const byWrong = 'sk-wrong-key-0123456789XYZ'
+  byLog.length = 0
+  await startAgent(byEnv(byUsage, { ...byKeys, A: byWrong }), { log: byLog })
+  const byW = randomUUID()
+  await call('PUT', `/api/v1/threads/${byW}`)
+  by = await turn(byW, { text: 'Avec une clé refusée' })
+  const byWThread = (await call('GET', `/api/v1/threads/${byW}`)).text
+  const byWTasks = (await call('GET', '/api/v1/tasks')).text
+  check(by.end?.status === 'failed' && byA.requests.at(-1)?.headers?.authorization === `Bearer ${byWrong}`, 'BYOK: a refused key: the run fails', by.end)
+  check(![JSON.stringify(by.events), byWThread, byWTasks, byLog.join('')].some((s) => s.includes(byWrong)), 'BYOK: the refused key, echoed by the provider, is in no event, thread, task nor log (masked)', [JSON.stringify(by.end), byWThread.slice(0, 400)])
+  // Dictation off (no dictation usage) even with the module on; images when the images usage is the chat's.
+  agent.kill(); await sleep(400)
+  await startAgent(byEnv({ ...byUsage, dictation: '', images: 'prov-a:big-a' }))
+  x = await call('GET', '/api/v1/me')
+  byN = byC.requests.length
+  byV = await i22Post('ana', i22Wav())
+  check(x.json?.voice === false && byV.status === 404 && byC.requests.length === byN, 'BYOK: no dictation usage: dictation off (not offered, the route refuses, no provider called)', [x.json?.voice, byV.status])
+  check(x.json?.images === true, 'BYOK: the images usage is the chat\'s: the chat model reads images', x.json?.images)
+  // A chat usage on a provider not registered: the agent does not start.
+  agent.kill(); await sleep(400)
+  const byBad = spawnSync(process.env.WGD_AGENT_BIN ?? 'target/release/wgd-agent', [], { encoding: 'utf8', timeout: 15000, env: { ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY, RUST_LOG: 'warn',
+    AGENT_LLM_PROVIDERS: JSON.stringify(byProviders), AGENT_LLM_USAGE: JSON.stringify({ chat: 'ghost:m' }), LLM_KEY_PROV_A: byKeys.A, LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1` } })
+  check(byBad.status !== 0 && /not registered/.test(byBad.stderr + byBad.stdout) && !(byBad.stderr + byBad.stdout).includes(byKeys.A), 'BYOK: chat on a provider not registered: the agent refuses to start (not wagudesk\'s credit instead)', [byBad.status, (byBad.stderr + byBad.stdout).slice(-300)])
+  byA.close(); byB.close(); byC.close()
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY })
+  check(JSON.stringify((await call('GET', '/api/v1/me')).json?.llm) === JSON.stringify({ host: new URL(apiUrl).host, own: false }), 'BYOK: without the variables: wagudesk\'s endpoint as before (me.llm unchanged)')
+
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

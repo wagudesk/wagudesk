@@ -234,17 +234,30 @@ async fn notice(app: &App, thread: Uuid, owner: &str, live: &Live, text: String)
 /// (models.rs, docs/BACKLOG.md 14).
 fn model_of(app: &Arc<App>, thread: Uuid, owner: &str, live: &Arc<Live>, task: &crate::tasks::Run) -> (Arc<dyn oi_kit_provider_types::base::Provider>, oi_kit_provider_types::model::ModelConfig) {
     let models = crate::models::get();
-    let (config, primary) = match task.model.as_deref().and_then(|n| models.find(n)) {
-        Some(c) => (c.config(), format!("Le modèle {}", c.label())),
-        None => (app.model.clone(), "Le modèle de l'équipe".to_string()),
+    let (inner, config, primary) = match task.model.as_deref().and_then(|n| models.find(n)) {
+        Some(c) => (provider_of(app, c), c.config(), format!("Le modèle {}", c.label())),
+        None => (app.provider.clone(), app.model.clone(), "Le modèle de l'équipe".to_string()),
     };
-    let Some(fallback) = models.fallback().cloned() else { return (app.provider.clone(), config) };
+    let Some(fallback) = models.fallback().cloned() else { return (inner, config) };
+    let fallback_provider = Some(provider_of(app, &fallback));
     let (app2, owner, live) = (app.clone(), owner.to_string(), live.clone());
     let say: crate::models::Notice = Arc::new(move |text| {
         let (app, owner, live) = (app2.clone(), owner.clone(), live.clone());
         Box::pin(async move { notice(&app, thread, &owner, &live, text).await })
     });
-    (Arc::new(crate::models::Routed { inner: app.provider.clone(), primary, fallback: Some(fallback), notice: say }), config)
+    (Arc::new(crate::models::Routed { inner, primary, fallback: Some(fallback), fallback_provider, notice: say }), config)
+}
+
+/// A choice's provider: the team's own one it names (providers.rs), else
+/// the team's endpoint (the chat's).
+fn provider_of(app: &Arc<App>, c: &crate::models::Choice) -> Arc<dyn oi_kit_provider_types::base::Provider> {
+    match (c.provider.as_deref(), crate::providers::team()) {
+        (Some(p), Some(t)) => t.client(p, &c.model).unwrap_or_else(|e| {
+            tracing::error!(provider = p, "{e:#} (the team's chat provider instead)");
+            app.provider.clone()
+        }),
+        _ => app.provider.clone(),
+    }
 }
 
 /// `max_turns`: model turns in a row without the user (tool rounds), the
