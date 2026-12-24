@@ -24,17 +24,18 @@
   const running = $derived(cp.task?.state === 'running')
   const off = $derived(busy || running)
 
-  let name = $state(''), mods = $state({}), monthly = $state(null), sitesMax = $state(null)
+  let name = $state(''), mods = $state({}), monthly = $state(null), sitesMax = $state(null), byok = $state(false)
   // The form follows the team when its values change on the server (another
   // team picked, or saved), not on every reload of the page's data (every
   // 2 s while a task runs): what is being typed stays.
-  const server = $derived(JSON.stringify([team.id, cp.name ?? team.name, cp.modules ?? {}, cp.monthly_usd ?? null, cp.sites_max_set ?? null]))
+  const server = $derived(JSON.stringify([team.id, cp.name ?? team.name, cp.modules ?? {}, cp.monthly_usd ?? null, cp.sites_max_set ?? null, cp.ai?.allowed ?? false]))
   $effect(() => {
-    const [, n, m, x, sm] = JSON.parse(server)
+    const [, n, m, x, sm, b] = JSON.parse(server)
     name = n
     mods = { ...m }
     monthly = x
     sitesMax = sm
+    byok = b
   })
 
   async function save(e) {
@@ -50,6 +51,7 @@
     const sm = sitesMax == null ? '' : String(sitesMax).trim()
     const smCur = cp.sites_max_set != null ? String(cp.sites_max_set) : ''
     if (sm !== smCur) body.sites_max = sm === '' ? null : Number(sm)
+    if (byok !== (cp.ai?.allowed ?? false)) body.byok = byok
     if (!Object.keys(body).length) return
     if (!confirm(`Enregistrer et redéployer ${team.name} ? Le chat de l'équipe redémarre (une à trois minutes).`)) return
     await act('settings', body)
@@ -64,6 +66,10 @@
       <label>Forfait IA mensuel ($)<input type="number" name="monthly" min="1" max="1000" step="any" placeholder="par défaut" bind:value={monthly} /></label>
       <label>Sites au plus<input type="number" name="sites_max" min="1" max="20" step="1" placeholder="par défaut (3)" bind:value={sitesMax} /></label>
     </div>
+    <fieldset class="mods">
+      <legend>IA</legend>
+      <label class="check"><input type="checkbox" name="byok" bind:checked={byok} /> <b>BYOK autorisé</b> <small>les admins de l'équipe configurent leurs propres fournisseurs d'IA (« Modèles IA » sur la page d'équipe), sans crédit wagudesk ; décoché : retour immédiat au crédit wagudesk, leurs fournisseurs restent enregistrés{#if cp.ai?.active} · <b>en ce moment sur les fournisseurs de l'équipe</b>{/if}</small></label>
+    </fieldset>
     <fieldset class="mods">
       <legend>Modules</legend>
       {#each MODULES as [k, label, what] (k)}

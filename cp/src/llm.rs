@@ -112,6 +112,17 @@ pub struct CustomerLlm {
     /// (`wgd team <id> set --llm-fallback`; agent/src/models.rs).
     #[serde(default)]
     pub fallback: Option<String>,
+    /// The team may use its own AI providers (set by a superadmin, « BYOK
+    /// autorisé »; docs/developers/llm-providers.md). Off by default.
+    #[serde(default)]
+    pub byok: bool,
+    /// [[llm.providers]]: the team's registered providers (team_llm.rs).
+    #[serde(default)]
+    pub providers: Vec<crate::team_llm::TeamProvider>,
+    /// [llm.usage]: which provider and model for each usage; absent:
+    /// wagudesk's credit.
+    #[serde(default)]
+    pub usage: Option<crate::team_llm::Usage>,
 }
 
 /// AGENT_LLM_MODELS and AGENT_LLM_FALLBACK for wgd-agent (agent/src/
@@ -225,16 +236,24 @@ impl Ctx {
     /// else [llm.openrouter.preset] model).
     /// With the models a task or a sub-agent may take and the team's
     /// fallback (models_env; none for its own endpoint).
+    /// With the team's own providers (team_llm.rs): their slot and the
+    /// contract's variables (AGENT_LLM_PROVIDERS, AGENT_LLM_USAGE,
+    /// VISION_PROVIDER, LLM_KEYS_ENV), empty otherwise.
     pub fn llm_env(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
-        let own = self.llm_endpoint(id).is_some();
+        let own = self.llm_endpoint(id).is_some() || self.team_llm_on(id).is_some();
         let models = self.openrouter().filter(|_| self.cfg.llm.provider == "openrouter").map(|o| o.models.as_slice()).unwrap_or_default();
         let fallback = self.customer_file(id).ok().and_then(|cf| cf.llm.fallback);
         let mut env = self.llm_slot(id, remote);
         env.extend(models_env(models, own, fallback.as_deref()));
+        env.extend(self.team_llm_vars(id, remote));
         env
     }
     fn llm_slot(&self, id: &str, remote: bool) -> Vec<(&'static str, String)> {
         let l = &self.cfg.llm;
+        // The team's own providers in use win over the older paths.
+        if let Some((slot, _)) = self.team_llm_slot(id) {
+            return slot;
+        }
         // The team's own endpoint: its URL and model, images included unless
         // the check found it blind ("none": mcp-site's image_read says so;
         // empty would fall back to LLM_MODEL in compose). LLM_OWN: the agent
@@ -260,9 +279,10 @@ impl Ctx {
     pub fn llm_endpoint(&self, id: &str) -> Option<Endpoint> {
         Endpoint::parse(&crate::util::secret_get_full(&self.secret(id, "llm/endpoint")).ok()?).ok()
     }
-    /// The team pays its AI itself: its OpenRouter key or its own endpoint.
+    /// The team pays its AI itself: its OpenRouter key, its own endpoint,
+    /// or its own providers in use (team_llm.rs).
     pub fn own_llm(&self, id: &str) -> bool {
-        self.byok_key(id).is_some() || self.llm_endpoint(id).is_some()
+        self.byok_key(id).is_some() || self.llm_endpoint(id).is_some() || self.team_llm_on(id).is_some()
     }
     /// The team's own OpenRouter key (BYOK, gopass <id>/openrouter/byok).
     pub fn byok_key(&self, id: &str) -> Option<String> {
@@ -272,6 +292,10 @@ impl Ctx {
     /// The customer's LLM key: its own (BYOK), else with OpenRouter one made
     /// by wagudesk on first use.
     pub fn llm_key(&self, id: &str) -> Result<String> {
+        // The chat provider's, with the team's own providers in use.
+        if let Some((_, key)) = self.team_llm_slot(id) {
+            return Ok(key);
+        }
         if let Some(e) = self.llm_endpoint(id) {
             return Ok(e.key);
         }

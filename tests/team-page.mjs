@@ -11,6 +11,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startFakeCp } from './fake-cp.mjs'
 
 const t0 = Date.now()
 const log = (...a) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s`, ...a)
@@ -81,6 +82,9 @@ const llm = spawn(process.env.WGD_LLM_BIN ?? 'target/debug/wgd-llm', [], {
   stdio: ['ignore', 'inherit', 'inherit'],
 })
 
+// ---------- a fake wgd-cp: the team's own AI providers (tests/fake-cp.mjs) ----------
+const cp = await startFakeCp({ teams: { atelier: { admins: ['ana@atelier.example'], allowed: true }, bistrot: { admins: ['zoe@bistrot.example'], allowed: false } }, superadmins: ['boss@wagudesk.example'] })
+
 // ---------- wgd-auth ----------
 const AUTH_KEY = randomBytes(32)
 writeFileSync(join(dir, 'users.json'), JSON.stringify({
@@ -99,10 +103,13 @@ const auth = spawn(process.env.WGD_AUTH_BIN ?? 'target/debug/wgd-auth', [], {
   env: {
     ...process.env, AUTH_LISTEN: `127.0.0.1:${authPort}`, AUTH_PUBLIC_URL: AUTH, AUTH_KEY: AUTH_KEY.toString('hex'),
     AUTH_PROVIDERS: Buffer.from(JSON.stringify([{ id: 'test', name: 'Test', issuer: 'http://127.0.0.1:9', client_id: 'x', client_secret: 'y' }])).toString('base64'),
-    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, RUST_LOG: 'warn',
+    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, CP_URL: cp.url, CP_KEY: cp.key, RUST_LOG: 'info',
   },
-  stdio: ['ignore', 'inherit', 'inherit'],
+  stdio: ['ignore', 'pipe', 'pipe'],
 })
+// Its log (info): what the pages did, never a key.
+let authLog = ''
+auth.stdout.on('data', (d) => { authLog += d }); auth.stderr.on('data', (d) => { authLog += d })
 const waitHealth = async (port) => { for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) return } catch {} await sleep(100) } }
 await waitHealth(llmPort); await waitHealth(authPort)
 
@@ -210,6 +217,109 @@ try {
   d = await fetch(`http://127.0.0.1:${llmPort}/v1/admin/checkout`, { method: 'POST', headers: { 'x-wgd-admin-key': ADMIN_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ team: 'atelier', pack: '10', by: 'x', back: 'javascript:alert(1)' }) })
   check(d.status === 422, `admin checkout, back not https: 422 (${d.status})`)
 
+  // « Modèles IA »: the team's own AI providers, through wgd-cp (tests/fake-cp.mjs).
+  const SECRET = 'sk-test-' + randomBytes(10).toString('hex')
+  const cpLast = (path) => cp.calls.filter((c) => c.path === path).at(-1)
+  d = (await getJ('/api/team/atelier', ANA)).v
+  check(d.cp?.ai?.allowed === true && d.cp.ai.presets?.length === 5 && d.cp.ai.providers?.[0]?.id === 'mistral', 'ai: the section\'s data from wgd-cp (allowed, presets, providers)', JSON.stringify(d.cp?.ai).slice(0, 200))
+  check((await getJ('/api/team/bistrot', ZOE)).v?.cp?.ai?.allowed === false, 'ai: another team, not allowed')
+  j = await getJ('/api/team/atelier/ai/models?provider=mistral', ANA)
+  check(j.status === 200 && j.v.models?.length === 3 && cpLast('/v1/teams/atelier/ai/models')?.query?.by === 'ana@atelier.example', 'ai: the models, asked by wgd-auth for the signed-in admin', JSON.stringify(j))
+  const before = cp.calls.length
+  j = await getJ('/api/team/atelier/ai/models?provider=mistral', MAX)
+  check(j.status === 403 && j.v?.error === 'member', `ai: a member may not list the models (${j.status})`)
+  j = await getJ('/api/team/atelier/ai/models?provider=mistral', ZOE)
+  check(j.status === 403 && j.v?.error === 'outsider' && cp.calls.length === before, `ai: another team's admin neither; wgd-cp not even asked (${j.status})`)
+  j = await getJ('/api/team/atelier/ai/models?provider=nope', ANA)
+  check(j.status === 422 && j.v?.error === 'ai-noprovider', 'ai: an unknown provider, its code', JSON.stringify(j))
+  const ta = d.token
+  j = await act('/api/team/atelier/ai/providers', MAX, ta, { id: 'local', kind: 'openai-compatible', url: 'http://10.0.0.5:11434/v1', key: SECRET })
+  check(j.status === 403, `ai: a member may not add a provider (${j.status})`)
+  const tz = (await getJ('/api/team/bistrot', ZOE)).v.token
+  j = await act('/api/team/atelier/ai/providers', ZOE, tz, { id: 'local', kind: 'openai-compatible', url: 'http://10.0.0.5:11434/v1', key: SECRET })
+  check(j.status === 403, `ai: another team's admin may not either (${j.status})`)
+  j = await act('/api/team/atelier/ai/providers', ANA, tz, { id: 'local', kind: 'openai-compatible', url: 'http://10.0.0.5:11434/v1', key: SECRET })
+  check(j.status === 403 && j.v?.error === 'expired', 'ai: with another team\'s token: refused')
+  j = await act('/api/team/atelier/ai/providers', ANA, ta, { id: 'pub', kind: 'openai-compatible', url: 'http://api.example.ai/v1', key: 'x' })
+  check(j.status === 422 && j.v?.error === 'ai-url', 'ai: wgd-cp\'s refusal as a fixed code', JSON.stringify(j))
+  j = await act('/api/team/atelier/ai/providers', ANA, ta, { id: 'local', kind: 'openai-compatible', url: 'http://10.0.0.5:11434/v1', key: SECRET })
+  const sent = cpLast('/v1/teams/atelier/ai/providers')?.body ?? {}
+  check(j.status === 202 && j.v?.task > 0 && sent.by === 'ana@atelier.example' && sent.key === SECRET && sent.kind === 'openai-compatible' && sent.url === 'http://10.0.0.5:11434/v1', 'ai: a provider added: the key goes to wgd-cp, a task', JSON.stringify({ j, sent: { ...sent, key: sent.key === SECRET } }))
+  d = (await getJ('/api/team/atelier', ANA)).v
+  check(!JSON.stringify(d).includes(SECRET) && !authLog.includes(SECRET), 'ai: the key never back on the page, nor in wgd-auth\'s log')
+  j = await act('/api/team/atelier/ai/usage', ANA, ta, { chat: 'mistral:mistral-large-latest', images: 'mistral:pixtral-large-latest', dictation: '', tasks: ['local:qwen3:14b', 'mistral:mistral-large-latest'], fallback: 'local:qwen3:14b' })
+  const u = cpLast('/v1/teams/atelier/ai/usage')?.body ?? {}
+  check(j.status === 202 && u.chat === 'mistral:mistral-large-latest' && u.tasks?.join('|') === 'local:qwen3:14b|mistral:mistral-large-latest' && u.fallback === 'local:qwen3:14b' && u.by === 'ana@atelier.example', 'ai: the usages passed on as they are', JSON.stringify(u))
+  j = await act('/api/team/atelier/ai/test', ANA, ta, { provider: 'local', model: 'qwen3:14b' })
+  check(j.status === 202 && cpLast('/v1/teams/atelier/ai/test')?.body?.model === 'qwen3:14b', 'ai: a test')
+  j = await act('/api/team/atelier/ai/providers/remove', ANA, ta, { id: 'nope' })
+  check(j.status === 422 && j.v?.error === 'ai-noprovider', 'ai: removing an unknown provider, its code')
+  j = await act('/api/team/atelier/ai/wagudesk', BOSS, (await getJ('/api/team/atelier', BOSS)).v.token, {})
+  check(j.status === 202 && cpLast('/v1/teams/atelier/ai/wagudesk')?.body?.by === 'boss@wagudesk.example', 'ai: a superadmin may act on the team page too')
+  j = await act('/api/team/bistrot/ai/usage', ZOE, tz, { chat: 'x:y' })
+  check(j.status === 422 && j.v?.error === 'ai-notallowed', 'ai: a team not allowed: its code', JSON.stringify(j))
+  // « Modèles IA » in a browser (when one is given): the section, the add
+  // flow, the usages with the provider's models, at 1280 and 390 px.
+  if (process.env.CHROMIUM && process.env.PUPPETEER) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const clickText = (page, sel, text) => page.$$eval(sel, (els, t) => { const e = els.find((x) => x.textContent.includes(t)); if (e) e.click(); return !!e }, text)
+    try {
+      for (const width of [1280, 390]) {
+        const page = await (await browser.createBrowserContext()).newPage()
+        page.on('dialog', (dl) => dl.accept())
+        page.on('pageerror', (e) => check(false, 'browser: no error in the page', e.message))
+        page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) check(false, 'browser: no error in the console', m.text()) })
+        await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+        await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }])
+        await page.setCookie({ name: 'wgd_sso', value: ANA.slice('wgd_sso='.length), url: AUTH })
+        await page.goto(AUTH + '/team/atelier', { waitUntil: 'networkidle0' })
+        const txt = await page.$eval('#modeles-ia', (e) => e.textContent).catch(() => '')
+        check(/Modèles IA/.test(txt) && /mistral/.test(txt) && /Usages/.test(txt), `browser ${width}: « Modèles IA », its providers and usages`, txt.slice(0, 300))
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `browser ${width}: no horizontal scroll`)
+        await clickText(page, '#modeles-ia button', 'Ajouter un fournisseur')
+        await page.waitForSelector('#modeles-ia .tile')
+        const tiles = await page.$$eval('#modeles-ia .tile', (t) => t.map((x) => x.textContent))
+        check(tiles.length === 5 && tiles.some((x) => x.includes('Compatible OpenAI')) && tiles.some((x) => x.includes('Anthropic')), `browser ${width}: the preset tiles and OpenAI-compatible`, tiles.join(' | '))
+        await clickText(page, '#modeles-ia .tile', 'AWS Bedrock')
+        await page.waitForSelector('#modeles-ia form.add input[name=key]')
+        const f = await page.$eval('#modeles-ia form.add', (x) => ({ key: x.querySelector('input[name=key]')?.type, url: !!x.querySelector('input[name=url]'), region: !!x.querySelector('input[name=region]'), pid: x.querySelector('input[name=pid]')?.value }))
+        check(f.key === 'password' && !f.url && f.region && f.pid === 'bedrock', `browser ${width}: Bedrock asks its key (a password field) and region`, JSON.stringify(f))
+        await clickText(page, '#modeles-ia form.add button', 'Retour')
+        await clickText(page, '#modeles-ia .tile', 'Compatible OpenAI')
+        await page.waitForSelector('#modeles-ia form.add input[name=url]')
+        if (width === 1280) {
+          const n0 = cp.calls.length
+          await page.type('#modeles-ia form.add input[name=url]', 'http://10.0.0.6:8000/v1')
+          await page.type('#modeles-ia form.add input[name=key]', 'sk-page-' + 'z'.repeat(12))
+          await clickText(page, '#modeles-ia form.add button', 'Vérifier et ajouter')
+          for (let i = 0; i < 50 && !cp.calls.slice(n0).some((c) => c.path === '/v1/teams/atelier/ai/providers'); i++) await sleep(100)
+          const c = cp.calls.slice(n0).find((x) => x.path === '/v1/teams/atelier/ai/providers')?.body ?? {}
+          check(c.id === 'local-2' && c.kind === 'openai-compatible' && c.url === 'http://10.0.0.6:8000/v1' && c.key === 'sk-page-' + 'z'.repeat(12), 'browser: a provider added from the form (a free name, the key sent once)', JSON.stringify({ ...c, key: !!c.key }))
+          await sleep(500)
+          const keyLeft = await page.evaluate(() => [...document.querySelectorAll('input[type=password]')].some((x) => x.value))
+          check(!keyLeft, 'browser: the key typed is not kept in the page')
+          // A usage: the provider's models offered, the capabilities shown.
+          await page.select('#modeles-ia select[aria-label="Fournisseur pour Conversation"]', 'mistral')
+          await page.waitForFunction(() => document.querySelectorAll('#models-mistral option').length === 3, { timeout: 5000 }).catch(() => {})
+          check(await page.$$eval('#models-mistral option', (o) => o.map((x) => x.value).join(',')) === 'mistral-large-latest,pixtral-large-latest,voxtral-small-latest', 'browser: the models of the provider offered for the usage')
+          await page.type('#modeles-ia input[aria-label="Modèle pour Conversation"]', 'pixtral-large-latest')
+          const caps = await page.$$eval('#modeles-ia td.caps .cap.yes', (c) => c.map((x) => x.textContent).join(','))
+          check(caps.includes('outils') && caps.includes('images'), 'browser: the model\'s capabilities as badges', caps)
+          const n1 = cp.calls.length
+          await clickText(page, '#modeles-ia form.usages button', "Utiliser les fournisseurs de l'équipe")
+          for (let i = 0; i < 50 && !cp.calls.slice(n1).some((x) => x.path === '/v1/teams/atelier/ai/usage'); i++) await sleep(100)
+          const us = cp.calls.slice(n1).find((x) => x.path === '/v1/teams/atelier/ai/usage')?.body ?? {}
+          check(us.chat === 'mistral:pixtral-large-latest' && us.images === '' && Array.isArray(us.tasks), 'browser: the usages saved (after a confirmation)', JSON.stringify(us))
+          await sleep(500)
+          check(/Revenir au crédit wagudesk/.test(await page.$eval('#modeles-ia', (e) => e.textContent)), 'browser: in use, « Revenir au crédit wagudesk » offered')
+        }
+        if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `team-ai${width < 500 ? '-phone' : ''}.png`), fullPage: true })
+      }
+    } finally {
+      await browser.close()
+    }
+  }
   if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
     const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
@@ -227,7 +337,7 @@ try {
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {
-  auth.kill(); llm.kill(); api.close()
+  auth.kill(); llm.kill(); api.close(); cp.close()
 }
 log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

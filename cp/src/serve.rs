@@ -25,8 +25,14 @@
 //!   POST /v1/teams/<id>/byok/remove         {by}
 //!   POST /v1/teams/<id>/secrets             {by, kind, account, value} (write only)
 //!   POST /v1/teams/<id>/secrets/remove      {by, kind, account}
+//!   GET  /v1/teams/<id>/ai/models?by=&provider=<id>   a provider's models (listed with its stored key)
+//!   POST /v1/teams/<id>/ai/providers        {by, id, kind, url?, region?, api_version?, key ("": the kept one)} (write only)
+//!   POST /v1/teams/<id>/ai/providers/remove {by, id}
+//!   POST /v1/teams/<id>/ai/test             {by, provider, model?}
+//!   POST /v1/teams/<id>/ai/usage            {by, chat, images, dictation, tasks[], fallback}
+//!   POST /v1/teams/<id>/ai/wagudesk         {by} (back to wagudesk's credit)
 //!   POST /v1/teams                          {by, id, name, domain, admin_email, admin_name} (superadmins)
-//!   POST /v1/teams/<id>/settings            {by, name?, modules?: {code, mail, compta, dns}, monthly_usd? (null: default)} (superadmins)
+//!   POST /v1/teams/<id>/settings            {by, name?, modules?: {code, mail, compta, dns}, monthly_usd? (null: default), byok?} (superadmins)
 //!   GET  /v1/tasks/<n>?by=<email>
 //!   GET/POST /v1/teams/<id>/config…           the rest of customer.toml (superadmins; serve_config.rs)
 
@@ -39,6 +45,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::gh_app::{self, Edit};
 use crate::team::{self, Change};
+use crate::team_llm;
 use crate::Ctx;
 
 #[path = "serve_config.rs"]
@@ -195,7 +202,7 @@ fn route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, url: &str, body: 
                 eprintln!("wgd-cp: {by:?} may not manage {id}");
                 return err(403, "not an admin of this team");
             }
-            team_route(ctx, st, method, id, rest, &by, body)
+            team_route(ctx, st, method, url, id, rest, &by, body)
         }
         _ => err(404, "not found"),
     }
@@ -248,7 +255,8 @@ fn create_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, b: &Value) -> Reply {
     start(ctx, st, &id, "team.create", &by, args, None)
 }
 
-fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, rest: &[&str], by: &str, b: &Value) -> Reply {
+#[allow(clippy::too_many_arguments)]
+fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, url: &str, id: &str, rest: &[&str], by: &str, b: &Value) -> Reply {
     let text = || std::fs::read_to_string(ctx.ws(id).join("customer.toml")).unwrap_or_default();
     // Checked here first (a clear answer at once), again by the task.
     let check = |c: Change| team::edit_members(&text(), &c).map(|_| ()).map_err(|e| err(422, format!("{e:#}")));
@@ -285,8 +293,87 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                         "sites": crate::sites::list(ctx, id).iter().map(|n| json!({ "name": n, "url": crate::sites::url(ctx, id, n) })).collect::<Vec<_>>(),
                         "sites_max": crate::sites::max(ctx, id), "sites_max_set": cf.sites.max,
                         "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error },
-                        "github_app": crate::gh_app::view(ctx, &cf) }),
+                        "github_app": crate::gh_app::view(ctx, &cf),
+                        // The team's own AI providers (never a key).
+                        "ai": team_llm::view(ctx, id, &cf),
+                        // The team pays its AI itself (what wgd-llm is told: no credit).
+                        "own_llm": ctx.own_llm(id) }),
             )
+        }
+        // The team's own AI providers (cp/src/team_llm.rs): the models of a
+        // provider, listed by the server with its stored key.
+        ("GET", ["ai", "models"]) => match team_llm::models(ctx, id, &query(url, "provider")) {
+            Ok(v) => Reply(200, v),
+            Err(e) if format!("{e:#}").starts_with("ai list") => err(502, format!("{e:#}")),
+            Err(e) => err(422, format!("{e:#}")),
+        },
+        ("POST", ["ai", "providers"]) => {
+            let opt = |k: &str| Some(s(b, k).to_string()).filter(|v| !v.is_empty());
+            let p = team_llm::TeamProvider { id: s(b, "id").to_lowercase(), kind: s(b, "kind").to_string(), url: opt("url"), region: opt("region"), api_version: opt("api_version") };
+            let cf = match ctx.customer_file(id) {
+                Ok(c) => c,
+                Err(e) => return err(500, format!("{e:#}")),
+            };
+            if !cf.llm.byok {
+                return err(422, "ai notallowed: the team's own AI providers are not allowed for this team");
+            }
+            if let Err(e) = team_llm::edit(&text(), &team_llm::Edit::Provider(&p)) {
+                return err(422, format!("{e:#}"));
+            }
+            // Not trimmed inside: a key is one word; never logged.
+            let key = s(b, "key").to_string();
+            if key.len() > 4096 || key.contains(char::is_whitespace) {
+                return err(422, "ai key: one line without spaces, 4096 characters at most");
+            }
+            // No key given: the kept one stays (same provider), else one is needed.
+            let kept = cf.llm.providers.iter().any(|q| q.id == p.id) && crate::secrets::exists(&ctx.provider_key_path(id, &p.id));
+            let needs = p.preset().map(|x| x.needs_key).unwrap_or(true);
+            if key.is_empty() && !kept && needs {
+                return err(422, "ai key: a key is required");
+            }
+            let mut args = vec!["ai".to_string(), id.into(), "provider-set".into(), p.id.clone(), format!("--kind={}", p.kind)];
+            for (k, v) in [("url", &p.url), ("region", &p.region), ("api-version", &p.api_version)] {
+                if let Some(v) = v {
+                    args.push(format!("--{k}={v}"));
+                }
+            }
+            if key.is_empty() {
+                args.push("--keep-key".into());
+            }
+            start(ctx, st, id, "ai.provider.set", by, args, Some(key))
+        }
+        ("POST", ["ai", "providers", "remove"]) => {
+            let pid = s(b, "id").to_string();
+            if let Err(e) = team_llm::edit(&text(), &team_llm::Edit::Remove(&pid)) {
+                return err(422, format!("{e:#}"));
+            }
+            start(ctx, st, id, "ai.provider.remove", by, vec!["ai".into(), id.into(), "provider-remove".into(), pid], None)
+        }
+        ("POST", ["ai", "test"]) => {
+            let (pid, model) = (s(b, "provider").to_string(), s(b, "model").to_string());
+            if !ctx.customer_file(id).is_ok_and(|cf| cf.llm.providers.iter().any(|p| p.id == pid)) {
+                return err(422, format!("ai noprovider: no provider {pid:?}"));
+            }
+            let mut args = vec!["ai".to_string(), id.into(), "test".into(), pid];
+            if !model.is_empty() {
+                args.push(format!("--model={model}"));
+            }
+            start(ctx, st, id, "ai.test", by, args, None)
+        }
+        ("POST", ["ai", "usage"]) => {
+            let tasks: Vec<String> = b.get("tasks").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            let u = team_llm::Usage { chat: s(b, "chat").into(), images: s(b, "images").into(), dictation: s(b, "dictation").into(), tasks, fallback: s(b, "fallback").into() };
+            if let Err(e) = team_llm::edit(&text(), &team_llm::Edit::Usage(&u)) {
+                return err(422, format!("{e:#}"));
+            }
+            let args = vec!["ai".to_string(), id.into(), "usage".into(), format!("--chat={}", u.chat), format!("--images={}", u.images), format!("--dictation={}", u.dictation), format!("--tasks={}", u.tasks.join(",")), format!("--fallback={}", u.fallback)];
+            start(ctx, st, id, "ai.usage", by, args, None)
+        }
+        ("POST", ["ai", "wagudesk"]) => {
+            if let Err(e) = team_llm::edit(&text(), &team_llm::Edit::Wagudesk) {
+                return err(422, format!("{e:#}"));
+            }
+            start(ctx, st, id, "ai.wagudesk", by, vec!["ai".into(), id.into(), "wagudesk".into()], None)
         }
         ("POST", ["members"]) => {
             let (email, name, role) = (s(b, "email").to_lowercase(), s(b, "name"), if s(b, "role").is_empty() { "member" } else { s(b, "role") });
@@ -488,6 +575,12 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
                     }
                     _ => return err(422, "memory: \"files\" or \"cards\""),
                 }
+            }
+            // « BYOK autorisé »: customer.toml [llm] byok (team_llm.rs).
+            if let Some(v) = b.get("byok") {
+                let Some(on) = v.as_bool() else { return err(422, "byok: true or false") };
+                set.byok = Some(on);
+                args.extend(["--byok".into(), if on { "on" } else { "off" }.into()]);
             }
             if let Err(e) = team::edit_settings(&text(), &set) {
                 return err(422, format!("{e:#}"));
