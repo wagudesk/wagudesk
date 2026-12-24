@@ -11,6 +11,7 @@
   import TeamOps from './TeamOps.svelte'
   import TeamBackups from './TeamBackups.svelte'
   import TeamDanger from './TeamDanger.svelte'
+  import TeamConfig from './TeamConfig.svelte'
   import { usd, chf, when, month, initial, level } from './fmt.js'
 
   let { team, mode, act, busy = false } = $props()
@@ -125,7 +126,7 @@
 
   {#if team.cp}
     <!-- The superadmin's settings first: below, the history may be long. -->
-    {#if mode === 'super'}<Settings {team} cp={team.cp} {act} {busy} />{/if}
+    {#if mode === 'super'}<Settings {team} cp={team.cp} {act} {busy} /><TeamConfig {team} cp={team.cp} {act} {busy} />{/if}
     {#if mode === 'super'}<TeamOps {team} cp={team.cp} {act} {busy} />{/if}
     {#if mode === 'super'}<TeamBackups {team} cp={team.cp} {act} {busy} />{/if}
     <Manage cp={team.cp} {act} {busy} install={team.github_install} team={team.id} />

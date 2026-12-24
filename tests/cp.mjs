@@ -708,6 +708,107 @@ try {
   check(r.ok && !existsSync(i24Vault) && i24Env().includes('LLM_OWN=\n') && !i24Env().includes('LLM_OWN=1') && !i24Env().includes(i24Url), 'i24: removed: back on wagudesk\'s provider, LLM_OWN off', i24Env())
   i24Srv.close()
 
+  // ---------- the rest of customer.toml (superadmins; cp/src/team_config.rs) ----------
+  // Each section: read, checks before any task, a commit by the superadmin
+  // (comments kept), the history, then the team deployed again (or the
+  // sign-ins resynchronised).
+  const cfgOf = async () => (await api('GET', `/v1/teams/acme/config?by=${encodeURIComponent(BOSS_E)}`)).v
+  const head1 = () => sh(`git --git-dir="${ORIGIN}" log -1 --format='%an|%s'`).trim()
+  const otoml = () => sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)
+  const senvA = () => readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')
+  const lastH = async () => (await api('GET', `/v1/teams/acme?by=${encodeURIComponent(BOSS_E)}`)).v.history[0]
+  const cfgSet = async (section, body, by = BOSS_E) => {
+    const res = await api('POST', `/v1/teams/acme/config/${section}`, { by, ...body })
+    return { res, task: res.status === 202 ? await waitTask(res.v.task, BOSS_E) : null }
+  }
+  r = await api('GET', '/v1/teams/acme/config?by=ana@acme.test')
+  check(r.status === 403, `config: a team admin may not read it (${r.status})`)
+  let cv = await cfgOf()
+  check(cv?.mail?.accounts?.some((a) => a.id === 'contact' && a.email === 'contact@acme.test' && a.password === true) && cv.dns.zones.includes('acme.test') && cv.signin.domains[0] === 'acme.test' && cv.agent.skills === 'off' && cv.settings.memory === 'files' && cv.repos.org === 'wagudesk' && !JSON.stringify(cv).includes('from-the-laptop'),
+    'config: every section read, a secret only as set or not', JSON.stringify(cv))
+  // Checks before any task.
+  let cs = await cfgSet('agent', { skills: 'catalog' }, 'ana@acme.test')
+  check(cs.res.status === 403, `config: a team admin may not change it (${cs.res.status})`)
+  for (const [section, body, re, what] of [
+    ['agent', { skills: 'on' }, /skills: off, catalog or import/, 'skills neither off, catalog nor import'],
+    ['mail', { op: 'add', account: { id: 'x', email: 'x@acme.test' } }, /no provider and no imap/, 'a mailbox without servers (mail::check)'],
+    ['mail', { op: 'add', account: { id: 'contact', email: 'c@acme.test', provider: 'gmail' } }, /twice/, 'a mailbox id taken'],
+    ['dns', { zones: ['bad zone'] }, /\[dns\] zone/, 'an invalid zone (dns::valid_zones)'],
+    ['dns', { provider: 'ovh', zones: ['acme.test'] }, /only infomaniak/, 'another DNS provider'],
+    ['compta', { url: 'ftp://x' }, /https/, 'a Dolibarr address not in https'],
+    ['browser', { sites: ['https://portail.example.ch/login'] }, /browser site/, 'a site given as a URL'],
+    ['mqtt', { url: 'mqtt://broker.acme.test', topics: ['a'] }, /TLS/, 'a broker over the internet without TLS'],
+    ['mqtt', { url: 'mqtts://broker.acme.test', topics: ['a/#/b'] }, /last level/, 'an invalid MQTT filter'],
+    ['repos', { op: 'add', repo: { name: 'nope', github: 'not-there' } }, /no such repository/, "a repository not in wagudesk's org"],
+    ['repos', { op: 'add', repo: { name: 'workspace' } }, /^name/, 'the name workspace'],
+    ['signin', { domains: ['nodot'] }, /domain/, 'an invalid domain'],
+    ['password', { login: 'ana', password: 'short' }, /characters at least/, 'a password too short'],
+    ['password', { login: 'ghost', generate: true }, /no member/, 'a password for no member'],
+    ['agent', { skills: 'off' }, /nothing changes/, 'nothing changes'],
+  ]) {
+    cs = await cfgSet(section, body)
+    check(cs.res.status === 422 && re.test(cs.res.v?.error ?? ''), `config ${section}: ${what}, 422`, JSON.stringify(cs.res))
+  }
+  // The assistant's skills (and the memory, the fallback model: `team set`).
+  cs = await cfgSet('agent', { skills: 'catalog' })
+  check(cs.res.status === 202 && cs.task?.state === 'done' && cs.task.action === 'config.agent' && head1() === `${BOSS_E}|agent: skills catalog` && /\[agent\]\nskills = "catalog"/.test(otoml()) && otoml().startsWith("# Acme's settings") && /^AGENT_SKILLS=catalog$/m.test(senvA()),
+    'config agent: a task, a commit by the superadmin (comments kept), deployed with AGENT_SKILLS', JSON.stringify(cs.task).slice(-600) + head1())
+  let h = await lastH()
+  check(h?.action === 'config.agent' && h.by === BOSS_E && h.detail === 'skills catalog' && h.ok, 'config agent: in the history', JSON.stringify(h))
+  cs = await cfgSet('settings', { llm_fallback: 'gpt' })
+  check(cs.res.status === 422 && /fallback model/.test(cs.res.v?.error), 'config settings: a fallback model not configured, 422', JSON.stringify(cs.res))
+  cs = await cfgSet('settings', { memory: 'cards' })
+  check(cs.task?.state === 'done' && cs.task.action === 'team.settings' && /memory = "cards"/.test(otoml()) && /^AGENT_MEMORY_CARDS=cards$/m.test(senvA()), 'config settings: the memory by `team set`, deployed', JSON.stringify(cs.task).slice(-400))
+  cs = await cfgSet('settings', { memory: 'files' })
+  // Sign-in: the domains (sync-users), a member's password (the vault, sync-users).
+  cs = await cfgSet('signin', { domains: ['@Acme.test', 'acme.ch'] })
+  check(cs.task?.state === 'done' && /sso_domain = \["acme\.test", "acme\.ch"\]/.test(otoml()) && cs.task.log.some((l) => /gateway: \d+ login/.test(l)) && (await cfgOf()).signin.domains.join() === 'acme.test,acme.ch',
+    'config signin: the domains by a commit, the sign-ins resynchronised', JSON.stringify(cs.task).slice(-500))
+  cs = await cfgSet('signin', { domains: ['acme.test'] })
+  check(cs.task?.state === 'done' && /sso_domain = "acme\.test"/.test(otoml()), 'config signin: back to one domain (a plain string)', otoml())
+  cs = await cfgSet('password', { login: 'ana', generate: true })
+  const genPw = cs.res.v?.password ?? ''
+  check(cs.res.status === 202 && genPw.length === 24 && cs.task?.state === 'done' && age('wagudesk/acme/login/ana').trim() === genPw && cs.task.log.some((l) => /gateway: \d+ login/.test(l)),
+    'config password: generated, answered once, kept in the vault, sign-ins resynchronised', JSON.stringify(cs.task).slice(-400))
+  h = await lastH()
+  check(!JSON.stringify(cs.task).includes(genPw) && !serveErr.includes(genPw) && !otoml().includes(genPw) && !JSON.stringify(await cfgOf()).includes(genPw) && h?.action === 'config.password' && h.detail === 'password of ana generated' && (await cfgOf()).signin.members.find((m) => m.login === 'ana')?.password === true,
+    'config password: nowhere else (task log, journal, history, customer.toml, the config read)', JSON.stringify(h))
+  const typedPw = 'Typed password ' + randomBytes(4).toString('hex') + ' '
+  cs = await cfgSet('password', { login: 'ana', password: typedPw })
+  check(cs.task?.state === 'done' && !('password' in (cs.res.v ?? {})) && age('wagudesk/acme/login/ana').replace(/\n$/, '') === typedPw && !serveErr.includes(typedPw.trim()), 'config password: a typed one kept as given, never answered back', JSON.stringify(cs.res))
+  // Mail: a mailbox added (its password slot appears), changed, removed (its password with it).
+  cs = await cfgSet('mail', { op: 'add', account: { id: 'factures', email: 'Factures@acme.test', name: 'Acme compta', provider: 'gmail', send_to: ['@acme.test'] } })
+  check(cs.task?.state === 'done' && head1() === `${BOSS_E}|mail: mailbox factures (factures@acme.test) added` && /\[\[mail\.accounts\]\]\nid = "factures"\nemail = "factures@acme\.test"\nname = "Acme compta"\nprovider = "gmail"\nsend_to = \["@acme\.test"\]/.test(otoml()) && slotOf((await api('GET', '/v1/teams/acme?by=ana@acme.test')).v, 'mail', 'factures')?.set === false,
+    'config mail: a mailbox added by a commit, its password expected in the secrets', JSON.stringify(cs.task).slice(-500) + otoml())
+  cs = await cfgSet('mail', { op: 'edit', account: { id: 'factures', email: 'factures@acme.test', imap: { host: 'imap.acme.test', port: 993 }, send: false } })
+  check(cs.task?.state === 'done' && /id = "factures"\nemail = "factures@acme\.test"\nimap = \{ host = "imap\.acme\.test", port = 993, security = "tls" \}\nsend = false/.test(otoml()), 'config mail: changed (its own server, read only)', otoml())
+  await api('POST', '/v1/teams/acme/secrets', { by: BOSS_E, kind: 'mail', account: 'factures', value: 'factures-pw' }).then((x) => waitTask(x.v?.task, BOSS_E))
+  cs = await cfgSet('mail', { op: 'remove', id: 'factures' })
+  check(cs.task?.state === 'done' && !/factures/.test(otoml()) && !existsSync(join(VAULT, 'wagudesk/acme/mail/factures.age')) && existsSync(join(VAULT, 'wagudesk/acme/mail/contact.age')), 'config mail: removed, its password with it (the others kept)', JSON.stringify(cs.task).slice(-400))
+  // Accounting, DNS, browser, devices.
+  cs = await cfgSet('compta', { url: 'https://compta.acme.test/' })
+  check(cs.task?.state === 'done' && /\[compta\]\nurl = "https:\/\/compta\.acme\.test"/.test(otoml()) && /^COMPTA_URL=https:\/\/compta\.acme\.test$/m.test(senvA()), 'config compta: the Dolibarr address, deployed (COMPTA_URL)', JSON.stringify(cs.task).slice(-300))
+  cs = await cfgSet('dns', { zones: ['acme.test', 'acme.ch.'], protected: ['www.acme.test', '*.mail.acme.test'] })
+  check(cs.task?.state === 'done' && /zones = \["acme\.test", "acme\.ch"\]\nprotected = \["www\.acme\.test", "\*\.mail\.acme\.test"\]/.test(otoml()) && /^DNS_ZONES=acme\.test,acme\.ch$/m.test(senvA()) && /^DNS_PROTECTED=www\.acme\.test,\*\.mail\.acme\.test$/m.test(senvA()),
+    'config dns: zones and protected names, deployed (DNS_ZONES, DNS_PROTECTED)', senvA())
+  cs = await cfgSet('browser', { sites: ['Portail.example.ch', '*.intra.example'] })
+  check(cs.task?.state === 'done' && /\[browser\]\nsites = \["portail\.example\.ch", "\*\.intra\.example"\]/.test(otoml()), 'config browser: the sites by a commit (lower case)', otoml())
+  cs = await cfgSet('mqtt', { url: 'mqtts://broker.acme.test:8883', username: 'wgd', topics: ['capteurs/+/temp', 'porte/#'] })
+  check(cs.task?.state === 'done' && /\[mqtt\]\nurl = "mqtts:\/\/broker\.acme\.test:8883"\nusername = "wgd"\ntopics = \["capteurs\/\+\/temp", "porte\/#"\]/.test(otoml()) && (await cfgOf()).mqtt.topics.length === 2, 'config mqtt: the broker, its user and topics', otoml())
+  // Code repositories of wagudesk's org: added (the deploy registers its key), changed, removed.
+  sh(`git init -q --bare -b main "${join(GITBASE, 'wagudesk/acme-tools.git')}"`, { env })
+  cs = await cfgSet('repos', { op: 'add', repo: { name: 'tools', github: 'acme-tools', description: 'Outils', default_branch: 'main', protected: ['release'], writers: 'admin' } })
+  check(cs.task?.state === 'done' && /\[\[git\.repos\]\]\nname = "tools"\ngithub = "acme-tools"\ndescription = "Outils"\ndefault_branch = "main"\nprotected = \["release"\]\nwriters = "admin"/.test(otoml()) && ghCalls.includes('key acme-tools') && existsSync(join(VAULT, 'wagudesk/acme/git/tools/deploy-key.age')),
+    'config repos: added by a commit, deployed: its deploy key made and registered', JSON.stringify(cs.task).slice(-500))
+  cs = await cfgSet('repos', { op: 'edit', repo: { name: 'tools', github: 'acme-tools', writers: 'all', create_branches: false } })
+  const toolsGj = JSON.parse(readFileSync(join(DIR, "customers/acme/mcp/git.json"), "utf8")).repos.find((x) => x.name === "tools")
+  check(cs.task?.state === 'done' && /name = "tools"\ngithub = "acme-tools"\ndefault_branch = "main"\nwriters = "all"\ncreate_branches = false/.test(otoml()) && toolsGj?.writers === "all" && toolsGj.create_branches === false, "config repos: changed, mcp-git's git.json follows", JSON.stringify(toolsGj))
+  cs = await cfgSet('repos', { op: 'remove', name: 'tools' })
+  check(cs.task?.state === 'done' && !/name = "tools"/.test(otoml()) && (await lastH())?.detail === 'repository tools removed', 'config repos: removed, in the history', JSON.stringify(cs.task).slice(-300))
+  // The operator's CLI through the server ([deploy] cp): the same command.
+  r = await laptopAsync(['team-config', 'acme', 'agent', '--remote'], JSON.stringify({ skills: 'import' }))
+  check(r.ok && /skills = "import"/.test(otoml()) && /^AGENT_SKILLS=import$/m.test(senvA()), '[deploy] cp: `wgd team-config … agent` (stdin) through the server', r.out)
+
   // ---------- the pages (wgd-auth) ----------
   const AUTH_KEY = randomBytes(32)
   const AUTH = `http://127.0.0.1:${authPort}`
@@ -834,6 +935,29 @@ try {
 
   const ws = readFileSync(join(SERVER, '.data/customers/acme/ws/customer.toml'), 'utf8')
   check(!/github/.test(ws) && /members: zoe@acme\.test: no GitHub account/.test(sh(`git -C ${join(SERVER, '.data/customers/acme/ws')} log -1 --format=%s`)), 'GitHub: customer.toml and its commit follow')
+
+  // The rest of customer.toml from the superadmin page (stack/auth/src/api_config.rs).
+  const adc = (await getJ('/api/admin?team=acme', BOSS)).v
+  res = await getJ('/api/team/acme/config', ANA)
+  check(res.status === 403 && res.v?.error === 'superadmin', `page config: a team admin may not read it (${res.status})`)
+  res = await getJ('/api/team/acme/config', ZOE)
+  check(res.status === 403, `page config: a member neither (${res.status})`)
+  res = await getJ('/api/team/acme/config', BOSS)
+  check(res.status === 200 && res.v.dns?.zones?.includes('acme.test') && res.v.signin?.members?.some((m) => m.login === 'ana' && m.password === true) && !JSON.stringify(res.v).includes('from-the-laptop'), 'page config: the superadmin reads it through wgd-auth', JSON.stringify(res.v).slice(0, 400))
+  res = await act('/api/team/acme/config/browser', ANA, t, { sites: ['x.example.ch'] })
+  check(res.status === 403, `page config: a team admin may not change it (${res.status})`)
+  res = await act('/api/team/acme/config/browser', BOSS, adc.token, { sites: ['x.example.ch'] })
+  check(res.v?.error === 'expired', "page config: the admin token is not the team's", JSON.stringify(res))
+  res = await act('/api/team/acme/config/mqtt', BOSS, adc.team.token, { url: 'mqtt://broker.acme.test', topics: ['a'] })
+  check(res.status === 422 && res.v?.error === 'config' && /TLS/.test(res.v.detail ?? ''), "page config: a refused value, its code and wgd-cp's reason", JSON.stringify(res))
+  res = await act('/api/team/acme/config/browser', BOSS, adc.team.token, { sites: ['portail.example.ch'], by: 'ana@acme.test' })
+  gt = await done()
+  check(res.status === 202 && gt?.state === 'done' && gt.action === 'config.browser' && /sites = \["portail\.example\.ch"\]/.test(sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)) && sh(`git --git-dir="${ORIGIN}" log -1 --format=%an`).trim() === 'boss@wagudesk.example',
+    'page config: saved through wgd-auth, a task followed to its end, the author the signed-in superadmin', JSON.stringify(gt))
+  res = await act('/api/team/acme/config/password', BOSS, adc.team.token, { login: 'ana', generate: true })
+  gt = await done()
+  check(res.status === 202 && res.v?.password?.length === 24 && gt?.state === 'done' && age('wagudesk/acme/login/ana').trim() === res.v.password && !JSON.stringify(d).includes(res.v.password),
+    'page config: a generated password answered once to the superadmin, then nowhere on the page', JSON.stringify(gt))
 
   // The team's own GitHub: wagudesk's App (cp/src/gh_app.rs).
   const SW = join(SERVER, '.data/customers/acme/ws')

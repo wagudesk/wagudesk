@@ -36,6 +36,7 @@ export function errorText(code, domains = '', max = 50) {
     case 'module': return 'Module inconnu.'
     case 'monthly': return 'Forfait invalide : plus de 0 et 1000 $ au plus (vide : celui par défaut).'
     case 'nochange': return 'Rien à changer.'
+    case 'config': return 'Valeur refusée :'
     case 'slot': return "Ce secret n'est pas prévu pour l'équipe (la boîte ou le module n'est pas configuré)."
     case 'value': return 'Valeur invalide : une ligne, 4096 caractères au plus.'
     case 'noset': return "Ce secret n'est pas enregistré."
@@ -67,6 +68,15 @@ export const ACTIONS = {
   'site.add': 'Nouveau site',
   'site.remove': "Retrait d'un site",
   ...OPS_ACTIONS,
+  'config.agent': "Compétences de l'assistant",
+  'config.signin': 'Domaines de connexion',
+  'config.password': "Mot de passe d'un membre",
+  'config.mail': 'Boîtes mail',
+  'config.compta': 'Adresse du Dolibarr',
+  'config.dns': 'Zones DNS',
+  'config.browser': 'Sites du navigateur',
+  'config.mqtt': 'Broker MQTT',
+  'config.repos': 'Dépôts de code',
 }
 export const actionLabel = (a) => ACTIONS[a] ?? a ?? ''
 

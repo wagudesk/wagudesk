@@ -33,6 +33,36 @@ its sites (add, remove); offer credit; the team's history.
 | Backups | `backup run <id>`, `backup list <id>`, `backup restore <id>` | **done** (below): run now, list, restore (typed confirmation, the team stopped meanwhile) |
 | Lifecycle | — (designed in [Control plane design §12.1](../CONTROL-PLANE.md)) | **done** (below): delete a team: typed id, backup first, stack stopped, edge and keys removed, repository archived, data kept 30 days |
 
+### Status
+
+- **Settings, Assistant (skills), Sign-in, Mail, Accounting, DNS, Browser,
+  Devices, Code repositories: done (2026-12-24).** wgd-cp
+  `/v1/teams/<id>/config…` (cp/src/serve_config.rs, superadmins only),
+  the CLI `wgd team-config <id> <section>` (cp/src/team_config.rs, the
+  reference: docs/PROJECT.md), wgd-auth `/api/team/<id>/config…`
+  (stack/auth/src/api_config.rs), the superadmin page's sections
+  « Assistant », « Connexion », « Mail », « Compta », « DNS »,
+  « Navigateur », « Appareils (MQTT) », « Dépôts de code »
+  (ui/auth/src/lib/TeamConfig.svelte and its children). Left: the
+  Assistant's `develop` toggle (added at integration); the other rows.
+- Default choices, to confirm:
+  - a mailbox removed takes its stored password with it (re-adding the
+    same id must not find an old one);
+  - a mailbox's id is fixed once added (its password is kept under it):
+    remove and add again to rename;
+  - a code repository removed keeps its deploy key (vault and GitHub)
+    as a hand edit did; the repository itself is never touched;
+  - the Dolibarr address must be https;
+  - a broker needs its address and at least one topic (else all empty:
+    the `[mqtt]` table removed);
+  - a password set from the page: 16 to 200 characters, also when the
+    server has no password sign-in (`[auth] password = false`: kept, the
+    page says it is unused);
+  - wgd-cp's reason for a refused value is shown to the superadmin as is
+    (English, under a French line), as these pages are theirs only;
+  - the sections are on the superadmin page (`/admin`) only, like
+    « Réglages de l'équipe ».
+
 ## How
 
 - Every change to `customer.toml` goes through wgd-cp as today: a commit

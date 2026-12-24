@@ -245,7 +245,7 @@ pub fn valid_repo(r: &str) -> bool {
     !r.is_empty() && r.len() <= 100 && r != "." && r != ".." && r.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
-fn valid_branch(b: &str) -> bool {
+pub(crate) fn valid_branch(b: &str) -> bool {
     !b.is_empty() && b.len() <= 100 && !b.contains("..") && !b.starts_with(['-', '/']) && !b.ends_with('/') && b.chars().all(|c| c.is_ascii_alphanumeric() || "-_./*".contains(c))
 }
 

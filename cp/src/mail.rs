@@ -95,7 +95,7 @@ impl MailAccount {
     }
 }
 
-fn check(cf: &CustomerFile) -> Result<()> {
+pub(crate) fn check(cf: &CustomerFile) -> Result<()> {
     let logins: Vec<String> = cf.users.iter().map(|u| u.login()).collect();
     let mut seen = std::collections::HashSet::new();
     for a in &cf.mail.accounts {

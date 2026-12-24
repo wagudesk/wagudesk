@@ -48,13 +48,10 @@ const apiUrl = `http://127.0.0.1:${api.address().port}`
 // ---------- fake wgd-cp: a team's operations, state, backups, delete (cp/src/serve_ops.rs) ----------
 const CP_KEY = randomBytes(32).toString('hex')
 const cpCalls = []
-let cpTask = 0
-const cpSrv = http.createServer((req, res) => {
-  let body = ''
-  req.on('data', (d) => { body += d })
-  req.on('end', () => {
-    const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
-    if (req.headers['x-wgd-cp-key'] !== CP_KEY) return send(401, { error: 'bad key' })
+let opsTask = 0
+// The operations part of the fake wgd-cp below (one server for both parts).
+const opsRoute = (req, body, send) => {
+  {
     const u = new URL(req.url, 'http://x')
     const m = u.pathname.match(/^\/v1\/teams\/([^/]+)(\/.*)?$/)
     if (!m) return send(404, { error: 'not found' })
@@ -68,13 +65,11 @@ const cpSrv = http.createServer((req, res) => {
     const b = JSON.parse(body || '{}')
     if (req.method === 'POST' && /^\/(ops\/[a-z-]+|backups\/run|backups\/restore|delete)$/.test(rest)) {
       if ((rest === '/delete' || rest === '/backups/restore') && b.confirm !== id) return send(422, { error: `confirmation: type the team's id (${id}) to go on` })
-      return send(202, { task: ++cpTask })
+      return send(202, { task: ++opsTask })
     }
     send(404, { error: 'not found' })
-  })
-})
-await new Promise((r) => cpSrv.listen(0, '127.0.0.1', r))
-const cpUrl = `http://127.0.0.1:${cpSrv.address().port}`
+  }
+}
 
 // ---------- wgd-llm ----------
 const dir = mkdtempSync(join(tmpdir(), 'wgd-admin-'))
@@ -98,6 +93,56 @@ const llm = spawn(process.env.WGD_LLM_BIN ?? 'target/debug/wgd-llm', [], {
   stdio: ['ignore', 'inherit', 'inherit'],
 })
 
+// ---------- fake wgd-cp: the team's view and its configuration ----------
+// (cp/src/serve.rs, cp/src/serve_config.rs): what wgd-auth asks, the
+// configuration's changes recorded and applied at once (a task done).
+const cpPosts = []
+let cpTask = null, cpN = 0
+const cfg = {
+  settings: { memory: 'files', llm_fallback: null, models: [{ name: 'deepseek', label: 'DeepSeek V4.1 Flash' }] },
+  agent: { skills: 'off' },
+  signin: { domains: ['atelier.example'], members: [{ login: 'ana', email: 'ana@atelier.example', name: 'Ana Lopes', password: true }, { login: 'max', email: 'max@atelier.example', name: '', password: false }], password_signin: true, min: 16 },
+  mail: { accounts: [{ id: 'contact', email: 'contact@atelier.example', name: null, owner: null, provider: 'infomaniak', imap: null, smtp: null, send: true, send_to: [], password: true }], logins: ['ana', 'max'] },
+  compta: { url: '' },
+  dns: { provider: 'infomaniak', zones: ['atelier.example'], protected: [] },
+  browser: { sites: [] },
+  mqtt: { url: '', username: '', topics: [] },
+  repos: { list: [{ name: 'tools', github: null, owner: null, description: 'Outils', default_branch: 'main', protected: [], writers: 'admin', create_branches: true }], org: 'wagudesk', theirs: 0 },
+  modules: { mail: true, compta: false, dns: true, browser: true, mqtt: false },
+}
+const cpTeam = (id, by) => ({
+  team: id, name: id === 'atelier' ? "L'Atelier" : 'Bistrot', domains: `@${id}.example`,
+  members: id === 'atelier' ? [{ email: 'ana@atelier.example', name: 'Ana Lopes', role: 'admin', login: 'ana', github: '', github_state: '' }, { email: 'max@atelier.example', name: '', role: 'member', login: 'max', github: '', github_state: '' }] : [{ email: 'zoe@bistrot.example', name: 'Zoé', role: 'admin', login: 'zoe', github: '', github_state: '' }],
+  byok: false, byok_possible: false, endpoint: null, history: [], task: id === 'atelier' ? cpTask : null, secrets: [],
+  modules: { code: true, mail: true, dns: true, browser: true }, browser_sites: [], memory: 'files', monthly_usd: null, superadmin: by === 'boss@wagudesk.example',
+  sites: [], sites_max: 3, sites_max_set: null, github: { repo: `wagudesk/ws-${id}`, error: '' }, github_app: { on: false },
+})
+const cp = http.createServer((req, res) => {
+  let body = ''
+  req.on('data', (d) => { body += d })
+  req.on('end', () => {
+    const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
+    if (req.headers['x-wgd-cp-key'] !== CP_KEY) return send(401, { error: 'bad key' })
+    const u = new URL(req.url, 'http://x')
+    const b = body ? JSON.parse(body) : {}
+    const by = u.searchParams.get('by') ?? b.by
+    let m = u.pathname.match(/^\/v1\/teams\/(\w+)$/)
+    if (m && req.method === 'GET') return send(200, cpTeam(m[1], by))
+    m = u.pathname.match(/^\/v1\/teams\/\w+\/config(?:\/(\w+))?$/)
+    if (m) {
+      if (by !== 'boss@wagudesk.example') return send(403, { error: 'superadmins only' })
+      if (req.method === 'GET') return send(200, cfg)
+      cpPosts.push({ section: m[1], body: b })
+      if (m[1] === 'mqtt' && !/^mqtts:/.test(b.url ?? '')) return send(422, { error: 'mqtt url: broker.example is reached over the internet: mqtts:// (TLS) only' })
+      if (m[1] === 'browser') cfg.browser.sites = b.sites
+      cpTask = { id: ++cpN, team: 'atelier', action: m[1] === 'password' ? 'config.password' : `config.${m[1]}`, by, state: 'done', log: [], error: '' }
+      return send(202, { task: cpN, ...(m[1] === 'password' && b.generate ? { password: 'Gen3rated-Once-Pw-xyz12' } : {}) })
+    }
+    opsRoute(req, body, send)
+  })
+})
+await new Promise((r) => cp.listen(0, '127.0.0.1', r))
+
 // ---------- wgd-auth ----------
 const AUTH_KEY = randomBytes(32)
 writeFileSync(join(dir, 'users.json'), JSON.stringify({
@@ -116,7 +161,8 @@ const auth = spawn(process.env.WGD_AUTH_BIN ?? 'target/debug/wgd-auth', [], {
   env: {
     ...process.env, AUTH_LISTEN: `127.0.0.1:${authPort}`, AUTH_PUBLIC_URL: AUTH, AUTH_KEY: AUTH_KEY.toString('hex'),
     AUTH_PROVIDERS: Buffer.from(JSON.stringify([{ id: 'test', name: 'Test', issuer: 'http://127.0.0.1:9', client_id: 'x', client_secret: 'y' }])).toString('base64'),
-    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, CP_URL: cpUrl, CP_KEY: CP_KEY, RUST_LOG: 'warn',
+    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, RUST_LOG: 'warn',
+    CP_URL: `http://127.0.0.1:${cp.address().port}`, CP_KEY,
   },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
@@ -274,6 +320,75 @@ try {
     await browser.close()
   }
 
+  // The rest of customer.toml (stack/auth/src/api_config.rs, ui/auth TeamConfig.svelte):
+  // superadmins only, the team's token, wgd-cp's reason for a refused value.
+  const MAX = sso('max@atelier.example', 'Max')
+  j = await getJ('/api/team/atelier/config', ANA)
+  check(j.status === 403 && j.v?.error === 'superadmin', `config: the team's admin may not read it (${j.status})`)
+  j = await getJ('/api/team/atelier/config', MAX)
+  check(j.status === 403, `config: a member neither (${j.status})`)
+  j = await getJ('/api/team/atelier/config', BOSS)
+  check(j.status === 200 && j.v.mail?.accounts?.[0]?.id === 'contact' && j.v.dns?.zones?.[0] === 'atelier.example', 'config: the superadmin reads it (wgd-cp through wgd-auth)', JSON.stringify(j.v).slice(0, 300))
+  const anaTok = (await getJ('/api/team/atelier', ANA)).v?.token
+  j = await act('/api/team/atelier/config/browser', ANA, anaTok, { sites: ['x.example.ch'] })
+  check(j.status === 403 && !cpPosts.length, `config: the team's admin may not change it, nothing sent to wgd-cp (${j.status})`)
+  d = (await getJ('/api/admin?team=atelier', BOSS)).v
+  check(d.team?.cp?.members?.length === 2 && d.team.token, 'admin page: the team from wgd-cp, its token', JSON.stringify(d.team?.cp).slice(0, 200))
+  j = await act('/api/team/atelier/config/mqtt', BOSS, d.team.token, { url: 'mqtt://broker.example', topics: ['a'] })
+  check(j.status === 422 && j.v?.error === 'config' && /TLS/.test(j.v.detail ?? ''), "config: a refused value, its code and wgd-cp's reason", JSON.stringify(j))
+  j = await act('/api/team/atelier/config/browser', BOSS, d.team.token, { sites: ['a.example.ch'], by: 'ana@atelier.example' })
+  check(j.status === 202 && j.v.task > 0 && cpPosts.at(-1)?.section === 'browser' && cpPosts.at(-1).body.by === 'boss@wagudesk.example' && cpPosts.at(-1).body.sites[0] === 'a.example.ch', 'config: a change sent to wgd-cp as the signed-in superadmin (not who the body says)', JSON.stringify(cpPosts.at(-1)))
+  j = await act('/api/team/atelier/config/password', BOSS, d.team.token, { login: 'max', generate: true })
+  check(j.status === 202 && j.v.password === 'Gen3rated-Once-Pw-xyz12', 'config: a generated password answered to the superadmin', JSON.stringify(j))
+
+  // The sections on the page, a save through the form, a generated
+  // password shown once, the phone width (needs CHROMIUM + PUPPETEER).
+  if (process.env.CHROMIUM && process.env.PUPPETEER) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    try {
+      const page = await (await browser.createBrowserContext()).newPage()
+      page.on('dialog', (dl) => dl.accept())
+      await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+      await page.setCookie({ name: 'wgd_sso', value: BOSS.slice('wgd_sso='.length), url: AUTH })
+      await page.goto(AUTH + '/admin?team=atelier', { waitUntil: 'networkidle0' })
+      await page.waitForSelector('#depots', { timeout: 8000 })
+      const ids = await page.evaluate(() => ['assistant', 'connexion', 'mail', 'compta', 'dns', 'navigateur', 'appareils', 'depots'].filter((i) => document.getElementById(i)))
+      check(ids.length === 8, 'admin page: the sections render (assistant, connexion, mail, compta, dns, navigateur, appareils, depots)', ids.join())
+      const shown = await page.evaluate(() => ({ zones: document.querySelector('#dns textarea[name=zones]')?.value, mail: document.querySelector('#mail td.who code')?.textContent, repo: document.querySelector('#depots td.who code')?.textContent, pwFields: [...document.querySelectorAll('#connexion input')].filter((i) => i.type !== 'text').length }))
+      check(shown.zones === 'atelier.example' && shown.mail === 'contact' && shown.repo === 'tools' && shown.pwFields === 0, 'admin page: the current values in the forms, no password field until asked', JSON.stringify(shown))
+      const before = cpPosts.length
+      await page.click('#navigateur textarea[name=sites]', { clickCount: 3 })
+      await page.keyboard.press('Backspace')
+      await page.type('#navigateur textarea[name=sites]', 'portail.example.ch\n*.intra.example')
+      await page.click('#navigateur button[type=submit]')
+      await page.waitForFunction(() => document.querySelector('#navigateur textarea[name=sites]')?.value === 'portail.example.ch\n*.intra.example' && document.querySelector('.flash'), { timeout: 8000 }).catch(() => {})
+      const post = cpPosts.slice(before).find((x) => x.section === 'browser')
+      check(post?.body?.sites?.join() === 'portail.example.ch,*.intra.example' && cfg.browser.sites.length === 2, 'admin page: a save round-trip (form, wgd-auth, wgd-cp, the task, the form reloaded)', JSON.stringify(post))
+      await page.evaluate(() => [...document.querySelectorAll('#connexion tr')].find((tr) => tr.textContent.includes('max'))?.querySelectorAll('button').forEach((b) => b.textContent.trim() === 'Définir' && b.click()))
+      const pwType = await page.$eval('#connexion input[name=password]', (i) => i.type).catch(() => '')
+      check(pwType === 'password', 'admin page: a typed password goes in a password field', pwType)
+      await page.evaluate(() => [...document.querySelectorAll('#connexion tr')].find((tr) => tr.textContent.includes('max'))?.querySelectorAll('button').forEach((b) => b.textContent.trim() === 'Annuler' && b.click()))
+      await page.evaluate(() => [...document.querySelectorAll('#connexion tr')].find((tr) => tr.textContent.includes('max'))?.querySelectorAll('button').forEach((b) => b.textContent.trim() === 'Générer' && b.click()))
+      const once = await page.waitForSelector('#connexion .once .pw', { timeout: 8000 }).then((e) => e.evaluate((x) => x.textContent)).catch(() => '')
+      check(once === 'Gen3rated-Once-Pw-xyz12', 'admin page: a generated password shown once to the superadmin', once)
+      await page.evaluate(() => [...document.querySelectorAll('#connexion .once button')].find((b) => b.textContent.includes('masquer'))?.click())
+      const gone = await page.evaluate(() => !document.body.textContent.includes('Gen3rated-Once-Pw-xyz12'))
+      check(gone, 'admin page: hidden, it is nowhere on the page any more')
+      // 390 px: every section within the width.
+      await page.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+      await page.goto(AUTH + '/admin?team=atelier', { waitUntil: 'networkidle0' })
+      await page.waitForSelector('#depots', { timeout: 8000 })
+      const wide = await page.evaluate(() => ['assistant', 'connexion', 'mail', 'compta', 'dns', 'navigateur', 'appareils', 'depots'].map((i) => [i, Math.round(document.getElementById(i).getBoundingClientRect().right)]).filter(([, r]) => r > 391))
+      check(!wide.length, 'admin page (390 px): every section in view', JSON.stringify(wide))
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'admin-config-phone.png'), fullPage: true })
+    } finally {
+      await browser.close()
+    }
+  } else {
+    log('skip: the page in a browser (CHROMIUM, PUPPETEER)')
+  }
+
   // Screenshots (light, dark, phone) to look at.
   if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
@@ -292,7 +407,7 @@ try {
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {
-  auth.kill(); llm.kill(); api.close(); cpSrv.close()
+  auth.kill(); llm.kill(); api.close(); cp.close()
 }
 log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)
