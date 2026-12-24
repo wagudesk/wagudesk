@@ -1525,8 +1525,8 @@ printf '{"agentId": 1, "agentName": "%s", "gitHubUrl": "%s"}' "$n" "$u" > .runne
   relRuns[903] = relRun(RA)
   relRuns[904] = relRun(RA, { status: 'completed' })
   // sudo and systemctl stand-ins (wgd-cp's binary swapped, its unit restarted); its lib directory here.
-  shim('sudo', `echo "$*" >> "${p('sudo.log')}"; [ "$1" = -n ] && shift; exec "$@"`)
-  shim('systemctl', `echo "$*" >> "${p('systemctl.log')}"; exit 0`)
+  shim('sudo', `echo "$*" >> "${p('rel-sudo.log')}"; [ "$1" = -n ] && shift; exec "$@"`)
+  shim('systemctl', `echo "$*" >> "${p('rel-systemctl.log')}"; exit 0`)
   mkdirSync(p('lib'), { recursive: true })
   const serverAsync = (args) => new Promise((res) => {
     const c = spawn(WGD, ['--root', SERVER, ...args], { env: { ...env, WGD_VAULT_IDENTITY: SKEY, WGD_SERVER_LIB: p('lib') } })
@@ -1536,23 +1536,23 @@ printf '{"agentId": 1, "agentName": "%s", "gitHubUrl": "%s"}' "$n" "$u" > .runne
   })
   const SRC = join(SERVER, '.data/release/src')
   const dockerLog = () => existsSync(p('docker.log')) ? readFileSync(p('docker.log'), 'utf8') : ''
-  let before = dockerLog()
+  let srvBefore = dockerLog()
   r = await serverAsync(['release', '--server', '--commit', RA, '--run', '901'])
-  check(!r.ok && /ci\.yml/.test(r.out) && /only the workflow « release » releases/.test(r.out) && dockerLog() === before && !existsSync(SRC) && ghCalls.includes('run 901 token'),
+  check(!r.ok && /ci\.yml/.test(r.out) && /only the workflow « release » releases/.test(r.out) && dockerLog() === srvBefore && !existsSync(SRC) && ghCalls.includes('run 901 token'),
     'release --server: a run of another workflow (a branch\'s CI) refused before anything (checked on GitHub with the server\'s token)', r.out)
   r = await serverAsync(['release', '--server', '--commit', RA, '--run', '904'])
-  check(!r.ok && /not in progress/.test(r.out) && dockerLog() === before, 'release --server: a run that ended: refused', r.out)
+  check(!r.ok && /not in progress/.test(r.out) && dockerLog() === srvBefore, 'release --server: a run that ended: refused', r.out)
   r = await serverAsync(['release', '--server', '--commit', RA, '--run', '902'])
   check(!r.ok && /named/.test(r.out), 'release --server: a run of another commit: refused', r.out)
   r = await serverAsync(['release', '--server', '--commit', RB, '--run', '902'])
-  check(!r.ok && /not on main/.test(r.out) && dockerLog() === before && !existsSync(p('sudo.log')), 'release --server: a commit not on main: refused, nothing built or installed', r.out)
+  check(!r.ok && /not on main/.test(r.out) && dockerLog() === srvBefore && !existsSync(p('rel-sudo.log')), 'release --server: a commit not on main: refused, nothing built or installed', r.out)
   writeFileSync(join(SERVER, '.data/release.lock'), String(process.pid))
   r = await serverAsync(['release', '--server', '--commit', RA, '--run', '903'])
   check(!r.ok && /one at a time/.test(r.out), 'release --server: one release at a time on the server', r.out)
   rmSync(join(SERVER, '.data/release.lock'))
   r = await serverAsync(['release', '--server', '--commit', RA, '--run', '903'])
-  const sudoLog = existsSync(p('sudo.log')) ? readFileSync(p('sudo.log'), 'utf8') : ''
-  const relLog2 = dockerLog().slice(before.length)
+  const sudoLog = existsSync(p('rel-sudo.log')) ? readFileSync(p('rel-sudo.log'), 'utf8') : ''
+  const relLog2 = dockerLog().slice(srvBefore.length)
   check(/ok\s+wgd-cp\s+\S+\s+installed binary, restarted/.test(r.out) && new RegExp(`install -m 755 \\S+ ${p('lib')}/wgd`).test(sudoLog) && /systemctl restart wgd-cp/.test(sudoLog) && readFileSync(join(p('lib'), 'wgd'), 'utf8') === 'fake-wgd\n',
     'release --server: wgd built in this Docker, installed through sudo, wgd-cp restarted and /health awaited', [r.out, sudoLog])
   check(/^build .*--target host-wgd/m.test(relLog2) && !/^save /m.test(relLog2) && sh(`git -C "${SRC}" rev-parse HEAD`).trim() === RA && statSync(join(SRC, 'stack/shards.toml')).isFile() && readFileSync(join(SRC, 'wagudesk.toml'), 'utf8') === readFileSync(join(SERVER, 'wagudesk.toml'), 'utf8') && existsSync(join(SRC, '.data/customers/acme/deployed')),
@@ -1561,7 +1561,7 @@ printf '{"agentId": 1, "agentName": "%s", "gitHubUrl": "%s"}' "$n" "$u" > .runne
     'release --server: stops at the first failure (wgd-auth), the same summary, the teams left said; the lock released', r.out)
   const installs = (sudoLog.match(/install -m 755/g) ?? []).length
   r = await serverAsync(['release', '--server', '--commit', RA, '--run', '903'])
-  check(/ok\s+wgd-cp\s+\S+\s+unchanged/.test(r.out) && ((existsSync(p('sudo.log')) ? readFileSync(p('sudo.log'), 'utf8') : '').match(/install -m 755/g) ?? []).length === installs,
+  check(/ok\s+wgd-cp\s+\S+\s+unchanged/.test(r.out) && ((existsSync(p('rel-sudo.log')) ? readFileSync(p('rel-sudo.log'), 'utf8') : '').match(/install -m 755/g) ?? []).length === installs,
     'release --server again: wgd-cp unchanged, not installed nor restarted', r.out)
   r = await serverAsync(['release'])
   check(!r.ok && /wgd-release/.test(r.out), 'release on the server without --server: refused, says the CI runner\'s way', r.out)
