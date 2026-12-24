@@ -9,8 +9,8 @@
 //!   it unauthorised again).
 //! - The base is the repository's default branch; the head is a branch of
 //!   it, never the default branch nor a protected one. Nothing is pushed
-//!   here (mcp-git pushes the branches) and nothing is ever merged: there is
-//!   no merge call at all.
+//!   here (mcp-git pushes the branches) and nothing is merged here: the
+//!   merge is merge.rs, only for a team that develops (AGENT_DEVELOP=on).
 //! - Opening again on the same branch finds the pull request already open
 //!   (no duplicate). GitHub refusing a draft (the repository's plan) is a
 //!   refusal: never a ready pull request instead.
@@ -66,13 +66,13 @@ create table if not exists wgd_agent.github_repos (
 "#;
 
 /// The built-in tools of this module (builtin.rs; hidden without GitHub).
-pub const TOOLS: &[&str] = &["github_pr_open", "github_pr_status"];
+pub const TOOLS: &[&str] = &["github_pr_open", "github_pr_status", "github_pr_merge"];
 
 const TITLE_MAX: usize = 200;
 const BODY_MAX: usize = 20_000;
 /// Files and commits shown in a preview.
-const FILES_SHOWN: usize = 50;
-const COMMITS_SHOWN: usize = 20;
+pub(crate) const FILES_SHOWN: usize = 50;
+pub(crate) const COMMITS_SHOWN: usize = 20;
 
 /// Why something was not done: for the model (English) and the page (French).
 #[derive(Debug, Clone, PartialEq)]
@@ -81,7 +81,7 @@ pub struct Refusal {
     pub fr: String,
 }
 
-fn no(en: impl Into<String>, fr: impl Into<String>) -> Refusal {
+pub(crate) fn no(en: impl Into<String>, fr: impl Into<String>) -> Refusal {
     Refusal { en: en.into(), fr: fr.into() }
 }
 
@@ -138,7 +138,7 @@ impl CheckState {
         }
     }
 
-    fn en(self) -> &'static str {
+    pub(crate) fn en(self) -> &'static str {
         match self {
             Self::Pending => "pending (not started yet)",
             Self::Running => "running",
@@ -218,7 +218,7 @@ pub struct Pr {
     pub head_sha: String,
 }
 
-fn pr_of(v: &Value) -> Option<Pr> {
+pub(crate) fn pr_of(v: &Value) -> Option<Pr> {
     let s = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or("").to_string();
     let merged = v.get("merged_at").is_some_and(|m| !m.is_null());
     Some(Pr {
@@ -243,7 +243,7 @@ fn valid_github(r: &str) -> bool {
 }
 
 /// A branch name (mcp-git's rules).
-fn valid_branch(b: &str) -> bool {
+pub(crate) fn valid_branch(b: &str) -> bool {
     !b.is_empty()
         && b.len() <= 100
         && !b.starts_with(['-', '/', '.'])
@@ -255,7 +255,7 @@ fn valid_branch(b: &str) -> bool {
 }
 
 /// "wagu/*" matches every branch under wagu/ (mcp-git's glob).
-fn glob(pattern: &str, name: &str) -> bool {
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
         None => pattern == name,
@@ -394,6 +394,20 @@ impl Github {
     /// The pull request's base and head, every rule checked.
     pub async fn target(&self, app: &App, repo: &str, branch: &str) -> Result<(Target, RepoInfo), Refusal> {
         let (repo, branch) = (repo.trim(), branch.trim());
+        let (github, info) = self.authorised(app, repo).await?;
+        if let Some(r) = head_refusal(&info, branch) {
+            return Err(r);
+        }
+        if self.git_text("rev", &[("repo", repo), ("rev", branch)]).await?.is_none() {
+            return Err(no(format!("no branch `{branch}` in `{repo}` (branch_list lists them)"), format!("pas de branche « {branch} » dans « {repo} »")));
+        }
+        Ok((Target { repo: repo.into(), github, base: info.default_branch.clone(), head: branch.into() }, info))
+    }
+
+    /// A team's repository authorised for pull requests: its GitHub name
+    /// (as authorised) and what mcp-git says of it.
+    pub(crate) async fn authorised(&self, app: &App, repo: &str) -> Result<(String, RepoInfo), Refusal> {
+        let repo = repo.trim();
         let repos = self.repos().await?;
         let allowed = Self::allowed(app).await?;
         let names = || allowed.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", ");
@@ -418,13 +432,7 @@ impl Github {
             }
             Some(_) => {}
         }
-        if let Some(r) = head_refusal(&info, branch) {
-            return Err(r);
-        }
-        if self.git_text("rev", &[("repo", repo), ("rev", branch)]).await?.is_none() {
-            return Err(no(format!("no branch `{branch}` in `{repo}` (branch_list lists them)"), format!("pas de branche « {branch} » dans « {repo} »")));
-        }
-        Ok((Target { repo: repo.into(), github, base: info.default_branch.clone(), head: branch.into() }, info))
+        Ok((github, info))
     }
 
     /// What the branch changes since it left the base: files and commits.
@@ -440,7 +448,7 @@ impl Github {
 
     // ---------- GitHub ----------
 
-    async fn gh(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>) -> Result<(u16, Value), Refusal> {
+    pub(crate) async fn gh(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>) -> Result<(u16, Value), Refusal> {
         let token = self.token()?;
         let mut req = self
             .http
@@ -567,7 +575,7 @@ fn or_none(s: &str) -> &str {
 }
 
 /// GitHub's error message (and its first error's).
-fn gh_message(v: &Value) -> String {
+pub(crate) fn gh_message(v: &Value) -> String {
     let m = v.get("message").and_then(Value::as_str).unwrap_or("").to_string();
     let first = v.pointer("/errors/0/message").and_then(Value::as_str).or_else(|| v.pointer("/errors/0/code").and_then(Value::as_str)).unwrap_or("");
     let out = if first.is_empty() { m } else { format!("{m}: {first}") };
@@ -588,7 +596,7 @@ fn files_text(files: &[(String, String)]) -> String {
     out.join("\n")
 }
 
-fn checks_text(c: &Checks) -> String {
+pub(crate) fn checks_text(c: &Checks) -> String {
     let mut out = format!("Checks: {}", c.state.en());
     if !c.items.is_empty() {
         let n = |s: CheckState| c.items.iter().filter(|x| x.state == s).count();
@@ -612,7 +620,7 @@ fn pr_head(p: &Pr, how: &str) -> String {
 
 // ---------- the tools (builtin.rs) ----------
 
-fn off() -> String {
+pub(crate) fn off() -> String {
     "pull requests on GitHub are not set up for this team (no GitHub access on the server)".into()
 }
 
@@ -668,7 +676,7 @@ pub async fn tool_status(app: &App, repo: Option<&str>, branch: Option<&str>) ->
     match g.find(&t).await.map_err(|r| r.en)? {
         Some(p) => {
             let checks = g.checks(&t.github, &p.head_sha).await.map_err(|r| r.en)?;
-            Ok(format!("{}\nRepository {} ({}): {} → {}\n{}", pr_head(&p, ""), t.repo, t.github, t.head, t.base, checks_text(&checks)))
+            Ok(format!("{}\nRepository {} ({}): {} → {}\nHead commit: {}\n{}", pr_head(&p, ""), t.repo, t.github, t.head, t.base, p.head_sha, checks_text(&checks)))
         }
         None => {
             let (files, commits) = g.changes(&t).await.map_err(|r| r.en)?;

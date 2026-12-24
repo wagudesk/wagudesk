@@ -456,7 +456,7 @@ pub fn server_mode() -> bool {
 struct ReleaseCfg {
     /// owner/name of wagudesk's repository (default <[github] org>/wagudesk).
     repo: Option<String>,
-    /// The CI runner's Unix user (`wgd server install release`; default wgd-runner).
+    /// The CI runner's Unix user (`wgd server install release`; default gh-runner, the user `wgd ci install` makes: cp/src/ci.rs).
     runner_user: Option<String>,
 }
 
@@ -665,7 +665,7 @@ pub fn sudoers(runner: &str, cp_user: &str) -> String {
 /// `wgd server install release` (operator, over SSH): the helper and the
 /// sudoers line, checked by visudo before it is in place.
 pub fn install_helper(ctx: &Ctx, cp_user: &str) -> Result<()> {
-    let runner = release_cfg(ctx).runner_user.unwrap_or_else(|| "wgd-runner".into());
+    let runner = release_cfg(ctx).runner_user.unwrap_or_else(|| "gh-runner".into());
     if runner.is_empty() || !runner.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
         bail!("[release] runner_user: {runner:?}");
     }

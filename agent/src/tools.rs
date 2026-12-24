@@ -77,6 +77,9 @@ pub const ALWAYS_ASK: &[&str] = &[
     // wagudesk put in production (release_tool.rs): a superadmin's yes on
     // the commit, its checks and what changes since production.
     "wagudesk_release",
+    // A merge into the default branch (merge.rs): the user sees the
+    // server's preview, with the exact head commit, first.
+    "github_pr_merge",
 ];
 
 #[derive(Deserialize, Default, Debug)]
@@ -350,6 +353,10 @@ impl Source {
         if !crate::release_tool::listed(&self.0, owner) {
             hidden.extend(crate::release_tool::TOOLS);
         }
+        // Not a team that develops (merge.rs): no merge tool.
+        if !crate::merge::enabled(&self.0) && !hidden.contains(&crate::merge::TOOL) {
+            hidden.push(crate::merge::TOOL);
+        }
         if !crate::procedure::enabled(&self.0) {
             hidden.push(crate::procedure::TOOL);
         }
@@ -607,6 +614,8 @@ mod tests {
         // Backlog 13: opening a pull request always asks; its status never.
         assert!(ALWAYS_ASK.iter().any(|r| asks(r, "agent__github_pr_open", Some(&args(json!({"repo": "x", "branch": "y"}))))));
         assert!(!ALWAYS_ASK.iter().chain(DEFAULT_ASK).any(|r| asks(r, "agent__github_pr_status", None)));
+        // Lot 3 of self-development: a merge always asks.
+        assert!(ALWAYS_ASK.iter().any(|r| asks(r, "agent__github_pr_merge", Some(&args(json!({"repo": "x", "number": 1, "sha": "a"}))))));
         assert!(super::without_github().contains(&"list_tools") && !super::without_github().iter().any(|t| t.starts_with("github_")));
     }
 

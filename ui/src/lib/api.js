@@ -68,6 +68,8 @@ export const api = {
   // wagudesk put in production (agent/src/release_tool.rs): the gate's preview, the run's card.
   releasePreview: (commit) => call('GET', `/release/preview?${new URLSearchParams({ commit })}`),
   releaseRun: (commit) => call('GET', `/release/run?${new URLSearchParams({ commit })}`),
+  // The gate's preview of a merge (agent/src/merge.rs): what GitHub says now.
+  githubMerge: (repo, number) => call('GET', `/github/merge?${new URLSearchParams({ repo, number: String(number) })}`),
   // Trajectories for the evaluation of models (agent/src/trajectory.rs, docs/BACKLOG.md 24):
   // the conversations I may export; a preview (nothing written) and its digest.
   trajectories: () => call('GET', '/trajectories'),

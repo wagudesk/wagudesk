@@ -32,8 +32,8 @@ const TOOLS = {
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
   list_tools: 'Liste des outils', task_history: 'Tâches passées', conversation_search: 'Recherche dans les conversations', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
   skill_suggest: 'Suggestion de skill',
-  github_pr_open: 'Ouverture d\'une pull request', github_pr_status: 'Suivi d\'une pull request',
   wagudesk_release: 'Mise en production de wagudesk', wagudesk_release_status: 'Suivi de la mise en production',
+  github_pr_open: 'Ouverture d\'une pull request', github_pr_status: 'Suivi d\'une pull request', github_pr_merge: 'Merge d\'une pull request',
   browser_open: 'Navigation', browser_handover: 'Main donnée à la personne', browser_close: 'Fermeture du navigateur',
   procedure_start: 'Procédure de relance',
   routine_list: 'Routines', routine_run: 'Routine',
@@ -157,6 +157,9 @@ export const opensRelease = (name) => /^(?:agent__)?wagudesk_release$/.test(name
 
 /** Whether a call opens a pull request (its gate shows a preview). */
 export const opensPr = (name) => /^(?:agent__)?github_pr_open$/.test(name ?? '')
+
+/** Whether a call merges a pull request (its gate shows the server's preview: agent/src/merge.rs). */
+export const mergesPr = (name) => /^(?:agent__)?github_pr_merge$/.test(name ?? '')
 
 /** A call of the interactive browser (agent/src/browser.rs, docs/BACKLOG.md 12). */
 export const isBrowser = (name) => /^browser__browser_(open|handover|close)$/.test(name ?? '')

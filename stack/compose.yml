@@ -282,6 +282,11 @@ services:
       # renewed by wgd-cp from the GitHub App (cp/src/gh_app.rs), or put
       # there by the operator; no file (looked at on each use): none.
       AGENT_GITHUB_TOKEN_FILE: /etc/wgd-agent/github.token
+      # The assistant works on wagudesk itself (customer.toml [agent]
+      # develop = true, set by the operator through wgd;
+      # docs/developers/self-development.md): the merge from the chat
+      # (agent/src/merge.rs); off: no merge tool.
+      AGENT_DEVELOP: ${AGENT_DEVELOP:-off}
       # Telegram (agent/src/telegram.rs, docs/BACKLOG.md 07): the team's bot
       # token, given by wgd only with customer.toml [modules] telegram
       # (`wgd team-secret <id> set telegram`; secrets.env on the server);

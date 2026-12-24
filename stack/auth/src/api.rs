@@ -16,6 +16,8 @@
 //!   admins and the superadmins.
 //! - `GET /api/admin?team=&task=`, `POST /api/admin/{credit,model,settings,create}`:
 //!   superadmins (settings and create through wgd-cp, as tasks).
+//! - `/api/team/<id>/config…`: the rest of customer.toml, superadmins only
+//!   (api_config.rs).
 
 use crate::token::{Expiring, now};
 use crate::{App, Customer, FormToken, MAX_FAILS, FAIL_WINDOW, SSO_COOKIE, SSO_TTL, St, Sso, enc, first_name, host_of, session, set_cookie};
@@ -25,6 +27,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[path = "api_config.rs"]
+pub mod config;
 
 /// Where Stripe's payment page lives: the only place `buy` sends to.
 const STRIPE: &str = "https://checkout.stripe.com";
@@ -477,6 +482,8 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
             tracing::info!(email, team = id, site = s(&b, "name"), "manage: site removed");
             cp_act(&app, &id, "/sites/remove", json!({ "by": email, "name": s(&b, "name") })).await
         }
+        // Operations, backups, deletion (superadmins): api_ops.rs.
+        a if a.starts_with("ops/") => crate::api_ops::act(&app, &id, &email, &a[4..], &b).await,
         _ => err(404, "action"),
     }
 }

@@ -13,6 +13,7 @@
 mod agent;
 mod auth;
 mod backup;
+mod ci;
 mod gh;
 mod gh_app;
 mod gh_sync;
@@ -32,6 +33,8 @@ mod shards;
 mod shot;
 mod sites;
 mod team;
+mod team_ops;
+mod team_config;
 mod util;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -265,6 +268,19 @@ enum Command {
         #[arg(long, global = true)]
         remote: bool,
     },
+    /// The rest of a team's customer.toml (cp/src/team_config.rs): <section>
+    /// is agent, signin, mail, compta, dns, browser, mqtt, repos (its JSON on
+    /// stdin: a commit, then deployed again or sync-users) or password
+    /// ({login, password} on stdin: the vault, then sync-users).
+    #[command(name = "team-config")]
+    TeamConfig {
+        id: String,
+        section: String,
+        #[arg(long, global = true)]
+        by: Option<String>,
+        #[arg(long, global = true)]
+        remote: bool,
+    },
     /// Secrets between this machine's gopass and the server's vault
     /// (cp/src/secrets.rs).
     Secrets {
@@ -312,6 +328,23 @@ enum Command {
         #[command(subcommand)]
         cmd: ServerCommand,
     },
+    /// The CI runner on the server: GitHub Actions' runner for
+    /// <[github] org>/wagudesk, capped (cp/src/ci.rs,
+    /// docs/developers/self-development.md).
+    Ci {
+        #[command(subcommand)]
+        cmd: CiCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum CiCommand {
+    /// Install (or update) the runner, register it, start its unit.
+    Install,
+    /// The unit's state and the runner's registration (here and on GitHub).
+    Status,
+    /// Deregister the runner, remove its unit, folder and user.
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -433,6 +466,29 @@ enum TeamCommand {
         /// (customer.toml [llm] fallback; docs/BACKLOG.md 14).
         #[arg(long)]
         llm_fallback: Option<String>,
+    },
+    /// On the deployed stack (--remote), what the superadmin page's
+    /// « Opérations » run (cp/src/team_ops.rs): deploy, sync-users,
+    /// connect-mcp, persona, sites (rebuild the live sites), pull.
+    Op { name: String },
+    /// Back this team up now (`backup run <id>`).
+    Backup,
+    /// Put a backup back in place (`backup restore <id> <backup> --apply`),
+    /// the team's containers stopped meanwhile.
+    Restore {
+        /// "latest", a name from `wgd backup list`, or its start.
+        backup: String,
+        /// The team's id typed again.
+        #[arg(long)]
+        confirm: String,
+    },
+    /// Delete the team (docs/CONTROL-PLANE.md §12.1): a backup first, its
+    /// stack stopped, out of the edge and the sign-in, its keys revoked, its
+    /// repository archived (never deleted), its data kept 30 days.
+    Delete {
+        /// The team's id typed again.
+        #[arg(long)]
+        confirm: String,
     },
 }
 
@@ -767,6 +823,13 @@ pub struct AgentSettings {
     /// a member may import a third-party SKILL.md, reviewed first).
     #[serde(default)]
     pub skills: SkillsMode,
+    /// The team's assistant works on wagudesk itself (docs/developers/
+    /// self-development.md): the merge from the chat (AGENT_DEVELOP=on),
+    /// and the agent's GitHub token asks for Contents and Actions write
+    /// (gh_app.rs DEVELOP_PERMISSIONS). Off by default; set by the operator
+    /// only (no switch on the team page).
+    #[serde(default)]
+    pub develop: bool,
 }
 /// customer.toml [agent] skills.
 #[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1378,7 +1441,7 @@ fn main() -> Result<()> {
     if ctx.cfg.deploy.cp && !ctx.cfg.server.local {
         let through = match &cli.cmd {
             Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
-            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } => *remote,
+            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } | Command::TeamConfig { remote, .. } => *remote,
             // new-customer too: the server numbers the teams (network, port),
             // a team made here could take the number of one made there.
             Command::Site { cmd: Some(SiteCommand::List), .. } => false,
@@ -1515,6 +1578,10 @@ fn main() -> Result<()> {
                     };
                     team::settings_cmd(&ctx, &id, &s, &by, remote)
                 }
+                TeamCommand::Op { name } => team_ops::op_cmd(&ctx, &id, &name, &by, remote),
+                TeamCommand::Backup => team_ops::backup_cmd(&ctx, &id, &by, remote),
+                TeamCommand::Restore { backup: which, confirm } => team_ops::restore_cmd(&ctx, &id, &which, &confirm, &by, remote),
+                TeamCommand::Delete { confirm } => team_ops::delete_cmd(&ctx, &id, &confirm, &by, remote),
             }
         }
         Command::Secret { id, cmd, by, remote } => {
@@ -1524,6 +1591,7 @@ fn main() -> Result<()> {
             };
             team::secret_cmd(&ctx, &id, &kind, account.as_deref().unwrap_or(""), set, &by.unwrap_or_else(operator), remote)
         }
+        Command::TeamConfig { id, section, by, remote } => team_config::cmd(&ctx, &id, &section, &by.unwrap_or_else(operator), remote),
         Command::Secrets { cmd } => match cmd {
             SecretsCommand::Init { operator, identity } => {
                 let v = secrets::vault().context("wagudesk.toml: no [server] vault")?;
@@ -1539,6 +1607,11 @@ fn main() -> Result<()> {
         Command::Server { cmd: ServerCommand::Install { step } } => server::install(&ctx, &step),
         Command::Release { teams, server: true, commit: Some(c), run: Some(r), .. } => release::release_server(&ctx, &c, r, &teams, false),
         Command::Release { teams, dry_run, .. } => release::release(&ctx, &teams, dry_run, false),
+        Command::Ci { cmd } => match cmd {
+            CiCommand::Install => ci::install(&ctx),
+            CiCommand::Status => ci::status(&ctx),
+            CiCommand::Remove => ci::remove(&ctx),
+        },
         Command::EagerRelease { teams, dry_run } => release::release(&ctx, &teams, dry_run, true),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }

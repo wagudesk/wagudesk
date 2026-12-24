@@ -28,6 +28,7 @@
 //!   POST /v1/teams                          {by, id, name, domain, admin_email, admin_name} (superadmins)
 //!   POST /v1/teams/<id>/settings            {by, name?, modules?: {code, mail, compta, dns}, monthly_usd? (null: default)} (superadmins)
 //!   GET  /v1/tasks/<n>?by=<email>
+//!   GET/POST /v1/teams/<id>/config…           the rest of customer.toml (superadmins; serve_config.rs)
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -39,6 +40,9 @@ use std::sync::{Arc, Mutex};
 use crate::gh_app::{self, Edit};
 use crate::team::{self, Change};
 use crate::Ctx;
+
+#[path = "serve_config.rs"]
+mod config;
 
 const KEEP_TASKS: usize = 200;
 const MAX_BODY: u64 = 16 << 10;
@@ -516,9 +520,14 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
             }
             start(ctx, st, id, if set { "secret.set" } else { "secret.remove" }, by, args, value)
         }
-        _ => err(404, "not found"),
+        (_, ["config", more @ ..]) => config::route(ctx, st, method, id, more, by, b),
+        _ => ops::route(ctx, st, method, id, rest, by, b),
     }
 }
+
+// Operations, state, backups, delete (superadmins): cp/src/serve_ops.rs.
+#[path = "serve_ops.rs"]
+mod ops;
 
 /// A task: this binary with `args` (and `--by`, `--remote`), `input` on
 /// its stdin; its output lines kept.

@@ -71,7 +71,7 @@ fn no(en: impl Into<String>, fr: impl Into<String>) -> Refusal {
 
 /// The team develops wagudesk (customer.toml `[agent] develop`, through wgd).
 pub fn develop_on() -> bool {
-    std::env::var("AGENT_DEVELOP").is_ok_and(|v| v.trim() == "on")
+    crate::merge::develop()
 }
 
 pub fn is_superadmin(app: &App, m: &Member) -> bool {

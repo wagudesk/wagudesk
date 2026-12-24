@@ -16,6 +16,9 @@
 //! or a sub-agent may take, the team's fallback: models.rs),
 //! LLM_OWN (1: LLM_BASE_URL is the team's own endpoint, `wgd byok
 //! set-endpoint`: the chat names it, no cost is counted; docs/SELF-HOSTING.md),
+//! AGENT_LLM_PROVIDERS, AGENT_LLM_USAGE and LLM_KEY_<ID> (the team's own
+//! providers, configured on the team page: they replace LLM_* and
+//! AGENT_LLM_MODELS/FALLBACK when set; providers.rs),
 //! AGENT_ATTACH_DIR (images are saved there for mcp-site's image_read when
 //! the model has no vision, and the files users attach, files.rs: the
 //! volume it reads chat attachments from; unset: no files in the chat),
@@ -67,7 +70,9 @@ mod tokens;
 mod tools;
 mod memory;
 mod memory_api;
+mod merge;
 mod models;
+mod providers;
 mod mqtt;
 mod notify;
 mod procedure;
@@ -222,6 +227,14 @@ pub(crate) fn llm_from_env() -> Result<(Arc<dyn Provider>, ModelConfig)> {
 
 /// LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, LLM_PARAMS, LLM_VISION.
 fn llm() -> Result<(String, Arc<dyn Provider>, ModelConfig)> {
+    // The team's own providers (providers.rs): its chat usage, LLM_* unused.
+    providers::check()?;
+    if let Some(t) = providers::team() {
+        let (p, m) = t.chat();
+        let provider = t.client(&p, &m)?;
+        let url = t.def(&p).map(|d| d.url.clone()).unwrap_or_default();
+        return Ok((url, provider, ModelConfig::new(m).with_vision_support(t.vision())));
+    }
     let params: Option<HashMap<String, serde_json::Value>> = match std::env::var("LLM_PARAMS").ok().filter(|s| !s.trim().is_empty()) {
         Some(s) => Some(serde_json::from_str(&s).context("LLM_PARAMS: a JSON object")?),
         None => None,
@@ -250,7 +263,11 @@ fn llm() -> Result<(String, Arc<dyn Provider>, ModelConfig)> {
 
 #[tokio::main]
 pub async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    // oi-kit's http_status logs a refused request's whole answer, which a
+    // provider may fill with the key it got (providers.rs masks the error
+    // itself, logged by oi_kit_agent::inference): never shown.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()).add_directive("oi_kit_providers::http_status=off".parse()?);
+    tracing_subscriber::fmt().with_env_filter(filter).init();
     // A corpus of trajectories replayed, tools simulated (docs/BACKLOG.md 24).
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("replay") {
@@ -285,7 +302,7 @@ pub async fn main() -> Result<()> {
         provider,
         model,
         llm_host: host.split_once("://").map_or(host.as_str(), |(_, h)| h).split('/').next().unwrap_or_default().to_string(),
-        llm_own: matches!(std::env::var("LLM_OWN").as_deref().map(str::trim), Ok("1" | "true" | "yes")),
+        llm_own: providers::team().is_some() || matches!(std::env::var("LLM_OWN").as_deref().map(str::trim), Ok("1" | "true" | "yes")),
         live: Mutex::new(HashMap::new()),
         tasks: tasks::Tasks::from_env(),
         calls: Arc::default(),

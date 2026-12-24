@@ -18,6 +18,8 @@
   const wanted = $derived(page.url.searchParams.get('team') ?? '')
   let data = $state(null), refused = $state(''), busy = $state(false)
   let ok = $state(''), err = $state(''), asked = $state(null)
+  // wgd-cp's reason when it refuses a value (the team's configuration).
+  let detail = $state('')
 
   // A team being created (wgd-cp's task): followed until it ends.
   let creating = $state(null), newTeam = $state(false), created = $state('')
@@ -77,7 +79,7 @@
 
   async function act(action, body) {
     const id = data.team.id
-    busy = true; ok = ''; err = ''
+    busy = true; ok = ''; err = ''; detail = ''
     try {
       const own = action === 'credit' || action === 'model' || action === 'settings'
       const r = own
@@ -86,10 +88,12 @@
       if (r.task) asked = r.task
       else ok = action
       await load(id)
-      return true
+      // The answer itself: a generated password is shown once by its panel.
+      return r
     } catch (e) {
       if (e.status === 401) signin()
       err = e.code
+      detail = e.detail ?? ''
       return false
     } finally {
       busy = false
@@ -146,7 +150,7 @@
           {#if data.team}<Task task={data.team.cp?.task} {asked} />{/if}
           <OkFlash {ok} />
           {#if created && data.team?.id === created}<Flash>Équipe créée et déployée. Ses admins peuvent s'y connecter.</Flash>{/if}
-          {#if err}<Alert>{err === 'llm' ? "L'action n'a pas abouti (wgd-llm) : rien n'a changé, ou le changement suivra dans les 15 minutes. Voir les logs de wgd-llm." : errorText(err, data.team?.cp?.domains, Math.round(data.max))}</Alert>{/if}
+          {#if err}<Alert>{err === 'llm' ? "L'action n'a pas abouti (wgd-llm) : rien n'a changé, ou le changement suivra dans les 15 minutes. Voir les logs de wgd-llm." : errorText(err, data.team?.cp?.domains, Math.round(data.max))}{#if detail}{' '}<small class="detail">{detail}</small>{/if}</Alert>{/if}
           {#if data.llm_error}<Alert>Crédit IA indisponible : {data.llm_error}.</Alert>{/if}
           {#if !data.team}
             <h1>Administration</h1><p class="lede end">Aucune équipe déployée.</p>

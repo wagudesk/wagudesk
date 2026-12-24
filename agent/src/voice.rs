@@ -10,6 +10,8 @@
 //! Off unless AGENT_VOICE=on (customer.toml [modules] voice, set by wgd):
 //! it costs credit. AGENT_VOICE_MODEL: the model (default MODEL, an
 //! OpenRouter model that reads audio; a team's own endpoint: its model).
+//! With the team's own providers (providers.rs): the dictation usage's
+//! provider and model, and the module on; no dictation usage: off.
 //!
 //! A dictated message is a message like any other: it never answers a
 //! gate (a sensitive action waits for the button; a message refuses it).
@@ -40,8 +42,10 @@ pub const AUDIO_MAX: usize = 10 << 20;
 const AT_ONCE: usize = 4;
 
 struct Voice {
-    base: String,
-    key: String,
+    /// The chat completions URL.
+    url: String,
+    /// The auth header (name, value; an empty value: none).
+    auth: (String, String),
     model: String,
     http: reqwest::Client,
     slots: tokio::sync::Semaphore,
@@ -56,12 +60,26 @@ fn voice() -> Option<&'static Voice> {
             if !on {
                 return None;
             }
+            let http = reqwest::Client::builder().timeout(Duration::from_secs(120)).redirect(reqwest::redirect::Policy::none()).build().ok()?;
+            // The team's own providers (providers.rs): the dictation usage
+            // only; empty, or on a provider without audio (Anthropic): off.
+            if let Some(t) = crate::providers::team() {
+                let Some((p, model)) = t.usable(&t.usage.dictation) else {
+                    tracing::info!("dictation off: the team has no dictation usage");
+                    return None;
+                };
+                let Some(e) = t.endpoint(&p, &model) else {
+                    tracing::warn!(provider = p, "dictation off: this provider's kind reads no audio");
+                    return None;
+                };
+                tracing::info!(provider = p, model, "dictation on");
+                return Some(Voice { url: e.url, auth: e.header, model, http, slots: tokio::sync::Semaphore::new(AT_ONCE) });
+            }
             let key = std::env::var("LLM_API_KEY").ok().filter(|k| !k.trim().is_empty())?;
             let base = std::env::var("LLM_BASE_URL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "https://openrouter.ai/api/v1".into());
             let model = std::env::var("AGENT_VOICE_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| MODEL.into());
-            let http = reqwest::Client::builder().timeout(Duration::from_secs(120)).redirect(reqwest::redirect::Policy::none()).build().ok()?;
             tracing::info!(model, "dictation on");
-            Some(Voice { base: base.trim_end_matches('/').to_string(), key, model, http, slots: tokio::sync::Semaphore::new(AT_ONCE) })
+            Some(Voice { url: format!("{}/chat/completions", base.trim_end_matches('/')), auth: ("Authorization".into(), format!("Bearer {key}")), model, http, slots: tokio::sync::Semaphore::new(AT_ONCE) })
         })
         .as_ref()
 }
@@ -108,7 +126,11 @@ async fn transcribe(State(app): State<Arc<App>>, h: HeaderMap, body: Bytes) -> R
         ]}],
         "temperature": 0,
     });
-    let res = v.http.post(format!("{}/chat/completions", v.base)).bearer_auth(&v.key).json(&req).send().await;
+    let mut post = v.http.post(&v.url).json(&req);
+    if !v.auth.1.is_empty() {
+        post = post.header(v.auth.0.as_str(), v.auth.1.as_str());
+    }
+    let res = post.send().await;
     drop(req);
     let out: Result<String, String> = match res {
         Ok(r) if r.status().is_success() => match r.json::<Value>().await {
@@ -129,6 +151,8 @@ async fn transcribe(State(app): State<Arc<App>>, h: HeaderMap, body: Bytes) -> R
             Json(json!({ "text": text })).into_response()
         }
         Err(e) => {
+            // A provider may echo the key back in its error: masked.
+            let e = crate::providers::mask_with(std::iter::once(v.auth.1.trim_start_matches("Bearer ")), &e);
             tracing::warn!(login = m.login, bytes = body.len(), "dictation failed: {e}");
             err(StatusCode::BAD_GATEWAY, "la transcription a échoué, réessayez ou écrivez le message")
         }

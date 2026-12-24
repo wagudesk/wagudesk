@@ -16,6 +16,7 @@ import { randomBytes, randomUUID, createECDH, createHmac, createDecipheriv, crea
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fakeOpenAi, fakeAnthropic } from './fake-providers.mjs'
 
 const t0 = Date.now()
 if (process.env.SHOTS) mkdirSync(process.env.SHOTS, { recursive: true })
@@ -159,7 +160,9 @@ writeFileSync(join(dir, 'SYSTEM.md'), 'Tu es Wagu (PERSONA-V1), l\'assistant de 
 const port = 27000 + Math.floor(Math.random() * 2000)
 const BASE = `http://127.0.0.1:${port}`
 let agent
-const startAgent = async (extra = {}) => {
+// `log`: an array that gets the agent's output (still printed), for a block
+// that checks what the agent logs.
+const startAgent = async (extra = {}, { log } = {}) => {
   agent = spawn(process.env.WGD_AGENT_BIN ?? 'target/release/wgd-agent', [], {
     env: {
       ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY,
@@ -172,8 +175,9 @@ const startAgent = async (extra = {}) => {
       AGENT_CONNECTORS: join(dir, 'connectors.toml'),
       ...extra,
     },
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: ['ignore', log ? 'pipe' : 'inherit', log ? 'pipe' : 'inherit'],
   })
+  if (log) for (const s of [agent.stdout, agent.stderr]) s.on('data', (d) => { log.push(String(d)); process.stdout.write(d) })
   for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/health`)).ok) return } catch {} await sleep(100) }
   throw new Error('agent did not start')
 }
@@ -4092,7 +4096,7 @@ tools = ["search"]
   const g13Token = `ghs_G13${randomBytes(12).toString('hex')}`
   const g13Pulls = []
   const g13Calls = [] // {method, path, query, auth, body}
-  let g13Runs = [], g13Statuses = [], g13NoChecks = false
+  let g13Runs = [], g13Statuses = [], g13NoChecks = false, g13NoReady = false
   const g13Gh = http.createServer((req, res) => {
     let body = ''
     req.on('data', (d) => { body += d })
@@ -4112,10 +4116,34 @@ tools = ["search"]
         const br = repos[g13Repos.find((r) => r.github === repo)?.name]?.[b.head]
         if (!br) return send(422, { message: 'Validation Failed', errors: [{ field: 'head', code: 'invalid' }] })
         const n = g13Pulls.length + 1
-        const p = { repo, number: n, html_url: `https://github.com/${repo}/pull/${n}`, title: b.title, body: b.body, draft: b.draft, state: 'open', merged_at: null, base: { ref: b.base }, head: { ref: b.head, sha: br.commit } }
+        const p = { repo, number: n, node_id: `PR_g13_${n}`, html_url: `https://github.com/${repo}/pull/${n}`, title: b.title, body: b.body, draft: b.draft, state: 'open', merged_at: null, mergeable: true, mergeable_state: 'clean', base: { ref: b.base }, head: { ref: b.head, sha: br.commit, repo: { full_name: repo } } }
         g13Pulls.push(p)
         return send(201, p)
       }
+      // Self-development Lot 3 (merge.rs): one pull request, its files and
+      // commits, the squash merge (refused if the head moved), a draft made
+      // ready (GraphQL), the head branch deleted.
+      m = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)(\/files|\/commits|\/merge)?$/.exec(u.pathname)
+      const pull = m && g13Pulls.find((p) => p.repo === m[1] && p.number === Number(m[2]))
+      if (m && !pull) return send(404, { message: 'Not Found' })
+      if (m && !m[3] && req.method === 'GET') return send(200, pull)
+      if (m && m[3] === '/files') return send(200, [{ filename: 'src/a.js', status: 'modified' }, { filename: 'src/b.js', status: 'added' }])
+      if (m && m[3] === '/commits') return send(200, [{ sha: pull.head.sha, commit: { message: 'Ajoute b.js\n\nLe détail' } }])
+      if (m && m[3] === '/merge' && req.method === 'PUT') {
+        const b = JSON.parse(body)
+        if (pull.state !== 'open') return send(405, { message: 'Pull Request is not mergeable' })
+        if (pull.draft) return send(405, { message: 'Pull Request is still a draft' })
+        if (b.sha !== pull.head.sha) return send(409, { message: 'Head branch was modified. Review and try the merge again.' })
+        Object.assign(pull, { state: 'closed', merged_at: '2026-12-24T10:00:00Z' })
+        return send(200, { sha: 'feedc0de'.repeat(5), merged: true, message: 'Pull Request successfully merged' })
+      }
+      if (u.pathname === '/graphql' && req.method === 'POST') {
+        const b = JSON.parse(body), p = g13Pulls.find((x) => x.node_id === b.variables?.id)
+        if (g13NoReady || !p || !/markPullRequestReadyForReview/.test(b.query)) return send(200, { data: null, errors: [{ message: 'Resource not accessible by integration' }] })
+        p.draft = false
+        return send(200, { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } })
+      }
+      if (/^\/repos\/[^/]+\/[^/]+\/git\/refs\/heads\/.+$/.test(u.pathname) && req.method === 'DELETE') { res.writeHead(204); return res.end() }
       m = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]+)\/(check-runs|status)$/.exec(u.pathname)
       // Without the App's optional Checks permission: 403 (the statuses only).
       if (m && m[2] === 'check-runs' && g13NoChecks) return send(403, { message: 'Resource not accessible by integration' })
@@ -4288,6 +4316,122 @@ tools = ["search"]
   // The token file removed (wgd-cp: the App lost its permissions, the repositories removed): off at once, no restart.
   rmSync(join(dir, 'g13-token'))
   check((await call('GET', '/api/v1/me')).json?.github === false && (await call('GET', '/api/v1/github')).json?.configured === false && (await call('GET', '/api/v1/github/pr?repo=outils&branch=wagu%2Fg13')).status === 409, 'B13: the token file removed: off without a restart')
+
+  // ---------- Self-development Lot 3: merging a pull request from the chat (merge.rs) ----------
+  // Above, without AGENT_DEVELOP: no merge tool was ever advertised, /me says develop: false.
+  check((await call('GET', '/api/v1/me')).json?.develop === false && (await call('GET', '/api/v1/github/merge?repo=outils&number=1')).status === 409, 'L3: a team that does not develop: develop false, no merge preview')
+  writeFileSync(join(dir, 'g13-token'), `${g13Token}\n`)
+  agent.kill(); await sleep(400)
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_GITHUB_TOKEN_FILE: join(dir, 'g13-token'), AGENT_GITHUB_API: `http://127.0.0.1:${g13Gh.address().port}`, AGENT_DEVELOP: 'on', AGENT_SUPERADMINS: 'boss@x.example, Max@Atelier.example, ana@atelier.example' })
+  check((await call('GET', '/api/v1/me')).json?.develop === true, 'L3: AGENT_DEVELOP=on: /me says develop')
+  await call('PUT', '/api/v1/github/repos/outils', 'ana')
+  const l3Pr = g13Pulls[0], l3Sha = l3Pr.head.sha
+  l3Pr.draft = true
+  const l3T = randomUUID()
+  await call('PUT', `/api/v1/threads/${l3T}`)
+  const l3Puts = () => g13Calls.filter((c) => c.method === 'PUT' || c.method === 'DELETE' || c.path === '/graphql')
+  const l3Merge = (id, sha = l3Sha, number = 1) => ({ tool: 'agent__github_pr_merge', id, args: { repo: 'outils', number, sha } })
+  // Listed (develop + the token), and github_pr_status gives the exact head commit.
+  script.push({ tool: 'agent__github_pr_status', id: 'call_l3_status', args: { repo: 'outils', branch: 'wagu/g13' } }, { text: 'Voilà.' })
+  let reqsL3 = requests.length
+  let l3t = await turn(l3T, { text: 'Où en est la PR ?' })
+  const l3Tools = (requests[reqsL3]?.tools || []).map((x) => x.function?.name)
+  check(l3Tools.includes('agent__github_pr_merge'), 'L3: the merge tool advertised for a team that develops', l3Tools.filter((n) => n.startsWith('agent__')))
+  check(new RegExp(`Head commit: ${l3Sha}`).test(g13Res(l3t, 'call_l3_status')?.text), 'L3: github_pr_status gives the full head commit', g13Res(l3t, 'call_l3_status'))
+  // A check failed: the gate asks, its preview says why it will be refused; approved: refused, nothing sent.
+  g13Runs = [{ name: 'build', status: 'completed', conclusion: 'failure' }]
+  g13Statuses = []
+  script.push(l3Merge('call_l3_fail'), { text: 'Refusé.' })
+  l3t = await turn(l3T, { text: 'Merge-la' })
+  check(l3t.end?.status === 'waiting', 'L3: a merge waits for the yes (always asked)', l3t.end)
+  let l3x = await call('GET', '/api/v1/github/merge?repo=outils&number=1')
+  check(l3x.status === 200 && l3x.json.head_sha === l3Sha && l3x.json.head === 'wagu/g13' && l3x.json.base === 'main' && l3x.json.github === 'g13-org/outils' && l3x.json.title === 'Nouveau script b' && l3x.json.draft === true && l3x.json.files_total === 2 && l3x.json.commits.length === 1 && l3x.json.checks.state === 'failure' && /échoué/.test(l3x.json.refusal) && l3x.json.delete_branch === true,
+    'L3: the gate\'s preview from GitHub: repository, title, head → base, files, commits, checks, the exact head commit, why it will be refused', l3x.json)
+  l3t = await turn(l3T, { gate: 'call_l3_fail', allow: true })
+  let l3r = g13Res(l3t, 'call_l3_fail')
+  check(l3r?.ok === false && /un test de la pull request #1 a échoué/.test(l3r.text) && /FAILED/.test(l3r.text) && l3Puts().length === 0, 'L3: a failed check: refused (French first, the detail for the model), nothing merged', l3r)
+  // Pending, then none at all: refused too.
+  g13Runs = [{ name: 'build', status: 'completed', conclusion: 'success' }, { name: 'lint', status: 'queued', conclusion: null }]
+  script.push(l3Merge('call_l3_pending'), { text: 'Pas encore.' })
+  await turn(l3T, { text: 'Merge-la' })
+  l3r = g13Res(await turn(l3T, { gate: 'call_l3_pending', allow: true }), 'call_l3_pending')
+  check(l3r?.ok === false && /pas terminés/.test(l3r.text) && l3Puts().length === 0, 'L3: a check pending: refused', l3r)
+  g13Runs = []
+  script.push(l3Merge('call_l3_none'), { text: 'Aucun test.' })
+  await turn(l3T, { text: 'Merge-la' })
+  l3r = g13Res(await turn(l3T, { gate: 'call_l3_none', allow: true }), 'call_l3_none')
+  check(l3r?.ok === false && /aucun test/.test(l3r.text) && l3Puts().length === 0, 'L3: no test at all: refused', l3r)
+  // All green, but the head moved since what was confirmed: refused.
+  g13Runs = [{ name: 'build', status: 'completed', conclusion: 'success' }]
+  g13Statuses = [{ context: 'ci/legacy', state: 'success', target_url: '' }]
+  script.push(l3Merge('call_l3_moved', '0123456789'.repeat(4)), { text: 'Elle a bougé.' })
+  await turn(l3T, { text: 'Merge-la' })
+  l3r = g13Res(await turn(l3T, { gate: 'call_l3_moved', allow: true }), 'call_l3_moved')
+  check(l3r?.ok === false && /a changé depuis la confirmation/.test(l3r.text) && new RegExp(l3Sha).test(l3r.text) && l3Puts().length === 0, 'L3: the head moved since the confirmation: refused', l3r)
+  // A member who is not an admin: refused.
+  const l3Lea = randomUUID()
+  await call('PUT', `/api/v1/threads/${l3Lea}`, 'lea')
+  script.push(l3Merge('call_l3_member'), { text: 'Réservé.' })
+  l3t = await turn(l3Lea, { text: 'Merge la PR 1' }, 'lea')
+  check(l3t.end?.status === 'waiting', 'L3: a member\'s merge asks too', l3t.end)
+  l3r = g13Res(await turn(l3Lea, { gate: 'call_l3_member', allow: true }, 'lea'), 'call_l3_member')
+  check(l3r?.ok === false && /admin/.test(l3r.text) && l3Puts().length === 0, 'L3: a member who is not an admin: refused', l3r)
+  // A draft GitHub will not mark ready: refused, nothing merged.
+  g13NoReady = true
+  script.push(l3Merge('call_l3_noready'), { text: 'Brouillon.' })
+  await turn(l3T, { text: 'Merge-la' })
+  l3r = g13Res(await turn(l3T, { gate: 'call_l3_noready', allow: true }), 'call_l3_noready')
+  check(l3r?.ok === false && /brouillon/.test(l3r.text) && !g13Calls.some((c) => c.method === 'PUT' || c.method === 'DELETE'), 'L3: a draft GitHub refuses to mark ready: refused, nothing merged', l3r)
+  g13NoReady = false
+  // The real one: green, the head as confirmed: marked ready, squash merged with that sha, the branch deleted, journaled.
+  let l3B = null
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    l3B = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+  }
+  script.push(l3Merge('call_l3_ok'), { text: 'Fusionnée.' })
+  l3t = await turn(l3T, { text: 'Merge-la' })
+  check(l3t.end?.status === 'waiting' && !g13Calls.some((c) => c.method === 'PUT'), 'L3: waits for the yes, nothing merged yet', l3t.end)
+  if (l3B) {
+    const errs = []
+    const p = await (await l3B.createBrowserContext()).newPage()
+    p.on('pageerror', (e) => errs.push(e.message))
+    await p.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await p.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+    await p.goto(`${BASE}/t/${l3T}`, { waitUntil: 'domcontentloaded' })
+    await p.waitForSelector('[data-testid=merge-preview] [data-testid=merge-sha]', { timeout: 10_000 }).catch(() => {})
+    await sleep(800)
+    const prev = await p.evaluate(() => document.querySelector('[data-testid=merge-preview]')?.innerText ?? '')
+    check(/outils/.test(prev) && /#1 Nouveau script b/.test(prev) && /wagu\/g13\s*→\s*main/.test(prev) && prev.includes(l3Sha) && /réussi/.test(prev) && /src\/b\.js/.test(prev) && /ce commit exactement/.test(prev) && /Autoriser/.test(await p.evaluate(() => document.body.innerText)) && errs.length === 0,
+      'browser: the merge gate shows the repository, the title, head → base, the exact commit, the checks and the files, before « Autoriser »', [prev, errs])
+    await snap(p, join(process.env.SHOTS, 'merge-gate.png'))
+    await l3B.close()
+  }
+  const l3Before = g13Calls.length
+  l3t = await turn(l3T, { gate: 'call_l3_ok', allow: true })
+  l3r = g13Res(l3t, 'call_l3_ok')
+  const l3Now = g13Calls.slice(l3Before)
+  const l3Put = l3Now.find((c) => c.method === 'PUT')
+  check(l3r?.ok === true && /^Merged pull request #1 \(squash, marked ready for review first\): https:\/\/github\.com\/g13-org\/outils\/pull\/1/.test(l3r.text) && /wagu\/g13 → main/.test(l3r.text) && /Branch `wagu\/g13` deleted/.test(l3r.text), 'L3: approved: merged (squash), marked ready first, the branch deleted', l3r)
+  check(l3Put?.path === '/repos/g13-org/outils/pulls/1/merge' && l3Put.body.merge_method === 'squash' && l3Put.body.sha === l3Sha && l3Now.some((c) => c.path === '/graphql') && l3Now.some((c) => c.method === 'DELETE' && c.path === '/repos/g13-org/outils/git/refs/heads/wagu/g13') && l3Now.every((c) => c.auth === `Bearer ${g13Token}`),
+    'L3: GitHub got: ready for review, a squash merge bound to the confirmed sha, the head branch deleted', l3Now.map((c) => `${c.method} ${c.path}`))
+  const l3J = g13Psql(`select row_to_json(j)::text from wgd_agent.journal j where call_id = 'call_l3_ok'`)
+  const l3Je = l3J ? JSON.parse(l3J) : {}
+  check(l3Je.state === 'executed' && l3Je.kind === 'github' && l3Je.action === "Merge d'une pull request" && l3Je.approver === 'ana' && l3Je.asked === true && /dépôt outils, pull request #1/.test(l3Je.target) && /Merged pull request #1/.test(l3Je.detail),
+    'L3: journaled « Merge d\'une pull request », approved by Ana', l3Je)
+  check(g13Psql(`select state from wgd_agent.journal where call_id = 'call_l3_fail'`) === 'failed', 'L3: a refused merge is journaled « échoué »')
+  // Merged (no longer open), and a closed one: refused.
+  g13Pulls.push({ repo: 'g13-org/outils', number: 2, node_id: 'PR_g13_2', html_url: 'https://github.com/g13-org/outils/pull/2', title: 'Fermée', draft: false, state: 'closed', merged_at: null, mergeable: true, base: { ref: 'main' }, head: { ref: 'wagu/old', sha: l3Sha, repo: { full_name: 'g13-org/outils' } } })
+  script.push(l3Merge('call_l3_again'), l3Merge('call_l3_closed', l3Sha, 2), { text: 'Rien à faire.' })
+  await turn(l3T, { text: 'Encore' })
+  l3t = await turn(l3T, { gate: 'call_l3_again', allow: true })
+  check(/déjà fusionnée/.test(g13Res(l3t, 'call_l3_again')?.text) && l3t.end?.status === 'waiting', 'L3: already merged: refused', g13Res(l3t, 'call_l3_again'))
+  l3t = await turn(l3T, { gate: 'call_l3_closed', allow: true })
+  check(g13Res(l3t, 'call_l3_closed')?.ok === false && /fermée/.test(g13Res(l3t, 'call_l3_closed')?.text), 'L3: a closed pull request: refused', g13Res(l3t, 'call_l3_closed'))
+  check(g13Calls.filter((c) => c.method === 'PUT').length === 1, 'L3: one merge in all')
+  check(!JSON.stringify(requests).includes(g13Token) && !g13Psql(`select string_agg(coalesce(detail, ''), ' ') from wgd_agent.journal`).includes(g13Token), 'L3: the GitHub token never in the model\'s requests nor the journal')
+  check(script.length === 0, 'L3: the fake model\'s script used up', script)
+  rmSync(join(dir, 'g13-token'))
   g13Repos.splice(1)
   delete repos.outils
   delete repos.autre
@@ -7784,6 +7928,107 @@ tools = ["search"]
   check(script.length === 0, 'L4: the fake model\'s script used up', script)
   await call('DELETE', `/api/v1/threads/${relTh}`)
   relGh.close()
+  // ---------- BYOK: the team's own providers (agent/src/providers.rs, docs/developers/llm-providers.md) ----------
+  // Three fakes: A (OpenAI-compatible, kind mistral) for the chat, B
+  // (Anthropic Messages) in the tasks list, C (OpenAI-compatible) the
+  // fallback and dictation. Wagudesk's OpenRouter (the fake above) never called.
+  agent.kill(); await sleep(400)
+  const byKeys = { A: 'sk-team-A-0123456789abcdef', B: 'sk-ant-team-B-fedcba9876543210', C: 'sk-team-C-5555aaaa5555bbbb' }
+  const byA = await fakeOpenAi({ name: 'A', key: byKeys.A })
+  const byB = await fakeAnthropic({ name: 'B', key: byKeys.B })
+  const byC = await fakeOpenAi({ name: 'C', key: byKeys.C })
+  const byProviders = [{ id: 'prov-a', kind: 'mistral', url: byA.url, region: null, api_version: null }, { id: 'claude', kind: 'anthropic', url: byB.url }, { id: 'local', kind: 'openai-compatible', url: byC.url }]
+  const byUsage = { chat: 'prov-a:big-a', images: '', dictation: 'local:whisper-c', tasks: ['claude:claude-small', 'local:qwen3:14b'], fallback: 'local:qwen3:14b' }
+  const byEnv = (usage = byUsage, keys = byKeys) => ({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_ATTACH_DIR: join(dir, 'attach'), AGENT_VOICE: 'on',
+    AGENT_LLM_PROVIDERS: JSON.stringify(byProviders), AGENT_LLM_USAGE: JSON.stringify(usage), LLM_KEY_PROV_A: keys.A, LLM_KEY_CLAUDE: keys.B, LLM_KEY_LOCAL: keys.C,
+    // Wagudesk's own list and fallback: unused with the team's providers.
+    AGENT_LLM_MODELS: JSON.stringify([{ name: 'eco', label: 'Éco Test', model: 'test/eco' }]), AGENT_LLM_FALLBACK: 'eco' })
+  const byLog = []
+  await startAgent(byEnv(), { log: byLog })
+  const byLegacy = requests.length
+  x = await call('GET', '/api/v1/me')
+  check(JSON.stringify(x.json?.llm) === JSON.stringify({ host: new URL(byA.url).host, own: true, team: true, provider: 'prov-a', kind: 'mistral', model: 'big-a' }), 'BYOK: me.llm names the chat provider (host, kind, model)', x.json?.llm)
+  check(x.json?.voice === true && x.json?.images === false && !Object.values(byKeys).some((k) => x.text.includes(k)), 'BYOK: me: dictation on (its usage), no images (no images usage), no key', [x.json?.voice, x.json?.images])
+  // The chat on A, with A's key; the prompt lists the team's tasks models.
+  const byT = randomUUID()
+  await call('PUT', `/api/v1/threads/${byT}`)
+  let byN = byA.requests.length
+  let by = await turn(byT, { text: 'Bonjour (BY-CHAT)' })
+  const byReq = byA.requests[byN]
+  check(by.end?.status === 'done' && by.parts.some((p) => p.text === 'Réponse de A.') && byReq?.model === 'big-a' && byReq?.headers?.authorization === `Bearer ${byKeys.A}` && requests.length === byLegacy, 'BYOK: a conversation goes to the chat usage (provider A, its model, its key), never to wagudesk\'s endpoint', [by.end, byReq?.model, requests.length - byLegacy])
+  const bySys = JSON.stringify(byReq?.messages?.[0] ?? '')
+  check(/claude:claude-small \(claude-small \(claude\)\), local:qwen3:14b/.test(bySys) && /facturé par le fournisseur/.test(bySys) && !/Éco Test/.test(bySys), 'BYOK: the prompt lists the tasks usage (provider:model), not wagudesk\'s list', bySys.match(/Modèles au choix.{0,200}/)?.[0])
+  check(psql(`select cost from wgd_agent.runs where thread_id = '${byT}' order by started_at desc limit 1`) === '0' && psql(`select input_tokens from wgd_agent.runs where thread_id = '${byT}' order by started_at desc limit 1`) === '21', 'BYOK: no cost counted (the provider bills the team), tokens kept', psql(`select cost, input_tokens from wgd_agent.runs where thread_id = '${byT}'`))
+  // A sub-agent on « claude:claude-small »: on B (Anthropic Messages, its key); wagudesk's « eco » refused.
+  byA.script.push({ tool: 'agent__task_start', args: { title: 'Éco', instructions: 'SOUS-Z', model: 'eco' } }, { text: 'Refusé.' })
+  by = await turn(byT, { text: 'Un sous-agent sur eco' })
+  check(results(by)[0]?.ok === false && /not one of the team's models \(claude:claude-small, local:qwen3:14b\)/.test(results(by)[0]?.text || ''), 'BYOK: wagudesk\'s list unused: « eco » refused with the team\'s list', results(by)[0])
+  byB.script.push({ text: 'Fait par B (BY-SUB).' })
+  byA.script.push({ tool: 'agent__task_start', args: { title: 'Par B', instructions: 'Fais-le (BY-SUB-INS).', model: 'claude:claude-small' } }, { tool: 'agent__task_wait', args: {} }, { text: 'Fini.' })
+  byN = byB.requests.length
+  by = await turn(byT, { text: 'Un sous-agent sur Claude' })
+  const bySub = byB.requests[byN]
+  check(bySub?.model === 'claude-small' && bySub?.headers?.['x-api-key'] === byKeys.B && /BY-SUB-INS/.test(JSON.stringify(bySub?.messages)) && /BY-SUB/.test(results(by)[1]?.text || ''), 'BYOK: a sub-agent on a tasks model goes to its provider (B, Anthropic Messages, B\'s key)', [bySub?.model, bySub?.url, results(by).map((r) => r.text?.slice(0, 120))])
+  // A scheduled task with `model: claude:claude-small`: written, then run on B.
+  byA.script.push({ tool: 'memory__memory_write', args: { scope: 'me', path: 'tasks/by.md', content: '---\nschedule: 0 7 * * 1\nmodel: claude:claude-small\n---\n# Veille\nFais la veille (BY-TASK).\n' } }, { text: 'Planifié.' })
+  by = await turn(byT, { text: 'Une tâche sur Claude' })
+  byB.script.push({ text: 'Veille faite par B (BY-RUN).' })
+  byN = byB.requests.length
+  x = await call('POST', '/api/v1/schedules/run', 'ana', { scope: 'me', path: 'tasks/by.md' })
+  const byRun = x.json?.thread
+  for (let i = 0; i < 80 && (await call('GET', '/api/v1/tasks')).json?.tasks?.find((tt) => tt.id === byRun)?.status !== 'done'; i++) await sleep(100)
+  check(results(by)[0]?.ok === true && byRun && byB.requests.slice(byN).some((q) => q.model === 'claude-small' && /BY-TASK/.test(JSON.stringify(q.messages))), 'BYOK: a scheduled task with a tasks model runs on its provider (B)', [results(by)[0], byB.requests.slice(byN).map((q) => q.model)])
+  x = await call('GET', `/api/v1/schedules/task?${new URLSearchParams({ scope: 'me', path: 'tasks/by.md' })}`)
+  check(x.json?.model?.allowed === true && x.json.model.label === 'claude-small (claude)', 'BYOK: the task\'s page names its model', x.json?.model)
+  delete repos['user-ana'].main.files['tasks/by.md']; repos['user-ana'].main.commit = newId()
+  // A down (503): the fallback usage (C) answers, said in the thread; A's key never sent to C.
+  byA.fail = 503
+  const byF = randomUUID()
+  await call('PUT', `/api/v1/threads/${byF}`)
+  byN = byC.requests.length
+  by = await turn(byF, { text: 'A est en panne ?' })
+  byA.fail = 0
+  const byFb = byC.requests.slice(byN).find((q) => q.stream)
+  const byFText = JSON.stringify((await call('GET', `/api/v1/threads/${byF}`)).json?.messages ?? [])
+  check(by.end?.status === 'done' && /Réponse de C\./.test(byFText) && byFb?.model === 'qwen3:14b' && byFb?.headers?.authorization === `Bearer ${byKeys.C}`, 'BYOK: the chat provider down: the fallback usage answers (provider C, its key)', [by.end, byFb?.model])
+  check(/modèle de secours de l'équipe, qwen3:14b \(local\)/.test(byFText), 'BYOK: the thread says the fallback answered', byFText.slice(0, 600))
+  // Dictation: the dictation usage (C), its model and key.
+  globalThis.i22Req = []
+  byN = byC.requests.length
+  let byV = await i22Post('ana', i22Wav())
+  const byVReq = byC.requests[byN]
+  check(byV.status === 200 && byV.json?.text === 'Transcription de C.' && byVReq?.model === 'whisper-c' && !byVReq?.stream && byVReq?.headers?.authorization === `Bearer ${byKeys.C}` && JSON.stringify(byVReq?.messages).includes('input_audio') && globalThis.i22Req.length === 0, 'BYOK: dictation goes to the dictation usage (provider C, its model, its key)', [byV, byVReq?.model])
+  check(requests.length === byLegacy, 'BYOK: nothing went to wagudesk\'s endpoint', requests.length - byLegacy)
+  check(!Object.values(byKeys).some((k) => byLog.join('').includes(k)), 'BYOK: no key in the agent\'s log')
+  // A refused key (the provider echoes it back): the run fails, the key masked everywhere.
+  agent.kill(); await sleep(400)
+  const byWrong = 'sk-wrong-key-0123456789XYZ'
+  byLog.length = 0
+  await startAgent(byEnv(byUsage, { ...byKeys, A: byWrong }), { log: byLog })
+  const byW = randomUUID()
+  await call('PUT', `/api/v1/threads/${byW}`)
+  by = await turn(byW, { text: 'Avec une clé refusée' })
+  const byWThread = (await call('GET', `/api/v1/threads/${byW}`)).text
+  const byWTasks = (await call('GET', '/api/v1/tasks')).text
+  check(by.end?.status === 'failed' && byA.requests.at(-1)?.headers?.authorization === `Bearer ${byWrong}`, 'BYOK: a refused key: the run fails', by.end)
+  check(![JSON.stringify(by.events), byWThread, byWTasks, byLog.join('')].some((s) => s.includes(byWrong)), 'BYOK: the refused key, echoed by the provider, is in no event, thread, task nor log (masked)', [JSON.stringify(by.end), byWThread.slice(0, 400)])
+  // Dictation off (no dictation usage) even with the module on; images when the images usage is the chat's.
+  agent.kill(); await sleep(400)
+  await startAgent(byEnv({ ...byUsage, dictation: '', images: 'prov-a:big-a' }))
+  x = await call('GET', '/api/v1/me')
+  byN = byC.requests.length
+  byV = await i22Post('ana', i22Wav())
+  check(x.json?.voice === false && byV.status === 404 && byC.requests.length === byN, 'BYOK: no dictation usage: dictation off (not offered, the route refuses, no provider called)', [x.json?.voice, byV.status])
+  check(x.json?.images === true, 'BYOK: the images usage is the chat\'s: the chat model reads images', x.json?.images)
+  // A chat usage on a provider not registered: the agent does not start.
+  agent.kill(); await sleep(400)
+  const byBad = spawnSync(process.env.WGD_AGENT_BIN ?? 'target/release/wgd-agent', [], { encoding: 'utf8', timeout: 15000, env: { ...process.env, AGENT_LISTEN: `127.0.0.1:${port}`, DATABASE_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres`, AGENT_GATEWAY_KEY: KEY, RUST_LOG: 'warn',
+    AGENT_LLM_PROVIDERS: JSON.stringify(byProviders), AGENT_LLM_USAGE: JSON.stringify({ chat: 'ghost:m' }), LLM_KEY_PROV_A: byKeys.A, LLM_API_KEY: 'or-test-key', LLM_MODEL: 'test/model', LLM_BASE_URL: `${apiUrl}/api/v1` } })
+  check(byBad.status !== 0 && /not registered/.test(byBad.stderr + byBad.stdout) && !(byBad.stderr + byBad.stdout).includes(byKeys.A), 'BYOK: chat on a provider not registered: the agent refuses to start (not wagudesk\'s credit instead)', [byBad.status, (byBad.stderr + byBad.stdout).slice(-300)])
+  byA.close(); byB.close(); byC.close()
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY })
+  check(JSON.stringify((await call('GET', '/api/v1/me')).json?.llm) === JSON.stringify({ host: new URL(apiUrl).host, own: false }), 'BYOK: without the variables: wagudesk\'s endpoint as before (me.llm unchanged)')
+
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

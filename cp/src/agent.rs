@@ -24,6 +24,8 @@
 //! given only with customer.toml [modules] telegram; empty: no Telegram.
 //! AGENT_API_TOKENS (customer.toml [modules] api: on, else off; the
 //! members' personal API tokens, docs/BACKLOG.md 19).
+//! AGENT_DEVELOP (customer.toml [agent] develop = true: on, else off; the
+//! merge from the chat, docs/developers/self-development.md).
 //! AGENT_MQTT_URL, AGENT_MQTT_USERNAME, AGENT_MQTT_TOPICS (customer.toml
 //! [mqtt], with [modules] mqtt) and MQTT_PASSWORD (secrets.env: `wgd
 //! team-secret <id> set mqtt`, gopass <id>/mqtt-password): the team's
@@ -59,6 +61,7 @@ impl Ctx {
             ("AGENT_BROWSER_SITES", self.browser_sites(id)?),
             ("AGENT_SKILLS", self.skills(id)?.env().into()),
             ("AGENT_API_TOKENS", if self.api_tokens(id)? { "on" } else { "off" }.into()),
+            ("AGENT_DEVELOP", if self.develop(id)? { "on" } else { "off" }.into()),
             ("AGENT_MQTT_URL", mqtt.0),
             ("AGENT_MQTT_USERNAME", mqtt.1),
             ("AGENT_MQTT_TOPICS", mqtt.2),
@@ -121,6 +124,15 @@ impl Ctx {
             return Ok(false);
         }
         Ok(self.customer_file(id)?.modules.api)
+    }
+
+    /// customer.toml [agent] develop: the assistant works on wagudesk
+    /// itself (agent/src/merge.rs); off when there is no workspace yet.
+    pub fn develop(&self, id: &str) -> Result<bool> {
+        if !self.ws(id).join("customer.toml").exists() {
+            return Ok(false);
+        }
+        Ok(self.customer_file(id)?.agent.develop)
     }
 
     /// customer.toml [agent] memory (files when there is no workspace yet;
@@ -263,6 +275,18 @@ mod tests {
         let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nmemory = \"cards\"\nskills = \"import\"\n").unwrap();
         assert_eq!(cf.agent.skills.env(), "import");
         assert!(toml::from_str::<crate::CustomerFile>("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\nskills = \"on\"\n").is_err());
+    }
+
+    #[test]
+    fn develop_flag() {
+        // Off unless the operator writes [agent] develop = true.
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n").unwrap();
+        assert!(!cf.agent.develop);
+        let cf: crate::CustomerFile = toml::from_str("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\ndevelop = true\n").unwrap();
+        assert!(cf.agent.develop);
+        assert!(toml::from_str::<crate::CustomerFile>("[customer]\nid = \"x\"\nname = \"X\"\n[agent]\ndevelop = \"on\"\n").is_err());
+        // Not a module: the team page cannot turn it on.
+        assert!(!crate::team::MODULES.contains(&"develop"));
     }
 
     #[test]

@@ -407,12 +407,32 @@ pub fn run_now(ctx: &Ctx, id: Option<&str>, remote_stack: bool) -> Result<()> {
         .env("WGD_BACKUP_CONF", &tmp.0))
 }
 
+/// The tools image to list or decrypt with: built here, or, on the server
+/// (wgd-cp, which never builds), the one `backup install` shipped there.
+fn tools_image(ctx: &Ctx) -> Result<()> {
+    if ctx.cfg.server.local {
+        return Ok(());
+    }
+    build_local(ctx)
+}
+
+/// A team's backups for the page (wgd-cp): name, time, size; newest first.
+pub fn entries(ctx: &Ctx, id: &str) -> Result<Vec<serde_json::Value>> {
+    valid_id(id)?;
+    let c = creds(ctx)?;
+    let vars = s3_vars(ctx, &c)?;
+    tools_image(ctx)?;
+    let mut all = list_objects(&vars, id)?;
+    all.reverse();
+    Ok(all.into_iter().map(|(n, s)| serde_json::json!({ "name": n, "when": when(&n), "bytes": s, "size": human(s) })).collect())
+}
+
 /// `wgd backup list <id>`.
 pub fn list(ctx: &Ctx, id: &str) -> Result<()> {
     valid_id(id)?;
     let c = creds(ctx)?;
     let vars = s3_vars(ctx, &c)?;
-    build_local(ctx)?;
+    tools_image(ctx)?;
     let all = list_objects(&vars, id)?;
     if all.is_empty() {
         println!("{id}: no backup");
@@ -471,7 +491,7 @@ pub fn restore(ctx: &Ctx, a: RestoreArgs) -> Result<()> {
     }
     let c = creds(ctx)?;
     let vars = s3_vars(ctx, &c)?;
-    build_local(ctx)?;
+    tools_image(ctx)?;
     let name = pick(&list_objects(&vars, id)?, a.which)?;
     println!("{id}: backup {name} ({})", when(&name));
 
@@ -537,7 +557,11 @@ pub fn restore(ctx: &Ctx, a: RestoreArgs) -> Result<()> {
     }
 
     if a.apply {
-        let target = if a.remote {
+        let target = if a.remote && ctx.cfg.server.local {
+            // On the server (wgd-cp): the scripts and the image are there already.
+            let d = &ctx.cfg.deploy.dir;
+            format!("sudo -n env WGD_DIR='{d}' IMAGE={IMAGE} bash '{d}/app/stack/backup/restore.sh' '{id}'")
+        } else if a.remote {
             let d = &ctx.cfg.deploy.dir;
             remote::rsync_app(ctx, false)?;
             ship_image(ctx)?;

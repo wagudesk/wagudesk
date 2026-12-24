@@ -73,7 +73,62 @@ sequenceDiagram
   `MemoryMax=2G`, `MemorySwapMax=2G`, `CPUWeight=20`, `IOWeight=20`,
   `Nice=10`; `wgd ci status`, `wgd ci remove`.
 
+**Done (2026-12-24)**: `scripts/ci.sh` (docs/PROJECT.md §13),
+`.github/workflows/ci.yml` (jobs cargo, then control-plane, sites,
+vm-runner, agent; one concurrency group per ref, cancel in progress; fork
+pull requests skipped), `wgd ci install|status|remove` (cp/src/ci.rs,
+docs/PROJECT.md §8; runner 2.339.1), tested in tests/cp.mjs with a fake
+GitHub Actions API and stand-ins for ssh, sudo, systemctl and the user
+commands. Left, for the operator: give the `[github] token_gopass` token
+**Administration: write** on the `wagudesk` repository, then `wgd ci
+install` once, `wgd ci status` (unit active, runner online). The server's
+nix must allow flakes for every user (`experimental-features = nix-command
+flakes` in /etc/nix/nix.conf): scripts/ci.sh uses `nix develop`. If config.sh
+complains of missing libraries (libicu…), `sudo
+/opt/gh-runner/bin/installdependencies.sh` on the server, by hand.
+
+Default choices, to confirm:
+
+- The runner **updates itself** (GitHub's default): the pinned version and
+  SHA-256 are for the first install; with `--disableupdate` GitHub stops
+  sending jobs to a runner a few releases behind, and CI would stop until
+  the constant is bumped.
+- Labels: `--labels wagudesk` only; GitHub adds `self-hosted`, `Linux`,
+  `X64` itself (passing `self-hosted` again is not needed).
+- The runner's name is `wagudesk-server`; a second install keeps the
+  existing registration (`wgd ci remove` first to register again).
+- `installdependencies.sh` (apt) is not run automatically: no packages
+  installed on the production server without the operator.
+- `docker build` steps run in dockerd, outside the unit's cgroup: the caps
+  do not cover them. Only vm-runner's image (`build/Dockerfile --target
+  vm-disk`, cached by Docker) is built that way today.
+- On a pull request from a fork the jobs do not run (`if:` on the first
+  job), even though the repository is private.
+
 ### Lot 3: merge from the chat
+
+Done (2026-12-24): `[agent] develop` (cp `AgentSettings`,
+`AGENT_DEVELOP`, `me.develop`), the agent's token with Contents and
+Actions write for such a team (`gh_app.rs` `DEVELOP_PERMISSIONS`), the
+tool `github_pr_merge(repo, number, sha)` (`agent/src/merge.rs`) and its
+gate preview (`MergePreview.svelte`); reference in docs/PROJECT.md
+« Merging a pull request from the chat ». Left: the operator adds
+Contents: write and Actions: write to the App and the wagudesk
+organisation accepts them (Lot 1), then sets `develop = true` in
+wagulu's `customer.toml`.
+
+Default choices, to confirm:
+- Who may merge: an admin of the team who is also a wagudesk superadmin
+  (`merge.rs` `tool_merge`), as the Decisions table says.
+- `sha` is a third argument of the tool (the full head commit from
+  `github_pr_status`), so that the person approves that exact commit.
+- Only merges into the repository's default branch, from a branch of
+  the same repository (no fork), not protected.
+- A draft GitHub will not mark ready is refused (nothing merged).
+- A team that develops without Contents or Actions write granted gets
+  no agent token at all (pull requests off), as for the other missing
+  permissions.
+- The merged branch is deleted on GitHub only; mcp-git keeps its copy.
 
 - Tool `github_pr_merge(repo, number)` (built-in server `agent`,
   `ALWAYS_ASK`, journaled « Merge d'une pull request »): refused unless
@@ -149,7 +204,7 @@ Default choices, to confirm:
 What the operator does once (none of it is done by the code):
 
 1. `[release] runner_user = "<the runner's Unix user>"` (default
-   `wgd-runner`) and, if needed, `repo = "owner/name"` (default
+   `gh-runner`, the user `wgd ci install` makes) and, if needed, `repo = "owner/name"` (default
    `<[github] org>/wagudesk`) in the operator's `wagudesk.toml`; `wgd
    server install config` (the server's copy), then `wgd release` (a wgd
    with `--server` on the server), then `wgd server install release`
