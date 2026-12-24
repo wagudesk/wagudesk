@@ -1,0 +1,70 @@
+# The tests on the self-hosted runner of the server (`wgd ci install`,
+# cp/src/ci.rs; docs/developers/self-development.md, Lot 2). Every suite runs
+# through scripts/ci.sh, the one place that knows how. One runner: the jobs
+# run one after the other; target/, node_modules and scripts/ci.sh's cache
+# (~/.cache/wagudesk-ci) stay on it between runs (checkout without clean).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cargo:
+    # Never a fork's code on the server's runner (the repository is private:
+    # belt and braces); the other jobs need this one.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, wagudesk]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          clean: false
+      - run: scripts/ci.sh cargo
+
+  control-plane:
+    needs: cargo
+    runs-on: [self-hosted, wagudesk]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          clean: false
+      - run: scripts/ci.sh cp git-mcp auth-logout auth-password admin-page team-page
+
+  sites:
+    needs: cargo
+    runs-on: [self-hosted, wagudesk]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          clean: false
+      - run: scripts/ci.sh ui site-tools shot
+
+  vm-runner:
+    needs: cargo
+    runs-on: [self-hosted, wagudesk]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          clean: false
+      - run: scripts/ci.sh vm-runner
+
+  agent:
+    needs: cargo
+    runs-on: [self-hosted, wagudesk]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          clean: false
+      - run: scripts/ci.sh agent

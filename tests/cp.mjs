@@ -13,7 +13,8 @@
 //   the MCP users, the agent's members, the bearer removed), BYOK (checked,
 //   secrets.env and the model rewritten, back to the managed key), the
 //   history; the operator's commands through the server ([deploy] cp);
-//   the team page and the superadmin page (forms, task banner, refresh).
+//   the team page and the superadmin page (forms, task banner, refresh);
+//   the CI runner (`wgd ci`, a fake GitHub Actions API).
 // env: WGD_BIN (default target/debug/wgd), WGD_AUTH_BIN (default
 //      target/debug/wgd-auth). Needs git, rsync, age (PATH).
 import http from 'node:http'
@@ -40,7 +41,8 @@ const GITBASE = p('gh')
 
 // ---------- fake OpenRouter ----------
 const GOOD = 'sk-or-v1-' + 'a'.repeat(40), BAD = 'sk-or-v1-' + 'b'.repeat(40), MK = 'mk-' + randomBytes(6).toString('hex')
-const orCalls = [], ghCalls = [], appCalls = []
+const orCalls = [], ghCalls = [], appCalls = [], ciCalls = []
+const ci = { reg: new Set(), rem: new Set(), issued: [], runners: [], next: 0 } // the fake GitHub Actions' state
 const APP_KEYS = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } })
 const app = { n: 0, tokens: new Map(), perms: { contents: 'write', metadata: 'read' } } // perms: what installation 77 was granted
 const gh = { collabs: new Set(["org-bot"]), invites: new Map(), next: 0 }
@@ -51,6 +53,24 @@ const or = http.createServer((req, res) => {
   req.on('end', () => {
     const send = (c, v) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
     orCalls.push(`${req.method} ${req.url}`)
+    // A fake GitHub Actions (cp/src/ci.rs): runner tokens with the
+    // operator's token, the repository's runners; /_fake/runner is the fake
+    // config.sh registering (or removing) with a token it got.
+    let m0 = req.url.match(/^\/repos\/wagudesk\/wagudesk\/actions\/runners(?:\/(registration-token|remove-token|\d+))?(?:\?.*)?$/)
+    if (m0) {
+      if (req.headers.authorization !== 'Bearer ghp_test') return send(401, { message: 'Bad credentials' })
+      ciCalls.push(`${req.method} ${m0[1] ?? 'runners'}`)
+      if (req.method === 'POST' && m0[1] === 'registration-token') { const t = 'AREG' + randomBytes(8).toString('hex').toUpperCase(); ci.reg.add(t); ci.issued.push(t); return send(201, { token: t, expires_at: '2099-01-01T00:00:00Z' }) }
+      if (req.method === 'POST' && m0[1] === 'remove-token') { const t = 'AREM' + randomBytes(8).toString('hex').toUpperCase(); ci.rem.add(t); ci.issued.push(t); return send(201, { token: t, expires_at: '2099-01-01T00:00:00Z' }) }
+      if (req.method === 'GET' && !m0[1]) return send(200, { total_count: ci.runners.length, runners: ci.runners })
+      if (req.method === 'DELETE' && /^\d+$/.test(m0[1] ?? '')) { ci.runners = ci.runners.filter((r) => r.id !== Number(m0[1])); return send(204, {}) }
+    }
+    if (req.method === 'POST' && req.url.startsWith('/_fake/runner')) {
+      const q = new URL(req.url, 'http://x').searchParams, tok = req.headers['x-token'] ?? ''
+      if (q.get('op') === 'add' && ci.reg.delete(tok)) { ci.runners.push({ id: ++ci.next, name: q.get('name'), os: 'linux', status: 'online', busy: false, labels: ['self-hosted', 'Linux', 'X64', ...(q.get('labels') ?? '').split(',')].map((name) => ({ name })) }); return send(201, {}) }
+      if (q.get('op') === 'remove' && ci.rem.delete(tok)) { ci.runners = ci.runners.filter((r) => r.name !== q.get('name')); return send(204, {}) }
+      return send(403, { message: 'bad runner token' })
+    }
     // A fake GitHub (WGD_GITHUB_API): users, a repo's collaborators and
     // invitations. "org-bot" was added by hand: wgd must leave it alone.
     let m = req.url.match(/^\/users\/([^/?]+)$/)
@@ -913,6 +933,94 @@ try {
   gt = await done()
   check(gt?.state === 'done' && !/installation/.test(ctoml()) && appCalls.includes('DELETE /app/installations/77') && d.cp.github_app.installation == null, 'App: disconnected, the App removed from acme-gh', JSON.stringify({ gt, calls: appCalls }))
   check(d.cp.history.some((h) => h.action === 'github.add' && h.by === 'ana@acme.test'), "App: in the team's history")
+
+  // ---------- wgd ci (the CI runner on the server, cp/src/ci.rs) ----------
+  // More stand-ins: ssh logged, sudo (runs the command as us), the user
+  // commands, chown, systemctl (state in a file); the runner's tarball a
+  // fake config.sh that registers with the fake GitHub using the token from
+  // its environment. WGD_CI_PREFIX stands for / (opt/gh-runner, the unit).
+  {
+    const CIS = p('ci-shims'), CIROOT = p('ci-root'), CILOG = p('ci-log'), TGZ = p('ci-runner.tgz')
+    for (const d of [CIS, CIROOT, CILOG, p('ci-pkg/bin')]) mkdirSync(d, { recursive: true })
+    const cshim = (name, body) => { writeFileSync(join(CIS, name), `#!/bin/sh\n${body}\n`); chmodSync(join(CIS, name), 0o755) }
+    cshim('ssh', `printf '%s\\n' "$*" >> "${CILOG}/ssh.log"; exec "${SHIMS}/ssh" "$@"`)
+    cshim('sudo', `printf 'sudo %s\\n' "$*" >> "${CILOG}/sudo.log"
+while [ $# -gt 0 ]; do case "$1" in -n) shift;; -u) shift 2;; -*) shift;; *) break;; esac; done
+exec "$@"`)
+    for (const c of ['useradd', 'usermod', 'chown']) cshim(c, `printf '${c} %s\\n' "$*" >> "${CILOG}/users.log"; ${c === 'useradd' ? `touch "${CILOG}/user"` : ''}`)
+    cshim('userdel', `printf 'userdel %s\\n' "$*" >> "${CILOG}/users.log"; rm -f "${CILOG}/user"`)
+    cshim('id', `if [ "$1" = -u ] && [ "$2" = gh-runner ]; then [ -f "${CILOG}/user" ] && echo 990 || exit 1; else PATH="\${PATH#${CIS}:}" exec id "$@"; fi`)
+    cshim('systemctl', `printf '%s\\n' "$*" >> "${CILOG}/systemctl.log"; S="${CILOG}/state"
+case "$1" in
+  is-active) s=$(cat "$S" 2>/dev/null || echo inactive); echo "$s"; [ "$s" = active ];;
+  restart) echo active > "$S";;
+  disable) echo inactive > "$S";;
+  show) echo SubState=running; echo NRestarts=0; echo MemoryMax=2147483648; echo CPUQuotaPerSecUSec=2s;;
+esac; exit 0`)
+    writeFileSync(p('ci-pkg/config.sh'), `#!/bin/sh
+printf '%s\\n' "$*" >> "${CILOG}/config-argv.log"
+[ -n "$ACTIONS_RUNNER_INPUT_TOKEN" ] && echo "$ACTIONS_RUNNER_INPUT_TOKEN" >> "${CILOG}/config-env.log"
+if [ "$1" = remove ]; then
+  n=$(sed -n 's/.*"agentName": *"\\([^"]*\\)".*/\\1/p' .runner)
+  curl -sf -X POST -H "X-Token: $ACTIONS_RUNNER_INPUT_TOKEN" "${OR}/_fake/runner?op=remove&name=$n" || exit 1
+  rm -f .runner; exit 0
+fi
+while [ $# -gt 0 ]; do case "$1" in --name) n=$2; shift 2;; --labels) l=$2; shift 2;; --url) u=$2; shift 2;; *) shift;; esac; done
+curl -sf -X POST -H "X-Token: $ACTIONS_RUNNER_INPUT_TOKEN" "${OR}/_fake/runner?op=add&name=$n&labels=$l" || exit 1
+printf '{"agentId": 1, "agentName": "%s", "gitHubUrl": "%s"}' "$n" "$u" > .runner`)
+    writeFileSync(p('ci-pkg/run.sh'), '#!/bin/sh\nsleep 3600\n')
+    chmodSync(p('ci-pkg/config.sh'), 0o755); chmodSync(p('ci-pkg/run.sh'), 0o755)
+    sh(`tar -czf '${TGZ}' -C '${p('ci-pkg')}' .`)
+    const SHA = sh(`sha256sum '${TGZ}'`).split(' ')[0]
+    const ciEnv = (extra = {}) => ({ ...env, PATH: `${CIS}:${PATHV}`, WGD_CI_PREFIX: CIROOT, WGD_CI_RUNNER_URL: `file://${TGZ}`, WGD_CI_RUNNER_SHA256: SHA, ...extra })
+    const wgdCi = (args, extra) => new Promise((res) => {
+      const c = spawn(WGD, ['--root', LAPTOP, 'ci', ...args], { env: ciEnv(extra) })
+      let out = ''
+      c.stdout.on('data', (d) => { out += d }); c.stderr.on('data', (d) => { out += d })
+      c.on('close', (code) => res({ ok: code === 0, out }))
+      c.stdin.end('')
+    })
+    const rd = (f) => existsSync(join(CILOG, f)) ? readFileSync(join(CILOG, f), 'utf8') : ''
+    const unitFile = join(CIROOT, 'etc/systemd/system/gh-runner.service'), rdir = join(CIROOT, 'opt/gh-runner')
+
+    r = await wgdCi(['install'], { WGD_CI_RUNNER_SHA256: '0'.repeat(64) })
+    check(!r.ok && /checksum mismatch/.test(r.out) && !existsSync(join(rdir, 'config.sh')) && !existsSync(unitFile) && ci.runners.length === 0, 'ci install: a tarball with another SHA-256 refused, nothing installed or registered', r.out)
+    r = await wgdCi(['install'], { WGD_CI_RUNNER_URL: '' })
+    check(!r.ok && /go together/.test(r.out), 'ci install: a test SHA-256 without its URL refused', r.out)
+    r = await wgdCi(['install'])
+    const unit = existsSync(unitFile) ? readFileSync(unitFile, 'utf8') : ''
+    check(r.ok && ci.runners.length === 1 && ci.runners[0].name === 'wagudesk-server' && ci.runners[0].labels.map((l) => l.name).join() === 'self-hosted,Linux,X64,wagudesk',
+      'ci install: the runner registered to wagudesk/wagudesk with a registration token from the API, labels self-hosted + wagudesk', JSON.stringify([r.out, ci.runners, ciCalls]))
+    check(['CPUQuota=200%', 'MemoryMax=2G', 'MemorySwapMax=2G', 'CPUWeight=20', 'IOWeight=20', 'Nice=10', 'Restart=always', 'User=gh-runner', `ExecStart=${rdir}/run.sh`].every((l) => unit.split('\n').includes(l)),
+      'ci install: the systemd unit gh-runner, as gh-runner, with the caps and Restart=always', unit)
+    check(/useradd .*gh-runner/.test(rd('users.log')) && /chown gh-runner: /.test(rd('users.log')) && /enable --quiet gh-runner\nrestart gh-runner/.test(rd('systemctl.log')) && readFileSync(join(rdir, '.wgd-version'), 'utf8').trim() === '2.339.1',
+      'ci install: its own user, its folder, the pinned version noted, the unit enabled and started', rd('users.log') + rd('systemctl.log'))
+    const regTok = ci.issued.find((t) => t.startsWith('AREG'))
+    const logs = () => [r.out, rd('ssh.log'), rd('sudo.log'), rd('config-argv.log'), rd('systemctl.log'), rd('users.log')].join('\n')
+    check(regTok && rd('config-env.log').includes(ci.issued.at(-1)) && !ci.issued.some((t) => logs().includes(t)),
+      'ci install: the token reached config.sh through its environment only (not in an argv, ssh, sudo or the output)', logs())
+    check(/--unattended --url .*\/wagudesk\/wagudesk --name wagudesk-server --labels wagudesk/.test(rd('config-argv.log')), 'ci install: config.sh for the repository', rd('config-argv.log'))
+
+    r = await wgdCi(['status'])
+    check(r.ok && /unit: active/.test(r.out) && /version: 2\.339\.1/.test(r.out) && /configured: wagudesk-server for .*\/wagudesk\/wagudesk/.test(r.out) && /wagudesk-server \(this one\): online \[self-hosted,Linux,X64,wagudesk\]/.test(r.out),
+      'ci status: the unit, the version, the local registration and GitHub\'s', r.out)
+
+    const nReg = ci.runners.length, nArgv = rd('config-argv.log').split('\n').length
+    r = await wgdCi(['install'])
+    check(r.ok && /already in/.test(r.out) && /registration: already done/.test(r.out) && ci.runners.length === nReg && rd('config-argv.log').split('\n').length === nArgv,
+      'ci install again: no download, no second registration, the unit rewritten', r.out)
+
+    r = await wgdCi(['remove'])
+    check(r.ok && ci.runners.length === 0 && /^remove$/m.test(rd('config-argv.log')) && !existsSync(unitFile) && !existsSync(rdir) && /userdel -r gh-runner/.test(rd('users.log')) && /disable --now --quiet gh-runner/.test(rd('systemctl.log')),
+      'ci remove: deregistered with a removal token (config.sh remove), unit, folder and user removed', JSON.stringify([r.out, ci.runners]))
+    check(!ci.issued.some((t) => logs().includes(t)), 'ci remove: the removal token in no argv or log', logs())
+    // Registered on GitHub but nothing left here: removed through the API.
+    ci.runners.push({ id: 99, name: 'wagudesk-server', status: 'offline', busy: false, labels: [] })
+    r = await wgdCi(['remove'])
+    check(r.ok && ci.runners.length === 0 && ciCalls.includes('DELETE 99') && /through the API/.test(r.out), 'ci remove: a registration left on GitHub removed through the API', JSON.stringify([r.out, ciCalls]))
+    r = await wgdCi(['status'])
+    check(r.ok && /unit: inactive/.test(r.out) && /configured: no/.test(r.out) && /wagudesk-server: not registered/.test(r.out), 'ci status after remove: nothing', r.out)
+  }
 
   // ---------- wgd release (dry run: only what can be done here) ----------
   // The operator's machine is the repository (stack/ and wagudesk.toml hashed: what a step is deployed from).

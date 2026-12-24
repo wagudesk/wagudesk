@@ -73,6 +73,38 @@ sequenceDiagram
   `MemoryMax=2G`, `MemorySwapMax=2G`, `CPUWeight=20`, `IOWeight=20`,
   `Nice=10`; `wgd ci status`, `wgd ci remove`.
 
+**Done (2026-12-24)**: `scripts/ci.sh` (docs/PROJECT.md §13),
+`.github/workflows/ci.yml` (jobs cargo, then control-plane, sites,
+vm-runner, agent; one concurrency group per ref, cancel in progress; fork
+pull requests skipped), `wgd ci install|status|remove` (cp/src/ci.rs,
+docs/PROJECT.md §8; runner 2.339.1), tested in tests/cp.mjs with a fake
+GitHub Actions API and stand-ins for ssh, sudo, systemctl and the user
+commands. Left, for the operator: give the `[github] token_gopass` token
+**Administration: write** on the `wagudesk` repository, then `wgd ci
+install` once, `wgd ci status` (unit active, runner online). The server's
+nix must allow flakes for every user (`experimental-features = nix-command
+flakes` in /etc/nix/nix.conf): scripts/ci.sh uses `nix develop`. If config.sh
+complains of missing libraries (libicu…), `sudo
+/opt/gh-runner/bin/installdependencies.sh` on the server, by hand.
+
+Default choices, to confirm:
+
+- The runner **updates itself** (GitHub's default): the pinned version and
+  SHA-256 are for the first install; with `--disableupdate` GitHub stops
+  sending jobs to a runner a few releases behind, and CI would stop until
+  the constant is bumped.
+- Labels: `--labels wagudesk` only; GitHub adds `self-hosted`, `Linux`,
+  `X64` itself (passing `self-hosted` again is not needed).
+- The runner's name is `wagudesk-server`; a second install keeps the
+  existing registration (`wgd ci remove` first to register again).
+- `installdependencies.sh` (apt) is not run automatically: no packages
+  installed on the production server without the operator.
+- `docker build` steps run in dockerd, outside the unit's cgroup: the caps
+  do not cover them. Only vm-runner's image (`build/Dockerfile --target
+  vm-disk`, cached by Docker) is built that way today.
+- On a pull request from a fork the jobs do not run (`if:` on the first
+  job), even though the repository is private.
+
 ### Lot 3: merge from the chat
 
 - Tool `github_pr_merge(repo, number)` (built-in server `agent`,

@@ -13,6 +13,7 @@
 mod agent;
 mod auth;
 mod backup;
+mod ci;
 mod gh;
 mod gh_app;
 mod gh_sync;
@@ -302,6 +303,23 @@ enum Command {
         #[command(subcommand)]
         cmd: ServerCommand,
     },
+    /// The CI runner on the server: GitHub Actions' runner for
+    /// <[github] org>/wagudesk, capped (cp/src/ci.rs,
+    /// docs/developers/self-development.md).
+    Ci {
+        #[command(subcommand)]
+        cmd: CiCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum CiCommand {
+    /// Install (or update) the runner, register it, start its unit.
+    Install,
+    /// The unit's state and the runner's registration (here and on GitHub).
+    Status,
+    /// Deregister the runner, remove its unit, folder and user.
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -1526,6 +1544,11 @@ fn main() -> Result<()> {
         },
         Command::Serve => serve::serve(ctx),
         Command::Server { cmd: ServerCommand::Install { step } } => server::install(&ctx, &step),
+        Command::Ci { cmd } => match cmd {
+            CiCommand::Install => ci::install(&ctx),
+            CiCommand::Status => ci::status(&ctx),
+            CiCommand::Remove => ci::remove(&ctx),
+        },
         Command::Release { teams, dry_run } => release::release(&ctx, &teams, dry_run, false),
         Command::EagerRelease { teams, dry_run } => release::release(&ctx, &teams, dry_run, true),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),

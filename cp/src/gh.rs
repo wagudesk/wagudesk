@@ -161,6 +161,30 @@ impl Github {
     }
 }
 
+impl Github {
+    // ---- self-hosted Actions runners (cp/src/ci.rs) ----
+
+    /// A runner registration or removal token (`kind`: "registration-token"
+    /// or "remove-token"; the token needs the repository's Administration:
+    /// write). Never printed.
+    pub fn runner_token(&self, repo: &str, kind: &str) -> Result<String> {
+        let v = self.expect("POST", &format!("/repos/{}/{repo}/actions/runners/{kind}", self.org), None, &[201])?;
+        match v.get("token").and_then(Value::as_str) {
+            Some(t) if !t.is_empty() && !t.contains(char::is_whitespace) => Ok(t.to_string()),
+            _ => bail!("GitHub {kind}: no token in the answer"),
+        }
+    }
+    /// The repository's self-hosted runners (id, name, status, busy, labels).
+    pub fn runners(&self, repo: &str) -> Result<Vec<Value>> {
+        let v = self.expect("GET", &format!("/repos/{}/{repo}/actions/runners?per_page=100", self.org), None, &[200])?;
+        Ok(v.get("runners").and_then(Value::as_array).cloned().unwrap_or_default())
+    }
+    pub fn delete_runner(&self, repo: &str, id: u64) -> Result<()> {
+        self.expect("DELETE", &format!("/repos/{}/{repo}/actions/runners/{id}", self.org), None, &[204, 404])?;
+        Ok(())
+    }
+}
+
 fn logins(v: &Value, ptr: &str) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.pointer(ptr)?.as_str().map(str::to_lowercase)).collect()
 }
