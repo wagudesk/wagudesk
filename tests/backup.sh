@@ -184,7 +184,7 @@ echo "$out" | grep -q "stopping 1 containers" || die "agent not stopped: $out"
 [ -z "$(psql -c "select 1 from pg_tables where tablename = 'extra'")" ] || die "extra table left"
 [ -n "$(psql -d postgres -c "select 1 from pg_database where datname like 'wagudesk_pre_restore_%'")" ] || die "previous database not kept"
 ok "--apply: database as backed up (pgvector)"
-docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'cat /h/users/notes; ls /h; stat -c %u /h/users/notes' | tr '\n' ' ' | grep -qx 'memory-v1 1000 ' || die "attach volume not restored"
+docker run --rm -v ${P}_attach:/h alpine:3.20 sh -c 'cat /h/users/notes; ls /h; stat -c %u /h/users/notes' | tr '\n' ' ' | grep -qx 'memory-v1 users 1000 ' || die "attach volume not restored"
 ok "--apply: home volume as backed up (owner kept, stray file gone)"
 for f in work/p1/index.md ws/customer.toml; do cmp -s "$T/original/$f" "$C/$f" || die "$f not restored"; done
 pre=$(ls -d "$C"/.pre-restore-*)
