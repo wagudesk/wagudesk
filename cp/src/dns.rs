@@ -44,15 +44,7 @@ impl Ctx {
             return Ok((vars, String::new()));
         };
         let d = &cf.dns;
-        if d.provider != "infomaniak" {
-            bail!("[dns] provider {:?}: only infomaniak for now", d.provider);
-        }
-        let zones: Vec<String> = d.zones.iter().map(|z| z.trim().trim_end_matches('.').to_ascii_lowercase()).collect();
-        for z in &zones {
-            if z.is_empty() || !z.contains('.') || !z.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-                bail!("[dns] zone {z:?}");
-            }
-        }
+        let zones = valid_zones(d)?;
         let mut protected: Vec<String> = d.protected.iter().map(|p| p.trim().trim_end_matches('.').to_ascii_lowercase()).collect();
         let own = self.cfg.public.domain.to_ascii_lowercase();
         if zones.iter().any(|z| own == *z || own.ends_with(&format!(".{z}"))) {
@@ -72,6 +64,21 @@ impl Ctx {
         vars.extend([("DNS_PROVIDER", d.provider.clone()), ("DNS_ZONES", zones.join(",")), ("DNS_PROTECTED", protected.join(","))]);
         Ok((vars, token))
     }
+}
+
+/// [dns] as wgd deploys it: the provider (infomaniak only for now) and the
+/// zones, normalised (lower case, no final dot), or why not.
+pub(crate) fn valid_zones(d: &DnsSettings) -> Result<Vec<String>> {
+    if d.provider != "infomaniak" {
+        bail!("[dns] provider {:?}: only infomaniak for now", d.provider);
+    }
+    let zones: Vec<String> = d.zones.iter().map(|z| z.trim().trim_end_matches('.').to_ascii_lowercase()).collect();
+    for z in &zones {
+        if z.is_empty() || !z.contains('.') || !z.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+            bail!("[dns] zone {z:?}");
+        }
+    }
+    Ok(zones)
 }
 
 /// `wgd dns-token <id>`: the provider's API token on stdin, into gopass.

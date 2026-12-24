@@ -1,10 +1,12 @@
 // wgd-auth's JSON API (stack/auth/src/api.rs). Errors are fixed codes.
 
 export class ApiError extends Error {
-  constructor(status, code) {
+  constructor(status, code, detail = '') {
     super(code)
     this.status = status
     this.code = code
+    // wgd-cp's reason for a refused value (the superadmin's configuration).
+    this.detail = detail
   }
 }
 
@@ -19,7 +21,7 @@ async function call(method, path, body, token) {
     throw new ApiError(0, 'network')
   }
   const v = await r.json().catch(() => null)
-  if (!r.ok) throw new ApiError(r.status, v?.error ?? 'server')
+  if (!r.ok) throw new ApiError(r.status, v?.error ?? 'server', v?.detail ?? '')
   return { status: r.status, ...(v ?? {}) }
 }
 

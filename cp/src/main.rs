@@ -32,6 +32,7 @@ mod shards;
 mod shot;
 mod sites;
 mod team;
+mod team_config;
 mod util;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -260,6 +261,19 @@ enum Command {
         id: String,
         #[command(subcommand)]
         cmd: SecretCommand,
+        #[arg(long, global = true)]
+        by: Option<String>,
+        #[arg(long, global = true)]
+        remote: bool,
+    },
+    /// The rest of a team's customer.toml (cp/src/team_config.rs): <section>
+    /// is agent, signin, mail, compta, dns, browser, mqtt, repos (its JSON on
+    /// stdin: a commit, then deployed again or sync-users) or password
+    /// ({login, password} on stdin: the vault, then sync-users).
+    #[command(name = "team-config")]
+    TeamConfig {
+        id: String,
+        section: String,
         #[arg(long, global = true)]
         by: Option<String>,
         #[arg(long, global = true)]
@@ -1367,7 +1381,7 @@ fn main() -> Result<()> {
     if ctx.cfg.deploy.cp && !ctx.cfg.server.local {
         let through = match &cli.cmd {
             Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
-            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } => *remote,
+            Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } | Command::TeamConfig { remote, .. } => *remote,
             // new-customer too: the server numbers the teams (network, port),
             // a team made here could take the number of one made there.
             Command::Site { cmd: Some(SiteCommand::List), .. } => false,
@@ -1513,6 +1527,7 @@ fn main() -> Result<()> {
             };
             team::secret_cmd(&ctx, &id, &kind, account.as_deref().unwrap_or(""), set, &by.unwrap_or_else(operator), remote)
         }
+        Command::TeamConfig { id, section, by, remote } => team_config::cmd(&ctx, &id, &section, &by.unwrap_or_else(operator), remote),
         Command::Secrets { cmd } => match cmd {
             SecretsCommand::Init { operator, identity } => {
                 let v = secrets::vault().context("wagudesk.toml: no [server] vault")?;

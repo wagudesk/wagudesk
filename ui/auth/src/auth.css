@@ -231,3 +231,12 @@ td.acts form.ghedit input { width: 180px; }
 .more { margin-top: 8px; }
 .more .link { border: 0; background: none; padding: 2px 0; font: 600 13px var(--sans); color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .more .link:hover { color: var(--text); }
+/* Superadmin: the rest of the team's configuration (TeamConfig.svelte). */
+form.settings textarea { min-height: 76px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--wg-code-bg); color: var(--text); font: 13px/1.5 var(--mono); resize: vertical; width: 100%; }
+form.settings textarea:focus { outline: none; border-color: var(--wg-accent-2); box-shadow: 0 0 0 3px var(--accent-soft); }
+form.settings .row label.check { flex: 0 1 auto; align-self: center; }
+form.settings + form.settings, .sep { margin-top: 14px; }
+.once { margin: 0 0 14px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.once p { margin: 0; }
+.once .pw { display: block; padding: 8px 10px; border-radius: 8px; background: var(--wg-code-bg); font-size: 15px; overflow-wrap: anywhere; user-select: all; }
+.alert .detail { display: block; margin-top: 4px; font: 12px/1.4 var(--mono); overflow-wrap: anywhere; }
