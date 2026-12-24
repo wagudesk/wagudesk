@@ -7609,6 +7609,181 @@ tools = ["search"]
     '#56 review: a task deleted by the model (card_delete): its share goes at once', [x.status, g56Before, result(t), i56Rows('me:ana:tasks/g56-del.md')])
   await call('DELETE', `/api/v1/threads/${g56T3}`)
   for (let i = 0; i < 50 && script.length; i++) await sleep(100)
+
+  // ---------- Self-development Lot 4: wagudesk released from the chat (release_tool.rs) ----------
+  // A fake GitHub for wagudesk/wagudesk: commits, compare, checks, the
+  // workflow « release » (its runs, its dispatch, a run's jobs).
+  const relToken = `ghs_REL${randomBytes(12).toString('hex')}`
+  const relCalls = []
+  const RC = { prod: newId(), mid: newId(), ok: newId(), off: newId(), red: newId() }
+  const relMain = new Set([RC.prod, RC.mid, RC.ok, RC.red])
+  const relMsg = { [RC.prod]: 'Version en production', [RC.mid]: 'Corrige le menu', [RC.ok]: 'Ajoute la page tarifs (#61)', [RC.off]: 'Essai sur une branche', [RC.red]: 'Casse les tests' }
+  const relChecks = {
+    [RC.ok]: [{ name: 'cargo', status: 'completed', conclusion: 'success' }, { name: 'agent', status: 'completed', conclusion: 'success' }, { name: 'release', status: 'completed', conclusion: 'failure' }],
+    [RC.off]: [{ name: 'cargo', status: 'completed', conclusion: 'success' }],
+    [RC.red]: [{ name: 'cargo', status: 'completed', conclusion: 'failure', html_url: 'https://github.com/wagudesk/wagudesk/runs/9' }],
+  }
+  const relRunsW = [{ id: 4000, display_title: `release ${RC.prod}`, status: 'completed', conclusion: 'success', html_url: 'https://github.com/wagudesk/wagudesk/actions/runs/4000', created_at: '2026-12-20T10:00:00Z', event: 'workflow_dispatch' }]
+  const relJobs = {}
+  const ghCommit = (sha) => ({ sha, html_url: `https://github.com/wagudesk/wagudesk/commit/${sha}`, commit: { message: `${relMsg[sha]}\n\nCorps du message`, author: { name: 'Ana Lopes' } } })
+  const relGh = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x')
+      const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(v === undefined ? '' : JSON.stringify(v)) }
+      relCalls.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams), auth: req.headers.authorization, body: body ? JSON.parse(body) : null })
+      if (req.headers.authorization !== `Bearer ${relToken}`) return send(401, { message: 'Bad credentials' })
+      const p = u.pathname.replace(/^\/repos\/wagudesk\/wagudesk/, '')
+      if (p === u.pathname) return send(404, { message: 'Not Found' })
+      let m = /^\/commits\/([0-9a-f]{40})$/.exec(p)
+      if (m) return relMsg[m[1]] ? send(200, ghCommit(m[1])) : send(422, { message: `No commit found for SHA: ${m[1]}` })
+      m = /^\/commits\/([0-9a-f]{40})\/check-runs$/.exec(p)
+      if (m) return send(200, { total_count: (relChecks[m[1]] ?? []).length, check_runs: relChecks[m[1]] ?? [] })
+      m = /^\/commits\/([0-9a-f]{40})\/status$/.exec(p)
+      if (m) return send(200, { state: 'pending', statuses: [] })
+      m = /^\/compare\/([0-9a-f]{40})\.\.\.(main|[0-9a-f]{40})$/.exec(p)
+      if (m && m[2] === 'main') return send(200, { status: relMain.has(m[1]) ? 'ahead' : 'diverged', total_commits: 1, commits: [] })
+      if (m) return send(200, { status: 'ahead', total_commits: 2, base_commit: ghCommit(m[1]), commits: [ghCommit(RC.mid), ghCommit(m[2])] })
+      if (p === '/actions/workflows/release.yml/runs') {
+        const st = u.searchParams.get('status')
+        const list = relRunsW.filter((r) => !st || (st === 'success' && r.conclusion === 'success')).toReversed()
+        return send(200, { total_count: list.length, workflow_runs: list })
+      }
+      if (p === '/actions/workflows/release.yml/dispatches' && req.method === 'POST') {
+        const b = JSON.parse(body)
+        relRunsW.push({ id: 5000 + relRunsW.length, display_title: `release ${b.inputs.commit}`, status: 'queued', conclusion: null, html_url: `https://github.com/wagudesk/wagudesk/actions/runs/${5000 + relRunsW.length}`, created_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), event: 'workflow_dispatch' })
+        return send(204)
+      }
+      m = /^\/actions\/runs\/(\d+)\/jobs$/.exec(p)
+      if (m) return send(200, { total_count: 1, jobs: [{ name: 'release', steps: relJobs[m[1]] ?? [] }] })
+      send(404, { message: 'Not Found' })
+    })
+  })
+  await new Promise((ok) => relGh.listen(0, '127.0.0.1', ok))
+  const relPsql = (sql) => spawnSync('psql', ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-tAc', sql], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(join(dir, 'rel-token'), `${relToken}\n`)
+  const relEnv = { GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_GITHUB_TOKEN_FILE: join(dir, 'rel-token'), AGENT_GITHUB_API: `http://127.0.0.1:${relGh.address().port}`, AGENT_SUPERADMINS: 'ana@atelier.example' }
+  // Max gets a bearer (tools) for these checks: a member, not a superadmin.
+  const relMembers = readFileSync(join(dir, 'members.json'), 'utf8')
+  writeFileSync(join(dir, 'members.json'), JSON.stringify(JSON.parse(relMembers).map((m) => m.login === 'max' ? { ...m, bearer: 'wmcp_max_0123456789' } : m)))
+  const relTools = async (login) => {
+    const T = randomUUID()
+    await call('PUT', `/api/v1/threads/${T}`, login)
+    script.push({ text: 'Bonjour.' })
+    const n = requests.length
+    await turn(T, { text: 'Bonjour' }, login)
+    await call('DELETE', `/api/v1/threads/${T}`, login)
+    return (requests[n]?.tools || []).map((x) => x.function?.name).filter((x) => x?.startsWith('agent__'))
+  }
+  agent.kill(); await sleep(400)
+  // Without [agent] develop: no release tools, even for a superadmin; the page's API refuses.
+  await startAgent(relEnv)
+  let relT = await relTools('ana')
+  check(relT.includes('agent__github_pr_status') && !relT.some((n) => /wagudesk_release/.test(n)), 'L4: without AGENT_DEVELOP: no release tools (the GitHub ones are there)', relT)
+  let relX = await call('GET', `/api/v1/release/preview?commit=${RC.ok}`)
+  check(relX.status === 409 && /pas activée/.test(relX.json?.error), 'L4: without AGENT_DEVELOP: the preview refused', relX)
+  agent.kill(); await sleep(400)
+  await startAgent({ ...relEnv, AGENT_DEVELOP: 'on' })
+  relT = await relTools('ana')
+  check(relT.includes('agent__wagudesk_release') && relT.includes('agent__wagudesk_release_status'), 'L4: with AGENT_DEVELOP, a superadmin has the release tools', relT)
+  relT = await relTools('max')
+  check(relT.length > 0 && !relT.some((n) => /wagudesk_release/.test(n)), 'L4: a member who is not a superadmin: not listed', relT)
+  relX = await call('GET', `/api/v1/release/preview?commit=${RC.ok}`, 'max')
+  check(relX.status === 403 && /superadmins/.test(relX.json?.error), 'L4: not a superadmin: the preview refused (403)', relX)
+  // Max's model calls it anyway: refused, nothing sent to GitHub.
+  const relTM = randomUUID()
+  await call('PUT', `/api/v1/threads/${relTM}`, 'max')
+  script.push({ tool: 'agent__wagudesk_release', id: 'call_rel_max', args: { commit: RC.ok } }, { text: 'Pas possible.' })
+  let relTurn = await turn(relTM, { text: 'Mets en production' }, 'max')
+  if (relTurn.end?.status === 'waiting') relTurn = await turn(relTM, { gate: 'call_rel_max', allow: true }, 'max')
+  let relR = relTurn.parts.find((p) => p.type === 'tool_result' && p.id === 'call_rel_max')
+  check(relR?.ok === false && !relCalls.some((c) => c.method === 'POST'), 'L4: a member who is not a superadmin calling it: refused, no dispatch', relR)
+  await call('DELETE', `/api/v1/threads/${relTM}`, 'max')
+  writeFileSync(join(dir, 'members.json'), relMembers)
+  const relTh = randomUUID()
+  await call('PUT', `/api/v1/threads/${relTh}`)
+  const relRes = (t, id) => t.parts.find((p) => p.type === 'tool_result' && p.id === id)
+  // A commit not on main: the gate's preview says it, refused after the yes, journaled as failed.
+  script.push({ tool: 'agent__wagudesk_release', id: 'call_rel_off', args: { commit: RC.off } }, { text: 'Refusé.' })
+  relTurn = await turn(relTh, { text: 'Mets en production la branche' })
+  check(relTurn.end?.status === 'waiting', 'L4: the release waits for the yes (always asked)', relTurn.end)
+  relX = await call('GET', `/api/v1/release/preview?commit=${RC.off}`)
+  check(relX.status === 200 && relX.json.on_main === false && /pas sur main/.test(relX.json.refusal), 'L4: the preview of a commit not on main: the refusal said before the yes', relX.json)
+  relTurn = await turn(relTh, { gate: 'call_rel_off', allow: true })
+  relR = relRes(relTurn, 'call_rel_off')
+  check(relR?.ok === false && /not on `main`/.test(relR.text) && !relCalls.some((c) => c.method === 'POST'), 'L4: not on main: refused after the yes, no dispatch', relR)
+  check(relPsql(`select state || ' ' || kind from wgd_agent.journal where call_id = 'call_rel_off'`) === 'failed github', 'L4: the refused one journaled « échoué »')
+  // Checks not green: refused.
+  script.push({ tool: 'agent__wagudesk_release', id: 'call_rel_red', args: { commit: RC.red } }, { text: 'Refusé.' })
+  await turn(relTh, { text: 'Et celui-là' })
+  relX = await call('GET', `/api/v1/release/preview?commit=${RC.red}`)
+  check(relX.status === 200 && relX.json.on_main === true && relX.json.checks.state === 'failure' && /a échoué/.test(relX.json.refusal), 'L4: the preview of a commit whose checks failed: refused', relX.json)
+  relTurn = await turn(relTh, { gate: 'call_rel_red', allow: true })
+  relR = relRes(relTurn, 'call_rel_red')
+  check(relR?.ok === false && /FAILED/.test(relR.text) && !relCalls.some((c) => c.method === 'POST'), 'L4: checks not green: refused after the yes, no dispatch', relR)
+  // The real one: the preview (commit, main, checks without the release job's own, production, the commits since, the steps), then the dispatch.
+  script.push({ tool: 'agent__wagudesk_release', id: 'call_rel_ok', args: { commit: RC.ok } }, { text: 'C\'est parti.' })
+  relTurn = await turn(relTh, { text: `Mets en production ${RC.ok}` })
+  relX = await call('GET', `/api/v1/release/preview?commit=${RC.ok}`)
+  const relP = relX.json
+  check(relX.status === 200 && relP.commit.short === RC.ok.slice(0, 7) && relP.commit.message === 'Ajoute la page tarifs (#61)' && relP.commit.author === 'Ana Lopes' && relP.on_main === true && relP.checks.state === 'success' && relP.checks.items.map((i) => i.name).join() === 'cargo,agent' && relP.refusal === null,
+    'L4: the gate\'s preview: the commit (short, message, author), on main, checks green (the release job\'s own failure left out)', relP)
+  check(relP.production?.short === RC.prod.slice(0, 7) && relP.direction === 'ahead' && relP.since_total === 2 && relP.since[0].short === RC.ok.slice(0, 7) && relP.since[1].message === 'Corrige le menu' && relP.steps.join() === 'wgd-cp,wgd-auth,documentation,chaque équipe déployée sur le serveur',
+    'L4: the preview: the commit in production (the last successful release run\'s), the commits since, newest first, what is deployed', relP)
+  check(relTurn.end?.status === 'waiting' && !relCalls.some((c) => c.method === 'POST'), 'L4: nothing dispatched before the yes', relTurn.end)
+  relTurn = await turn(relTh, { gate: 'call_rel_ok', allow: true })
+  relR = relRes(relTurn, 'call_rel_ok')
+  const relPost = relCalls.filter((c) => c.method === 'POST')
+  check(relPost.length === 1 && relPost[0].path === '/repos/wagudesk/wagudesk/actions/workflows/release.yml/dispatches' && relPost[0].body.ref === 'main' && JSON.stringify(relPost[0].body.inputs) === JSON.stringify({ commit: RC.ok }),
+    'L4: approved: the workflow « release » dispatched on main with the commit as its only input', relPost)
+  check(relR?.ok === true && /^Release started: commit [0-9a-f]{7} \(« Ajoute la page tarifs \(#61\) »/.test(relR.text) && new RegExp(`Release of ${RC.ok.slice(0, 7)} \\(commit ${RC.ok}\\): queued`).test(relR.text) && /actions\/runs\/5001/.test(relR.text),
+    'L4: the answer: started, its run found (queued, its link)', relR)
+  const relJ = relPsql(`select row_to_json(j)::text from wgd_agent.journal j where call_id = 'call_rel_ok'`)
+  const relJe = relJ ? JSON.parse(relJ) : {}
+  check(relJe.state === 'executed' && relJe.kind === 'github' && relJe.action === 'Mise en production' && relJe.approver === 'ana' && relJe.asked === true && relJe.target === `wagudesk, commit ${RC.ok.slice(0, 7)}` && relJe.reference === RC.ok,
+    'L4: journaled « Mise en production », approved by Ana, the commit', relJe)
+  // The card: queued, in progress (the step), success; a failure (the step that failed).
+  const relRun = async () => (await call('GET', `/api/v1/release/run?commit=${RC.ok}`)).json?.run
+  let relS = await relRun()
+  check(relS?.state === 'queued' && relS.label === 'en file d\'attente' && relS.url.endsWith('/runs/5001'), 'L4: the card: queued', relS)
+  const relW = relRunsW.find((r) => r.id === 5001)
+  relW.status = 'in_progress'
+  relJobs[5001] = [{ name: 'Check the commit (on main, every check green)', status: 'completed', conclusion: 'success' }, { name: 'Release on the server', status: 'in_progress', conclusion: null }]
+  relS = await relRun()
+  check(relS?.state === 'in_progress' && relS.step === 'Release on the server', 'L4: the card: in progress, the current step', relS)
+  relW.status = 'completed'; relW.conclusion = 'success'
+  relS = await relRun()
+  check(relS?.state === 'success' && relS.label === 'réussie', 'L4: the card: succeeded', relS)
+  relW.conclusion = 'failure'
+  relJobs[5001][1] = { name: 'Release on the server', status: 'completed', conclusion: 'failure' }
+  relS = await relRun()
+  check(relS?.state === 'failure' && relS.label === 'échouée' && relS.step === 'Release on the server', 'L4: the card: failed, at which step', relS)
+  script.push({ tool: 'agent__wagudesk_release_status', id: 'call_rel_st', args: { commit: RC.ok } }, { text: 'Elle a échoué.' })
+  relTurn = await turn(relTh, { text: 'Où en est la mise en production ?' })
+  relR = relRes(relTurn, 'call_rel_st')
+  check(relR?.ok === true && /^Release of [0-9a-f]{7} \(commit [0-9a-f]{40}\): FAILED \(échouée\) at step « Release on the server »/.test(relR.text) && /actions\/runs\/5001/.test(relR.text) && relTurn.end?.status === 'done',
+    'L4: wagudesk_release_status: failed, at which step, the link (never asks)', relR)
+  if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.AGENT_UI_DIR) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const b = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    const pg = await (await b.createBrowserContext()).newPage()
+    const errs = []
+    pg.on('pageerror', (e) => errs.push(e.message))
+    await pg.setExtraHTTPHeaders({ 'X-Wgd-Gateway-Key': KEY, 'X-Wgd-User': 'ana' })
+    await pg.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+    await pg.goto(`${BASE}/t/${relTh}`, { waitUntil: 'domcontentloaded' })
+    await pg.waitForSelector('[data-testid=release-card][data-state=failure]', { timeout: 10_000 }).catch(() => {})
+    const cards = await pg.evaluate(() => [...document.querySelectorAll('[data-testid=release-card]')].map((c) => ({ state: c.dataset.state, text: c.innerText })))
+    check(cards.length === 2 && cards.every((c) => c.state === 'failure' && /Échouée à l'étape « Release on the server »/.test(c.text) && /Actualiser/.test(c.text)), 'browser: the release as a card (failed, the step, « Actualiser »)', cards)
+    if (process.env.SHOTS) await snap(pg, join(process.env.SHOTS, 'release-card.png'))
+    check(errs.length === 0, 'browser: the release card without page errors', errs)
+    await b.close()
+  }
+  check(!JSON.stringify(requests).includes(relToken) && !(await call('GET', `/api/v1/threads/${relTh}`)).text.includes(relToken) && relCalls.every((c) => c.auth === `Bearer ${relToken}`), 'L4: the token only to GitHub: never in the model\'s requests nor the thread')
+  check(script.length === 0, 'L4: the fake model\'s script used up', script)
+  await call('DELETE', `/api/v1/threads/${relTh}`)
+  relGh.close()
   git.close()
 } catch (e) {
   check(false, 'exception', e.stack)

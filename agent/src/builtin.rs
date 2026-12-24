@@ -29,6 +29,10 @@
 //!   github_pr_status: a branch's draft pull request on GitHub and its
 //!   checks (github.rs, docs/BACKLOG.md 13); listed only when the server
 //!   has a GitHub access;
+//! - wagudesk_release (after the superadmin's yes: tools.rs ALWAYS_ASK) and
+//!   wagudesk_release_status: wagudesk itself put in production by the
+//!   workflow « release » (release_tool.rs); listed only for a superadmin
+//!   of a team that develops wagudesk;
 //! - procedure_start: the procedure « relance d'une facture », in several
 //!   steps with a pause for the user's yes (procedure.rs, docs/BACKLOG.md
 //!   06); listed only when the team has procedures; not a sub-agent's;
@@ -329,6 +333,19 @@ struct PrStatusArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ReleaseArgs {
+    /// The full SHA (40 hexadecimal characters) of a commit of wagudesk's `main` whose checks are all green.
+    commit: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReleaseStatusArgs {
+    /// The full SHA of the released commit. Default: the newest release.
+    #[serde(default)]
+    commit: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ProcedureArgs {
     /// The overdue invoice: its reference (e.g. "FA2611-0011") or its Dolibarr id (e.g. "11").
     invoice: String,
@@ -356,7 +373,7 @@ struct RoutineRunArgs {
 }
 
 /// The built-in tools, by name (tools.rs: what a sub-agent keeps of them).
-pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status", "procedure_start", "routine_list", "routine_run"];
+pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status", "procedure_start", "routine_list", "routine_run", "wagudesk_release", "wagudesk_release_status"];
 
 #[derive(Clone)]
 struct Tools {
@@ -637,6 +654,18 @@ impl Tools {
     async fn github_pr_status(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PrStatusArgs>) -> Result<String, String> {
         caller(&parts)?;
         crate::github::tool_status(&self.app, a.repo.as_deref(), a.branch.as_deref()).await
+    }
+
+    #[tool(description = "Put wagudesk itself in production at a commit of its `main` branch: starts the workflow « release » on the server's CI runner (wgd-cp, wgd-auth, the documentation, then each deployed team, checked, stopping at the first failure). Only for a wagudesk superadmin; the user confirms first in the page, seeing the commit, its checks and the commits since the one in production. Refused unless the commit is on main and every check is green. Follow it with wagudesk_release_status.")]
+    async fn wagudesk_release(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ReleaseArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        crate::release_tool::tool_release(&self.app, &m, &a.commit).await
+    }
+
+    #[tool(description = "The newest run of the workflow « release » of wagudesk (for a commit, or any): queued, in progress (the step running), succeeded, or failed (the step that failed), with its link.")]
+    async fn wagudesk_release_status(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<ReleaseStatusArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        crate::release_tool::tool_status(&self.app, &m, a.commit.as_deref()).await
     }
 
     #[tool(description = "Start the procedure « relance d'une facture » for one overdue invoice, in several steps in its own thread the user follows: check the invoice in accounting, prepare the reminder mail, wait for the user's authorization to send exactly that message, send it and record the result. It goes on by itself (no credit), survives a restart, and nothing is sent without the user's yes; a changed message needs a new yes. Use it instead of mail_send for an invoice reminder the user wants sent. Returns the procedure's id; tell the user in one sentence that it waits for their yes on its page.")]

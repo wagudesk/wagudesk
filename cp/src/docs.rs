@@ -66,7 +66,8 @@ fn build(ctx: &Ctx) -> Result<()> {
 
 /// `wgd docs`: build, ship, add docs.<domain> to the edge, check it answers.
 pub fn publish(ctx: &Ctx, dry_run: bool) -> Result<String> {
-    if ctx.cfg.server.local {
+    // On the server only as a step of the CI runner's release (release.rs).
+    if ctx.cfg.server.local && !crate::release::server_mode() {
         bail!("wgd docs runs on the operator's machine (the site is built here)");
     }
     if !ctx.cfg.docs.enabled {

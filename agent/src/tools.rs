@@ -74,6 +74,9 @@ pub const ALWAYS_ASK: &[&str] = &[
     // A pull request on the team's GitHub (github.rs, docs/BACKLOG.md 13):
     // the user sees the changes, the base and the branch first.
     "github_pr_open",
+    // wagudesk put in production (release_tool.rs): a superadmin's yes on
+    // the commit, its checks and what changes since production.
+    "wagudesk_release",
 ];
 
 #[derive(Deserialize, Default, Debug)]
@@ -342,6 +345,10 @@ impl Source {
         let mut hidden: Vec<&str> = Vec::new();
         if crate::github::active(&self.0).is_none() {
             hidden.extend(crate::github::TOOLS);
+        }
+        // Releasing wagudesk: a superadmin of a team that develops it (release_tool.rs).
+        if !crate::release_tool::listed(&self.0, owner) {
+            hidden.extend(crate::release_tool::TOOLS);
         }
         if !crate::procedure::enabled(&self.0) {
             hidden.push(crate::procedure::TOOL);

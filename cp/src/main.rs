@@ -284,6 +284,16 @@ enum Command {
         /// Change nothing on the server: build wgd here, compare, print the plan.
         #[arg(long)]
         dry_run: bool,
+        /// On the server itself: the CI runner's release of one commit of
+        /// main, through /usr/local/lib/wagudesk/wgd-release (cp/src/release.rs).
+        #[arg(long, requires_all = ["commit", "run"], conflicts_with = "dry_run")]
+        server: bool,
+        /// --server: the commit (full SHA, on main).
+        #[arg(long, requires = "server")]
+        commit: Option<String>,
+        /// --server: the workflow run releasing it (checked on GitHub).
+        #[arg(long, requires = "server")]
+        run: Option<u64>,
     },
     /// `release`, everything taken whether it changed or not: wgd-cp's
     /// binary, config and unit installed again and wgd-cp restarted, then
@@ -456,7 +466,8 @@ enum SecretCommand {
 enum ServerCommand {
     /// One step: show (what config and service would write), binary (wgd
     /// built here, installed there), config (the
-    /// server's wagudesk.toml and stack/), service (the systemd unit wgd-cp).
+    /// server's wagudesk.toml and stack/), service (the systemd unit wgd-cp),
+    /// release (the CI runner's release helper and its sudoers line).
     Install { step: String },
 }
 
@@ -1526,7 +1537,8 @@ fn main() -> Result<()> {
         },
         Command::Serve => serve::serve(ctx),
         Command::Server { cmd: ServerCommand::Install { step } } => server::install(&ctx, &step),
-        Command::Release { teams, dry_run } => release::release(&ctx, &teams, dry_run, false),
+        Command::Release { teams, server: true, commit: Some(c), run: Some(r), .. } => release::release_server(&ctx, &c, r, &teams, false),
+        Command::Release { teams, dry_run, .. } => release::release(&ctx, &teams, dry_run, false),
         Command::EagerRelease { teams, dry_run } => release::release(&ctx, &teams, dry_run, true),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
     }

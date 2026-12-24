@@ -3,8 +3,9 @@
   // result. A call waiting for the user's yes (gate) is shown open, with
   // the two buttons.
   import Icon from './Icon.svelte'
-  import { toolLabel, argLines, opensPr, isRoutine } from './tools.js'
+  import { toolLabel, argLines, opensPr, opensRelease, isRoutine } from './tools.js'
   import PrPreview from './PrPreview.svelte'
+  import ReleasePreview from './ReleasePreview.svelte'
   import { base } from './base.js'
 
   let { call, result = null, gate = null, live = false, expanded = false, onanswer, onServer = false } = $props()
@@ -50,6 +51,7 @@
         <dl>{#each args as [k, v]}<dt>{k}</dt><dd>{v}</dd>{/each}</dl>
       {/if}
       {#if opensPr(call.name)}<PrPreview repo={call.args?.repo} branch={call.args?.branch} />{/if}
+      {#if opensRelease(call.name)}<ReleasePreview commit={call.args?.commit} />{/if}
       {#if onanswer}<div class="gate-actions">
         <button class="btn" disabled={busy} onclick={() => answer(true)}><Icon name="check" size={16} /> Autoriser</button>
         <button class="btn ghost" disabled={busy} onclick={() => answer(false)}>Refuser</button>

@@ -21,6 +21,8 @@
 //!   images of the former on-server builds (`wagudesk-<project>-<service>`)
 //!   and the former one-per-server MCP images (`wagudesk/mcp-<name>`) go
 //!   once no container uses them.
+//! - Server mode (the CI runner's release on the server itself,
+//!   cp/src/release.rs): built in the server's own Docker, nothing shipped.
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -302,6 +304,12 @@ fn has_local(program: &str) -> bool {
 /// Ship to the server the images it does not have. Dry run: nothing leaves
 /// this machine; the stream is made and counted (what would be sent).
 pub fn ship(ctx: &Ctx, target: &Target, refs: &[Ref], dry_run: bool) -> Result<()> {
+    // This machine is the server (the CI runner's release, release.rs):
+    // the images were built in its own Docker.
+    if ctx.cfg.server.local {
+        println!("  built in this server's Docker: nothing to ship");
+        return Ok(());
+    }
     let present = if target.offline { Vec::new() } else { remote_present(ctx, refs)? };
     let missing: Vec<&Ref> = refs.iter().filter(|r| !present.contains(&r.reference)).collect();
     for r in refs {

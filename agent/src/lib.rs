@@ -30,7 +30,9 @@
 //! never reach besides private ranges: fetch.rs, vm/mod.rs),
 //! AGENT_API_TOKENS (on: personal API tokens, tokens.rs; off by default),
 //! AGENT_GITHUB_TOKEN_FILE and AGENT_GITHUB_API (pull requests on GitHub:
-//! github.rs, docs/BACKLOG.md 13; unset: none), AGENT_BROWSER_SITES (the
+//! github.rs, docs/BACKLOG.md 13; unset: none), AGENT_RELEASE_REPO (the
+//! repository released from the chat by a superadmin when AGENT_DEVELOP is
+//! on: release_tool.rs, docs/developers/self-development.md), AGENT_BROWSER_SITES (the
 //! interactive browser's allowed sites, browser.rs, docs/BACKLOG.md 12;
 //! unset: none; AGENT_BROWSER_IDLE and AGENT_BROWSER_MAX, seconds: tests),
 //! AGENT_SKILLS ("catalog" or
@@ -71,6 +73,7 @@ mod notify;
 mod procedure;
 mod publish_gate;
 mod push;
+mod release_tool;
 mod schedule;
 mod search;
 mod share;

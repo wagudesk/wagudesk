@@ -60,6 +60,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::journal::router(app.clone()))
         .merge(crate::connectors::router(app.clone()))
         .merge(crate::github::router(app.clone()))
+        .merge(crate::release_tool::router(app.clone()))
         .merge(crate::browser::router(app.clone()))
         .merge(crate::procedure::router(app.clone()))
         .merge(crate::skill_catalog::router(app.clone()))
