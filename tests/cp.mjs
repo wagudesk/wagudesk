@@ -19,6 +19,7 @@
 //      target/debug/wgd-auth). Needs git, rsync, age (PATH).
 import http from 'node:http'
 import { spawn, execFileSync } from 'node:child_process'
+import { isDeepStrictEqual } from 'node:util'
 import { createHmac, randomBytes, generateKeyPairSync, verify as rsaVerify } from 'node:crypto'
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -708,6 +709,166 @@ try {
   check(r.ok && !existsSync(i24Vault) && i24Env().includes('LLM_OWN=\n') && !i24Env().includes('LLM_OWN=1') && !i24Env().includes(i24Url), 'i24: removed: back on wagudesk\'s provider, LLM_OWN off', i24Env())
   i24Srv.close()
 
+  // ---------- the team's own AI providers (docs/developers/llm-providers.md) ----------
+  // A fake OpenAI-compatible server (/oa/v1) and a fake Anthropic (/an/v1).
+  const OA_KEY = 'oa-key-' + randomBytes(6).toString('hex'), AN_KEY = 'an-key-' + randomBytes(6).toString('hex')
+  const aiCalls = []
+  const aiSrv = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => { body += d })
+    req.on('end', () => {
+      const send = (c, v) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
+      const b = body ? JSON.parse(body) : {}
+      if (req.url.startsWith('/an/v1/')) {
+        aiCalls.push(`an ${req.method} ${req.url.split('?')[0]}`)
+        if (req.headers['x-api-key'] !== AN_KEY || !req.headers['anthropic-version']) return send(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })
+        if (req.method === 'GET' && req.url.startsWith('/an/v1/models')) return send(200, { data: [{ id: 'claude-test-5', type: 'model' }] })
+        if (req.method === 'POST' && req.url === '/an/v1/messages') {
+          if (b.tools) return send(200, { content: [{ type: 'tool_use', id: 't1', name: 'ping', input: { word: 'wagudesk' } }], stop_reason: 'tool_use' })
+          const image = JSON.stringify(b.messages).includes('"type":"image"')
+          return send(200, { content: [{ type: 'text', text: image ? 'Red' : 'ok' }] })
+        }
+        return send(404, { error: { message: 'not found' } })
+      }
+      aiCalls.push(`oa ${req.method} ${req.url} ${b.model ?? ''}${JSON.stringify(b.messages ?? '').includes('input_audio') ? ' audio' : ''}`)
+      if (req.headers.authorization !== `Bearer ${OA_KEY}`) return send(401, { error: { message: 'bad key' } })
+      if (req.method === 'GET' && req.url === '/oa/v1/models') return send(200, { data: ['tooly', 'blind', 'texty', 'eary', 'text-embedding-x'].map((id) => ({ id })) })
+      if (req.method !== 'POST' || req.url !== '/oa/v1/chat/completions') return send(404, { error: { message: 'not found' } })
+      const msg = (m) => send(200, { choices: [{ index: 0, message: { role: 'assistant', ...m } }] })
+      const s = JSON.stringify(b.messages)
+      if (b.tools) return b.model === 'texty' ? send(400, { error: { message: 'tools are not supported' } }) : msg({ content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ping', arguments: '{"word":"wagudesk"}' } }] })
+      if (s.includes('input_audio')) return b.model === 'eary' ? msg({ content: '' }) : send(400, { error: { message: 'audio input is not supported' } })
+      if (s.includes('data:image/png')) return b.model === 'blind' || b.model === 'eary' ? send(400, { error: { message: 'image input is not supported' } }) : msg({ content: 'Red.' })
+      return msg({ content: 'ok' })
+    })
+  })
+  await new Promise((ok) => aiSrv.listen(0, '127.0.0.1', ok))
+  const AI = `http://127.0.0.1:${aiSrv.address().port}`
+  const aiVault = (pid) => join(VAULT, `wagudesk/acme/llm/${pid}.age`)
+  const wsToml = () => sh(`git --git-dir="${ORIGIN}" show main:customer.toml`)
+  const cEnv = () => readFileSync(join(DIR, 'customers/acme/customer.env'), 'utf8')
+  const envOf = (k) => (cEnv().match(new RegExp(`^${k}=(.*)$`, 'm')) ?? [])[1]
+  const keysEnv = join(DIR, 'customers/acme/llm-keys.env')
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(r.v.ai?.allowed === false && r.v.ai.active === false && r.v.ai.presets?.length === 11 && r.v.ai.presets.some((x) => x.kind === 'anthropic' && x.protocol === 'anthropic') && r.v.own_llm === false, 'ai: not allowed by default, the presets listed, wagudesk\'s credit', JSON.stringify(r.v.ai).slice(0, 300))
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'oa', kind: 'openai-compatible', url: `${AI}/oa/v1`, key: OA_KEY })
+  check(r.status === 422 && /^ai notallowed/.test(r.v.error), 'ai: a provider while BYOK is not allowed: 422', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/settings', { by: 'ana@acme.test', byok: true })
+  check(r.status === 403, 'ai: « BYOK autorisé » is a superadmin\'s', r.status)
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, byok: 'yes' })
+  check(r.status === 422, 'ai: byok must be true or false')
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, byok: true })
+  task = await waitTask(r.v?.task, BOSS_E)
+  check(task.state === 'done' && /\[llm\][^[]*byok = true/.test(wsToml()), 'ai: a superadmin allows it ([llm] byok = true, committed)', JSON.stringify(task).slice(-400))
+  // Checked before any task.
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'Bad_Id', kind: 'openai', key: 'x' })
+  check(r.status === 422 && /^ai id/.test(r.v.error), 'ai: an invalid provider id: 422', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'x', kind: 'nope', key: 'x' })
+  check(r.status === 422 && /^ai kind/.test(r.v.error), 'ai: an unknown kind: 422')
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'pub', kind: 'openai-compatible', url: 'http://api.example.ai/v1', key: 'x' })
+  check(r.status === 422 && /^ai url/.test(r.v.error) && /plain http only to a private address/.test(r.v.error), 'ai: plain http to a public address: 422', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'mi', kind: 'mistral' })
+  check(r.status === 422 && /^ai key/.test(r.v.error), 'ai: a preset without its key: 422')
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'inf', kind: 'infomaniak', key: 'k' })
+  check(r.status === 422 && /^ai url/.test(r.v.error), 'ai: Infomaniak needs its URL: 422')
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'zoe@acme.test', id: 'oa', kind: 'openai-compatible', url: `${AI}/oa/v1`, key: OA_KEY })
+  check(r.status === 403, 'ai: a member may not add a provider')
+  // A key the provider refuses: nothing kept.
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'oa', kind: 'openai-compatible', url: `${AI}/oa/v1`, key: 'wrong-key-1' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'failed' && /refused the key \(HTTP 401/.test(task.error) && !existsSync(aiVault('oa')) && !/llm\.providers/.test(wsToml()), 'ai: a refused key: failed, nothing kept nor committed', JSON.stringify(task))
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'oa', kind: 'openai-compatible', url: `${AI}/oa/v1/`, key: OA_KEY })
+  task = await waitTask(r.v?.task)
+  const aiHead1 = sh(`git --git-dir="${ORIGIN}" log -1 --format='%an|%s'`).trim()
+  check(task.state === 'done' && age('wagudesk/acme/llm/oa').trim() === OA_KEY && aiHead1 === 'ana@acme.test|ai: provider oa (openai-compatible)' && wsToml().includes(`[[llm.providers]]\nid = "oa"\nkind = "openai-compatible"\nurl = "${AI}/oa/v1"`) && !wsToml().includes(OA_KEY), 'ai: provider checked, its key in the vault (never in customer.toml), committed by the admin', JSON.stringify({ task, aiHead1 }))
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'claude', kind: 'anthropic', url: `${AI}/an/v1`, key: AN_KEY })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'done' && age('wagudesk/acme/llm/claude').trim() === AN_KEY && aiCalls.includes('an GET /an/v1/models'), 'ai: an Anthropic provider (x-api-key, its model list)', JSON.stringify(task))
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  const oa = r.v.ai.providers.find((x) => x.id === 'oa')
+  check(oa?.key_set === true && oa.check?.ok === true && oa.check.models === 5 && oa.host === `127.0.0.1:${aiSrv.address().port}` && r.v.ai.providers.length === 2 && !JSON.stringify(r.v).includes(OA_KEY) && !JSON.stringify(r.v).includes(AN_KEY) && r.v.history[0]?.action === 'ai.provider.set' && r.v.history.some((h) => h.action === 'ai.provider.set' && !h.ok),
+    'ai: the providers listed (key kept, last check), never a key; the history (the failure too)', JSON.stringify(r.v.ai.providers))
+  // The models, listed by the server with the stored key.
+  r = await api('GET', '/v1/teams/acme/ai/models?by=ana@acme.test&provider=oa')
+  check(r.status === 200 && r.v.listed === true && r.v.models.map((m) => m.id).join(',') === 'blind,eary,texty,tooly' && !JSON.stringify(r.v).includes(OA_KEY), 'ai: the provider\'s models (chat ones only), no key', JSON.stringify(r.v))
+  r = await api('GET', '/v1/teams/acme/ai/models?by=ana@acme.test&provider=claude')
+  check(r.v.models?.[0]?.id === 'claude-test-5' && r.v.models[0].tools === true && r.v.models[0].vision === true, 'ai: Anthropic\'s models, with the known capabilities', JSON.stringify(r.v))
+  r = await api('GET', '/v1/teams/acme/ai/models?by=zoe@acme.test&provider=oa')
+  check(r.status === 403, 'ai: a member may not list the models')
+  r = await api('GET', '/v1/teams/acme/ai/models?by=ana@acme.test&provider=nope')
+  check(r.status === 422 && /^ai noprovider/.test(r.v.error), 'ai: models of an unknown provider: 422')
+  // Usages: checked before they are kept.
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: 'nope:x' })
+  check(r.status === 422 && /^ai usage/.test(r.v.error), 'ai: a usage on an unknown provider: 422')
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: '', images: 'oa:tooly' })
+  check(r.status === 422 && /chat model is required/.test(r.v.error), 'ai: no chat model: 422')
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: 'oa:texty' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'failed' && /^ai tools: chat: the model texty cannot call tools/.test(task.error) && !/llm\.usage/.test(wsToml()) && envOf('LLM_OWN') === '', 'ai: a chat model without tool calls: refused, nothing changed', JSON.stringify(task))
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: 'oa:tooly', images: 'oa:blind' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'failed' && /^ai vision: images: the model blind/.test(task.error) && !/llm\.usage/.test(wsToml()), 'ai: an images model that cannot read images: refused', JSON.stringify(task))
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: 'oa:tooly', dictation: 'oa:tooly' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'failed' && /^ai audio: dictation/.test(task.error), 'ai: a dictation model that takes no audio: refused', JSON.stringify(task))
+  const dock0 = readFileSync(p('docker.log'), 'utf8').length
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: 'claude:claude-test-5', images: 'claude:claude-test-5', dictation: 'oa:eary', tasks: ['oa:tooly', 'claude:claude-test-5'], fallback: 'oa:tooly' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'done' && /\[llm\.usage\]\nchat = "claude:claude-test-5"\nimages = "claude:claude-test-5"\ndictation = "oa:eary"\ntasks = \["oa:tooly", "claude:claude-test-5"\]\nfallback = "oa:tooly"/.test(wsToml()) && aiCalls.some((c) => c === 'oa POST /oa/v1/chat/completions eary audio'), 'ai: usages checked (tool calls, image, audio) and committed', JSON.stringify(task).slice(-600))
+  // The contract between wgd-cp and the agent.
+  const provs = JSON.parse(envOf('AGENT_LLM_PROVIDERS') || 'null'), usage = JSON.parse(envOf('AGENT_LLM_USAGE') || 'null'), vis = JSON.parse(envOf('VISION_PROVIDER') || 'null')
+  check(isDeepStrictEqual(provs, [{ id: 'oa', kind: 'openai-compatible', url: `${AI}/oa/v1`, region: null, api_version: null }, { id: 'claude', kind: 'anthropic', url: `${AI}/an/v1`, region: null, api_version: null }]), 'contract: AGENT_LLM_PROVIDERS, no key, url filled', envOf('AGENT_LLM_PROVIDERS'))
+  check(isDeepStrictEqual(usage, { chat: 'claude:claude-test-5', images: 'claude:claude-test-5', dictation: 'oa:eary', tasks: ['oa:tooly', 'claude:claude-test-5'], fallback: 'oa:tooly' }), 'contract: AGENT_LLM_USAGE', envOf('AGENT_LLM_USAGE'))
+  check(vis?.id === 'claude' && vis.kind === 'anthropic' && vis.url === `${AI}/an/v1` && vis.model === 'claude-test-5', 'contract: VISION_PROVIDER for mcp-site (the images provider and model)', envOf('VISION_PROVIDER'))
+  const senv2 = readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8')
+  check(readFileSync(keysEnv, 'utf8') === `LLM_KEY_OA=${OA_KEY}\nLLM_KEY_CLAUDE=${AN_KEY}\n` && (statSync(keysEnv).mode & 0o777) === 0o600 && envOf('LLM_KEYS_ENV') === keysEnv && !cEnv().includes(OA_KEY) && !cEnv().includes(AN_KEY), 'contract: LLM_KEY_<ID> in llm-keys.env (0600, the agent\'s env_file), no key in customer.env', cEnv())
+  check(senv2.includes(`VISION_API_KEY=${AN_KEY}\n`) && senv2.includes(`LLM_API_KEY=${AN_KEY}\n`) && envOf('LLM_OWN') === '1' && envOf('LLM_BASE_URL') === `${AI}/an/v1` && envOf('LLM_MODEL') === 'claude-test-5' && envOf('VISION_MODEL') === 'claude-test-5' && envOf('AGENT_LLM_MODELS') === '', 'contract: VISION_API_KEY; the LLM slot on the chat provider (LLM_OWN=1, no wagudesk models)', cEnv())
+  check(readFileSync(p('docker.log'), 'utf8').slice(dock0).includes('up -d --no-build --no-deps agent mcp-site mcp-llm'), 'ai: agent, mcp-site, mcp-llm recreated')
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(r.v.ai.active === true && r.v.own_llm === true && r.v.ai.providers.find((x) => x.id === 'oa').used_by.join(',') === 'dictation,tasks,fallback' && r.v.ai.models['oa:tooly']?.tools === true && r.v.history[0]?.action === 'ai.usage', 'ai: in use, wagudesk\'s credit off (as BYOK for wgd-llm), which usages each serves, the checks', JSON.stringify(r.v.ai).slice(0, 600))
+  check(!serveErr.includes(OA_KEY) && !serveErr.includes(AN_KEY), 'ai: the keys in no log')
+  // A provider in use cannot go; a test changes nothing.
+  r = await api('POST', '/v1/teams/acme/ai/providers/remove', { by: 'ana@acme.test', id: 'oa' })
+  check(r.status === 422 && /^ai inuse: oa is used for dictation, tasks, fallback/.test(r.v.error), 'ai: a provider in use cannot be removed', JSON.stringify(r.v))
+  const aiBefore = wsToml()
+  r = await api('POST', '/v1/teams/acme/ai/test', { by: 'ana@acme.test', provider: 'oa', model: 'blind' })
+  task = await waitTask(r.v?.task)
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(task.state === 'done' && r.v.ai.models['oa:blind']?.tools === true && r.v.ai.models['oa:blind'].vision === false && r.v.ai.models['oa:blind'].audio === false && wsToml() === aiBefore && r.v.history[0]?.action === 'ai.test', 'ai: a test notes what the model can do, nothing else changes', JSON.stringify(r.v.ai.models))
+  // The key replaced (same settings): no commit, the agent gets it.
+  const head2 = sh(`git --git-dir="${ORIGIN}" rev-parse HEAD`).trim()
+  r = await api('POST', '/v1/teams/acme/ai/providers', { by: 'ana@acme.test', id: 'oa', kind: 'openai-compatible', url: `${AI}/oa/v1`, key: 'wrong-again' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'failed' && age('wagudesk/acme/llm/oa').trim() === OA_KEY && readFileSync(keysEnv, 'utf8').includes(`LLM_KEY_OA=${OA_KEY}`), 'ai: a wrong new key: refused, the old one kept and in use')
+  // Back to wagudesk: providers kept, unused; the credit again.
+  r = await api('POST', '/v1/teams/acme/ai/wagudesk', { by: 'ana@acme.test' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'done' && !/llm\.usage/.test(wsToml()) && /id = "oa"/.test(wsToml()) && sh(`git --git-dir="${ORIGIN}" rev-parse HEAD~1`).trim() === head2 && envOf('AGENT_LLM_PROVIDERS') === '' && envOf('AGENT_LLM_USAGE') === '' && envOf('VISION_PROVIDER') === '' && envOf('LLM_OWN') === '' && readFileSync(keysEnv, 'utf8') === '' && readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8').includes('LLM_API_KEY=sk-or-v1-managed\n') && readFileSync(join(DIR, 'customers/acme/secrets.env'), 'utf8').includes('VISION_API_KEY=\n'),
+    'ai: back to wagudesk\'s credit: usages gone, providers kept, the contract\'s variables empty, the managed key', cEnv())
+  r = await api('POST', '/v1/teams/acme/ai/wagudesk', { by: 'ana@acme.test' })
+  check(r.status === 422 && /^ai nochange/.test(r.v.error), 'ai: back to wagudesk twice: 422')
+  r = await api('GET', '/v1/teams/acme?by=ana@acme.test')
+  check(r.v.ai.active === false && r.v.own_llm === false && r.v.ai.providers.length === 2, 'ai: not in use, the providers still listed')
+  // In use again (checks already passed are not run again), then the superadmin takes BYOK away: the credit at once.
+  const calls0 = aiCalls.length
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: 'oa:tooly' })
+  task = await waitTask(r.v?.task)
+  check(task.state === 'done' && envOf('LLM_MODEL') === 'tooly' && envOf('VISION_MODEL') === 'none' && envOf('VISION_PROVIDER') === '' && aiCalls.length === calls0, 'ai: in use again, the passed check not repeated; no images usage: VISION_MODEL=none', JSON.stringify({ task, calls: aiCalls.slice(calls0) }))
+  r = await api('POST', '/v1/teams/acme/settings', { by: BOSS_E, byok: false })
+  task = await waitTask(r.v?.task, BOSS_E)
+  check(task.state === 'done' && !/byok = true/.test(wsToml()) && /\[llm\.usage\]/.test(wsToml()) && envOf('AGENT_LLM_PROVIDERS') === '' && envOf('LLM_OWN') === '' && readFileSync(keysEnv, 'utf8') === '', 'ai: BYOK no longer allowed: wagudesk\'s credit at once (redeployed), the configuration kept', JSON.stringify(task).slice(-300))
+  r = await api('POST', '/v1/teams/acme/ai/usage', { by: 'ana@acme.test', chat: 'oa:tooly' })
+  check(r.status === 422 && /^ai notallowed/.test(r.v.error), 'ai: usages refused while not allowed')
+  // The CLI, through the server: allowed again, a provider removed once unused.
+  r = await laptopAsync(['team', 'acme', 'set', '--byok', 'on', '--remote'])
+  check(r.ok && /byok = true/.test(wsToml()), '[deploy] cp: `wgd team … set --byok on`', r.out)
+  r = await laptopAsync(['ai', 'acme', 'wagudesk', '--remote'])
+  check(r.ok && !/llm\.usage/.test(wsToml()), '[deploy] cp: `wgd ai … wagudesk` through the server', r.out)
+  r = await laptopAsync(['ai', 'acme', 'provider-remove', 'oa', '--remote'])
+  check(r.ok && !/id = "oa"/.test(wsToml()) && !existsSync(aiVault('oa')) && existsSync(aiVault('claude')), '[deploy] cp: `wgd ai … provider-remove` (its key gone, the other kept)', r.out)
+  r = await laptopAsync(['ai', 'acme', 'models', 'claude'])
+  check(r.ok && JSON.parse(r.out.slice(r.out.indexOf('{'))).models?.[0]?.id === 'claude-test-5', '[deploy] cp: `wgd ai … models` (always on the server: its vault)', r.out)
+
   // ---------- the rest of customer.toml (superadmins; cp/src/team_config.rs) ----------
   // Each section: read, checks before any task, a commit by the superadmin
   // (comments kept), the history, then the team deployed again (or the
@@ -838,7 +999,8 @@ try {
   }
   let d = (await getJ('/api/team/acme', ANA)).v
   check(d?.cp_on && d.cp?.members?.some((m) => m.email === 'zoe@acme.test') && d.cp.byok_possible === true && d.cp.byok === false && d.cp.domains === '@acme.test', 'team page: members from wgd-cp, BYOK possible, the domains', JSON.stringify(d).slice(0, 400))
-  check(d.cp.history?.some((h) => h.action === 'member.add'), 'team page: the history from wgd-cp')
+  // The last 30 changes: members, AI providers, configuration by now.
+  check(d.cp.history?.length === 30 && d.cp.history.some((h) => /^(member\.|ai\.|config\.)/.test(h.action)), 'team page: the history from wgd-cp (the last 30)', JSON.stringify(d.cp.history?.map((h) => h.action)))
   const t = d.token
   let res = await act('/api/team/acme/members', ZOE, t, { email: 'dan@acme.test', name: 'Dan', role: 'member' })
   check(res.status === 403, `a member: 403 (${res.status})`)
@@ -935,6 +1097,49 @@ try {
 
   const ws = readFileSync(join(SERVER, '.data/customers/acme/ws/customer.toml'), 'utf8')
   check(!/github/.test(ws) && /members: zoe@acme\.test: no GitHub account/.test(sh(`git -C ${join(SERVER, '.data/customers/acme/ws')} log -1 --format=%s`)), 'GitHub: customer.toml and its commit follow')
+  // The team's own AI providers through the pages (wgd-auth's routes).
+  const GIL = sso('gil@gamma.test', 'Gil')
+  d = (await getJ('/api/team/acme', ANA)).v
+  check(d.cp.ai?.allowed === true && d.cp.ai.providers?.some((x) => x.id === 'claude') && d.cp.ai.presets?.length === 11 && !JSON.stringify(d).includes(AN_KEY), 'team page: « Modèles IA » from wgd-cp, never a key', JSON.stringify(d.cp.ai).slice(0, 300))
+  let mj = await getJ('/api/team/acme/ai/models?provider=claude', ANA)
+  check(mj.status === 200 && mj.v.models?.[0]?.id === 'claude-test-5' && !JSON.stringify(mj.v).includes(AN_KEY), 'team page: a provider\'s models through wgd-auth', JSON.stringify(mj))
+  mj = await getJ('/api/team/acme/ai/models?provider=claude', ZOE)
+  check(mj.status === 403 && mj.v?.error === 'member', 'team page: a member may not list the models', JSON.stringify(mj))
+  mj = await getJ('/api/team/acme/ai/models?provider=claude', GIL)
+  check(mj.status === 403 && mj.v?.error === 'outsider', "team page: another team's admin may not list them", JSON.stringify(mj))
+  mj = await getJ('/api/team/acme/ai/models?provider=nope', ANA)
+  check(mj.status === 422 && mj.v?.error === 'ai-noprovider', 'team page: an unknown provider, its code', JSON.stringify(mj))
+  res = await act('/api/team/acme/ai/providers', ZOE, t, { id: 'oa2', kind: 'openai-compatible', url: `${AI}/oa/v1`, key: OA_KEY })
+  check(res.status === 403, `team page: a member may not add a provider (${res.status})`)
+  const tg = (await getJ('/api/team/gamma', GIL)).v?.token
+  res = await act('/api/team/acme/ai/providers', GIL, tg, { id: 'oa2', kind: 'openai-compatible', url: `${AI}/oa/v1`, key: OA_KEY })
+  check(res.status === 403, `team page: another team's admin may not either (${res.status})`)
+  res = await act('/api/team/acme/ai/providers', ANA, t, { id: 'pub', kind: 'openai-compatible', url: 'http://api.example.ai/v1', key: 'x' })
+  check(res.status === 422 && res.v?.error === 'ai-url', 'team page: plain http to a public address, its code', JSON.stringify(res))
+  res = await act('/api/team/acme/ai/providers/remove', ANA, t, { id: 'nope' })
+  check(res.status === 422 && res.v?.error === 'ai-noprovider', 'team page: removing an unknown provider, its code', JSON.stringify(res))
+  res = await act('/api/team/acme/ai/providers', ANA, t, { id: 'oa2', kind: 'openai-compatible', url: `${AI}/oa/v1`, key: OA_KEY })
+  gt = await done()
+  check(res.status === 202 && gt?.state === 'done' && gt.action === 'ai.provider.set' && d.cp.ai.providers.some((x) => x.id === 'oa2' && x.key_set) && !JSON.stringify(d).includes(OA_KEY), 'team page: a provider added (a task), its key never shown', JSON.stringify(gt))
+  res = await act('/api/team/acme/ai/usage', ANA, t, { chat: 'oa2:tooly', tasks: ['claude:claude-test-5'] })
+  gt = await done()
+  check(gt?.state === 'done' && d.cp.ai.active === true && d.cp.own_llm === true && d.cp.ai.usage?.chat === 'oa2:tooly', 'team page: usages saved, the team on its providers', JSON.stringify(gt))
+  res = await act('/api/team/acme/ai/test', ANA, t, { provider: 'oa2', model: 'eary' })
+  gt = await done()
+  check(gt?.state === 'done' && d.cp.ai.models['oa2:eary']?.audio === true && d.cp.ai.models['oa2:eary'].vision === false, 'team page: a model tested', JSON.stringify(d.cp.ai.models))
+  res = await act('/api/team/acme/ai/wagudesk', ANA, t, {})
+  gt = await done()
+  check(gt?.state === 'done' && d.cp.ai.active === false && d.cp.own_llm === false, 'team page: « Revenir au crédit wagudesk »', JSON.stringify(gt))
+  ad = (await getJ('/api/admin?team=acme', BOSS)).v
+  check(ad.team?.cp?.ai?.allowed === true, 'superadmin page: « BYOK autorisé » shown')
+  res = await act('/api/admin/settings', ANA, ad.token, { team: 'acme', byok: false })
+  check(res.status === 403, 'superadmin page: « BYOK autorisé » is for superadmins')
+  res = await act('/api/admin/settings', BOSS, ad.token, { team: 'acme', byok: false })
+  for (let i = 0; i < 100; i++) { ad = (await getJ('/api/admin?team=acme', BOSS)).v; if (ad.team?.cp?.task?.state !== 'running') break; await sleep(150) }
+  check(res.status === 202 && ad.team.cp.task?.action === 'team.settings' && ad.team.cp.task.state === 'done' && ad.team.cp.ai.allowed === false, 'superadmin page: « BYOK autorisé » turned off, deployed again', JSON.stringify(ad.team.cp.task).slice(-300))
+  d = (await getJ('/api/team/acme', ANA)).v
+  res = await act('/api/team/acme/ai/usage', ANA, d.token, { chat: 'oa2:tooly' })
+  check(res.status === 422 && res.v?.error === 'ai-notallowed', 'team page: not allowed any more, its code', JSON.stringify(res))
 
   // The rest of customer.toml from the superadmin page (stack/auth/src/api_config.rs).
   const adc = (await getJ('/api/admin?team=acme', BOSS)).v

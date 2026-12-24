@@ -98,6 +98,9 @@ const llm = spawn(process.env.WGD_LLM_BIN ?? 'target/debug/wgd-llm', [], {
 // configuration's changes recorded and applied at once (a task done).
 const cpPosts = []
 let cpTask = null, cpN = 0
+// « BYOK autorisé » (POST /v1/teams/<id>/settings {byok}): what was sent, and the team's value.
+const cpSettings = []
+let aiAllowed = false
 const cfg = {
   settings: { memory: 'files', llm_fallback: null, models: [{ name: 'deepseek', label: 'DeepSeek V4.1 Flash' }] },
   agent: { skills: 'off' },
@@ -116,6 +119,8 @@ const cpTeam = (id, by) => ({
   byok: false, byok_possible: false, endpoint: null, history: [], task: id === 'atelier' ? cpTask : null, secrets: [],
   modules: { code: true, mail: true, dns: true, browser: true }, browser_sites: [], memory: 'files', monthly_usd: null, superadmin: by === 'boss@wagudesk.example',
   sites: [], sites_max: 3, sites_max_set: null, github: { repo: `wagudesk/ws-${id}`, error: '' }, github_app: { on: false },
+  // The team's own AI providers (cp/src/team_llm.rs): « BYOK autorisé ».
+  ai: { allowed: id === 'atelier' && aiAllowed, active: false, providers: [], usage: null, models: {}, presets: [], error: null }, own_llm: false,
 })
 const cp = http.createServer((req, res) => {
   let body = ''
@@ -137,6 +142,13 @@ const cp = http.createServer((req, res) => {
       if (m[1] === 'browser') cfg.browser.sites = b.sites
       cpTask = { id: ++cpN, team: 'atelier', action: m[1] === 'password' ? 'config.password' : `config.${m[1]}`, by, state: 'done', log: [], error: '' }
       return send(202, { task: cpN, ...(m[1] === 'password' && b.generate ? { password: 'Gen3rated-Once-Pw-xyz12' } : {}) })
+    }
+    if (req.method === 'POST' && /^\/v1\/teams\/\w+\/settings$/.test(u.pathname)) {
+      if (by !== 'boss@wagudesk.example') return send(403, { error: 'superadmins only' })
+      cpSettings.push(b)
+      if (typeof b.byok === 'boolean') aiAllowed = b.byok
+      cpTask = { id: ++cpN, team: 'atelier', action: 'team.settings', by, state: 'done', log: [], error: '' }
+      return send(202, { task: cpN })
     }
     opsRoute(req, body, send)
   })
@@ -340,6 +352,39 @@ try {
   check(j.status === 202 && j.v.task > 0 && cpPosts.at(-1)?.section === 'browser' && cpPosts.at(-1).body.by === 'boss@wagudesk.example' && cpPosts.at(-1).body.sites[0] === 'a.example.ch', 'config: a change sent to wgd-cp as the signed-in superadmin (not who the body says)', JSON.stringify(cpPosts.at(-1)))
   j = await act('/api/team/atelier/config/password', BOSS, d.team.token, { login: 'max', generate: true })
   check(j.status === 202 && j.v.password === 'Gen3rated-Once-Pw-xyz12', 'config: a generated password answered to the superadmin', JSON.stringify(j))
+
+  // « BYOK autorisé » (customer.toml [llm] byok) in « Réglages de l'équipe », through wgd-cp.
+  d = (await getJ('/api/admin?team=atelier', BOSS)).v
+  check(d.team?.cp?.ai?.allowed === false && d.team.cp.superadmin === true, 'byok: the team\'s setting from wgd-cp (not allowed)', JSON.stringify(d.team?.cp?.ai).slice(0, 200))
+  j = await act('/api/admin/settings', ANA, d.token, { team: 'atelier', byok: true })
+  check(j.status === 403 && !cpSettings.length, 'byok: a team admin may not turn it on')
+  j = await act('/api/admin/settings', BOSS, d.token, { team: 'atelier', byok: true })
+  check(j.status === 202 && cpSettings.at(-1)?.byok === true && cpSettings.at(-1).by === 'boss@wagudesk.example' && aiAllowed === true, 'byok: turned on by the superadmin, passed to wgd-cp', JSON.stringify(cpSettings.at(-1)))
+  j = await act('/api/admin/settings', BOSS, d.token, { team: 'atelier', byok: false })
+  check(j.status === 202 && cpSettings.at(-1)?.byok === false && aiAllowed === false, 'byok: turned off again')
+  if (process.env.CHROMIUM && process.env.PUPPETEER) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    try {
+      const page = await (await browser.createBrowserContext()).newPage()
+      page.on('dialog', (dl) => dl.accept())
+      page.on('pageerror', (e) => check(false, 'browser: no error in the page', e.message))
+      await page.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+      await page.setCookie({ name: 'wgd_sso', value: BOSS.slice('wgd_sso='.length), url: AUTH })
+      await page.goto(AUTH + '/admin?team=atelier', { waitUntil: 'networkidle0' })
+      const label = await page.$eval('#reglages input[name=byok]', (x) => x.closest('label').textContent).catch(() => '')
+      check(/BYOK autorisé/.test(label) && !(await page.$eval('#reglages input[name=byok]', (x) => x.checked)), 'browser: « BYOK autorisé » in the team\'s settings, unchecked', label)
+      const s0 = cpSettings.length
+      await page.click('#reglages input[name=byok]')
+      await page.click('#reglages form.settings > button[type=submit]')
+      for (let i = 0; i < 50 && cpSettings.length === s0; i++) await sleep(100)
+      const s = cpSettings.at(-1) ?? {}
+      check(cpSettings.length > s0 && s.byok === true && !('name' in s) && !('modules' in s), 'browser: the box checked and saved: only byok sent', JSON.stringify(s))
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'admin-byok-phone.png'), fullPage: true })
+    } finally {
+      await browser.close()
+    }
+  }
 
   // The sections on the page, a save through the form, a generated
   // password shown once, the phone width (needs CHROMIUM + PUPPETEER).
