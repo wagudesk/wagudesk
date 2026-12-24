@@ -370,8 +370,8 @@ before the switch; the code is the reference).
   (tools.rs ALWAYS_ASK: always asks; journaled « Ouverture d'une pull
   request », kind `github`). Rules: the head is never the default branch
   nor a protected one, and must exist in mcp-git; nothing is pushed by
-  the agent (mcp-git mirrors the branches) and there is no merge call at
-  all; opening again finds the one already open from that branch (GitHub
+  the agent (mcp-git mirrors the branches) and nothing is merged here
+  (only a team that develops merges, below); opening again finds the one already open from that branch (GitHub
   `GET /repos/o/r/pulls?head=o:branch`), never a duplicate; GitHub
   refusing a draft (the repository's plan) is a refusal, never a ready
   pull request instead. The gate shows a preview from the server
@@ -409,6 +409,34 @@ before the switch; the code is the reference).
   to the App's repository permissions; then each team's org or account
   accepts the new permissions on its installation (docs/CONTROL-PLANE.md
   §11).
+- **Merging a pull request from the chat** (`merge.rs`,
+  docs/developers/self-development.md Lot 3): only for a team that
+  develops, `customer.toml` `[agent] develop = true` (off by default, set
+  by the operator only, not a module of the team page; wgd passes
+  `AGENT_DEVELOP=on`, `me.develop`). Tool `github_pr_merge(repo, number,
+  sha)` (built-in server `agent`, listed only with develop and the
+  GitHub token, never a sub-agent's; tools.rs ALWAYS_ASK; journaled
+  « Merge d'une pull request », kind `github`). `sha` is the full head
+  commit `github_pr_status` gives (« Head commit: »): it is part of the
+  call the person approves. The gate shows the server's preview
+  (`MergePreview.svelte`, `GET /api/v1/github/merge?repo&number`:
+  repository, title, `head → base`, files, commits, checks, the exact
+  head commit, why it would be refused, the named `sha` compared with
+  GitHub's head). Refused, after the yes too, unless: the member is an
+  admin of the team; the repository is authorised for pull requests; the
+  pull request is open, into the default branch, from a branch of the
+  same repository that is not protected; its head is still `sha`; every
+  check run and commit status passed (none failing or pending; none at
+  all refused); GitHub says it is mergeable. A draft is marked ready
+  first (GraphQL `markPullRequestReadyForReview`; refused, nothing
+  merged, if GitHub says no). Then a squash merge (`PUT
+  /repos/o/r/pulls/<n>/merge` with `sha`) and the head branch deleted
+  (`DELETE /repos/o/r/git/refs/heads/<branch>`; a refusal is said, the
+  merge stays). A refusal's first line is French (the card, the
+  journal), the detail for the model follows. The token: for a team that
+  develops, wgd-cp requires and asks for Contents: write and Actions:
+  write on top (`gh_app.rs` `DEVELOP_PERMISSIONS`; missing: no token,
+  reported as above); other teams unchanged.
 - **Interactive browser** (`browser.rs`, docs/BACKLOG.md 12, module
   `browser`): a browser **without JavaScript** inside wgd-agent (no
   Chromium): a page is fetched like `http_fetch` (the egress policy:
@@ -1962,6 +1990,7 @@ team, off by default: `customer.toml`
 [agent]
 memory = "cards"   # or "files" (the default; the line may be left out)
 skills = "catalog" # or "import", or "off" (the default): the catalogue of skills, §4
+develop = true     # the assistant works on wagudesk itself (merge from the chat, §4); off by default, the operator's
 ```
 
 wgd reads it (`CustomerFile.agent`, any other value or key under

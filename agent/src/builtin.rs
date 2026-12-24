@@ -29,6 +29,9 @@
 //!   github_pr_status: a branch's draft pull request on GitHub and its
 //!   checks (github.rs, docs/BACKLOG.md 13); listed only when the server
 //!   has a GitHub access;
+//! - github_pr_merge (after the user's yes: tools.rs ALWAYS_ASK): a pull
+//!   request merged, every check green (merge.rs); listed only for a team
+//!   that develops (AGENT_DEVELOP=on) with a GitHub access;
 //! - procedure_start: the procedure « relance d'une facture », in several
 //!   steps with a pause for the user's yes (procedure.rs, docs/BACKLOG.md
 //!   06); listed only when the team has procedures; not a sub-agent's;
@@ -319,6 +322,16 @@ struct PrOpenArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct PrMergeArgs {
+    /// The team's repository (its name in repo_list), authorised for pull requests.
+    repo: String,
+    /// The pull request's number (github_pr_status gives it).
+    number: u64,
+    /// The full id (40 hex digits) of the pull request's head commit, as github_pr_status gives it: the merge happens only if the head is still this commit, the one the user confirms.
+    sha: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct PrStatusArgs {
     /// The team's repository. Default: the list of repositories authorised for pull requests.
     #[serde(default)]
@@ -356,7 +369,7 @@ struct RoutineRunArgs {
 }
 
 /// The built-in tools, by name (tools.rs: what a sub-agent keeps of them).
-pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status", "procedure_start", "routine_list", "routine_run"];
+pub const TOOLS: &[&str] = &["list_tools", "task_history", "conversation_search", "http_fetch", "improvement_note", "task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "github_pr_open", "github_pr_status", "github_pr_merge", "procedure_start", "routine_list", "routine_run"];
 
 #[derive(Clone)]
 struct Tools {
@@ -637,6 +650,12 @@ impl Tools {
     async fn github_pr_status(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PrStatusArgs>) -> Result<String, String> {
         caller(&parts)?;
         crate::github::tool_status(&self.app, a.repo.as_deref(), a.branch.as_deref()).await
+    }
+
+    #[tool(description = "Merge an open pull request of one of the team's repositories into its default branch (squash), then delete its branch. Only when every check has passed (none failed, none pending, not « no test »), after github_pr_status, with its exact head commit `sha`; a draft is marked ready first. The user confirms it in the page with the server's summary; an admin of the team only. Refused if anything changed since: never retry another way.")]
+    async fn github_pr_merge(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<PrMergeArgs>) -> Result<String, String> {
+        let m = caller(&parts)?;
+        crate::merge::tool_merge(&self.app, &m, &a.repo, a.number, &a.sha).await
     }
 
     #[tool(description = "Start the procedure « relance d'une facture » for one overdue invoice, in several steps in its own thread the user follows: check the invoice in accounting, prepare the reminder mail, wait for the user's authorization to send exactly that message, send it and record the result. It goes on by itself (no credit), survives a restart, and nothing is sent without the user's yes; a changed message needs a new yes. Use it instead of mail_send for an invoice reminder the user wants sent. Returns the procedure's id; tell the user in one sentence that it waits for their yes on its page.")]

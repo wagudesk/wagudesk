@@ -75,6 +75,30 @@ sequenceDiagram
 
 ### Lot 3: merge from the chat
 
+Done (2026-12-24): `[agent] develop` (cp `AgentSettings`,
+`AGENT_DEVELOP`, `me.develop`), the agent's token with Contents and
+Actions write for such a team (`gh_app.rs` `DEVELOP_PERMISSIONS`), the
+tool `github_pr_merge(repo, number, sha)` (`agent/src/merge.rs`) and its
+gate preview (`MergePreview.svelte`); reference in docs/PROJECT.md
+« Merging a pull request from the chat ». Left: the operator adds
+Contents: write and Actions: write to the App and the wagudesk
+organisation accepts them (Lot 1), then sets `develop = true` in
+wagulu's `customer.toml`.
+
+Default choices, to confirm:
+- Who may merge: an **admin of the team** (as asked for this lot), not
+  only a wagudesk superadmin as the Decisions table says; to tighten to
+  superadmins, `merge.rs` `tool_merge` would check `app.superadmins`.
+- `sha` is a third argument of the tool (the full head commit from
+  `github_pr_status`), so that the person approves that exact commit.
+- Only merges into the repository's default branch, from a branch of
+  the same repository (no fork), not protected.
+- A draft GitHub will not mark ready is refused (nothing merged).
+- A team that develops without Contents or Actions write granted gets
+  no agent token at all (pull requests off), as for the other missing
+  permissions.
+- The merged branch is deleted on GitHub only; mcp-git keeps its copy.
+
 - Tool `github_pr_merge(repo, number)` (built-in server `agent`,
   `ALWAYS_ASK`, journaled « Merge d'une pull request »): refused unless
   the pull request is open, not a draft (or made ready first), its head

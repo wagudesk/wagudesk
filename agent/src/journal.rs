@@ -3,7 +3,8 @@
 //! publications, mail sends, DNS changes, accounting writes, the personal
 //! API tokens made and revoked (tokens.rs, kind `api`), and the
 //! team's model and credit and the web requests that are not plain reads,
-//! and the pull requests opened on GitHub (github.rs, docs/BACKLOG.md 13).
+//! and the pull requests opened on GitHub (github.rs, docs/BACKLOG.md 13)
+//! and merged (merge.rs, « Merge d'une pull request »).
 //!
 //! What is journaled (`entry`): a call matching one of the default rules of
 //! the gate (tools::DEFAULT_ASK, the confirming call of the two-call tools),
@@ -170,7 +171,7 @@ pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
     let tool = short(name).to_string();
     // A mail draft: nothing is sent and nothing asks, but it lands in a
     // mailbox, maybe one the team shares (journaled since 2026-12-12).
-    if tool != "mail_draft" && tool != "github_pr_open" && !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
+    if !["mail_draft", "github_pr_open", "github_pr_merge"].contains(&tool.as_str()) && !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
         return None;
     }
     let a = args;
@@ -257,6 +258,10 @@ pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
             }
             ("github", "Ouverture d'une pull request", t, s("branch"))
         }
+        "github_pr_merge" => {
+            let sha: String = or("sha", "?").chars().take(12).collect();
+            ("github", "Merge d'une pull request", format!("dépôt {}, pull request #{} · commit {sha}", or("repo", "?"), or("number", "?")), s("number").map(|n| format!("#{n}")))
+        }
         _ => ("autre", "Action", String::new(), None),
     };
     let action = if kind == "autre" { tool.clone() } else { action.to_string() };
@@ -283,6 +288,7 @@ fn success_prefixes(tool: &str) -> Option<&'static [&'static str]> {
         "llm_use_model" | "llm_add_credit" => &["Done:", "Payment page"],
         // Opened now, or the one already open (said in the first line).
         "github_pr_open" => &["Pull request #"],
+        "github_pr_merge" => &["Merged pull request #"],
         // Any answer: the request was made (its HTTP status is in it).
         "http_fetch" => return None,
         _ => &[],
@@ -847,6 +853,11 @@ mod tests {
         assert_eq!((s, d.as_str()), ("executed", "Pull request #7 (draft, opened now): https://github.com/o/r/pull/7 — Repository outils (o/r): wagu/x → main"));
         assert_eq!(outcome("github_pr_open", Ok((true, "`main` is the base branch of `outils`"))).0, "failed");
         assert!(super::KINDS.contains(&"github"));
+        // Lot 3 of self-development: a merge, always journaled.
+        let m = entry("agent__github_pr_merge", Some(&a(json!({"repo": "outils", "number": 4, "sha": "0123456789abcdef0123456789abcdef01234567"})))).unwrap();
+        assert_eq!((m.kind, m.action.as_str(), m.target.as_str(), m.reference.as_deref()), ("github", "Merge d'une pull request", "dépôt outils, pull request #4 · commit 0123456789ab", Some("#4")));
+        assert_eq!(outcome("github_pr_merge", Ok((false, "Merged pull request #4 (squash): https://github.com/o/r/pull/4\nRepository outils (o/r): wagu/x → main, commit abc on main\nBranch `wagu/x` deleted on GitHub."))).0, "executed");
+        assert_eq!(outcome("github_pr_merge", Ok((true, "un test a échoué\ndetail"))).0, "failed");
     }
 
     #[test]
