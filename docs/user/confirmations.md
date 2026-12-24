@@ -8,6 +8,8 @@ to publish, the mail with its recipients and text, the DNS record, the
 amount). Answer with the card's buttons. Writing a message instead
 refuses the waiting action.
 
+![A confirmation card: a new card in the team's memory, with « Autoriser » and « Refuser »](../images/confirmation-card.png)
+
 Asked by default:
 
 - publishing the website;
@@ -54,6 +56,8 @@ card says why.
 ## The rules: « Confirmations »
 
 The « Confirmations » page shows the rules in force to everyone:
+
+![The « Confirmations » page: the rules « Toujours demandées »](../images/confirmations-page.png)
 
 - « **Toujours demandées** »: rules that can never be removed (team
   memory changes, web requests other than reads, opening a pull request

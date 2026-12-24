@@ -55,6 +55,8 @@ The page, from the sidebar, has five tabs:
 
 A badge on « Activité » counts what waits for you.
 
+![« Activité », « Aperçu » tab: a confirmation waiting for you](../images/activity.png)
+
 ## Scheduled tasks
 
 Ask the assistant: « Chaque lundi à 8 h, fais-moi le résumé des factures

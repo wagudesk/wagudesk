@@ -15,6 +15,8 @@ workspace with your name, and listed under « Changements de l'équipe ».
 - Removing someone signs them out at once and revokes their API tokens;
   their conversations are deleted 30 days later.
 
+![The « Membres » section of the team page (e-mail addresses blurred)](../images/team-members.png)
+
 Admins can publish the site, write in the accounting and DNS, accept
 memory proposals, change the confirmation rules, manage connectors,
 authorise GitHub repositories, change the model and buy credit. Members

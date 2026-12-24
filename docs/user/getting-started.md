@@ -18,6 +18,8 @@ Opening the chat sends you to the central sign-in page,
   without an Infomaniak or Google account under their address. Your
   admin or the operator gives you the login and password.
 
+![The sign-in page: Infomaniak, Google, or « Identifiant et mot de passe »](../images/sign-in.png)
+
 After five wrong passwords for one account within 15 minutes, that
 account is held for a while (typing the login or the e-mail counts the
 same). Wait, then try again.
@@ -60,6 +62,10 @@ Opening another team's chat does not ask you to sign in again.
 - **Top bar**: the conversation's title, sharing (« Partager la
   conversation ») and the side panel (« Infos de la conversation »).
 - **Composer** at the bottom: your message, files, photos, dictation.
+
+![The chat page: the sidebar on the left, a conversation with its tool cards, the composer at the bottom](../images/chat-page.png)
+
+![The composer: paperclip for files, the message, dictation and Send](../images/composer.png)
 
 On a narrow screen the sidebar and the side panel become drawers; Esc
 closes them.

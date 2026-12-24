@@ -20,6 +20,8 @@ you: not installed, installed (version N), « modifiée depuis » (changed
 since), or another skill under that name. A newer version is shown, never
 applied on its own.
 
+![The « Skills » page: wagudesk's catalogue, each skill with its state and « Lire et installer »](../images/skills-page.png)
+
 « **Lire et installer** »: choose a version, see what changed, what it
 asks for and its whole text, then:
 

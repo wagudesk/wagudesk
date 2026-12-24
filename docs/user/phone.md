@@ -3,6 +3,8 @@
 The chat works in a phone's browser and installs as an app (a PWA: no
 store needed).
 
+![A conversation on a phone: menu, terminal, sharing, « Infos » and new conversation in the top bar; « Prendre une photo » in the composer](../images/phone-chat.png)
+
 - **Install** (the browser's own labels, which vary): Android, the
   browser's menu › « Installer l'application » or « Ajouter à l'écran
   d'accueil »; iPhone, Safari › Share › « Sur l'écran d'accueil ».

@@ -15,6 +15,8 @@ préfère des réponses courtes ». When the assistant saves something, a
 « **Retenu** » card appears in the conversation with the card's title and
 kind, and two actions: « Oublier » (undo it) and « Voir dans Mémoire ».
 
+![A « Retenu » card in a conversation, with « Oublier » and « Voir dans Mémoire »](../images/remembered-card.png)
+
 - Your own memory is written without asking.
 - The team's memory asks for your confirmation first. For a **member**,
   the change becomes a **proposal** that an admin accepts or rejects; for
@@ -52,6 +54,8 @@ budget; over it, the page says so and the assistant moves detail into
 notes.
 
 ## The « Mémoire » page
+
+![The « Mémoire » page, « Ma mémoire » tab: the list of cards and one card open with its details](../images/memory-page.png)
 
 - Two tabs, « **Ma mémoire** » and « **Équipe** ».
 - Search, filter by kind and tag, sort.

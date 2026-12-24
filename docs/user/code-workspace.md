@@ -44,6 +44,8 @@ flowchart LR
 - « **Réinitialiser** »: erase the machine's disk and start fresh (asks
   first).
 
+![The « Terminal » drawer under the composer: tabs, the machine switch, its state, « Réglages » and « Réinitialiser »](../images/terminal.png)
+
 ## What the assistant does with it
 
 Ask « clone ce dépôt et lance les tests », « installe jq », « génère un

@@ -19,6 +19,10 @@ as it goes; its tool calls appear as small cards (« Lecture web »,
 « Publication du site », …) between its texts. While it works, a small
 dot at the bottom shows it is busy.
 
+![A question, the « Lecture web » tool card (done), then the answer](../images/tool-card.png)
+
+*Click a tool card to see the detail of the call.*
+
 **Write while it works.** A message sent during a run is not lost and
 does not interrupt a tool in the middle: « Envoyer maintenant » queues it
 and the assistant reads it at its next step (« Sera lu à la prochaine
@@ -53,7 +57,11 @@ credit.
 
 ## The side panel (« Infos »)
 
-Open it from the top bar. It shows:
+Open it from the top bar.
+
+![The side panel « Infos »: state, sharing, steps, AI credit, links, files and « Affichage des actions »](../images/side-panel.png)
+
+It shows:
 
 - the run's **state**: in progress (with the current action), waiting
   for your confirmation (with a link to each), messages waiting for the
