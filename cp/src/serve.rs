@@ -291,7 +291,9 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, url: &str, i
                         "github": { "repo": format!("{}/{}", ctx.cfg.github.org, ctx.repo_name(id)), "error": gh.error },
                         "github_app": crate::gh_app::view(ctx, &cf),
                         // The team's own AI providers (never a key).
-                        "ai": team_llm::view(ctx, id, &cf) }),
+                        "ai": team_llm::view(ctx, id, &cf),
+                        // The team pays its AI itself (what wgd-llm is told: no credit).
+                        "own_llm": ctx.own_llm(id) }),
             )
         }
         // The team's own AI providers (cp/src/team_llm.rs): the models of a

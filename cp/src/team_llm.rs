@@ -276,7 +276,9 @@ pub fn edit(text: &str, e: &Edit) -> Result<String> {
                 }
             };
             t["kind"] = toml_edit::value(p.kind.as_str());
-            opt_str(t, "url", &p.url);
+            // As checked: no trailing slash.
+            let url = TeamProvider::opt(&p.url).map(valid_url).transpose()?;
+            opt_str(t, "url", &url);
             opt_str(t, "region", &p.region);
             opt_str(t, "api_version", &p.api_version);
         }
