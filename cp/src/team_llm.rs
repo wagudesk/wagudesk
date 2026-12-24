@@ -498,7 +498,7 @@ pub fn view(ctx: &Ctx, id: &str, cf: &crate::CustomerFile) -> Value {
         .iter()
         .map(|p| {
             let url = p.base_url().unwrap_or_default();
-            json!({ "id": p.id, "kind": p.kind, "label": p.preset().map(|x| x.label).unwrap_or("?"), "url": url, "host": endpoint_check::host_of(&url),
+            json!({ "id": p.id, "kind": p.kind, "label": p.preset().map(|x| x.label).unwrap_or("?"), "url": url, "url_set": p.url, "host": endpoint_check::host_of(&url),
                     "region": p.region, "api_version": p.api_version, "key_set": secrets::exists(&ctx.provider_key_path(id, &p.id)),
                     "check": c["providers"].get(&p.id).cloned().unwrap_or(Value::Null), "used_by": usage.used_by(&p.id) })
         })

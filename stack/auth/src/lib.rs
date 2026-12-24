@@ -252,6 +252,7 @@ pub async fn main() -> Result<()> {
         .route("/api/password", post(api::password))
         .route("/api/team/{id}", get(api::team))
         .route("/api/team/{id}/github/repos", get(api::github_repos))
+        .route("/api/team/{id}/ai/models", get(api::ai_models))
         .route("/api/team/{id}/{*action}", post(api::team_act))
         .route("/github/callback", get(api::github_callback))
         .route("/api/admin", get(api::admin))

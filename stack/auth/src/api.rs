@@ -12,7 +12,9 @@
 //!   it has passwords, the form's token; `POST /api/password`.
 //! - `GET /api/team/<id>`, `POST /api/team/<id>/<action>` (buy, model,
 //!   members, members/remove, members/role, members/github, byok,
-//!   byok/remove, secrets, secrets/remove, sites, sites/remove): the team's
+//!   byok/remove, secrets, secrets/remove, sites, sites/remove, ai/providers,
+//!   ai/providers/remove, ai/test, ai/usage, ai/wagudesk), `GET
+//!   /api/team/<id>/ai/models?provider=`: the team's
 //!   admins and the superadmins.
 //! - `GET /api/admin?team=&task=`, `POST /api/admin/{credit,model,settings,create}`:
 //!   superadmins (settings and create through wgd-cp, as tasks).
@@ -264,6 +266,25 @@ async fn cp_team(app: &App, id: &str, email: &str) -> Option<Value> {
 /// wgd-cp's refusal as a fixed code (its message is not shown as is).
 fn code_of(status: u16, v: &Value) -> &'static str {
     let m = v.get("error").and_then(Value::as_str).unwrap_or("");
+    // The team's own AI providers (cp/src/team_llm.rs): "ai <code>: …".
+    if let Some(rest) = m.strip_prefix("ai ") {
+        let code = rest.split(':').next().unwrap_or("");
+        return match code {
+            "id" => "ai-id",
+            "kind" => "ai-kind",
+            "url" => "ai-url",
+            "region" => "ai-region",
+            "version" => "ai-version",
+            "key" => "ai-key",
+            "notallowed" => "ai-notallowed",
+            "noprovider" => "ai-noprovider",
+            "inuse" => "ai-inuse",
+            "usage" => "ai-usage",
+            "nochange" => "ai-nochange",
+            "list" => "ai-list",
+            _ => "cp",
+        };
+    }
     match status {
         409 if m.contains("being created") => "creating",
         409 => "busy",
@@ -459,6 +480,30 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
             tracing::info!(email, team = id, "manage: team key (BYOK) removed");
             cp_act(&app, &id, "/byok/remove", json!({ "by": email })).await
         }
+        // The team's own AI providers (cp/src/team_llm.rs); a key is never logged.
+        "ai/providers" => {
+            tracing::info!(email, team = id, provider = s(&b, "id"), kind = s(&b, "kind"), "manage: AI provider set");
+            let body = json!({ "by": email, "id": s(&b, "id"), "kind": s(&b, "kind"), "url": s(&b, "url"), "region": s(&b, "region"), "api_version": s(&b, "api_version"), "key": s(&b, "key") });
+            cp_act(&app, &id, "/ai/providers", body).await
+        }
+        "ai/providers/remove" => {
+            tracing::info!(email, team = id, provider = s(&b, "id"), "manage: AI provider removed");
+            cp_act(&app, &id, "/ai/providers/remove", json!({ "by": email, "id": s(&b, "id") })).await
+        }
+        "ai/test" => {
+            tracing::info!(email, team = id, provider = s(&b, "provider"), model = s(&b, "model"), "manage: AI provider tested");
+            cp_act(&app, &id, "/ai/test", json!({ "by": email, "provider": s(&b, "provider"), "model": s(&b, "model") })).await
+        }
+        "ai/usage" => {
+            let tasks: Vec<String> = b.get("tasks").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|x| x.trim().to_string()).collect()).unwrap_or_default();
+            tracing::info!(email, team = id, chat = s(&b, "chat"), "manage: AI usages");
+            let body = json!({ "by": email, "chat": s(&b, "chat"), "images": s(&b, "images"), "dictation": s(&b, "dictation"), "tasks": tasks, "fallback": s(&b, "fallback") });
+            cp_act(&app, &id, "/ai/usage", body).await
+        }
+        "ai/wagudesk" => {
+            tracing::info!(email, team = id, "manage: back to wagudesk's AI credit");
+            cp_act(&app, &id, "/ai/wagudesk", json!({ "by": email })).await
+        }
         "secrets" => {
             // The value is never logged, nor trimmed (a password may end with a space).
             let value = b.get("value").and_then(Value::as_str).unwrap_or("");
@@ -516,6 +561,26 @@ pub async fn github_repos(State(app): St, h: HeaderMap, Path(id): Path<String>) 
         Err(r) => return r,
     };
     match cp(&app, reqwest::Method::GET, &format!("/v1/teams/{}/github/repos?by={}", enc(&id), enc(&email)), None).await {
+        Ok((200, v)) => ok(v),
+        Ok((code, v)) => err(if code == 502 { 502 } else { code }, code_of(code, &v)),
+        Err(_) => err(502, "cp"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ModelsQ {
+    #[serde(default)]
+    provider: String,
+}
+
+/// GET /api/team/<id>/ai/models?provider=: a provider's models, listed by
+/// wgd-cp with the team's stored key (the key never comes here).
+pub async fn ai_models(State(app): St, h: HeaderMap, Path(id): Path<String>, Query(q): Query<ModelsQ>) -> Response {
+    let email = match team_admin(&app, &h, &id) {
+        Ok(e) => e,
+        Err(r) => return r,
+    };
+    match cp(&app, reqwest::Method::GET, &format!("/v1/teams/{}/ai/models?by={}&provider={}", enc(&id), enc(&email), enc(&q.provider)), None).await {
         Ok((200, v)) => ok(v),
         Ok((code, v)) => err(if code == 502 { 502 } else { code }, code_of(code, &v)),
         Err(_) => err(502, "cp"),
@@ -672,7 +737,7 @@ pub async fn admin_act(State(app): St, h: HeaderMap, Path(action): Path<String>,
         "settings" => {
             tracing::info!(email, team, "superadmin page: team settings");
             let mut body = json!({ "by": email });
-            for k in ["name", "modules", "monthly_usd", "sites_max"] {
+            for k in ["name", "modules", "monthly_usd", "sites_max", "byok"] {
                 if let Some(v) = b.get(k) {
                     body[k] = v.clone();
                 }

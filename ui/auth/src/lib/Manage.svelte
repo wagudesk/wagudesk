@@ -8,6 +8,7 @@
   import { actionLabel } from './messages.js'
   import TeamGithub from './TeamGithub.svelte'
   import TeamSites from './TeamSites.svelte'
+  import TeamAi from './TeamAi.svelte'
 
   let { cp, act, busy = false, install = null, team = '' } = $props()
 
@@ -109,7 +110,10 @@
 <TeamSites {cp} {act} {off} />
 <TeamGithub {cp} {install} {act} {off} {team} />
 
-{#if cp.endpoint}
+{#if cp.ai?.allowed}
+  <!-- Allowed by a superadmin: the team's own AI providers, in place of the older single key. -->
+  <TeamAi {cp} {act} {off} {team} />
+{:else if cp.endpoint}
   <section class="panel">
     <h2>Modèle IA <span class="pill pos">celui de l'équipe</span></h2>
     <p class="hint">L'assistant utilise le point d'accès de l'équipe : <b>{cp.endpoint.host}</b>, modèle <b>{cp.endpoint.model}</b>. Les messages, pièces jointes et résultats d'outils partent là et nulle part ailleurs : s'il ne répond pas, l'assistant s'arrête au lieu de changer de fournisseur. Pas de crédit wagudesk ; {cp.endpoint.vision === false ? "ce modèle ne lit pas les images." : cp.endpoint.vision ? 'il lit les images.' : 'lecture des images non vérifiée.'} Pour le changer, demandez à wagudesk.</p>

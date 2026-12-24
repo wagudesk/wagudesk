@@ -48,6 +48,8 @@
     <div><span>Crédit en plus</span><b>{usd(t.extra_left)}</b><small>gardé jusqu'à épuisement</small></div>
     <div><span>Dépensé au total</span><b>{usd(t.used_total)}</b><small>depuis la création de l'équipe</small></div>
   </div>
+{:else if t?.byok && team.cp?.ai?.active}
+  <div class="stats one"><div><span>Modèles IA</span><b>Fournisseurs de l'équipe</b><small>conversation : {team.cp.ai.usage?.chat} · l'IA est facturée directement par les fournisseurs de l'équipe, sans crédit wagudesk</small></div></div>
 {:else if t?.byok && team.cp?.endpoint}
   <div class="stats one"><div><span>Modèle IA</span><b>{team.cp.endpoint.host}</b><small>le point d'accès de l'équipe ({team.cp.endpoint.model}) : les requêtes partent là et nulle part ailleurs, sans crédit wagudesk</small></div></div>
 {:else if t?.byok}

@@ -43,6 +43,19 @@ export function errorText(code, domains = '', max = 50) {
     case 'pay': return "La page de paiement n'a pas pu s'ouvrir : rien n'a été débité. Réessayez dans un instant."
     case 'amount': return `Montant invalide : de 1 à ${max} $.`
     case 'network': return 'Le serveur ne répond pas : vérifiez la connexion et réessayez.'
+    // The team's own AI providers (cp/src/team_llm.rs).
+    case 'ai-id': return 'Nom invalide : minuscules, chiffres et tirets, 32 au plus.'
+    case 'ai-kind': return 'Type de fournisseur inconnu.'
+    case 'ai-url': return "Adresse invalide ou manquante : https://…, ou http:// seulement vers une adresse privée (réseau local, VPN)."
+    case 'ai-region': return 'Région invalide (par exemple eu-central-1).'
+    case 'ai-version': return "Version d'API invalide (par exemple 2024-10-21)."
+    case 'ai-key': return 'Ce fournisseur demande une clé (une ligne, sans espace).'
+    case 'ai-notallowed': return "Les fournisseurs d'IA de l'équipe ne sont pas autorisés pour cette équipe : demandez à wagudesk."
+    case 'ai-noprovider': return "Ce fournisseur n'existe plus : rechargez la page."
+    case 'ai-inuse': return "Ce fournisseur sert encore à un usage : choisissez-en un autre pour cet usage d'abord."
+    case 'ai-usage': return "Usages incomplets : le modèle de conversation est requis, et chaque usage doit être sur un fournisseur de l'équipe."
+    case 'ai-nochange': return "L'équipe utilise déjà le crédit wagudesk."
+    case 'ai-list': return "La liste des modèles n'a pas pu être lue (clé refusée ou fournisseur injoignable) : saisissez le nom du modèle, ou testez le fournisseur."
     default: return "Le changement n'a pas abouti : réessayez dans un instant."
   }
 }
@@ -64,11 +77,26 @@ export const ACTIONS = {
   'secret.remove': "Secret de l'équipe supprimé",
   'site.add': 'Nouveau site',
   'site.remove': "Retrait d'un site",
+  'ai.provider.set': 'Fournisseur IA enregistré',
+  'ai.provider.remove': 'Fournisseur IA retiré',
+  'ai.test': "Test d'un fournisseur IA",
+  'ai.usage': "Modèles IA de l'équipe",
+  'ai.wagudesk': 'Retour au crédit wagudesk',
 }
 export const actionLabel = (a) => ACTIONS[a] ?? a ?? ''
 
 /** Why a task failed, in words. */
 export function failure(e = '') {
+  // The team's own AI providers (cp/src/team_llm.rs, endpoint_check.rs).
+  if (e.startsWith('ai notallowed')) return "Les fournisseurs d'IA de l'équipe ne sont pas autorisés pour cette équipe."
+  if (e.startsWith('ai vision')) return "Ce modèle ne lit pas les images : choisissez-en un autre pour « Images », ou aucun."
+  if (e.startsWith('ai audio')) return "Ce modèle ne prend pas l'audio : choisissez-en un autre pour « Dictée », ou aucun."
+  if (/refused the key/.test(e) && !e.includes('OpenRouter refused')) return 'Le fournisseur a refusé la clé : vérifiez-la (elle doit être active, avec les droits nécessaires) et recommencez.'
+  if (/cannot be reached|did not answer/.test(e)) return "Le fournisseur ne répond pas : vérifiez l'adresse, et qu'il est joignable depuis le serveur de wagudesk."
+  if (/cannot call tools|instead of calling the test tool/.test(e)) return "Ce modèle n'appelle pas d'outils : l'assistant agit uniquement par des outils. Choisissez un autre modèle, ou activez les appels d'outils sur votre serveur."
+  if (/no model .* here|no chat\/completions for|no messages for/.test(e)) return "Ce modèle n'est pas proposé par ce fournisseur : vérifiez son nom."
+  if (/plain http only to a private address/.test(e)) return 'Adresse refusée : https://, ou http:// seulement vers une adresse privée (réseau local, VPN).'
+  if (/needs a key/.test(e)) return 'Ce fournisseur demande une clé.'
   if (e.includes('OpenRouter')) return "OpenRouter n'a pas accepté la clé : vérifiez-la (elle doit être active) et recommencez."
   if (e.includes('back as it was')) return "Le service n'a pas redémarré avec la nouvelle valeur : rien n'a changé, recommencez dans un instant."
   if (e.includes('push refused')) return "Le dépôt de l'équipe a changé entre-temps : rien n'a été modifié, recommencez."
