@@ -26,6 +26,8 @@ flowchart LR
 
 - [Developing wagudesk from wagudesk](self-development.md): the wagulu
   assistant as a developer (CI runner, merge and release from the chat).
+- [The team's AI providers (BYOK)](llm-providers.md): design of the
+  admin-configured providers and models per usage.
 - [Contributing](contributing.md): set up, build, test, conventions,
   where to write documentation.
 
