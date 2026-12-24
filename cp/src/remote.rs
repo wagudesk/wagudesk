@@ -256,7 +256,10 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     t.next("env", "customer.env, secrets.env, deploy key (0600, over ssh stdin)");
     let portable = crate::portable_env(&fs::read_to_string(ctx.env_file(id))?);
     let mut env = ctx.env_with_dirs(&portable, &rc);
-    // The LLM slot (wagudesk.toml [llm]); its key in secrets.env.
+    // The team's own AI providers: an invalid [llm] deploys nothing.
+    ctx.team_llm(id)?;
+    // The LLM slot (wagudesk.toml [llm], or the team's providers); its key
+    // in secrets.env, the team's providers' keys in llm-keys.env.
     for (k, v) in ctx.llm_env(id, true) {
         env.push_str(&format!("{k}={v}\n"));
     }
@@ -316,6 +319,7 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
     }
     put_private(ctx, &format!("customers/{id}/customer.env"), &env)?;
     put_private(ctx, &format!("customers/{id}/secrets.env"), &secrets_env(ctx, id, &Secrets { doli_key, accounts, dns_token, llm_service_key })?)?;
+    put_private(ctx, &format!("customers/{id}/llm-keys.env"), &ctx.team_llm_keys(id))?;
     put_private(ctx, &format!("customers/{id}/git/deploy_key"), &deploy_key(ctx, id)?)?;
     // wgd-agent's members (MCP bearers) and servers.
     ctx.push_agent_files(id)?;
@@ -401,7 +405,7 @@ pub(crate) struct Secrets {
 fn secrets_env(ctx: &Ctx, id: &str, s: &Secrets) -> Result<String> {
     let key = ctx.llm_key(id)?;
     Ok(format!(
-        "LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={}\nDNS_TOKEN={}\nWGD_LLM_KEY={}\nTELEGRAM_BOT_TOKEN={}\nMQTT_PASSWORD={}\nSHOT_KEY={}\n",
+        "LLM_API_KEY={key}\nDOLIBARR_API_KEY={}\nMAIL_ACCOUNTS={}\nDNS_TOKEN={}\nWGD_LLM_KEY={}\nTELEGRAM_BOT_TOKEN={}\nMQTT_PASSWORD={}\nSHOT_KEY={}\nVISION_API_KEY={}\n",
         s.doli_key.clone().unwrap_or_default(),
         s.accounts,
         s.dns_token,
@@ -411,7 +415,9 @@ fn secrets_env(ctx: &Ctx, id: &str, s: &Secrets) -> Result<String> {
         // The broker's password ([modules] mqtt), the same way.
         ctx.mqtt_password(id),
         // mcp-site's key for wgd-shot ([modules] shot; empty when off).
-        ctx.shot_key(id)?
+        ctx.shot_key(id)?,
+        // mcp-site's image_read on the team's images provider (team_llm.rs).
+        ctx.team_vision_key(id)
     ))
 }
 
@@ -422,6 +428,7 @@ pub fn push_llm(ctx: &Ctx, id: &str) -> Result<()> {
     if !ctx.cdir(id).join("deployed").exists() {
         bail!("{id} is not deployed");
     }
+    ctx.team_llm(id)?;
     let (_, doli_key) = ctx.compta_env(id)?;
     let (_, accounts) = ctx.mail_env(id)?;
     let (_, dns_token) = ctx.dns_env(id)?;
@@ -445,6 +452,8 @@ pub fn push_llm(ctx: &Ctx, id: &str) -> Result<()> {
     }
     put_private(ctx, &format!("customers/{id}/customer.env"), &out)?;
     put_private(ctx, &format!("customers/{id}/secrets.env"), &secrets_env(ctx, id, &Secrets { doli_key, accounts, dns_token, llm_service_key })?)?;
+    // The team's own providers' keys: the agent's env_file (team_llm.rs).
+    put_private(ctx, &format!("customers/{id}/llm-keys.env"), &ctx.team_llm_keys(id))?;
     // Recreated only when their configuration changed.
     run(ssh(ctx, &compose_remote(ctx, id, "up -d --no-build --no-deps agent mcp-site mcp-llm")))?;
     println!("  {id}: LLM key and model applied (agent, mcp-site, mcp-llm)");

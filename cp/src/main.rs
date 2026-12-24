@@ -25,6 +25,7 @@ mod docs;
 mod endpoint_check;
 mod mail;
 mod otel;
+mod providers;
 mod remote;
 mod secrets;
 mod release;
@@ -34,6 +35,7 @@ mod shards;
 mod shot;
 mod sites;
 mod team;
+mod team_llm;
 mod team_ops;
 mod team_config;
 mod util;
@@ -258,6 +260,19 @@ enum Command {
         #[arg(long, global = true)]
         remote: bool,
     },
+    /// The team's own AI providers (cp/src/team_llm.rs,
+    /// docs/developers/llm-providers.md), with customer.toml [llm] byok.
+    Ai {
+        id: String,
+        #[command(subcommand)]
+        cmd: AiCommand,
+        /// Who acts (the commit's author, the team's history).
+        #[arg(long, global = true)]
+        by: Option<String>,
+        /// Apply to the deployed stack (else the local one).
+        #[arg(long, global = true)]
+        remote: bool,
+    },
     /// A team for the superadmins (cp/src/team.rs): `create` (new-customer
     /// with its first admin, then with --remote deploy, sign-ins, MCP) or
     /// `set` (name, modules, monthly allowance: a commit, then deployed again).
@@ -421,6 +436,53 @@ enum ByokCommand {
 }
 
 #[derive(Subcommand)]
+enum AiCommand {
+    /// Add or replace a provider, its key on stdin (checked: the models
+    /// listed with it). Empty stdin with --keep-key: the kept key stays.
+    ProviderSet {
+        pid: String,
+        /// openrouter, openai, anthropic, gemini, mistral, infomaniak, groq,
+        /// mammouth, azure, bedrock or openai-compatible.
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long)]
+        api_version: Option<String>,
+        #[arg(long)]
+        keep_key: bool,
+    },
+    /// Remove a provider (refused while a usage points to it) and its key.
+    ProviderRemove { pid: String },
+    /// The provider's models (JSON), listed with its key.
+    Models { pid: String },
+    /// Check the provider and, with --model, a tool call, an image, audio.
+    Test {
+        pid: String,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Which provider and model for each usage (`<provider>:<model>`),
+    /// checked, then in use: wagudesk's credit off.
+    Usage {
+        #[arg(long)]
+        chat: String,
+        #[arg(long, default_value = "")]
+        images: String,
+        #[arg(long, default_value = "")]
+        dictation: String,
+        #[arg(long, value_delimiter = ',')]
+        tasks: Vec<String>,
+        #[arg(long, default_value = "")]
+        fallback: String,
+    },
+    /// Back to wagudesk's models and credit (the providers kept, unused).
+    Wagudesk,
+}
+
+#[derive(Subcommand)]
 enum SiteCommand {
     /// A new site from the basic template (up to the team's limit).
     Add {
@@ -472,6 +534,10 @@ enum TeamCommand {
         /// (customer.toml [llm] fallback; docs/BACKLOG.md 14).
         #[arg(long)]
         llm_fallback: Option<String>,
+        /// on|off: the team may use its own AI providers (customer.toml
+        /// [llm] byok; off: back on wagudesk's credit at once).
+        #[arg(long)]
+        byok: Option<String>,
     },
     /// On the deployed stack (--remote), what the superadmin page's
     /// « Opérations » run (cp/src/team_ops.rs): deploy, sync-users,
@@ -1170,6 +1236,16 @@ impl Ctx {
         for (k, v) in self.llm_env(id, false) {
             c = c.env(k, v);
         }
+        // The team's own providers' keys (team_llm.rs): the agent's
+        // env_file, written when it is (re)created; /dev/null before.
+        let keys = std::path::PathBuf::from(team_llm::keys_file(self, id, false));
+        if with_llm_key {
+            util::write_private_replace(&keys, &self.team_llm_keys(id))?;
+            c = c.env("VISION_API_KEY", self.team_vision_key(id));
+        }
+        if !keys.exists() {
+            c = c.env("LLM_KEYS_ENV", "/dev/null");
+        }
         // mcp-llm (usage only locally: no wgd-llm).
         let (llm_mcp, llm_key) = self.llm_mcp_env(id, false)?;
         for (k, v) in llm_mcp {
@@ -1260,7 +1336,9 @@ impl Ctx {
     /// else empty (the agent's default, on OpenRouter).
     fn voice_env(&self, id: &str) -> Vec<(&'static str, String)> {
         let on = self.customer_file(id).ok().is_some_and(|cf| cf.modules.voice);
-        let model = if on { self.llm_endpoint(id).map(|e| e.model).unwrap_or_default() } else { String::new() };
+        // The team's own providers: the dictation usage (team_llm.rs).
+        let own = || self.team_voice_model(id).or_else(|| self.llm_endpoint(id).map(|e| e.model));
+        let model = if on { own().unwrap_or_default() } else { String::new() };
         vec![("VOICE", if on { "on" } else { "off" }.into()), ("VOICE_MODEL", model)]
     }
     /// Accounting (mcp-compta): COMPTA_IP (.14 of the customer's network) and,
@@ -1453,6 +1531,8 @@ fn main() -> Result<()> {
             // a team made here could take the number of one made there.
             Command::Site { cmd: Some(SiteCommand::List), .. } => false,
             Command::Site { cmd: Some(_), remote, .. } => *remote,
+            // The providers' keys and checks are the server's (its vault).
+            Command::Ai { .. } => true,
             Command::SetPassword { .. } | Command::MailPassword { .. } | Command::DnsToken { .. } | Command::Llm { .. } | Command::Site { .. } | Command::NewCustomer { .. } => true,
             Command::Deploy { id, remote_build, dry_run, .. } if !dry_run => {
                 if *remote_build {
@@ -1568,6 +1648,27 @@ fn main() -> Result<()> {
         }
         Command::Byok { id, cmd: ByokCommand::SetEndpoint, by, remote } => team::endpoint_cmd(&ctx, &id, &by.unwrap_or_else(operator), remote),
         Command::Byok { id, cmd, by, remote } => team::byok_cmd(&ctx, &id, matches!(cmd, ByokCommand::Set), &by.unwrap_or_else(operator), remote),
+        Command::Ai { id, cmd, by, remote } => {
+            let by = by.unwrap_or_else(operator);
+            let opt = |o: Option<String>| o.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            match cmd {
+                AiCommand::ProviderSet { pid, kind, url, region, api_version, keep_key } => {
+                    let p = team_llm::TeamProvider { id: pid, kind, url: opt(url), region: opt(region), api_version: opt(api_version) };
+                    team_llm::cmd(&ctx, &id, "ai.provider.set", &by, team_llm::provider_set(&ctx, &id, &p, keep_key, &by, remote))
+                }
+                AiCommand::ProviderRemove { pid } => team_llm::cmd(&ctx, &id, "ai.provider.remove", &by, team_llm::provider_remove(&ctx, &id, &pid, &by)),
+                AiCommand::Models { pid } => {
+                    println!("{}", serde_json::to_string_pretty(&team_llm::models(&ctx, &id, &pid)?)?);
+                    Ok(())
+                }
+                AiCommand::Test { pid, model } => team_llm::cmd(&ctx, &id, "ai.test", &by, team_llm::test(&ctx, &id, &pid, model.as_deref())),
+                AiCommand::Usage { chat, images, dictation, tasks, fallback } => {
+                    let u = team_llm::Usage { chat: chat.trim().into(), images: images.trim().into(), dictation: dictation.trim().into(), tasks: tasks.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(), fallback: fallback.trim().into() };
+                    team_llm::cmd(&ctx, &id, "ai.usage", &by, team_llm::usage(&ctx, &id, &u, &by, remote))
+                }
+                AiCommand::Wagudesk => team_llm::cmd(&ctx, &id, "ai.wagudesk", &by, team_llm::wagudesk(&ctx, &id, &by, remote)),
+            }
+        }
         Command::Team { id, cmd, by, remote } => {
             let by = by.unwrap_or_else(operator);
             match cmd {
@@ -1575,9 +1676,15 @@ fn main() -> Result<()> {
                     let admin = admin.as_deref().zip(admin_name.as_deref());
                     team::create_cmd(&ctx, &id, &name, &domain, admin, memory, &by, remote)
                 }
-                TeamCommand::Set { name, modules, monthly_usd, sites_max, memory, llm_fallback } => {
+                TeamCommand::Set { name, modules, monthly_usd, sites_max, memory, llm_fallback, byok } => {
                     let mut s = team_settings(name, &modules, monthly_usd.as_deref())?;
                     s.memory = memory;
+                    s.byok = match byok.as_deref() {
+                        None => None,
+                        Some("on" | "true") => Some(true),
+                        Some("off" | "false") => Some(false),
+                        Some(x) => bail!("--byok {x:?}: on or off"),
+                    };
                     s.llm_fallback = llm_fallback.map(|f| Some(f.trim().to_string()).filter(|f| f != "none" && !f.is_empty()));
                     s.sites_max = match sites_max.as_deref() {
                         None => None,

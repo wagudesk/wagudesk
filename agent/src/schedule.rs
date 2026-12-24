@@ -531,8 +531,9 @@ pub fn parse(path: &str, text: &str, repo_login: Option<&str>) -> Result<Def, St
             "subject" => subject = Some(v.to_string()).filter(|x| !x.is_empty()),
             "model" if v.is_empty() => {}
             "model" => {
-                if v.len() > 64 || !v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-                    return Err(format!("{path}: model: the short name of one of the team's models (e.g. `model: mistral`)"));
+                // `:` and `/`: a team's own `provider:model` (providers.rs).
+                if v.len() > 200 || !v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@".contains(c)) {
+                    return Err(format!("{path}: model: the name of one of the team's models (e.g. `model: mistral`, or `provider:model` on the team's own providers)"));
                 }
                 model = Some(v.to_ascii_lowercase());
             }

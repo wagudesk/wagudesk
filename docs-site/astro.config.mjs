@@ -69,6 +69,7 @@ if (blocks.length) {
             'developers/self-development',
             'developers/llm-providers',
             'developers/superadmin-parity',
+            'developers/deployments',
             'project',
             { label: 'How wagudesk works', slug: 'map-wagudesk' },
           ],

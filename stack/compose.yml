@@ -85,6 +85,11 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       # (the operator's model; the team's own may not read images).
       VISION_MODEL: ${VISION_MODEL:-${LLM_MODEL:-}}
+      # The team's own images provider (customer.toml [llm.usage] images,
+      # set by wgd: JSON {id, kind, url, region, api_version, model}) and
+      # its key; empty: VISION_MODEL as above (docs/developers/llm-providers.md).
+      VISION_PROVIDER: ${VISION_PROVIDER:-}
+      VISION_API_KEY: ${VISION_API_KEY:-}
       ATTACH_ROOT: /attach
     volumes:
       - ${MCP_DIR:?}:/etc/wgd:ro
@@ -219,6 +224,10 @@ services:
     extends: { file: images.yml, service: agent }
     depends_on:
       postgres: { condition: service_healthy }
+    # The team's own AI providers' keys, LLM_KEY_<ID> (0600, written by wgd:
+    # compose cannot list variables whose names it does not know); empty
+    # when the team uses wagudesk's credit (docs/developers/llm-providers.md).
+    env_file: ${LLM_KEYS_ENV:-/dev/null}
     environment:
       RUST_LOG: info,wgd_agent=info
       DATABASE_URL: postgres://wagudesk:${POSTGRES_PASSWORD}@postgres:5432/wagudesk?sslmode=require
@@ -246,6 +255,11 @@ services:
       # 1: LLM_BASE_URL is the team's own endpoint (wgd byok set-endpoint):
       # the chat names it, no cost counted (docs/SELF-HOSTING.md).
       LLM_OWN: ${LLM_OWN:-}
+      # The team's own AI providers (customer.toml [[llm.providers]] and
+      # [llm.usage], with [llm] byok; set by wgd): JSON, no key (the keys:
+      # env_file above); empty: wagudesk's credit, as above.
+      AGENT_LLM_PROVIDERS: ${AGENT_LLM_PROVIDERS:-}
+      AGENT_LLM_USAGE: ${AGENT_LLM_USAGE:-}
       # Code workspace: on/off (customer.toml [modules] code). What the VM may
       # never reach besides private ranges: this server's public names. The
       # team's repositories in the VM: git.internal -> mcp-git (tokens from

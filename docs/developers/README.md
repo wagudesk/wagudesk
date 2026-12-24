@@ -30,6 +30,8 @@ flowchart LR
   admin-configured providers and models per usage.
 - [Everything wgd does for a team, from the superadmin page](superadmin-parity.md):
   design of the superadmin page's parity with `wgd`.
+- [The product and its deployments](deployments.md): what stays in this
+  repository, what each installation keeps in its own.
 - [Contributing](contributing.md): set up, build, test, conventions,
   where to write documentation.
 
