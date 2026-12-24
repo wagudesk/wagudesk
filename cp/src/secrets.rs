@@ -345,6 +345,110 @@ pub fn load(b: &Bundle, only_changed: bool) -> Result<(usize, usize)> {
     Ok((w, same))
 }
 
+/// Two secret values alike (gopass may add or drop the trailing newline).
+fn same_secret(a: &str, b: &str) -> bool {
+    a == b || a.trim_end_matches('\n') == b.trim_end_matches('\n')
+}
+
+/// `wgd secrets migrate-paths [--dry-run]`: each of wgd's own secrets
+/// (config::SECRET_DEFAULTS) whose configured path is outside
+/// `<prefix>/` is copied to its default path, read back and compared; then
+/// its key is dropped from the deployment's wagudesk.toml (comments kept),
+/// the default now applying. Old entries are never removed: the `gopass rm`
+/// commands are printed.
+pub fn migrate_paths(ctx: &crate::Ctx, dry_run: bool) -> Result<()> {
+    use toml_edit::DocumentMut;
+    if vault().is_some() {
+        bail!("run it on the operator's machine (gopass), not on the server");
+    }
+    let dep = ctx.deployment.as_deref().context("no deployment (its wagudesk.toml is rewritten): --deployment <dir> or WGD_DEPLOYMENT=<dir>")?;
+    let file = dep.join("wagudesk.toml");
+    let mut doc: DocumentMut = fs::read_to_string(&file)?.parse().with_context(|| format!("parse {}", file.display()))?;
+    let merged: toml::Table = toml::from_str(&ctx.toml)?;
+    let prefix = ctx.cfg.gopass.prefix.trim_end_matches('/');
+    let under = format!("{prefix}/");
+    let (mut dropped, mut old_paths, mut skipped) = (0, Vec::new(), 0);
+    println!("secret paths under {under}{}", if dry_run { " (dry run: nothing changes)" } else { "" });
+    for (tables, key, rest) in crate::config::SECRET_DEFAULTS {
+        let name = format!("[{}] {key}", tables.join("."));
+        let mut t = Some(&merged);
+        for n in *tables {
+            t = t.and_then(|t| t.get(*n)).and_then(toml::Value::as_table);
+        }
+        // Not set: its default applies already.
+        let Some(old) = t.and_then(|t| t.get(*key)).and_then(toml::Value::as_str).filter(|s| !s.is_empty()) else { continue };
+        let new = crate::config::default_secret(prefix, rest);
+        let mut tl = Some(doc.as_table_mut() as &mut dyn toml_edit::TableLike);
+        for n in *tables {
+            tl = tl.and_then(|t| t.get_mut(n)).and_then(toml_edit::Item::as_table_like_mut);
+        }
+        let in_dep = tl.as_ref().is_some_and(|t| t.contains_key(key));
+        if old == new {
+            if in_dep {
+                println!("  {name}: {old} is the default: {}", if dry_run { "the key would be dropped" } else { "key dropped" });
+                if !dry_run {
+                    tl.expect("table").remove(key);
+                    dropped += 1;
+                }
+            }
+            continue;
+        }
+        if old.starts_with(&under) {
+            println!("  {name}: {old} (under the prefix, not the default: kept)");
+            continue;
+        }
+        if !in_dep {
+            println!("  {name}: {old} is set by the product's wagudesk.toml, not the deployment's: skipped");
+            skipped += 1;
+            continue;
+        }
+        let Ok(value) = get_full(old) else {
+            println!("  {name}: {old} is not in gopass: skipped");
+            skipped += 1;
+            continue;
+        };
+        let there = get_full(&new).ok();
+        if there.as_deref().is_some_and(|t| !same_secret(t, &value)) {
+            println!("  {name}: {new} already holds another value: skipped (compare them by hand)");
+            skipped += 1;
+            continue;
+        }
+        if dry_run {
+            println!("  {name}: {old} would be copied to {new}, the key dropped from {}", file.display());
+            continue;
+        }
+        if there.is_none() {
+            put(&new, &value)?;
+        }
+        let back = get_full(&new).with_context(|| format!("read back {new}"))?;
+        if !same_secret(&back, &value) {
+            bail!("{new}: what was written differs from {old} (nothing rewritten for {name}; check gopass)");
+        }
+        tl.expect("table").remove(key);
+        dropped += 1;
+        old_paths.push(old.to_string());
+        println!("  {name}: {old} -> {new} (copied, read back: the same); key dropped");
+    }
+    if dropped > 0 {
+        let tmp = file.with_extension("toml.tmp");
+        fs::write(&tmp, doc.to_string())?;
+        fs::rename(&tmp, &file)?;
+        println!("{} rewritten ({dropped} key(s) dropped)", file.display());
+    } else if !dry_run {
+        println!("nothing to rewrite in {}", file.display());
+    }
+    if !old_paths.is_empty() {
+        println!("the old entries are kept; once everything works (wgd secrets migrate, a deploy), remove them:");
+        for p in &old_paths {
+            println!("  gopass rm {p}");
+        }
+    }
+    if skipped > 0 {
+        println!("{skipped} skipped (see above)");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,7 @@ mod agent;
 mod auth;
 mod backup;
 mod ci;
+mod config;
 mod gh;
 mod gh_app;
 mod gh_sync;
@@ -50,6 +51,11 @@ struct Cli {
     /// Path of the wagudesk main repo (default: found from the cwd).
     #[arg(long, global = true)]
     root: Option<PathBuf>,
+    /// The deployment's directory (its wagudesk.toml, merged over the
+    /// product's key by key; docs/operations/configuration.md). Default:
+    /// WGD_DEPLOYMENT. Ignored on the server ([server] local).
+    #[arg(long, global = true)]
+    deployment: Option<PathBuf>,
     /// Images: the Rust binaries in debug (dev profile), faster to build;
     /// tags end in -debug (deploy, images, auth up).
     #[arg(long, global = true)]
@@ -286,6 +292,12 @@ enum Command {
     Secrets {
         #[command(subcommand)]
         cmd: SecretsCommand,
+    },
+    /// The configuration as wgd resolves it (product + deployment).
+    #[command(hide = true)]
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCommand,
     },
     /// On the server: wgd-cp's API for wgd-auth's pages (cp/src/serve.rs).
     Serve,
@@ -536,9 +548,23 @@ enum SecretsCommand {
     /// On the server: a bundle (JSON, stdin) into the vault.
     #[command(hide = true)]
     Import,
+    /// wgd's own secrets ([github] token_gopass, …) moved under [gopass]
+    /// prefix to their default paths: copied, checked, the deployment's
+    /// wagudesk.toml rewritten; the old entries kept (`gopass rm` printed).
+    MigratePaths {
+        /// Print what it would do, change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// On the server: the vault as a bundle (JSON, stdout).
     #[command(hide = true)]
     Dump,
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// The merged configuration (keys sorted, secret paths resolved; no secret in it).
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -630,7 +656,10 @@ pub struct Config {
     pub llm: LlmCfg,
     pub stack: StackCfg,
     pub gopass: GopassCfg,
+    /// The deployment's (none in the product's file).
+    #[serde(default)]
     pub public: PublicCfg,
+    #[serde(default)]
     pub deploy: DeployCfg,
     #[serde(default)]
     pub auth: auth::AuthCfg,
@@ -681,9 +710,13 @@ fn default_cp_from() -> String {
 }
 #[derive(Deserialize)]
 pub struct GithubCfg {
+    /// The deployment's: required for anything on GitHub (Ctx::gh).
+    #[serde(default)]
     pub org: String,
     pub template_repo: String,
     pub repo_prefix: String,
+    /// Default (empty): <prefix>/github/token (config::fill_defaults).
+    #[serde(default)]
     pub token_gopass: String,
     /// Where the assistant's improvement notes go ("owner/repo"): the chat
     /// offers a prefilled new-issue link there (tools.json `issues_repo`).
@@ -716,9 +749,10 @@ pub struct StackCfg {
 pub struct GopassCfg {
     pub prefix: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct PublicCfg {
     /// Customer <id> is served at <id>.<domain>, its chat at chat-<id>.<domain>.
+    #[serde(default)]
     pub domain: String,
 }
 fn default_caddy_bin() -> String {
@@ -727,9 +761,12 @@ fn default_caddy_bin() -> String {
 
 #[derive(Deserialize)]
 pub struct DeployCfg {
-    /// SSH destination (a Host of ~/.ssh/config).
+    /// SSH destination (a Host of ~/.ssh/config): the deployment's; empty,
+    /// no server (commands that need one refuse, see needs_server).
+    #[serde(default)]
     pub ssh: String,
     /// Base directory on the server.
+    #[serde(default = "default_dir")]
     pub dir: String,
     /// Let's Encrypt account email (optional).
     #[serde(default)]
@@ -757,6 +794,15 @@ pub struct DeployCfg {
     /// wgd-cp's root on the server (its wagudesk.toml, stack/, .data/).
     #[serde(default = "default_cp_root")]
     pub cp_root: String,
+}
+impl Default for DeployCfg {
+    /// No [deploy] section: the same defaults as its fields'.
+    fn default() -> Self {
+        toml::from_str("").expect("defaults")
+    }
+}
+fn default_dir() -> String {
+    "/opt/wagudesk".into()
 }
 fn default_cp_root() -> String {
     "/opt/wagudesk/cp".into()
@@ -1085,6 +1131,10 @@ pub const MIN_PUBLIC_PASSWORD: usize = 16;
 pub struct Ctx {
     root: PathBuf,
     cfg: Config,
+    /// The merged wagudesk.toml (product + deployment), comments kept.
+    toml: String,
+    /// The deployment's directory, when one was merged.
+    deployment: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -1124,6 +1174,9 @@ impl Ctx {
         format!("{}{}", self.cfg.github.repo_prefix, id)
     }
     fn gh(&self) -> Result<gh::Github> {
+        if self.cfg.github.org.is_empty() {
+            bail!("[github] org is not set: the deployment's wagudesk.toml sets it (--deployment <dir> or WGD_DEPLOYMENT)");
+        }
         gh::Github::new(&self.cfg.github.org, secret_get(&self.cfg.github.token_gopass)?)
     }
     fn project(id: &str) -> String {
@@ -1353,11 +1406,12 @@ fn find_root(arg: Option<PathBuf>) -> Result<PathBuf> {
     }
     let mut d = std::env::current_dir()?;
     loop {
-        if d.join("wagudesk.toml").exists() {
+        // The product (its stack/ too): not a deployment's repository.
+        if d.join("wagudesk.toml").exists() && d.join("stack").is_dir() {
             return Ok(d);
         }
         if !d.pop() {
-            bail!("wagudesk.toml not found above the current directory (use --root)");
+            bail!("the wagudesk repository (wagudesk.toml, stack/) not found above the current directory (use --root)");
         }
     }
 }
@@ -1421,10 +1475,16 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let root = find_root(cli.root)?;
     images::set_debug(cli.debug);
-    let cfg: Config = toml::from_str(&fs::read_to_string(root.join("wagudesk.toml"))?)
-        .context("parse wagudesk.toml")?;
+    let deployment = cli.deployment.clone().or_else(|| std::env::var_os("WGD_DEPLOYMENT").map(PathBuf::from));
+    let config::Loaded { cfg, text, deployment } = config::load(&root, deployment)?;
     secrets::init(Some(cfg.server.vault.as_str()), Some(cfg.server.identity.as_str()));
-    let ctx = Ctx { root, cfg };
+    let ctx = Ctx { root, cfg, toml: text, deployment };
+    if !ctx.cfg.server.local && ctx.cfg.deploy.ssh.is_empty() && needs_server(&cli.cmd) {
+        bail!(
+            "no deployment: this command works on a server, and no [deploy] ssh is set. Give the deployment's directory \
+             (its wagudesk.toml): --deployment <dir> or WGD_DEPLOYMENT=<dir> (docs/operations/configuration.md)"
+        );
+    }
     // [deploy] cp, on the operator's machine: what changes the server goes
     // through wgd-cp.
     if ctx.cfg.deploy.cp && !ctx.cfg.server.local {
@@ -1588,10 +1648,19 @@ fn main() -> Result<()> {
                 secrets::init_vault(v, &identity, &operator)
             }
             SecretsCommand::Migrate => team::migrate(&ctx),
+            SecretsCommand::MigratePaths { dry_run } => secrets::migrate_paths(&ctx, dry_run),
             SecretsCommand::Export => team::export(&ctx),
             SecretsCommand::Import => team::import(),
             SecretsCommand::Dump => team::dump(),
         },
+        Command::Config { cmd: ConfigCommand::Show } => {
+            match &ctx.deployment {
+                Some(d) => println!("# product {}/wagudesk.toml + deployment {}/wagudesk.toml", ctx.root.display(), d.display()),
+                None => println!("# product {}/wagudesk.toml (no deployment)", ctx.root.display()),
+            }
+            print!("{}", config::show(&ctx.toml, &ctx.cfg)?);
+            Ok(())
+        }
         Command::Serve => serve::serve(ctx),
         Command::Server { cmd: ServerCommand::Install { step } } => server::install(&ctx, &step),
         Command::Ci { cmd } => match cmd {
@@ -1602,6 +1671,30 @@ fn main() -> Result<()> {
         Command::Release { teams, dry_run } => release::release(&ctx, &teams, dry_run, false),
         Command::EagerRelease { teams, dry_run } => release::release(&ctx, &teams, dry_run, true),
         Command::Pull { id } => run(Cmd::new("git").arg("-C").arg(ctx.ws(&id)).args(["pull", "--ff-only"]).gh_auth(&ctx.gh()?)),
+    }
+}
+
+/// The commands that act on the server (ssh, rsync, the server's wgd):
+/// they need a deployment ([deploy] ssh) on the operator's machine.
+fn needs_server(cmd: &Command) -> bool {
+    match cmd {
+        Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
+        Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } | Command::TeamConfig { remote, .. } => *remote,
+        Command::Site { cmd: None, .. } => true,
+        Command::Site { cmd: Some(SiteCommand::List), .. } => false,
+        Command::Site { remote, .. } => *remote,
+        Command::Deploy { .. } | Command::Edge | Command::Otel { .. } | Command::Ci { .. } | Command::Release { .. } | Command::EagerRelease { .. } => true,
+        Command::Images { cmd: ImagesCommand::Ship { dry_run } } => !dry_run,
+        Command::Images { cmd: ImagesCommand::Prune { .. } } => true,
+        Command::Docs { dry_run } => !dry_run,
+        Command::Auth { cmd: AuthCommand::Up { remote } } => *remote,
+        Command::Backup { cmd } => match cmd {
+            BackupCommand::Run { remote, .. } | BackupCommand::Restore { remote, .. } => *remote,
+            BackupCommand::Install | BackupCommand::List { .. } | BackupCommand::Status => true,
+        },
+        Command::Server { cmd: ServerCommand::Install { step } } => step != "show",
+        Command::Secrets { cmd: SecretsCommand::Migrate | SecretsCommand::Export } => true,
+        _ => false,
     }
 }
 

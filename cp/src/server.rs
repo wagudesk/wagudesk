@@ -43,8 +43,9 @@ fn ssh_user(ctx: &Ctx) -> Result<String> {
 
 /// The server's wagudesk.toml: this machine's, for the server.
 pub fn server_toml(ctx: &Ctx) -> Result<String> {
-    let text = std::fs::read_to_string(ctx.root.join("wagudesk.toml"))?;
-    let mut doc: toml_edit::DocumentMut = text.parse().context("wagudesk.toml")?;
+    // The merged configuration (product + deployment): the server reads
+    // this single file.
+    let mut doc: toml_edit::DocumentMut = ctx.toml.parse().context("wagudesk.toml")?;
     if let Some(d) = doc.get_mut("deploy").and_then(|d| d.as_table_like_mut()) {
         d.remove("cp");
     }

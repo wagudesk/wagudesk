@@ -1,32 +1,32 @@
-# wagudesk control plane configuration (read by `wgd`). No secrets here:
-# only gopass paths, read at use and passed to children through the
-# environment, never on a command line.
+# wagudesk control plane configuration (read by `wgd`): the product's
+# defaults, valid for any installation. A deployment's own values (its
+# server, domain, GitHub organisation, operators, backups) live in its
+# private repository's wagudesk.toml, given with `--deployment <dir>` or
+# WGD_DEPLOYMENT=<dir> and merged over this file key by key (arrays
+# replaced): see wagudesk.example.toml and docs/operations/configuration.md.
+# No secrets here: only gopass paths, read at use and passed to children
+# through the environment, never on a command line. wgd's own secret paths
+# default under [gopass] prefix (<prefix>/github/token, ...).
 
 [github]
-org = "wagudesk"
+# org (required for anything on GitHub), issues_repo: the deployment's.
 template_repo = "workspace-template"
 repo_prefix = "ws-"
-token_gopass = "westixy/github-wagudesk"
-# The assistant's improvement notes: the chat offers to open them as an
-# issue here (a prefilled github.com link: the user's own account, nothing
-# stored). The people of the teams must be able to open issues there (a
-# public repository). Empty: the card offers a copy only.
-issues_repo = "wagudesk/wagudesk"
 
 # The customers' LLM (the agent's). OpenRouter: one key per customer
 # (gopass <prefix>/<id>/openrouter/key, made by wgd), monthly_usd a month
 # (customer.toml [llm] monthly_usd overrides it); the model is a preset that
 # pins the provider and turns reasoning on (`wgd llm-preset` pushes it).
-# Former shared key: provider = "openai_compatible",
-# base_url = "https://api.infomaniak.com/2/ai/112876/openai/v1",
-# model = "Qwen/Qwen3.8-27B-FP8", api_key_gopass = "westixy/infomaniak-ai".
+# A shared key for every team instead: provider = "openai_compatible",
+# base_url, model, api_key_gopass (default <prefix>/llm/api-key).
 [llm]
 provider = "openrouter"
 base_url = "https://openrouter.ai/api/v1"
 model = "@preset/wagudesk-deepseek"
 
 [llm.openrouter]
-management_key_gopass = "westixy/openrouter/management-api-key"
+# The management key (it makes each team's key): management_key_gopass,
+# default <prefix>/openrouter/management-key.
 monthly_usd = 10
 # Extra credit at most per request (superadmins: free, up to this at a time).
 max_credit_usd = 50
@@ -101,70 +101,20 @@ base_port = 3100
 
 [gopass]
 # Per customer: <prefix>/<id>/age (workspace age key),
-# <prefix>/<id>/mcp/<login> (the member's MCP bearer), login/<login>.
+# <prefix>/<id>/mcp/<login> (the member's MCP bearer), login/<login>;
+# wgd's own: <prefix>/github/token, <prefix>/openrouter/management-key, ...
 prefix = "wagudesk"
 
-[public]
-# Customer <id>: https://<id>.<domain> (site), https://chat-<id>.<domain>
-# (WebUI), https://mcp-<id>.<domain>/mcp.
-# DNS: *.desk.wagu.lu A 179.237.71.173.
-domain = "desk.wagu.lu"
-
 [deploy]
-# wgd-cp on the server (docs/CONTROL-PLANE.md §10): this machine is a client;
-# most commands run there (ssh <ssh> wgd …).
-cp = true
-# A Host of ~/.ssh/config (user in the docker group; rsync on the server).
-ssh = "quizz-vps"
+# Base directory on the server (the server itself, ssh: the deployment's).
 dir = "/opt/wagudesk"
-# Let's Encrypt account email (optional).
-acme_email = ""
-# quizz-vps already runs a Caddy on 80/443 (other sites): it imports
-# <dir>/edge/Caddyfile and wgd reloads it, instead of the wagudesk-edge
-# container. Leave host_caddy empty to use the container.
-host_caddy = "/etc/caddy/Caddyfile"
-caddy_bin = "/home/debian/.nix-profile/bin/caddy"
-# The images are built on this machine for the server's platform and
-# shipped (cp/src/images.rs). Empty: what the server's Docker says; set, it
-# is checked against it. quizz-vps: amd64 (mcp-site's amd64-only Hugo ran
-# there before the arm64 stage existed).
-platform = "linux/amd64"
 # Older tags of each wagudesk/<image> kept on the server (besides the
 # deployed ones and those a container uses).
 keep_images = 2
 
-[auth]
-# Sign-in of deployed stacks: "sso" (wgd-auth at https://auth.<domain>,
-# OpenID Connect) or "basic" (HTTP basic auth at each gateway). Before
-# "sso": register an OAuth client per provider (redirect URI
-# https://auth.<domain>/callback/<provider>), `wgd auth provider <p>`,
-# `wgd auth up --remote`, then `wgd deploy <id>` for each customer.
-mode = "sso"
-# The sign-in page's buttons, in order (the first is the main one).
-providers = ["infomaniak", "google"]
-# Also the team's logins and passwords (wgd set-password), as a third
-# option of the sign-in page.
-password = true
-# wagudesk's operators: every team on the sign-in's home page (and the
-# superadmin page to come). A team's chat still needs an account there.
-superadmins = ["esteban@sotil.io"]
-
-[otel]
-# The server's OpenTelemetry collector (otelcol-contrib, systemd, exporting
-# to Grafana Cloud): containers log to journald, and `wgd otel` (also run by
-# deploy) adds wagudesk's part to its config (cp/src/otel.rs).
-enabled = true
-
 [backup]
-# Daily encrypted backups of every team to S3 (cp/src/backup.rs): each
-# archive for the team's own age key (gopass <prefix>/<id>/age; the
-# server has public keys only). Before enabling: a bucket on Infomaniak
-# Object Storage, its S3 keys in gopass wagudesk/backup/s3 (fields
-# access_key, secret_key), then `wgd backup install` (deploy runs it again
-# while enabled), `wgd backup run --remote`, `wgd backup list <id>`.
-enabled = false
-endpoint = "https://s3.gva1.infomaniak.cloud"
-bucket = "wagudesk-backups"
+# Daily encrypted backups of every team to S3 (cp/src/backup.rs; enabled,
+# endpoint, bucket: the deployment's). The objects' prefix in the bucket:
 prefix = "wagudesk"
 # Keeps the newest backup of each of the last 14 days, 8 weeks, 12 months.
 keep_daily = 14
@@ -174,8 +124,3 @@ keep_monthly = 12
 time = "03:30"
 # More age recipients for every archive (e.g. an offline recovery key).
 recipients = []
-
-# The documentation site at docs.<domain>: built here from docs/ and
-# docs-site/, shipped by `wgd docs` and `wgd release`.
-[docs]
-enabled = true

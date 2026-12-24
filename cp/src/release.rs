@@ -334,7 +334,8 @@ pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool, eager: bool) -> Resul
     let r = (|| -> Result<()> {
         let mut wgd = String::new();
         rep.step("wgd-cp", || cp(ctx, dry_run, eager, &mut wgd))?;
-        let toml = std::fs::read(ctx.root.join("wagudesk.toml")).unwrap_or_default();
+        // The merged configuration (product + deployment).
+        let toml = ctx.toml.as_bytes().to_vec();
         let inp = Inputs {
             platform: crate::images::server_target(ctx)?.platform,
             sources: stamp(&[&crate::images::sources_hash(ctx, &["stack"])?, &String::from_utf8_lossy(&toml)]),

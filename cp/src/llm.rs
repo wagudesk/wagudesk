@@ -27,7 +27,8 @@ pub struct LlmCfg {
     #[serde(default)]
     pub base_url: String,
     pub model: String,
-    /// One key for every customer (not with [llm.openrouter]).
+    /// One key for every customer (not with [llm.openrouter]); default
+    /// <prefix>/llm/api-key (config::fill_defaults).
     #[serde(default)]
     pub api_key_gopass: Option<String>,
     #[serde(default)]
@@ -36,6 +37,8 @@ pub struct LlmCfg {
 
 #[derive(Deserialize)]
 pub struct OpenRouterCfg {
+    /// Default (empty): <prefix>/openrouter/management-key (config::fill_defaults).
+    #[serde(default)]
     pub management_key_gopass: String,
     /// Monthly spending limit of each customer's key (USD, reset monthly).
     pub monthly_usd: f64,
@@ -53,19 +56,14 @@ pub struct OpenRouterCfg {
     pub packs: Vec<PackCfg>,
     /// Stripe's secret key (first line) and the event destination's signing
     /// secret (made by `wgd stripe-setup`).
-    #[serde(default = "default_stripe_gopass")]
+    /// Defaults (empty): <prefix>/stripe, <prefix>/stripe-webhook.
+    #[serde(default)]
     pub stripe_key_gopass: String,
-    #[serde(default = "default_stripe_webhook_gopass")]
+    #[serde(default)]
     pub stripe_webhook_gopass: String,
 }
 fn default_max_credit() -> f64 {
     50.0
-}
-fn default_stripe_gopass() -> String {
-    "wagudesk/stripe".into()
-}
-fn default_stripe_webhook_gopass() -> String {
-    "wagudesk/stripe-webhook".into()
 }
 
 /// wagudesk.toml [[llm.openrouter.packs]]: credit (USD) for a price (CHF).

@@ -67,6 +67,21 @@ it equals the default). It never deletes the old entry; it prints the
    generic `wagudesk.toml`, `wagudesk.example.toml`, the default secret
    paths under the prefix, `wgd secrets migrate-paths`; tests (merge
    rules, refusals without a deployment, migration with a fake gopass).
+   **Done (2026-12-24)**: `cp/src/config.rs` (the merge on toml_edit
+   documents, the defaults, `wgd config show`), `--deployment` /
+   `WGD_DEPLOYMENT`, `needs_server` in `cp/src/main.rs`, the server's file
+   and `release`'s stamp from the merged text, `secrets::migrate_paths`;
+   the Stripe paths default under the prefix too (`<prefix>/stripe`,
+   `<prefix>/stripe-webhook`). The current installation's file is
+   prepared for `deploy-wagu` (merged with the product, `wgd config show`
+   prints exactly what the former single file gave). Default choices, to
+   confirm: `[deploy] cp`, `platform`, `[auth]` (all of it), `[otel]
+   enabled`, `[docs] enabled` and `[github] issues_repo` are deployment
+   keys; `[gopass] prefix` stays a product default (`wagudesk`) a
+   deployment may override; `find_root` now also wants `stack/` (so a
+   deployment's repository is never taken for the product). Left: the
+   operator's steps (the file into `deploy-wagu`, `WGD_DEPLOYMENT`,
+   `wgd secrets migrate-paths`), Lot 2.
 2. **Documentation**: `docs/` made generic; a `deploy-wagu` content
    prepared (the current installation's `wagudesk.toml` and README)
    to push to its private repository.

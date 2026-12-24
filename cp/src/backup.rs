@@ -641,7 +641,7 @@ mod tests {
              [backup]\nbucket=\"bkt\"\n",
         )
         .unwrap();
-        let ctx = Ctx { root: PathBuf::from("/x"), cfg };
+        let ctx = Ctx { root: PathBuf::from("/x"), cfg, toml: String::new(), deployment: None };
         assert!(s3_vars(&ctx, &c).is_err());
     }
 }

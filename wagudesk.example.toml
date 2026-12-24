@@ -1,0 +1,82 @@
+# A deployment's wagudesk.toml: every key an installation sets, with
+# placeholders. Copy it to the deployment's private repository (e.g.
+# <org>/deploy-<name>), fill it in, and give wgd that directory:
+# `wgd --deployment <dir> …` or WGD_DEPLOYMENT=<dir>. wgd merges it over
+# the product's wagudesk.toml, key by key (arrays replaced, not merged):
+# any product key can be overridden here too (docs/operations/configuration.md).
+# No secrets: only gopass paths. wgd's own secrets default under
+# [gopass] prefix; set a path only to keep a secret elsewhere.
+
+[github]
+# The GitHub organisation holding the workspaces (<repo_prefix><team>) and
+# the template. Required for anything on GitHub.
+org = "<org>"
+# Default: <prefix>/github/token.
+# token_gopass = "<prefix>/github/token"
+# Where the assistant's improvement notes go (a public "owner/repo");
+# empty: the card offers a copy only.
+issues_repo = "<org>/<repo>"
+
+# wagudesk's GitHub App, with which a team connects its own GitHub
+# (optional; docs/operations/configuration.md).
+# [github.app]
+# id = 123456
+# slug = "<app-slug>"
+# client_id = "Iv1.<...>"
+# key_gopass = "<prefix>/github-app/key"
+# client_secret_gopass = "<prefix>/github-app/client-secret"
+
+[llm.openrouter]
+# Default: <prefix>/openrouter/management-key.
+# management_key_gopass = "<prefix>/openrouter/management-key"
+# Stripe (credit packs): defaults <prefix>/stripe, <prefix>/stripe-webhook.
+
+[gopass]
+# Where this installation's secrets live in gopass (and the server's vault).
+prefix = "wagudesk"
+
+[public]
+# Team <id>: https://<id>.<domain>, https://chat-<id>.<domain>, auth.<domain>.
+# DNS: *.<domain> A <the server's address>.
+domain = "<domain>"
+
+[deploy]
+# wgd-cp runs on the server: this machine's changes go through it.
+cp = true
+# A Host of ~/.ssh/config (its user in the docker group; rsync there).
+ssh = "<server>"
+# Base directory on the server (product default /opt/wagudesk).
+# dir = "/opt/wagudesk"
+# Let's Encrypt account e-mail (optional).
+acme_email = "<operator@example.org>"
+# An existing Caddy on the server that imports <dir>/edge/Caddyfile, and
+# its binary; empty: wagudesk's own edge container.
+host_caddy = ""
+caddy_bin = "caddy"
+# The server's platform for the images built here; empty: asked to its Docker.
+platform = "linux/amd64"
+
+[auth]
+# "sso" (wgd-auth at https://auth.<domain>) or "basic" (gateway passwords).
+mode = "sso"
+# OpenID providers, the first is the main button (each needs `wgd auth provider <p>`).
+providers = ["infomaniak", "google"]
+# Also the teams' logins and passwords on the sign-in page.
+password = true
+# The operators' e-mails: every team on the sign-in's home page, the superadmin page.
+superadmins = ["<operator@example.org>"]
+
+[otel]
+# The server runs an OpenTelemetry collector to feed.
+enabled = false
+
+[backup]
+# Nightly encrypted backups of every team to S3 (keys in gopass
+# <prefix>/backup/s3, fields access_key, secret_key).
+enabled = false
+endpoint = "https://<s3-endpoint>"
+bucket = "<bucket>"
+
+[docs]
+# The documentation site at docs.<domain>.
+enabled = true

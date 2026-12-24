@@ -14,7 +14,9 @@
 //   secrets.env and the model rewritten, back to the managed key), the
 //   history; the operator's commands through the server ([deploy] cp);
 //   the team page and the superadmin page (forms, task banner, refresh);
-//   the CI runner (`wgd ci`, a fake GitHub Actions API).
+//   the CI runner (`wgd ci`, a fake GitHub Actions API); the configuration
+//   (the product merged with a deployment, refusals without one) and
+//   `wgd secrets migrate-paths`.
 // env: WGD_BIN (default target/debug/wgd), WGD_AUTH_BIN (default
 //      target/debug/wgd-auth). Needs git, rsync, age (PATH).
 import http from 'node:http'
@@ -208,12 +210,67 @@ password = false
 superadmins = ["boss@wagudesk.example"]
 
 ${extra}`
-writeFileSync(join(LAPTOP, 'wagudesk.toml'), conf(`[deploy]
+// The operator's machine: the product's wagudesk.toml (generic: no server,
+// domain, organisation or secret path) and a deployment's, merged by wgd
+// (WGD_DEPLOYMENT). The server: its single rendered file.
+const DEPLOY = p('deploy-test')
+mkdirSync(DEPLOY, { recursive: true })
+writeFileSync(join(LAPTOP, 'wagudesk.toml'), `[github]
+template_repo = "workspace-template"
+repo_prefix = "ws-"
+
+[llm]
+base_url = "https://openrouter.ai/api/v1"
+model = "@preset/wagudesk-deepseek"
+
+[llm.openrouter]
+monthly_usd = 10
+
+[llm.openrouter.preset]
+slug = "wagudesk-deepseek"
+model = "deepseek/deepseek-v4.1-flash-1017"
+
+[stack]
+base_port = 18100
+
+[gopass]
+prefix = "wagudesk"
+
+[auth]
+mode = "basic"
+superadmins = ["nobody@product.example"]
+`)
+const DEPLOY_TOML = `# The test deployment.
+[github]
+org = "wagudesk"
+# Outside the prefix: migrate-paths moves it.
+token_gopass = "ops/github"
+
+[github.app]
+id = 1
+slug = "wagudesk-test"
+client_id = "Iv1.test"
+key_gopass = "ops/github-app-key"
+client_secret_gopass = "ops/github-app-secret"
+
+[llm.openrouter]
+management_key_gopass = "ops/openrouter-mk"
+
+[public]
+domain = "desk.example"
+
+[auth]
+mode = "sso"
+password = false
+superadmins = ["boss@wagudesk.example"]
+
+[deploy]
 ssh = "srv"
 dir = "${DIR}"
 cp = true
 cp_root = "${SERVER}"
-`))
+`
+writeFileSync(join(DEPLOY, 'wagudesk.toml'), DEPLOY_TOML)
 writeFileSync(join(SERVER, 'wagudesk.toml'), conf(`[deploy]
 ssh = "srv"
 dir = "${DIR}"
@@ -256,7 +313,7 @@ if [ "$1" = ps ]; then case "$*" in *wagudesk-acme*) printf 'agent\\trunning\\tU
 shim('sudo', `echo "$*" >> "${p('sudo.log')}"; case "$*" in *restore.sh*) cat > "${p('restored.tar')}";; esac; [ -f "${p('sudofail')}" ] && { echo "backup.sh: S3 unreachable" >&2; exit 1; }; exit 0`)
 writeFileSync(join(p('srvbin'), 'wgd'), `#!/bin/sh\nexec "${WGD}" --root "${SERVER}" "$@"\n`); chmodSync(join(p('srvbin'), 'wgd'), 0o755)
 const PATHV = `${SHIMS}:${process.env.PATH}`
-const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, WGD_GITHUB_WEB: OR, WGD_GITHUB_GIT: GITBASE, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const env = { ...process.env, PATH: PATHV, WGD_DEPLOYMENT: DEPLOY, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, WGD_GITHUB_WEB: OR, WGD_GITHUB_GIT: GITBASE, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const laptop = (args, input) => execFileSync(WGD, ['--root', LAPTOP, ...args], { env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 const server = (args, input) => execFileSync(WGD, ['--root', SERVER, ...args], { env: { ...env, WGD_VAULT_IDENTITY: SKEY }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 // Async: the fake OpenRouter lives in this process.
@@ -321,6 +378,28 @@ writeFileSync(join(DIR, 'customers/acme/customer.env'), 'CUSTOMER=acme\nLLM_BASE
 
 let serve, auth
 try {
+  // ---------- configuration: the product + a deployment ----------
+  const noDep = { ...env }
+  delete noDep.WGD_DEPLOYMENT
+  const bare = (args) => execFileSync(WGD, ['--root', LAPTOP, ...args], { env: noDep, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
+  let cr = tryRun(() => laptop(['config', 'show']))
+  check(cr.ok && /ssh = "srv"/.test(cr.out) && /domain = "desk\.example"/.test(cr.out) && /token_gopass = "ops\/github"/.test(cr.out) && /base_port = 18100/.test(cr.out)
+    && /superadmins = \["boss@wagudesk\.example"\]/.test(cr.out) && !cr.out.includes('nobody@') && /mode = "sso"/.test(cr.out),
+    'config: the product merged with the deployment (key by key, arrays replaced)', cr.out)
+  cr = tryRun(() => bare(['config', 'show']))
+  check(cr.ok && /no deployment/.test(cr.out) && !/ssh = /.test(cr.out) && /token_gopass = "wagudesk\/github\/token"/.test(cr.out) && /management_key_gopass = "wagudesk\/openrouter\/management-key"/.test(cr.out),
+    'config: without a deployment, the defaults (secret paths under the prefix, no server)', cr.out)
+  for (const args of [['deploy', 'acme'], ['images', 'ship'], ['team', 'acme', 'backup', '--remote'], ['release', '--dry-run']]) {
+    cr = tryRun(() => bare(args))
+    check(!cr.ok && /no deployment/.test(cr.out) && /--deployment <dir> or WGD_DEPLOYMENT/.test(cr.out), `config: \`wgd ${args.join(' ')}\` without a deployment: refused, how to give one`, cr.out)
+  }
+  cr = tryRun(() => bare(['site', 'acme', 'list']))
+  check(cr.ok, 'config: a local command (site list) works without a deployment', cr.out)
+  cr = tryRun(() => execFileSync(WGD, ['--root', LAPTOP, '--deployment', p('nowhere'), 'config', 'show'], { env: noDep, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }))
+  check(!cr.ok && /no wagudesk\.toml there/.test(cr.out), 'config: --deployment without its wagudesk.toml: an error', cr.out)
+  cr = tryRun(() => server(['config', 'show']))
+  check(cr.ok && /no deployment/.test(cr.out) && /local = true/.test(cr.out), 'config: the server reads its single file (WGD_DEPLOYMENT ignored)', cr.out)
+
   // ---------- secrets ----------
   const opKey = sh('age-keygen 2>/dev/null')
   writeFileSync(p('operator.key'), opKey)
@@ -1297,6 +1376,33 @@ printf '{"agentId": 1, "agentName": "%s", "gitHubUrl": "%s"}' "$n" "$u" > .runne
   check(r.ok && /would install binary, wagudesk\.toml, unit and restart/.test(r.out) && /would run auth up/.test(r.out) && /acme\s+\S+\s+would deploy/.test(r.out) && /total/.test(r.out),
     'release --dry-run: the plan (wgd-cp to install, auth up, each deployed team) and the summary', r.out)
   check(/^build /m.test(relLog) && !/compose|exec|network/.test(relLog), 'release --dry-run: wgd built here, nothing run on the server', relLog)
+
+  // ---------- wgd secrets migrate-paths ----------
+  // A multi-line secret outside the prefix, one already at its default, one missing.
+  put('ops/stripe', 'sk_test_1\nline two\n')
+  writeFileSync(join(DEPLOY, 'wagudesk.toml'), DEPLOY_TOML.replace('[llm.openrouter]\n', '[llm]\n# A shared key nobody stored.\napi_key_gopass = "ops/nope"\n\n[llm.openrouter]\n')
+    .replace('management_key_gopass = "ops/openrouter-mk"\n', '$&stripe_key_gopass = "ops/stripe"\nstripe_webhook_gopass = "wagudesk/stripe-webhook"\n'))
+  const depBefore = readFileSync(join(DEPLOY, 'wagudesk.toml'), 'utf8')
+  r = tryRun(() => laptop(['secrets', 'migrate-paths', '--dry-run']))
+  check(r.ok && /ops\/github would be copied to wagudesk\/github\/token/.test(r.out) && /ops\/openrouter-mk would be copied to wagudesk\/openrouter\/management-key/.test(r.out) && /ops\/stripe would be copied to wagudesk\/stripe\b/.test(r.out)
+    && readFileSync(join(DEPLOY, 'wagudesk.toml'), 'utf8') === depBefore && !existsSync(join(STORE, 'wagudesk/github/token')),
+    'migrate-paths --dry-run: the plan, nothing copied or rewritten', r.out)
+  r = tryRun(() => laptop(['secrets', 'migrate-paths']))
+  const depAfter = readFileSync(join(DEPLOY, 'wagudesk.toml'), 'utf8')
+  const sto = (k) => existsSync(join(STORE, k)) ? readFileSync(join(STORE, k), 'utf8') : null
+  check(r.ok && sto('wagudesk/github/token') === 'ghp_test\n' && sto('wagudesk/openrouter/management-key') === MK + '\n' && sto('wagudesk/stripe') === 'sk_test_1\nline two\n',
+    'migrate-paths: copied to the default paths (multi-line kept)', r.out)
+  check(sto('ops/github') === 'ghp_test\n' && sto('ops/stripe') !== null && /gopass rm ops\/github\n/.test(r.out) && /gopass rm ops\/openrouter-mk\n/.test(r.out) && /gopass rm ops\/stripe\n/.test(r.out),
+    'migrate-paths: the old entries kept, their `gopass rm` printed', r.out)
+  check(!/token_gopass|management_key_gopass|stripe_key_gopass|stripe_webhook_gopass|Outside the prefix/.test(depAfter) && depAfter.startsWith('# The test deployment.') && /# A shared key nobody stored\.\napi_key_gopass = "ops\/nope"/.test(depAfter)
+    && /key_gopass = "ops\/github-app-key"/.test(depAfter) && /ops\/nope is not in gopass: skipped/.test(r.out),
+    "migrate-paths: the deployment's wagudesk.toml rewritten (keys at their default dropped, comments kept; a missing secret skipped)", depAfter + r.out)
+  cr = tryRun(() => laptop(['config', 'show']))
+  check(cr.ok && /token_gopass = "wagudesk\/github\/token"/.test(cr.out) && /stripe_key_gopass = "wagudesk\/stripe"/.test(cr.out), 'migrate-paths: the defaults now apply', cr.out)
+  r = tryRun(() => laptop(['secrets', 'migrate-paths']))
+  check(r.ok && /nothing to rewrite/.test(r.out) && readFileSync(join(DEPLOY, 'wagudesk.toml'), 'utf8') === depAfter, 'migrate-paths again: nothing to do', r.out)
+  r = tryRun(() => server(['secrets', 'migrate-paths']))
+  check(!r.ok && /operator's machine/.test(r.out), 'migrate-paths on the server: refused', r.out)
 } catch (e) {
   check(false, 'no exception', e.stack)
 } finally {

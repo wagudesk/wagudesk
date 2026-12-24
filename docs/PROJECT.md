@@ -1297,22 +1297,27 @@ No admin API: `wgd` writes the agent's files (`members.json`,
 
 | Path | Content |
 |---|---|
-| `westixy/github-wagudesk` | fine-grained PAT, org `wagudesk`, all repos: Administration RW, Contents RW, Metadata R (expires 2027-12-09) |
-| `westixy/openrouter/management-api-key` | OpenRouter management key (creates the customers' keys, the preset) |
-| `westixy/infomaniak-ai` | Infomaniak AI API key (former shared LLM) |
+| `<prefix>/github/token` (`[github] token_gopass`) | fine-grained PAT, the deployment's org, all repos: Administration RW, Contents RW, Metadata R |
+| `<prefix>/openrouter/management-key` (`[llm.openrouter] management_key_gopass`) | OpenRouter management key (creates the customers' keys, the preset) |
+| `<prefix>/llm/api-key` (`[llm] api_key_gopass`) | a shared LLM key (`provider = "openai_compatible"`), if any |
 | `wagudesk/<id>/stack-env` | portable part of customer.env (multi-line): Postgres password, port, network (teams made before wgd-agent may still hold IronClaw's master key and operator token: unused) |
 | `wagudesk/<id>/agent-gateway-key` | the stack's key between gateway and agent (made by `up`/`deploy`); also, through HKDF, the key that seals the connectors' credentials in the agent's database (connectors.rs; `AGENT_SECRETS_KEY` overrides it) |
 | `wagudesk/<id>/internal-key` | the stack's internal key (mcp-git tokens, mcp-site's check, mcp-llm's credit) |
 | `wagudesk/<id>/openrouter/key`, `…/hash` | the customer's OpenRouter key (made by `wgd llm`/`up`/`deploy`) and its hash (management API) |
 | `wagudesk/<id>/llm-service-key` | the team's key for wgd-llm (mcp-llm; made by `deploy`) |
-| `wagudesk/stripe` | Stripe secret key (live; first line), for wgd-llm |
-| `wagudesk/stripe-webhook` | signing secret of Stripe's event destination (`wgd stripe-setup`) |
+| `<prefix>/stripe` (`stripe_key_gopass`) | Stripe secret key (live; first line), for wgd-llm |
+| `<prefix>/stripe-webhook` (`stripe_webhook_gopass`) | signing secret of Stripe's event destination (`wgd stripe-setup`) |
 | `wagudesk/auth/llm-admin-key` | key of wgd-llm's admin API, for wgd-auth's superadmin page (made by `wgd auth up`) |
 | `wagudesk/<id>/age` | the workspace's age key (multi-line) |
 | `wagudesk/<id>/login/<login>` | the user's password (basic auth, or wgd-auth's password sign-in) |
 | `wagudesk/<id>/mcp/<login>` | MCP bearer `wmcp_…` (after `connect-mcp`) |
 | `wagudesk/<id>/deploy-key`, `…/git/<name>/deploy-key` | GitHub deploy keys (workspace, `[[git.repos]]`; made by `deploy`) |
 | `wagudesk/<id>/dolibarr-api-key`, `…/mail/<account>`, `…/dns/<provider>` | module secrets (§11d–f) |
+
+wgd's own secrets default to these paths under `[gopass] prefix`; a
+deployment may set another path (the key in its `wagudesk.toml`), and
+`wgd secrets migrate-paths` brings one kept outside the prefix back to its
+default (§8).
 
 No longer used (left from IronClaw, may be deleted): `wagudesk/<id>/users/<email>`
 (IronClaw API tokens), `wagudesk/<id>/gwkey/<login>` (gateway keys `wgk_…`).
@@ -1356,10 +1361,19 @@ above, and [CONTROL-PLANE.md §4](CONTROL-PLANE.md#4-secrets).*
 
 Build: `cargo build --release -p wgd` (in `nix
 develop`); binary `target/release/wgd`. Finds the repo root from the cwd
-(`wagudesk.toml`), or `--root`.
+(`wagudesk.toml` and `stack/`), or `--root`. Its configuration: the
+product's `wagudesk.toml` merged with a deployment's, `--deployment <dir>`
+or `WGD_DEPLOYMENT=<dir>` (key by key, arrays replaced; ignored on the
+server, which reads its single rendered file;
+[operations/configuration.md](operations/configuration.md)). Without a
+deployment, the commands that act on the server (`deploy`, `release`,
+`--remote`, `images ship`, `backup install`, …) stop and say how to give one.
 
 | Command | What it does |
 |---|---|
+| `--deployment <dir>` (global; env `WGD_DEPLOYMENT`) | the deployment's directory: its `wagudesk.toml` merged over the product's (`cp/src/config.rs`) |
+| `config show` (hidden) | the merged configuration as wgd resolves it: keys sorted, no comments, secret paths with their defaults filled in (no secret in it) |
+| `secrets migrate-paths [--dry-run]` | wgd's own secrets (`[github] token_gopass`, `[llm.openrouter] management_key_gopass`, `stripe_key_gopass`, `stripe_webhook_gopass`, `[llm] api_key_gopass`) whose path is outside `<prefix>/`: copied to their default path (`gopass cat`, stdin `/dev/null`; multi-line kept), read back and compared, then the key dropped from the deployment's `wagudesk.toml` (comments kept). Skips a secret missing in gopass, or whose default path holds another value. Never removes the old entry: prints the `gopass rm` commands. Refused on the server |
 | `publish-template` | force-pushes `template/workspace` to `<org>/workspace-template` (creates it, private, marked template) |
 | `new-customer <id> --name --domain [--memory files\|cards]` | repo `ws-<id>` from the template, clone, age key (gopass; made by wgd itself, no `age-keygen`), placeholders `{{WGD_*}}`, the memory in one form (the template holds both: `files` keeps `assistant/context.md` and `notes/`, `cards` keeps `assistant/fiches/` and writes `[agent] memory = "cards"`; §11b « Memory as cards »), `secrets.sops.yaml` (left out where there is no `sops`, e.g. the server: nothing reads it), push; customer.env (port/network n), `stack-env` in gopass, gateway/mcp dirs |
 | `team <id> create --name --domain [--admin <email> --admin-name <name>] [--memory files\|cards] [--remote] [--by]` | the superadmin page's « Nouvelle équipe » (docs/CONTROL-PLANE.md §9, phase 4): `new-customer` with its first admin in `customer.toml` (commit author `--by`), then with `--remote` `deploy` (on the server: the images a deployed team already runs, wgd-cp never builds), `sync-users`, `connect-mcp` |
@@ -1391,7 +1405,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `team-secret <id> set\|remove <mail <account>\|dns\|compta\|telegram\|mqtt> [--remote] [--by]` | the same secrets (and the Dolibarr key, the Telegram bot's token: gopass `<id>/telegram-bot-token`, given only with `[modules] telegram`; the MQTT broker's password: `<id>/mqtt-password`, only with `[modules] mqtt`), write only, as the team page sets them (docs/CONTROL-PLANE.md §9): kept, then with `--remote` secrets.env rewritten and only the service that uses it recreated (mcp-mail, mcp-dns, mcp-compta, agent); the value as it was if that fails; recorded in the team's history |
 | `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
 | `docs [--dry-run]` | the documentation site (`[docs] enabled`): `docs-site/` built here (`npm ci`, `npm run build`; it reads `docs/`), `dist/` rsynced to `<dir>/docs/site/`, `docs.<domain>` added to the edge, checked (200); `--dry-run` builds only (cp/src/docs.rs; also a step of `release`) |
-| `stripe-setup` | payments for extra AI credit: Stripe event destination (API v2, thin events, Checkout Sessions) to `https://auth.<domain>/stripe/events`, its signing secret into gopass `wagudesk/stripe-webhook` (once; then `auth up --remote`) |
+| `stripe-setup` | payments for extra AI credit: Stripe event destination (API v2, thin events, Checkout Sessions) to `https://auth.<domain>/stripe/events`, its signing secret into gopass `<prefix>/stripe-webhook` (once; then `auth up --remote`) |
 | `ci install` / `ci status` / `ci remove` | the CI runner on the server (cp/src/ci.rs, [developers/self-development.md](developers/self-development.md) Lot 2), over SSH or here with `[server] local`: GitHub's official Actions runner (linux-x64, version and SHA-256 pinned in ci.rs) in `/opt/gh-runner` under its own user `gh-runner` (groups docker and nix-users when they exist), registered to `<[github] org>/wagudesk` as `wagudesk-server` with the label `wagudesk` (plus GitHub's `self-hosted`, `Linux`, `X64`) using a registration token from the API (the `[github] token_gopass` token needs the repository's Administration: write; the token goes over SSH stdin and to config.sh through its environment, never a command line), as the systemd unit `gh-runner` with `CPUQuota=200%`, `MemoryMax=2G`, `MemorySwapMax=2G`, `CPUWeight=20`, `IOWeight=20`, `Nice=10`, `Restart=always`; again: no new download or registration, the unit rewritten and restarted. `status`: the unit, the version, the local registration and the repository's runners on GitHub. `remove`: deregistered (`config.sh remove` with a removal token, else through the API), unit, folder and user removed |
 | `backup install` | backups on the server (below): timer, S3 keys and each deployed team's public key in `/etc/wagudesk-backup`, tools image; checks the bucket (run by `deploy` when `[backup] enabled`) |
 | `backup run [<id>] [--remote]` | back up now (every team, or `<id>`): on the server as the timer does, else the local stacks |
