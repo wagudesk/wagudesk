@@ -540,6 +540,11 @@ site; total guest budget per month; inactivity delays for a guest team
 
 ### 12.1 Delete a team (superadmin)
 
+**Coded (2026-12-24)**: `wgd team <id> delete --confirm <id>` and the
+superadmin page's « Zone dangereuse », point 1 as option (a) (a backup
+that must succeed), no purge, no undelete yet: see
+[the superadmin page's parity](developers/superadmin-parity.md).
+
 §5 says: backup first, stop, removal from the host's Caddy and of the
 keys (OpenRouter, wgd-llm, GitHub), repo archived, data kept 30 days then
 erased. What is missing to code it:

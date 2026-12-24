@@ -32,6 +32,7 @@ mod shards;
 mod shot;
 mod sites;
 mod team;
+mod team_ops;
 mod util;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -423,6 +424,29 @@ enum TeamCommand {
         /// (customer.toml [llm] fallback; docs/BACKLOG.md 14).
         #[arg(long)]
         llm_fallback: Option<String>,
+    },
+    /// On the deployed stack (--remote), what the superadmin page's
+    /// « Opérations » run (cp/src/team_ops.rs): deploy, sync-users,
+    /// connect-mcp, persona, sites (rebuild the live sites), pull.
+    Op { name: String },
+    /// Back this team up now (`backup run <id>`).
+    Backup,
+    /// Put a backup back in place (`backup restore <id> <backup> --apply`),
+    /// the team's containers stopped meanwhile.
+    Restore {
+        /// "latest", a name from `wgd backup list`, or its start.
+        backup: String,
+        /// The team's id typed again.
+        #[arg(long)]
+        confirm: String,
+    },
+    /// Delete the team (docs/CONTROL-PLANE.md §12.1): a backup first, its
+    /// stack stopped, out of the edge and the sign-in, its keys revoked, its
+    /// repository archived (never deleted), its data kept 30 days.
+    Delete {
+        /// The team's id typed again.
+        #[arg(long)]
+        confirm: String,
     },
 }
 
@@ -1504,6 +1528,10 @@ fn main() -> Result<()> {
                     };
                     team::settings_cmd(&ctx, &id, &s, &by, remote)
                 }
+                TeamCommand::Op { name } => team_ops::op_cmd(&ctx, &id, &name, &by, remote),
+                TeamCommand::Backup => team_ops::backup_cmd(&ctx, &id, &by, remote),
+                TeamCommand::Restore { backup: which, confirm } => team_ops::restore_cmd(&ctx, &id, &which, &confirm, &by, remote),
+                TeamCommand::Delete { confirm } => team_ops::delete_cmd(&ctx, &id, &confirm, &by, remote),
             }
         }
         Command::Secret { id, cmd, by, remote } => {

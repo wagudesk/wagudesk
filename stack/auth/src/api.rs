@@ -477,6 +477,8 @@ pub async fn team_act(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
             tracing::info!(email, team = id, site = s(&b, "name"), "manage: site removed");
             cp_act(&app, &id, "/sites/remove", json!({ "by": email, "name": s(&b, "name") })).await
         }
+        // Operations, backups, deletion (superadmins): api_ops.rs.
+        a if a.starts_with("ops/") => crate::api_ops::act(&app, &id, &email, &a[4..], &b).await,
         _ => err(404, "action"),
     }
 }

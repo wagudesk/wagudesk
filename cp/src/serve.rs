@@ -516,9 +516,13 @@ fn team_route(ctx: &Arc<Ctx>, st: &Arc<Mutex<State>>, method: &str, id: &str, re
             }
             start(ctx, st, id, if set { "secret.set" } else { "secret.remove" }, by, args, value)
         }
-        _ => err(404, "not found"),
+        _ => ops::route(ctx, st, method, id, rest, by, b),
     }
 }
+
+// Operations, state, backups, delete (superadmins): cp/src/serve_ops.rs.
+#[path = "serve_ops.rs"]
+mod ops;
 
 /// A task: this binary with `args` (and `--by`, `--remote`), `input` on
 /// its stdin; its output lines kept.
