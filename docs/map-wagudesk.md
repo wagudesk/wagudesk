@@ -1,73 +1,73 @@
-wagudesk · main @ e18fb5a · 2026-12-10 · en prod : wagulu, lagouttedor
+# How wagudesk works
 
-# Comment marche wagudesk
+wagudesk · main @ e18fb5a · 2026-12-10 · in production: wagulu, lagouttedor
 
-Chaque équipe a sa stack : une passerelle qui vérifie qui parle, son assistant (wgd-agent) et des serveurs MCP qui seuls détiennent les accès de l'entreprise. Vue d'ensemble d'abord ; cliquez un bloc pour son détail.
+Each team has its own stack: a gateway that checks who is talking, its assistant (wgd-agent), and MCP servers that alone hold the company's credentials. Overview first; click a block for its details.
 
-[Connexion](#connexion) [Dans wgd-agent](#agent) [Cycle d'une tâche](#taches) [Outils et confirmations](#outils) [Espace de code](#vm) [Modifier le site](#site) [Déploiement](#deploy) [Qui détient quoi](#secrets)
+[Sign-in](#sign-in-and-the-path-of-a-request) [Inside wgd-agent](#inside-wgd-agent) [Life cycle of a task](#life-cycle-of-a-task) [Tools and confirmations](#tools-and-confirmations) [Code workspace](#code-workspace-the-vm) [Editing the site](#editing-the-site) [Deployment](#deployment) [Who holds what](#who-holds-what)
 
-## Vue d'ensemble
+## Overview
 
-Trait plein bleu : le chemin d'un message. Pointillé ocre : vers l'extérieur. Tous les blocs mènent à leur détail.
+Solid blue line: the path of a message. Ochre dotted line: to the outside. Every block leads to its details.
 
-## Connexion et chemin d'une requête
+## Sign-in and the path of a request
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant N as Navigateur
-  participant E as Edge (Caddy hôte)
-  participant P as Passerelle équipe
+  participant N as Browser
+  participant E as Edge (host Caddy)
+  participant P as Team gateway
   participant A as wgd-auth
   participant G as wgd-agent
   N->>E: GET chat-ID.desk.wagu.lu
-  E->>P: vers l'adresse .10 de l'équipe
-  P->>A: cette session vaut pour l'équipe ?
-  alt pas de session
-    A-->>N: page de connexion (Infomaniak, Google, mot de passe)
-    N->>A: se connecte
-    A-->>N: ticket à usage unique
+  E->>P: to the team's .10 address
+  P->>A: is this session valid for the team?
+  alt no session
+    A-->>N: sign-in page (Infomaniak, Google, password)
+    N->>A: signs in
+    A-->>N: single-use ticket
     N->>P: /__wgd/auth/callback?ticket=…
-    P-->>N: cookie wgd_session (cet hôte seulement)
+    P-->>N: wgd_session cookie (this host only)
   end
-  A-->>P: oui : login
-  P->>G: requête + X-Wgd-User + clé passerelle (sans Cookie ni Authorization)
-  G-->>N: page, API, flux SSE
+  A-->>P: yes: login
+  P->>G: request + X-Wgd-User + gateway key (no Cookie or Authorization)
+  G-->>N: page, API, SSE stream
 ```
 
-- L'edge public sert quatre noms par équipe : le site (`ID.desk…`), les aperçus, le chat, et `auth.desk…`. Aucun ne mène aux serveurs MCP.
-- La passerelle demande à wgd-auth **à chaque requête** : retirer quelqu'un de l'équipe le déconnecte aussitôt.
-- L'identité est posée par la passerelle, jamais prise du navigateur ; l'agent vérifie la clé de la passerelle.
-- En local (`wgd up`), même stack derrière un edge local en authentification basique.
+- The public edge serves four names per team: the site (`ID.desk…`), the previews, the chat, and `auth.desk…`. None of them leads to the MCP servers.
+- The gateway asks wgd-auth **on every request**: removing someone from the team signs them out at once.
+- The identity is set by the gateway, never taken from the browser; the agent checks the gateway's key.
+- Locally (`wgd up`), the same stack runs behind a local edge with basic authentication.
 
-## Dans wgd-agent
+## Inside wgd-agent
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
 ```mermaid
 flowchart LR
   subgraph API["API /api/v1"]
     th["threads, messages, cancel"]
-    ev["events : fil et membre (SSE)"]
+    ev["events: thread and member (SSE)"]
     fl["files, images"]
     pm["permissions, tasks"]
   end
-  subgraph RUN["Runs et tâches"]
-    tk["tasks.rs : statut, limites, reprise"]
-    rn["run.rs : machine oi-kit"]
+  subgraph RUN["Runs and tasks"]
+    tk["tasks.rs: status, limits, resume"]
+    rn["run.rs: oi-kit machine"]
   end
   subgraph PR["Prompt"]
     ps["persona AGENT.md"]
-    me["mémoire équipe + membre, skills"]
+    me["team + member memory, skills"]
   end
-  subgraph TL["Outils"]
+  subgraph TL["Tools"]
     gt["gate (confirmations)"]
-    bi["/mcp/agent : list_tools, http_fetch, improvement_note"]
+    bi["/mcp/agent: list_tools, http_fetch, improvement_note"]
     mm["/mcp/memory"]
-    vm["/mcp/vm → onglet"]
-    ex["serveurs MCP de la stack"]
+    vm["/mcp/vm → tab"]
+    ex["the stack's MCP servers"]
   end
   th --> tk --> rn
   rn --> PR
@@ -77,149 +77,149 @@ flowchart LR
   tk --> ev
 ```
 
-- Un message lance un **run** côté serveur ; fermer l'onglet ne l'arrête pas.
-- Chaque tour : le prompt est reconstruit (persona, nom et ton de l'équipe, contexte équipe et membre, index des skills), puis inférence, puis outils, jusqu'à 40 tours.
-- Les outils passent d'abord par le **gate** ; ceux qui demandent une confirmation attendent le bouton.
-- Trois serveurs MCP vivent dans l'agent lui-même (mémoire, outils de base, VM), appelés en local avec le bearer du membre, comme les autres.
+- A message starts a **run** on the server; closing the tab does not stop it.
+- Each turn: the prompt is rebuilt (persona, team name and tone, team and member context, skills index), then inference, then tools, up to 40 turns.
+- Tools go through the **gate** first; those that need a confirmation wait for the button.
+- Three MCP servers live inside the agent itself (memory, basic tools, VM), called locally with the member's bearer, like the others.
 
-## Cycle d'une tâche
+## Life cycle of a task
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
 ```mermaid
 stateDiagram-v2
-  [*] --> queued: message (limite atteinte)
+  [*] --> queued: message (limit reached)
   [*] --> running: message
-  queued --> running: une place se libère
-  running --> waiting: outil à confirmer
-  waiting --> running: Confirmer / Refuser
-  running --> done: réponse finie (résumé)
-  running --> failed: erreur, crédit épuisé
-  running --> cancelled: Arrêter
-  running --> interrupted: redémarrage de l'agent
-  interrupted --> running: repris une fois
+  queued --> running: a slot frees up
+  running --> waiting: tool to confirm
+  waiting --> running: Confirm / Refuse
+  running --> done: answer finished (summary)
+  running --> failed: error, credit used up
+  running --> cancelled: Stop
+  running --> interrupted: agent restart
+  interrupted --> running: resumed once
   done --> [*]
   failed --> [*]
   cancelled --> [*]
 ```
 
-- Un fil est une **tâche** : genre (`chat` aujourd'hui), statut, résumé. Chaque run est une ligne de `runs` (début, fin, raison, appels, usage).
-- Au démarrage, les runs coupés passent `interrupted` et sont relancés une fois depuis la conversation enregistrée ; un appel d'outil coupé reçoit une erreur « interrompu », il n'est pas rejoué.
-- La page suit tout par `/api/v1/events` : pastille et vue « Tâches », confirmation possible depuis la liste.
-- Limites : runs en parallèle par genre, tours par tâche. Pas de plafond en prix ; seul le crédit de l'équipe arrête.
-- À venir (docs/BACKGROUND.md) : tâches de fond, sous-agents, tâches planifiées, VM côté serveur.
+- A thread is a **task**: kind (`chat` today), status, summary. Each run is a row in `runs` (start, end, reason, calls, usage).
+- At startup, cut-off runs become `interrupted` and are restarted once from the saved conversation; a cut-off tool call gets an "interrupted" error, it is not replayed.
+- The page follows everything through `/api/v1/events`: badge and « Tâches » (Tasks) view, confirmation possible from the list.
+- Limits: parallel runs per kind, turns per task. No price cap; only the team's credit stops it.
+- Coming (docs/BACKGROUND.md): background tasks, sub-agents, scheduled tasks, server-side VM.
 
-## Outils et confirmations
+## Tools and confirmations
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
 ```mermaid
 flowchart TD
-  M["Le modèle appelle un outil"] --> G{"Une règle du gate ?"}
-  G -- non --> C["Appel direct"]
-  G -- oui --> B["Bouton Confirmer / Refuser"]
-  B -- Refuser --> R["Rien n'est fait, le modèle est prévenu"]
-  B -- Confirmer --> C
-  C --> S["Serveur MCP, avec le bearer du membre"]
-  S --> V{"Le serveur vérifie : rôle, code des appels en deux temps"}
-  V -- ok --> X["Dolibarr, mail, DNS, git, site, crédit"]
-  V -- refus --> E["Erreur expliquée au modèle"]
+  M["The model calls a tool"] --> G{"A gate rule?"}
+  G -- no --> C["Direct call"]
+  G -- yes --> B["Confirm / Refuse button"]
+  B -- Refuse --> R["Nothing is done, the model is told"]
+  B -- Confirm --> C
+  C --> S["MCP server, with the member's bearer"]
+  S --> V{"The server checks: role, two-step call code"}
+  V -- ok --> X["Dolibarr, mail, DNS, git, site, credit"]
+  V -- refused --> E["Error explained to the model"]
 ```
 
-- **Règles par défaut** : publier le site, écrire en compta, envoyer un mail, changer le DNS, changer de modèle, acheter du crédit.
-- **Toujours** (non modifiable) : changer la mémoire de l'équipe, `http_fetch` autre que GET.
-- Les admins ajustent les règles sur la page **Confirmations** ; elles vivent dans `assistant/permissions.toml` du dépôt de l'équipe.
-- La persona ne redemande pas « tu confirmes ? » : le bouton est la seule confirmation. L'autorité reste dans les serveurs.
-- Serveurs : site, git (dont la mémoire), compta, mail, dns, llm. Chacun ne voit que le SHA-256 des bearers.
+- **Default rules**: publish the site, write to accounting, send an e-mail, change DNS, change model, buy credit.
+- **Always** (cannot be changed): change the team's memory, `http_fetch` other than GET.
+- Admins adjust the rules on the « Confirmations » page; they live in `assistant/permissions.toml` in the team's repository.
+- The persona does not ask again "do you confirm?": the button is the only confirmation. Authority stays in the servers.
+- Servers: site, git (including memory), compta, mail, dns, llm. Each one only sees the SHA-256 of the bearers.
 
-## Espace de code (la VM)
+## Code workspace (the VM)
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
 ```mermaid
 sequenceDiagram
-  participant M as Modèle
+  participant M as Model
   participant A as wgd-agent (/mcp/vm)
-  participant H as Pont (WebSocket)
-  participant T as Onglet du membre
-  participant V as VM Alpine (WASM)
+  participant H as Bridge (WebSocket)
+  participant T as Member's tab
+  participant V as Alpine VM (WASM)
   participant W as WISP (agent)
   M->>A: vm_exec / vm_put / vm_get …
-  A->>H: opération + arguments
-  H->>T: vers le dernier onglet ouvert
-  T->>V: exécute dans la VM
-  V->>W: réseau sortant
-  W-->>V: public seulement (+ git.internal → mcp-git)
-  V-->>T: résultat
-  T-->>A: réponse (fichiers en base64)
-  A-->>M: résultat de l'outil
+  A->>H: operation + arguments
+  H->>T: to the last opened tab
+  T->>V: runs in the VM
+  V->>W: outgoing network
+  W-->>V: public only (+ git.internal → mcp-git)
+  V-->>T: result
+  T-->>A: response (files in base64)
+  A-->>M: tool result
 ```
 
-- La VM tourne **dans le navigateur** : disque dans l'OPFS, rien côté serveur. Sans onglet ouvert, pas de VM.
-- Outils : exec, read, write, replace, put (une pièce jointe vers la VM), get (un fichier vers le membre, téléchargeable), exec_background et job (commandes longues), git_clone.
-- Le réseau de la VM passe par le WISP de l'agent : adresses publiques seulement ; `git.internal` mène aux dépôts de l'équipe.
-- Dans la page : terminal, éditeur de fichiers, taille de la machine (CPU, RAM) au prochain démarrage.
+- The VM runs **in the browser**: disk in the OPFS, nothing on the server. No open tab, no VM.
+- Tools: exec, read, write, replace, put (an attachment into the VM), get (a file to the member, downloadable), exec_background and job (long commands), git_clone.
+- The VM's network goes through the agent's WISP: public addresses only; `git.internal` leads to the team's repositories.
+- In the page: terminal, file editor, machine size (CPU, RAM) at the next start.
 
-## Modifier le site
+## Editing the site
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
 ```mermaid
 flowchart LR
-  A["proposal_start"] --> B["branche wagu/ID dans le dépôt workspace"]
+  A["proposal_start"] --> B["branch wagu/ID in the workspace repository"]
   B --> C["page_edit, piece_upsert, file_replace, src_apply"]
-  C --> D{"hook : le site se construit ?"}
-  D -- non --> C
-  D -- oui --> E["proposal_preview → preview-ID.desk…"]
-  E --> F{"une admin publie ?"}
-  F -- plus tard --> C
-  F -- oui, confirmé --> G["merge sur main → nouveau r-TIME → live"]
-  G --> H["miroir GitHub ws-ID"]
-  G -.-> I["publication_revert : même chemin à l'envers"]
+  C --> D{"hook: does the site build?"}
+  D -- no --> C
+  D -- yes --> E["proposal_preview → preview-ID.desk…"]
+  E --> F{"does an admin publish?"}
+  F -- later --> C
+  F -- yes, confirmed --> G["merge into main → new r-TIME → live"]
+  G --> H["GitHub mirror ws-ID"]
+  G -.-> I["publication_revert: same path in reverse"]
 ```
 
-- Une proposition est un brouillon privé : une branche, rien de visible des visiteurs. Tout membre peut en préparer.
-- Chaque commit est vérifié par mcp-git et mcp-site : le site doit se construire (Hugo), seuls les fichiers du site changent.
-- L'aperçu s'ouvre par un lien à jeton, qui pose un cookie ; le site est servi tel quel par l'edge.
-- Publier : admins seulement, confirmé dans l'interface. Revenir en arrière passe par une proposition, comme le reste.
+- A proposal is a private draft: a branch, nothing visible to visitors. Any member can prepare one.
+- Each commit is checked by mcp-git and mcp-site: the site must build (Hugo), and only the site's files change.
+- The preview opens through a token link, which sets a cookie; the site is served as is by the edge.
+- Publishing: admins only, confirmed in the interface. Going back goes through a proposal, like everything else.
 
-## Déploiement
+## Deployment
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
 ```mermaid
 flowchart TD
-  A["wgd deploy ID (laptop)"] --> B["images.yml : tag = hash des sources + plateforme"]
-  B --> C{"déjà construite ici ?"}
-  C -- non --> D["docker build (une fois)"]
-  C -- oui --> E
-  D --> E{"le serveur l'a déjà ?"}
-  E -- non --> F["docker save | zstd | ssh docker load"]
-  E -- oui --> G
-  F --> G["config, secrets (stdin), fichiers 0600"]
-  G --> H["docker compose up (sans build)"]
-  H --> I["edge régénéré, rechargé"]
-  I --> J["ménage : garde les tags en usage + les N derniers"]
+  A["wgd deploy ID (laptop)"] --> B["images.yml: tag = hash of sources + platform"]
+  B --> C{"already built here?"}
+  C -- no --> D["docker build (once)"]
+  C -- yes --> E
+  D --> E{"does the server already have it?"}
+  E -- no --> F["docker save | zstd | ssh docker load"]
+  E -- yes --> G
+  F --> G["config, secrets (stdin), 0600 files"]
+  G --> H["docker compose up (no build)"]
+  H --> I["edge regenerated, reloaded"]
+  I --> J["cleanup: keeps tags in use + the last N"]
 ```
 
-- Le serveur ne construit plus rien : une image dont les sources n'ont pas bougé garde son tag, n'est ni reconstruite ni renvoyée, et sert à toutes les équipes.
-- Pas de registre : rien de plus à faire tourner ni à sécuriser sur le serveur.
-- Les secrets passent par l'entrée standard de SSH, jamais sur une ligne de commande.
-- Premier vrai déploiement fait aujourd'hui pour wagulu et lagouttedor.
+- The server no longer builds anything: an image whose sources have not changed keeps its tag, is neither rebuilt nor resent, and serves all teams.
+- No registry: nothing more to run or secure on the server.
+- Secrets go through SSH's standard input, never on a command line.
+- First real deployment done today for wagulu and lagouttedor.
 
-## Qui détient quoi
+## Who holds what
 
-[↑ vue d'ensemble](#top)
+[↑ overview](#overview)
 
-| Secret ou donnée | Où | Qui l'utilise |
+| Secret or data | Where | Who uses it |
 | --- | --- | --- |
-| Clé OpenRouter de l'équipe | `secrets.env` (0600) sur le serveur, gopass | wgd-agent (inférence), mcp-site (vision) |
-| Bearer MCP d'un membre | gopass ; l'agent l'a dans `members.json` ; les serveurs n'ont que son SHA-256 | l'agent, au nom du membre |
-| Accès Dolibarr, mail, DNS | gopass → le serveur MCP concerné | mcp-compta, mcp-mail, mcp-dns seulement |
-| Clé de la passerelle | gopass | la passerelle la pose, l'agent la vérifie |
-| Deploy keys GitHub | une par dépôt (0600) | mcp-git (miroir) |
-| Clé age de l'équipe | gopass ; la publique sur le serveur | sauvegardes chiffrées |
-| Mémoire, règles de confirmation | dépôts `workspace` et `user-LOGIN` (mcp-git) | l'agent ; les admins pour l'équipe |
-| Fichiers du chat | volume `attach` ; Postgres pour ceux remis par vm_get | le propriétaire du fil seulement |
+| The team's OpenRouter key | `secrets.env` (0600) on the server, gopass | wgd-agent (inference), mcp-site (vision) |
+| A member's MCP bearer | gopass; the agent has it in `members.json`; the servers only have its SHA-256 | the agent, on the member's behalf |
+| Dolibarr, mail, DNS credentials | gopass → the MCP server concerned | mcp-compta, mcp-mail, mcp-dns only |
+| Gateway key | gopass | the gateway sets it, the agent checks it |
+| GitHub deploy keys | one per repository (0600) | mcp-git (mirror) |
+| The team's age key | gopass; the public key on the server | encrypted backups |
+| Memory, confirmation rules | `workspace` and `user-LOGIN` repositories (mcp-git) | the agent; admins for the team |
+| Chat files | `attach` volume; Postgres for those handed over by vm_get | the thread's owner only |
 
-Tiré du code de wagudesk/wagudesk (main @ e18fb5a, 2026-12-10). Détails complets : docs/PROJECT.md, docs/BACKGROUND.md, docs/deploy.md.
+Taken from the code of wagudesk/wagudesk (main @ e18fb5a, 2026-12-10). Full details: docs/PROJECT.md, docs/BACKGROUND.md, docs/deploy.md.

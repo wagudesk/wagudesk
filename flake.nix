@@ -17,6 +17,8 @@
             # sites, secrets, control plane
             hugo sops age gh git jq curl postgresql rsync openssh
             docker-compose
+            # the documentation site (docs-site/, `wgd docs`)
+            nodejs
           ];
         };
       });

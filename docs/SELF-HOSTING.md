@@ -1,125 +1,125 @@
-# Modèle de l'équipe et auto-hébergement
+# Team model and self-hosting
 
-Fiche 22 de [BACKLOG.md](BACKLOG.md), issue GitHub #24. Ce document dit
-**ce qui tourne où**, **ce qui part chez qui**, et comment une équipe
-branche **son propre modèle** (un fournisseur qu'elle choisit, ou un modèle
-qu'elle fait tourner elle-même : Ollama, vLLM, llama.cpp server, LiteLLM…).
+Card 22 of [BACKLOG.md](BACKLOG.md), GitHub issue #24. This document says
+**what runs where**, **what goes to whom**, and how a team plugs in
+**its own model** (a provider it chooses, or a model it runs itself:
+Ollama, vLLM, llama.cpp server, LiteLLM…).
 
-La fiche sépare deux décisions. Le MVP fait la première :
+The card separates two decisions. The MVP does the first one:
 
-1. **Choisir où partent les requêtes vers le modèle** : fait (2026-12-19),
-   ci-dessous.
-2. **Héberger tout wagudesk chez le client** : pas fait, pas promis. Il
-   faudra d'abord un profil de déploiement documenté, des mises à jour et une
-   **restauration sur une instance neuve démontrée** (critère de la fiche).
-   La partie « Ce qui tourne où » sert de point de départ.
+1. **Choose where requests to the model go**: done (2026-12-19),
+   see below.
+2. **Host all of wagudesk at the customer's**: not done, not promised. It
+   first needs a documented deployment profile, updates, and a
+   **restore on a fresh instance, demonstrated** (the card's criterion).
+   The "What runs where" part is the starting point.
 
-## Ce qui tourne où
+## What runs where
 
-Tout tourne sur le **serveur wagudesk** (quizz-vps, Debian), une stack
-Docker par équipe (`wagudesk-<id>`), sauf ce qui est marqué « dehors ».
+Everything runs on the **wagudesk server** (quizz-vps, Debian), one Docker
+stack per team (`wagudesk-<id>`), except what is marked "outside".
 
-| Pièce | Où | Ce qu'elle garde |
+| Piece | Where | What it keeps |
 |---|---|---|
-| Passerelle (Caddy) | serveur, stack de l'équipe | rien (connexion, puis tout vers l'agent) |
-| wgd-agent (chat, tâches, outils) | serveur, stack de l'équipe | rien sur disque hors Postgres et le volume `attach` |
-| Postgres | serveur, stack de l'équipe | conversations, tâches, journal, notifications |
-| mcp-site, mcp-git, mcp-mail, mcp-compta, mcp-dns, mcp-llm | serveur, stack de l'équipe | dépôts (site, mémoire, code), propositions |
-| Espace de code (VM) | serveur, dans l'agent (ou la machine serveur partagée) | l'espace de travail de la VM |
-| wgd-auth (connexion), wgd-llm (crédit IA) | serveur, une fois pour tout le serveur | comptes, crédit |
-| wgd-cp (`wgd serve`) | serveur | coffre des secrets (`age`), historique des équipes |
-| Sauvegardes | **dehors** : Infomaniak Object Storage (S3) | archives chiffrées avec la clé de l'équipe (illisibles par le serveur) |
-| Modèle d'IA | **dehors** : OpenRouter puis le fournisseur du modèle, **ou** le point d'accès de l'équipe | ce que le fournisseur garde selon ses conditions |
+| Gateway (Caddy) | server, team stack | nothing (sign-in, then everything to the agent) |
+| wgd-agent (chat, tasks, tools) | server, team stack | nothing on disk apart from Postgres and the `attach` volume |
+| Postgres | server, team stack | conversations, tasks, log, notifications |
+| mcp-site, mcp-git, mcp-mail, mcp-compta, mcp-dns, mcp-llm | server, team stack | repositories (site, memory, code), proposals |
+| Code workspace (VM) | server, inside the agent (or the shared server machine) | the VM's workspace |
+| wgd-auth (sign-in), wgd-llm (AI credit) | server, once for the whole server | accounts, credit |
+| wgd-cp (`wgd serve`) | server | secrets vault (`age`), team history |
+| Backups | **outside**: Infomaniak Object Storage (S3) | archives encrypted with the team's key (unreadable by the server) |
+| AI model | **outside**: OpenRouter then the model's provider, **or** the team's endpoint | what the provider keeps under its terms |
 
-## Ce qui part chez qui
+## What goes to whom
 
-| Données | Destinataire | Quand |
+| Data | Recipient | When |
 |---|---|---|
-| Messages, historique de la conversation, consignes de l'assistant (persona, mémoire utile), résultats des outils, pièces jointes lues | **le modèle** : OpenRouter (qui transmet au fournisseur épinglé par le preset) **ou seulement** le point d'accès de l'équipe | à chaque tour |
-| Images (lecture d'image `image_read`) | le même modèle (`VISION_MODEL`) ; si le modèle de l'équipe ne lit pas les images, **nulle part** | quand l'assistant regarde une image |
-| Identité à la connexion | Google ou Infomaniak (OpenID), selon le bouton choisi | à la connexion |
-| Paiements (packs de crédit) | Stripe | à l'achat |
-| Dépôts, pull requests | GitHub (dépôt `ws-<id>`, l'App de l'équipe) | modules concernés |
-| Courrier, comptabilité, DNS | la boîte mail, Dolibarr, l'API DNS de l'équipe | modules allumés |
-| Pages lues (`http_fetch`) | le site demandé | quand l'assistant lit une page |
-| Notifications sur l'appareil | le service push du navigateur (contenu chiffré de bout en bout) | si la personne les a activées |
-| Journaux techniques, métriques | Grafana Cloud | si `[otel]` est allumé sur le serveur |
-| Sauvegardes | Infomaniak Object Storage, chiffrées | une fois par jour |
+| Messages, conversation history, assistant instructions (persona, relevant memory), tool results, attachments read | **the model**: OpenRouter (which forwards to the provider pinned by the preset) **or only** the team's endpoint | every turn |
+| Images (image reading, `image_read`) | the same model (`VISION_MODEL`); if the team's model cannot read images, **nowhere** | when the assistant looks at an image |
+| Identity at sign-in | Google or Infomaniak (OpenID), depending on the button chosen | at sign-in |
+| Payments (credit packs) | Stripe | at purchase |
+| Repositories, pull requests | GitHub (repository `ws-<id>`, the team's App) | modules concerned |
+| Mail, accounting, DNS | the team's mailbox, Dolibarr, DNS API | modules turned on |
+| Pages read (`http_fetch`) | the requested site | when the assistant reads a page |
+| Device notifications | the browser's push service (end-to-end encrypted content) | if the person turned them on |
+| Technical logs, metrics | Grafana Cloud | if `[otel]` is on for the server |
+| Backups | Infomaniak Object Storage, encrypted | once a day |
 
-Le chat le dit à chacun : en bas de la barre latérale, **« IA »** suivi de
-l'adresse où partent les messages (`OpenRouter`, ou l'hôte du point d'accès
-avec « modèle de l'équipe ») ; le détail est au survol. La page d'équipe
-(wgd-auth) le dit aussi aux admins.
+The chat tells everyone: at the bottom of the sidebar, **« IA »** followed by
+the address messages go to (`OpenRouter`, or the endpoint host with
+« modèle de l'équipe » (team model)); details on hover. The team page
+(wgd-auth) also tells admins.
 
-## Brancher le modèle de l'équipe
+## Plugging in the team's model
 
-### Ce qu'il faut
+### What you need
 
-- Un serveur **compatible OpenAI** : `GET <url>/models` et
-  `POST <url>/chat/completions` (avec streaming). C'est le cas d'Ollama
-  (`http://<hôte>:11434/v1`), vLLM (`--api-key`), llama.cpp server,
-  LiteLLM, et de la plupart des fournisseurs (Mistral, mammouth.ai…).
-- Un modèle qui sait **appeler des outils** : l'assistant n'agit que par
-  eux. Sans ça, `wgd` refuse le point d'accès. Côté serveur :
-  vLLM `--enable-auto-tool-choice --tool-call-parser <parseur>`,
-  llama.cpp `--jinja`, Ollama un modèle marqué « tools ».
-- Le serveur wagudesk doit **l'atteindre** :
-  - en `https://` sur Internet, avec une clé ;
-  - ou en `http://` **seulement vers une adresse privée** (127/8, 10/8,
-    172.16/12, 192.168/16, 100.64/10 des VPN type Tailscale, IPv6 fd00::/8,
-    un nom sans point ou en `.internal`, `.local`, `.lan`) : un modèle sur
-    le réseau privé ou le VPN de l'équipe. La clé passe alors en clair sur
-    ce réseau.
-- Une clé : Ollama n'en demande pas, mettre n'importe quel texte d'au moins
-  8 caractères (par exemple `ollama-local`).
+- An **OpenAI-compatible** server: `GET <url>/models` and
+  `POST <url>/chat/completions` (with streaming). This is the case for Ollama
+  (`http://<host>:11434/v1`), vLLM (`--api-key`), llama.cpp server,
+  LiteLLM, and most providers (Mistral, mammouth.ai…).
+- A model that can **call tools**: the assistant acts only through
+  them. Without that, `wgd` refuses the endpoint. On the server side:
+  vLLM `--enable-auto-tool-choice --tool-call-parser <parser>`,
+  llama.cpp `--jinja`, Ollama a model tagged "tools".
+- The wagudesk server must **reach it**:
+  - over `https://` on the Internet, with a key;
+  - or over `http://` **only to a private address** (127/8, 10/8,
+    172.16/12, 192.168/16, 100.64/10 for Tailscale-type VPNs, IPv6 fd00::/8,
+    a name without a dot or ending in `.internal`, `.local`, `.lan`): a model
+    on the team's private network or VPN. The key then travels in clear on
+    that network.
+- A key: Ollama does not ask for one; put any text of at least
+  8 characters (for example `ollama-local`).
 
-### La commande (opérateur wagudesk)
+### The command (wagudesk operator)
 
 ```sh
-printf '%s\n' '<clé>' 'url: http://10.8.0.5:11434/v1' 'model: qwen3:14b' \
+printf '%s\n' '<key>' 'url: http://10.8.0.5:11434/v1' 'model: qwen3:14b' \
   | wgd byok <id> set-endpoint --remote
 ```
 
-Avant d'enregistrer quoi que ce soit, `wgd` vérifie
-(`cp/src/endpoint_check.rs`) :
+Before saving anything, `wgd` checks
+(`cp/src/endpoint_check.rs`):
 
-1. `GET /models` : le point d'accès répond et accepte la clé ; s'il liste
-   ses modèles, le modèle choisi doit y être (sinon : la liste proposée).
-2. Un appel avec un outil de test (`ping`) : le modèle doit l'appeler.
-   Sinon le refus dit pourquoi (la réponse du serveur, ou « a répondu par
-   du texte ») et quoi changer.
-3. Un appel avec une petite image rouge : si le modèle dit « rouge », les
-   images passent par lui (`vision: yes`) ; sinon elles ne partent nulle
-   part et `image_read` répond que le modèle ne lit pas les images
+1. `GET /models`: the endpoint answers and accepts the key; if it lists
+   its models, the chosen model must be among them (otherwise: the list is offered).
+2. A call with a test tool (`ping`): the model must call it.
+   Otherwise the refusal says why (the server's answer, or "answered with
+   text") and what to change.
+3. A call with a small red image: if the model says "red", images go
+   through it (`vision: yes`); otherwise they go nowhere and
+   `image_read` answers that the model cannot read images
    (`VISION_MODEL=none`).
 
-Le résultat est gardé dans le coffre (`<id>/llm/endpoint` : clé, `url:`,
-`model:`, `vision:`), puis appliqué : `customer.env` reçoit
-`LLM_BASE_URL`, `LLM_MODEL`, `VISION_MODEL` et `LLM_OWN=1`, l'agent,
-mcp-site et mcp-llm sont recréés. Si l'application échoue, l'ancien réglage
-revient. Chaque essai est dans l'historique de l'équipe (`byok.set`).
+The result is kept in the vault (`<id>/llm/endpoint`: key, `url:`,
+`model:`, `vision:`), then applied: `customer.env` gets
+`LLM_BASE_URL`, `LLM_MODEL`, `VISION_MODEL` and `LLM_OWN=1`; the agent,
+mcp-site and mcp-llm are recreated. If applying fails, the old setting
+comes back. Each attempt is in the team history (`byok.set`).
 
-Retour au modèle de wagudesk : `wgd byok <id> remove --remote`.
+Back to the wagudesk model: `wgd byok <id> remove --remote`.
 
-### Ce que ça change
+### What it changes
 
-- **Pas de redirection.** L'agent n'a qu'un point d'accès, sans liste de
-  secours : si le modèle de l'équipe ne répond pas, la tâche échoue
-  (« Échec », notifiée comme les autres) et **rien n'est envoyé à un autre
-  fournisseur**. Vérifié par `tests/agent.mjs` (bloc i24).
-- **Coûts.** Pas de crédit wagudesk (wgd-llm traite l'équipe comme BYOK :
-  ni limite, ni packs, jauge cachée). L'agent compte les jetons mais **pas
-  de coût** (`LLM_OWN=1`), même si le point d'accès en annonce un : ce
-  n'est pas la facture de wagudesk.
-- **Qualité.** Les petits modèles locaux appellent les outils moins bien
-  que les grands : la vérification prouve qu'ils savent le faire, pas
-  qu'ils le font bien. À essayer sur des tâches réelles avant de s'y fier.
+- **No fallback.** The agent has a single endpoint, with no backup
+  list: if the team's model does not answer, the task fails
+  (« Échec » (failed), notified like the others) and **nothing is sent to
+  another provider**. Checked by `tests/agent.mjs` (block i24).
+- **Costs.** No wagudesk credit (wgd-llm treats the team as BYOK:
+  no limit, no packs, gauge hidden). The agent counts tokens but **no
+  cost** (`LLM_OWN=1`), even if the endpoint reports one: it is not
+  wagudesk's bill.
+- **Quality.** Small local models call tools less well than large
+  ones: the check proves they can do it, not that they do it well.
+  Try them on real tasks before relying on them.
 
-## Hors MVP, reste à faire
+## Outside the MVP, still to do
 
-- Choix du point d'accès par l'admin d'équipe depuis sa page (aujourd'hui
-  l'opérateur wagudesk le pose ; la page l'affiche seulement).
-- Plusieurs modèles par équipe, ou un modèle différent pour les images.
-- Héberger tout wagudesk chez le client (profil de déploiement, mises à
-  jour, restauration démontrée sur une instance neuve).
-- Essai réel avec un Ollama ou un vLLM sur le réseau d'une équipe.
+- Choice of endpoint by the team admin from their page (today the
+  wagudesk operator sets it; the page only displays it).
+- Several models per team, or a different model for images.
+- Host all of wagudesk at the customer's (deployment profile, updates,
+  restore demonstrated on a fresh instance).
+- Real trial with an Ollama or a vLLM on a team's network.

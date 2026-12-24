@@ -1,364 +1,362 @@
-# Tâches en fond, sous-agents, tâches planifiées (conception)
+# Background tasks, sub-agents, scheduled tasks (design)
 
-État : **conception validée le 2026-12-10** (D1 à D6, §8) ; **lot 1 codé**
-(runs durables, « Tâches », événements par membre : `agent/src/tasks.rs`),
-**lot 3 codé le 2026-12-11** sans les scripts (planificateur, définitions
-`tasks/*.md` en mémoire, « Planifiées » dans « Tâches » :
-`agent/src/schedule.rs`, docs/PROJECT.md §4), **lot 2 codé le 2026-12-11**
-(sous-agents : `agent/src/subtasks.rs`), **lot 4 codé le 2026-12-12** (VM serveur : `runner/`, sans les scripts). La mémoire elle-même : docs/MEMORY.md. Regroupe six entrées de TODO.md :
-« laisser tourner en fond », « background agents », « exécuter un agent via
-bun run (schedules, VM dispo) », « Workspace : mémoire complète, tâches
-passées et récurrentes, scripts, scheduler », « Lot 3 : mémoire » (la part
-qui reste), « interface pour inspecter la config ». Les **Décisions** sont
-prises (§8).
+Status: **design approved on 2026-12-10** (D1 to D6, §8); **lot 1 coded**
+(durable runs, « Tâches » (Tasks), per-member events: `agent/src/tasks.rs`),
+**lot 3 coded on 2026-12-11** without scripts (scheduler, `tasks/*.md`
+definitions in memory, « Planifiées » (Scheduled) inside « Tâches »:
+`agent/src/schedule.rs`, docs/PROJECT.md §4), **lot 2 coded on 2026-12-11**
+(sub-agents: `agent/src/subtasks.rs`), **lot 4 coded on 2026-12-12** (server VM: `runner/`, without scripts). Memory itself: docs/MEMORY.md. This groups six TODO.md entries:
+"let it run in the background", "background agents", "run an agent via
+bun run (schedules, VM available)", "Workspace: full memory, past and
+recurring tasks, scripts, scheduler", "Lot 3: memory" (the part that is
+left), "interface to inspect the config". The **Decisions** are made
+(§8).
 
-## 1. Ce qui existe déjà
+## 1. What already exists
 
-- **Un run tourne déjà côté serveur.** `api.rs` lance `run::run` avec
-  `tokio::spawn` : fermer l'onglet n'arrête rien, la conversation est
-  enregistrée message par message (`wgd_agent.messages`) et se relit au
-  retour. « Laisser tourner en fond » est donc à moitié fait ; ce qui
-  manque :
-  1. **Survivre à un redémarrage** : l'état vivant (`run::Live` : en cours,
-     annulation, message partiel) n'est qu'en mémoire. Un redéploiement en
-     plein run laisse un fil à moitié fini, sans le dire.
-  2. **Prévenir** : rien ne signale « fini » ou « attend ta confirmation »
-     (un gate en attente bloque le run jusqu'au retour de la personne).
-  3. **La VM** : les outils `vm_*` passent par l'onglet (`vm/hub.rs`,
-     `NO_TAB`). Sans onglet ouvert, pas de VM.
-- **Un seul run par fil**, lancé par un message de la personne. Pas de
-  sous-tâche, rien de planifié.
-- **Mémoire** (`agent/src/memory.rs`) : celle de l'équipe (dépôt
-  `workspace` : `assistant/`, `skills/`) et celle de chaque membre
-  (`user-<login>` : `context.md`, `skills/`, notes), dans mcp-git.
-- **unkernel tourne aussi dans Node/Bun** (`unkernel/node` : disque
-  fichier `FileDisk`, réseau WISP, `attachPty`) avec la même image Alpine
-  que le navigateur. C'est ce qui rend possible une VM sans onglet.
+- **A run already runs on the server.** `api.rs` starts `run::run` with
+  `tokio::spawn`: closing the tab stops nothing, the conversation is
+  saved message by message (`wgd_agent.messages`) and is read back on
+  return. "Let it run in the background" is therefore half done; what is
+  missing:
+  1. **Surviving a restart**: the live state (`run::Live`: running,
+     cancellation, partial message) is only in memory. A redeploy in the
+     middle of a run leaves a half-finished thread, without saying so.
+  2. **Notifying**: nothing signals "finished" or "waiting for your
+     confirmation" (a pending gate blocks the run until the person comes
+     back).
+  3. **The VM**: the `vm_*` tools go through the tab (`vm/hub.rs`,
+     `NO_TAB`). With no tab open, no VM.
+- **One run per thread**, started by a message from the person. No
+  sub-task, nothing scheduled.
+- **Memory** (`agent/src/memory.rs`): the team's (repo `workspace`:
+  `assistant/`, `skills/`) and each member's (`user-<login>`:
+  `context.md`, `skills/`, notes), in mcp-git.
+- **unkernel also runs in Node/Bun** (`unkernel/node`: file disk
+  `FileDisk`, WISP network, `attachPty`) with the same Alpine image as
+  the browser. This is what makes a VM without a tab possible.
 
-## 2. Le modèle : tout est une tâche
+## 2. The model: everything is a task
 
-Une **tâche** = un fil (thread) avec un genre et un état. Le chat actuel
-devient le cas particulier « tâche interactive ».
+A **task** = a thread with a kind and a status. The current chat becomes
+the special case "interactive task".
 
-| Champ | Valeurs |
+| Field | Values |
 |---|---|
-| `kind` | `chat` (aujourd'hui), `background` (lancée puis laissée), `sub` (lancée par l'agent), `scheduled` (lancée par le planificateur) |
-| `parent` | le fil qui l'a lancée (`sub`), la définition planifiée (`scheduled`) |
-| `status` | `queued`, `running`, `waiting` (un gate attend), `done`, `failed`, `cancelled`, `interrupted` |
-| `summary` | le résultat en quelques lignes (fin du run), ce que le parent ou la liste affiche |
-| `max_turns` | tours de modèle max pour cette tâche (pas de plafond en prix pour l'instant, D4) |
+| `kind` | `chat` (today), `background` (started then left alone), `sub` (started by the agent), `scheduled` (started by the scheduler) |
+| `parent` | the thread that started it (`sub`), the scheduled definition (`scheduled`) |
+| `status` | `queued`, `running`, `waiting` (a gate is waiting), `done`, `failed`, `cancelled`, `interrupted` |
+| `summary` | the result in a few lines (end of run), what the parent or the list shows |
+| `max_turns` | max model turns for this task (no price cap for now, D4) |
 
-Stockage : colonnes sur `wgd_agent.threads` (+ une table `wgd_agent.runs` :
-début, fin, état, raison, usage cumulé). Postgres reste la source ; les
-définitions planifiées vivent en mémoire git (§5).
+Storage: columns on `wgd_agent.threads` (+ a table `wgd_agent.runs`:
+start, end, status, reason, cumulative usage). Postgres stays the source;
+scheduled definitions live in git memory (§5).
 
-## 3. Lot 1 : des runs durables et visibles (« laisser tourner en fond »)
+## 3. Lot 1: durable, visible runs ("let it run in the background")
 
-- **Runs durables** : chaque run a sa ligne dans `wgd_agent.runs`. Au
-  démarrage de l'agent, les runs `running` deviennent `interrupted` ;
-  l'agent les **relance** depuis la conversation enregistrée (oi-kit
-  recharge la session : `SessionLoader`), une fois, et le dit dans le fil.
-  Un appel d'outil coupé en plein vol n'est pas rejoué à l'aveugle : il
-  reçoit une réponse d'erreur « interrompu », le modèle décide.
-- **Prévenir** : un flux d'événements par membre (`/api/v1/events`, SSE)
-  en plus de celui du fil : `task` (état, résumé), `gate` (attend une
-  confirmation). L'interface montre une pastille et une liste « Tâches ».
-  Hors de l'interface : D1 (§8).
-- **Gates sans personne** : le run passe `waiting`, la personne est
-  prévenue, la confirmation se donne depuis la liste des tâches comme
-  depuis le fil. Rien ne se confirme tout seul (D2).
-- **Limites** : au plus 2 runs de fond en même temps par équipe (file
-  `queued` au-delà), un nombre de tours max par tâche ; pas de plafond en
-  prix par tâche (D4). Plus de crédit d'équipe = arrêt propre (`failed`,
-  raison « crédit épuisé »).
-- **Interface « Tâches »** : en cours / en attente / finies, pour chacune
-  l'étape courante (outil en cours, nombre d'appels, crédit consommé),
-  ouvrir le fil, annuler. Se branche sur le panneau latéral (fait par
-  ailleurs, TODO « ergonomie du chat »).
+- **Durable runs**: each run has its row in `wgd_agent.runs`. When the
+  agent starts, `running` runs become `interrupted`; the agent
+  **restarts** them from the saved conversation (oi-kit reloads the
+  session: `SessionLoader`), once, and says so in the thread. A tool call
+  cut off mid-flight is not replayed blindly: it gets an "interrupted"
+  error reply, and the model decides.
+- **Notifying**: an event stream per member (`/api/v1/events`, SSE) in
+  addition to the thread's: `task` (status, summary), `gate` (waiting for
+  a confirmation). The interface shows a badge and a « Tâches » list.
+  Outside the interface: D1 (§8).
+- **Gates with nobody there**: the run goes `waiting`, the person is
+  notified, the confirmation is given from the task list as well as from
+  the thread. Nothing confirms itself (D2).
+- **Limits**: at most 2 background runs at the same time per team
+  (`queued` beyond that), a max number of turns per task; no price cap
+  per task (D4). No team credit left = clean stop (`failed`, reason
+  "credit exhausted").
+- **« Tâches » interface**: running / waiting / finished, for each one
+  the current step (tool running, number of calls, credit used), open
+  the thread, cancel. Plugs into the side panel (done elsewhere, TODO
+  "chat ergonomics").
 
-## 4. Lot 2 : sous-agents
+## 4. Lot 2: sub-agents
 
-- Outils de l'agent : `task_start(title, instructions, tools?, max_turns?)`
-  crée une tâche `sub` du même membre (ses droits, son bearer : jamais
-  plus), lancée tout de suite (ou `queued`) ; `task_status(id)` ;
-  `task_wait(ids, timeout)` rend les résumés ; `task_cancel(id)`.
-- Le sous-agent part d'un fil neuf : la persona, la mémoire, ses
-  instructions, pas l'historique du parent (contexte court, coût
-  maîtrisé). Les outils peuvent être restreints (`tools`), jamais élargis.
-- Ses gates remontent à la personne comme les autres (§3).
-- Profondeur 1 (un sous-agent n'en lance pas) et N enfants max par run :
-  assez pour paralléliser, pas d'explosion de coût.
-- L'interface montre les enfants sous le message qui les a lancés, avec
-  leur avancement, et le lien vers leur fil.
+- Agent tools: `task_start(title, instructions, tools?, max_turns?)`
+  creates a `sub` task for the same member (their rights, their bearer:
+  never more), started right away (or `queued`); `task_status(id)`;
+  `task_wait(ids, timeout)` returns the summaries; `task_cancel(id)`.
+- The sub-agent starts from a fresh thread: the persona, the memory, its
+  instructions, not the parent's history (short context, controlled
+  cost). Tools can be restricted (`tools`), never widened.
+- Its gates go up to the person like the others (§3).
+- Depth 1 (a sub-agent does not start one) and N children max per run:
+  enough to parallelise, no cost explosion.
+- The interface shows the children under the message that started them,
+  with their progress and the link to their thread.
 
-**Fait (2026-12-11).** Tel que codé (`agent/src/subtasks.rs`, outils dans
-`builtin.rs`) :
-- `task_start(title, instructions, tools?, max_turns?)` rend l'id tout de
-  suite ; `task_status(ids?)` (état, réponse complète des finis) ;
-  `task_wait(ids?, timeout_s?)` (par défaut ceux lancés dans ce run et
-  ceux qui tournent encore ; 180 s par défaut, 600 au plus ; un sous-agent
-  qui attend une confirmation compte comme arrêté) ; `task_cancel(id)`
-  (aussi un sous-agent qui attend : ses gates sont fermés) ;
-- fil `kind = 'sub'`, colonnes `parent` et `tools` sur `wgd_agent.threads`,
-  titre « ↳ … », dans « Tâches » du membre ; premier message : ses
-  instructions et « tu ne vois pas la conversation d'origine, termine par
-  un compte rendu complet » ;
-- outils : ceux du membre sans écriture en mémoire (M9), sans espace de
-  code, sans `task_*` ; `tools` (serveurs ou `serveur__outil`) restreint
-  encore, un nom inconnu est refusé ; le serveur `agent` reste toujours ;
-- limites : `AGENT_MAX_SUBS` par run du parent (5), `AGENT_MAX_RUNS_SUB`
-  en même temps pour l'équipe (5, pool à part : un parent planifié qui
-  attend dans « background » ne bloque pas ses enfants), `AGENT_SUB_TURNS`
-  tours par défaut (20) ;
-- arrêter le run du parent arrête ses sous-agents ; quand le dernier
-  sous-agent d'un run finit après la fin de ce run, sans que le parent
-  ait lu sa réponse (`reported_at`), le parent reprend une fois avec
-  leurs réponses (« Mes sous-agents ont fini : je reprends », run
-  `subagents`, 3 de suite au plus) ;
-- interface : une carte « Sous-agent » sous le message (état en direct,
-  lien vers son fil).
-- pas encore : un plafond de coût par sous-agent (D4 : seul le crédit
-  arrête).
+**Done (2026-12-11).** As coded (`agent/src/subtasks.rs`, tools in
+`builtin.rs`):
+- `task_start(title, instructions, tools?, max_turns?)` returns the id
+  right away; `task_status(ids?)` (status, full answer of finished ones);
+  `task_wait(ids?, timeout_s?)` (by default those started in this run and
+  those still running; 180 s by default, 600 at most; a sub-agent waiting
+  for a confirmation counts as stopped); `task_cancel(id)` (also a
+  waiting sub-agent: its gates are closed);
+- thread `kind = 'sub'`, columns `parent` and `tools` on
+  `wgd_agent.threads`, title « ↳ … », in the member's « Tâches »; first
+  message: its instructions and "you do not see the original
+  conversation, end with a full report";
+- tools: the member's, without memory writes (M9), without the code
+  workspace, without `task_*`; `tools` (servers or `server__tool`)
+  restricts further, an unknown name is refused; the `agent` server is
+  always kept;
+- limits: `AGENT_MAX_SUBS` per parent run (5), `AGENT_MAX_RUNS_SUB` at
+  the same time for the team (5, separate pool: a scheduled parent
+  waiting in "background" does not block its children), `AGENT_SUB_TURNS`
+  turns by default (20);
+- stopping the parent's run stops its sub-agents; when the last sub-agent
+  of a run finishes after that run has ended, and the parent has not read
+  its answer (`reported_at`), the parent resumes once with their answers
+  (« Mes sous-agents ont fini : je reprends » (My sub-agents are done:
+  resuming), run `subagents`, 3 in a row at most);
+- interface: a « Sous-agent » (Sub-agent) card under the message (live
+  status, link to its thread).
+- not yet: a cost cap per sub-agent (D4: only credit stops it).
 
-## 5. Lot 3 : tâches planifiées et mémoire complète
+## 5. Lot 3: scheduled tasks and full memory
 
-- **Définitions en mémoire git**, à côté des skills :
-  `tasks/<nom>.md` dans `workspace` (tâches de l'équipe) ou dans
-  `user-<login>` (les siennes). En-tête TOML/YAML : `schedule` (cron),
-  `owner` (au nom de qui elle tourne : ses droits), `enabled`, `max_turns`,
-  `notify` ; le corps = les instructions. L'agent les lit et les écrit
-  avec les outils mémoire (une tâche d'équipe passe par le gate, comme le
-  reste de la mémoire d'équipe). Historique, revue et retour arrière :
-  git (D5).
-- **Planificateur** dans wgd-agent : une boucle par minute (crate `cron`),
-  relit les définitions (instantanés par commit, déjà en place pour la
-  mémoire), crée une tâche `scheduled`, note le dernier passage en base
-  (pas de double lancement au redémarrage : clé `(définition, échéance)`
-  unique).
-- **Scripts** : `scripts/` dans les mêmes dépôts, exécutés dans la VM
-  serveur (§6). Une tâche planifiée peut n'être qu'un script (pas
-  d'inférence, pas de crédit) ou des instructions pour l'agent.
-- **Tâches passées** : la base (fils `scheduled`/`background` et leurs
-  résumés) ; la mémoire ne garde que les définitions et ce que l'agent
-  choisit d'en retenir (notes). Pas de journal automatique dans git.
-- **Interface** : la liste des tâches planifiées (prochain passage, dernier
-  résultat, activer/couper, lancer maintenant), et une vue « Configuration »
-  en lecture de `assistant.toml`, `context.md`, skills, tâches (équipe et
-  perso) ; modifier = passer par l'agent ou par une proposition (comme la
-  mémoire), pas un deuxième éditeur. La vue « Configuration » est la page
-  « Mémoire » (MEMORY.md lot 4) ; les tâches y viendront avec le lot 3.
+- **Definitions in git memory**, next to the skills:
+  `tasks/<name>.md` in `workspace` (team tasks) or in `user-<login>`
+  (one's own). TOML/YAML header: `schedule` (cron), `owner` (on whose
+  behalf it runs: their rights), `enabled`, `max_turns`, `notify`; the
+  body = the instructions. The agent reads and writes them with the
+  memory tools (a team task goes through the gate, like the rest of team
+  memory). History, review and rollback: git (D5).
+- **Scheduler** in wgd-agent: a loop every minute (crate `cron`), re-reads
+  the definitions (snapshots per commit, already in place for memory),
+  creates a `scheduled` task, records the last run in the database (no
+  double start on restart: unique key `(definition, due time)`).
+- **Scripts**: `scripts/` in the same repos, run in the server VM (§6). A
+  scheduled task can be just a script (no inference, no credit) or
+  instructions for the agent.
+- **Past tasks**: the database (`scheduled`/`background` threads and
+  their summaries); memory keeps only the definitions and what the agent
+  chooses to remember (notes). No automatic log in git.
+- **Interface**: the list of scheduled tasks (next run, last result,
+  enable/disable, run now), and a read-only « Configuration » view of
+  `assistant.toml`, `context.md`, skills, tasks (team and personal);
+  editing = go through the agent or through a proposal (like memory), not
+  a second editor. The « Configuration » view is the « Mémoire » (Memory)
+  page (MEMORY.md lot 4); tasks will come there with lot 3.
 
-**Fait (2026-12-11).** Tel que codé (`agent/src/schedule.rs`) :
-- en-tête entre deux lignes `---` : `schedule` (cron à cinq champs, noms
-  `mon`/`jan` acceptés, `@daily`…), `owner` (obligatoire pour l'équipe,
-  absent ou égal au membre pour la sienne), `title`, `enabled`,
-  `max_turns` (1 à 200). **Une seule minute** dans le champ minute : au
-  plus une fois par heure (chaque passage coûte du crédit). `notify` n'est
-  pas là : la pastille « Tâches » prévient (D1, in-app d'abord) ;
-- vérifié à chaque écriture de mémoire (refus clair si la définition ne
-  tournerait pas, ou si `owner` n'est pas membre) ; une définition
-  invalide arrivée autrement (GitHub, espace de code) est montrée « ne
-  tourne pas » dans le prompt et la page ;
-- heure de l'équipe : `AGENT_TZ` (défaut Europe/Zurich) ; une minute que
-  le changement d'heure saute est sautée ; une minute ratée pendant un
-  arrêt n'est pas rattrapée (au plus 4 minutes de retard de la boucle) ;
-- « Lancer maintenant » : un passage tout de suite (`trigger` `manual`) ;
-  « Couper / Réactiver » : un commit sur la ligne `enabled` (les siennes ;
-  celles de l'équipe : une admin) ;
-- pas encore : les scripts (`scripts/` est écrivable, rien ne l'exécute :
-  lot 4), D2 (actions pré-approuvées), l'admin qui **ouvre** le fil d'une
-  tâche d'équipe qui tourne au nom d'un membre (elle voit le dernier
-  passage et son résumé). *Fait le 2026-12-12 : elle l'ouvre en lecture
-  seule (fil, événements, images ; ni écrire, ni répondre, ni arrêter).*
+**Done (2026-12-11).** As coded (`agent/src/schedule.rs`):
+- header between two `---` lines: `schedule` (five-field cron, names
+  `mon`/`jan` accepted, `@daily`…), `owner` (required for the team,
+  absent or equal to the member for one's own), `title`, `enabled`,
+  `max_turns` (1 to 200). **A single minute** in the minute field: at
+  most once an hour (each run costs credit). `notify` is not there: the
+  « Tâches » badge notifies (D1, in-app first);
+- checked on every memory write (clear refusal if the definition would
+  not run, or if `owner` is not a member); an invalid definition that
+  arrived another way (GitHub, code workspace) is shown as "not running"
+  in the prompt and on the page;
+- team time: `AGENT_TZ` (default Europe/Zurich); a minute skipped by the
+  clock change is skipped; a minute missed during downtime is not caught
+  up (the loop is at most 4 minutes late);
+- « Lancer maintenant » (Run now): one run right away (`trigger`
+  `manual`); « Couper / Réactiver » (Disable / Re-enable): a commit on
+  the `enabled` line (one's own; the team's: an admin);
+- not yet: scripts (`scripts/` is writable, nothing runs it: lot 4), D2
+  (pre-approved actions), the admin who **opens** the thread of a team
+  task running on behalf of a member (she sees the last run and its
+  summary). *Done on 2026-12-12: she opens it read-only (thread, events,
+  images; no writing, no replying, no stopping).*
 
-**Ponctuelles et fuseau horaire (BACKLOG.md 05, fait le 2026-12-12).**
-- `at: 2026-12-18 09:00` à la place de `schedule` : une seule fois, à
-  cette date et heure locales. Elle part dès que l'heure est venue, avec
-  une **marge de 10 minutes** (`ONCE_GRACE_MINUTES` : un redémarrage, le
-  pas de la boucle) ; au-delà (serveur arrêté), elle n'est pas rattrapée.
-  Jamais deux fois : même clé `(tâche, échéance)` unique. Elle reste
-  ensuite listée (« Passée ») avec son passage dans l'historique de sa
-  page. Écrire (ou déplacer) une ponctuelle à une date déjà passée est
-  refusé ; une ponctuelle passée qu'on ne fait que modifier (instructions,
-  couper) reste acceptée.
-- `tz: Europe/Zurich` (facultatif) : le fuseau de la tâche, récurrente
-  ou ponctuelle ; sans lui, celui de l'équipe (`AGENT_TZ`). Les tâches
-  existantes, sans `tz`, gardent leur horaire. La boucle parcourt les
-  minutes UTC et lit chacune dans le fuseau de la tâche : 09:00 à Zurich
-  reste 09:00 après le changement d'heure (l'heure UTC bouge).
-- Changement d'heure, **jamais interprété en silence** : une heure
-  ponctuelle qui n'existe pas (on avance l'heure) ou qui a lieu deux fois
-  (on recule) est **refusée** à l'écriture, avec une heure qui convient
-  (« par exemple 03:30 »). Une récurrente garde la règle d'avant, désormais
-  **affichée avant d'enregistrer** (aperçu et page de la tâche, sur les
-  douze mois à venir) : la minute qui n'existe pas est sautée, celle qui
-  se répète ne tourne qu'une fois, à la première.
-- « Modifier l'horaire » : « Une seule fois » (date et heure) en plus des
-  rythmes, et le fuseau (celui de l'équipe par défaut) ; l'aperçu
-  (`/api/v1/schedules/preview?at=…&tz=…`) montre la date et l'heure
-  locales, ou pourquoi elles ne vont pas. L'assistant connaît `at:` et
-  `tz:` (consigne « Ta mémoire »), écrit l'heure telle qu'on la dit, sans
-  la convertir en UTC.
+**One-off tasks and time zone (BACKLOG.md 05, done on 2026-12-12).**
+- `at: 2026-12-18 09:00` instead of `schedule`: only once, at that local
+  date and time. It starts as soon as the time has come, with a
+  **10-minute grace period** (`ONCE_GRACE_MINUTES`: a restart, the loop
+  step); beyond that (server stopped), it is not caught up. Never twice:
+  same unique key `(task, due time)`. It then stays listed (« Passée »
+  (Past)) with its run in its page's history. Writing (or moving) a
+  one-off task to a date already past is refused; a past one-off task
+  that is only edited (instructions, disable) is still accepted.
+- `tz: Europe/Zurich` (optional): the task's time zone, recurring or
+  one-off; without it, the team's (`AGENT_TZ`). Existing tasks, without
+  `tz`, keep their schedule. The loop walks UTC minutes and reads each one
+  in the task's time zone: 09:00 in Zurich stays 09:00 after the clock
+  change (the UTC time moves).
+- Clock changes, **never interpreted silently**: a one-off time that does
+  not exist (clocks go forward) or that happens twice (clocks go back) is
+  **refused** on write, with a time that works ("for example 03:30"). A
+  recurring task keeps the earlier rule, now **shown before saving**
+  (preview and task page, over the next twelve months): the minute that
+  does not exist is skipped, the one that repeats runs only once, the
+  first time.
+- « Modifier l'horaire » (Edit schedule): « Une seule fois » (Only once)
+  (date and time) in addition to the rhythms, and the time zone (the
+  team's by default); the preview
+  (`/api/v1/schedules/preview?at=…&tz=…`) shows the local date and time,
+  or why they do not work. The assistant knows `at:` and `tz:` (« Ta
+  mémoire » instruction), writes the time as it is said, without
+  converting it to UTC.
 
-**Événement métier (BACKLOG.md 04, fait le 2026-12-12).** Une tâche dont
-l'en-tête porte `event: facture-echue` (avec `mailbox:` et, si besoin,
-`subject:`) passe par le même planificateur, la même clé
-`(tâche, échéance)`, le même fil `scheduled` et le même « un seul passage
-à la fois ». Le passage n'appelle pas le modèle : wgd-agent
-(`agent/src/dunning.rs`) appelle lui-même mcp-compta
-(`compta_overdue_invoices`) et mcp-mail (`mail_accounts`, `mail_draft`)
-avec le jeton de `owner`. Son compte rendu est la réponse du fil.
-- un brouillon de premier rappel par facture : registre
-  `wgd_agent.reminders` `(facture, rappel)` ; la facture est relue juste
-  avant le brouillon ; rien n'est jamais envoyé ;
-- `failed` avec la raison quand la boîte manque ou n'est pas accessible,
-  ou quand la comptabilité ou la messagerie ne répondent pas ; `done` sinon ;
-  aucune notification quand rien n'est neuf (`Outcome::quiet`) ;
-- après un redémarrage, ce fil n'est pas repris par le modèle : ses
-  brouillons en cours deviennent `uncertain` (à vérifier, jamais refaits
-  seuls). Le passage suivant repart du registre.
+**Business event (BACKLOG.md 04, done on 2026-12-12).** A task whose
+header has `event: facture-echue` (with `mailbox:` and, if needed,
+`subject:`) goes through the same scheduler, the same
+`(task, due time)` key, the same `scheduled` thread and the same "one run
+at a time". The run does not call the model: wgd-agent
+(`agent/src/dunning.rs`) itself calls mcp-compta
+(`compta_overdue_invoices`) and mcp-mail (`mail_accounts`, `mail_draft`)
+with the `owner`'s token. Its report is the thread's answer.
+- one first-reminder draft per invoice: register
+  `wgd_agent.reminders` `(invoice, reminder)`; the invoice is re-read
+  just before the draft; nothing is ever sent;
+- `failed` with the reason when the mailbox is missing or not accessible,
+  or when accounting or mail do not answer; `done` otherwise; no
+  notification when nothing is new (`Outcome::quiet`);
+- after a restart, this thread is not resumed by the model: its drafts in
+  progress become `uncertain` (to check, never redone on their own). The
+  next run starts again from the register.
 
-## 6. Lot 4 : une VM sans onglet (« bun run »)
+## 6. Lot 4: a VM without a tab ("bun run")
 
-Un service **`vm-runner`** par stack (Bun ou Node + `unkernel/node`, même
-image Alpine) qui démarre une VM à la demande par membre, pour les tâches
-sans onglet (et les scripts planifiés).
+A **`vm-runner`** service per stack (Bun or Node + `unkernel/node`, same
+Alpine image) that starts a VM on demand per member, for tasks without a
+tab (and scheduled scripts).
 
-- **Même interface d'outils** : `vm/hub.rs` devient un choix d'hôte :
-  l'onglet s'il est connecté (interactif), sinon le runner (fond). Les
-  outils `vm_*` ne changent pas.
-- **Disque** : un fichier ext4 par membre dans un volume (`FileDisk`),
-  distinct du disque OPFS du navigateur. Les deux se rejoignent par git
-  (`git.internal`, déjà là) et par `vm_put`/`vm_get` (en cours, TODO
-  « VM ») (D3).
-- **Réseau** : le même WISP et la même politique de sortie
-  (`vm/policy.rs`) : le runner se connecte au WISP de l'agent ; il n'a
-  aucun accès direct au réseau de la stack.
-- **Isolation** : c'est exécuter du code arbitraire sur le serveur. Le
-  runner tourne sans privilège, sans capability, en lecture seule sauf
-  son volume, avec des limites cgroup (CPU, mémoire, pids), une VM par
-  membre au plus, arrêtée après X minutes sans activité. La VM ajoute une
-  couche (Linux émulé en WebAssembly), pas une frontière de sécurité
-  éprouvée : la limite réelle est le conteneur.
-- **Coût** : CPU et RAM du serveur, le contraire de la VM « gratuite » du
-  navigateur : réservé aux tâches qui en ont besoin, plafonné par équipe.
+- **Same tool interface**: `vm/hub.rs` becomes a host choice: the tab if
+  it is connected (interactive), otherwise the runner (background). The
+  `vm_*` tools do not change.
+- **Disk**: one ext4 file per member in a volume (`FileDisk`), separate
+  from the browser's OPFS disk. The two meet through git
+  (`git.internal`, already there) and through `vm_put`/`vm_get` (in
+  progress, TODO "VM") (D3).
+- **Network**: the same WISP and the same egress policy
+  (`vm/policy.rs`): the runner connects to the agent's WISP; it has no
+  direct access to the stack's network.
+- **Isolation**: this is running arbitrary code on the server. The runner
+  runs without privileges, without capabilities, read-only except its
+  volume, with cgroup limits (CPU, memory, pids), one VM per member at
+  most, stopped after X minutes without activity. The VM adds a layer
+  (Linux emulated in WebAssembly), not a proven security boundary: the
+  real limit is the container.
+- **Cost**: server CPU and RAM, the opposite of the "free" browser VM:
+  reserved for tasks that need it, capped per team.
 
-**Mise en œuvre (2026-12-12, branche `wip/vm-runner`).** Vérifié d'abord :
-unkernel 0.3 démarre l'image du navigateur (`alpine-dev.erofs`) sous Node
-24 en 0,9 s, sur un disque fichier par membre (créé depuis le modèle
-embarqué, 4 Gio creux, 2 Mio réels au départ) ; les fichiers restent d'un
-démarrage à l'autre une fois `sync` fait.
-- **Qui prend quoi** : une tâche `scheduled` ou `background` utilise la VM
-  serveur, toujours (pas l'onglet même ouvert : deux disques au hasard
-  seraient incompréhensibles) ; une conversation (`chat`) garde la VM de
-  son onglet, comme aujourd'hui (D3 : pas de VM serveur pour
-  l'interactif) ; un sous-agent n'a pas d'espace de code (M9).
-- **Service `vm-runner`** (`runner/runner.mjs`, image Bun 1.3 alpine +
-  unkernel + `ops.js` partagé avec le cadre du navigateur) : une
-  WebSocket vers l'agent (`/vm/runner`, clé `RUNNER_KEY` à part
-  d'`INTERNAL_KEY` : un runner compromis ne fabrique pas de jetons
-  mcp-git), multiplexée par login ; une VM par membre démarrée au premier
-  appel, arrêtée après `RUNNER_IDLE_S` sans appel (600 ; pas tant qu'une
-  commande de fond tourne, `RUNNER_MAX_S` au plus), `RUNNER_MAX_VMS` en
-  même temps (2) ; `sync` toutes les 2 s et à l'arrêt. L'image de la VM :
-  téléchargée chez l'agent au démarrage (`/vm/alpine-dev.erofs`, la même
-  que les navigateurs), gardée dans le volume.
-- **Réseau** : le WISP de l'agent (`/vm/wisp/`, la même politique de
-  sortie ; la clé du runner en en-tête), rien d'autre : le conteneur ne
-  joint que l'agent.
-- **Conteneur** : utilisateur non root, racine en lecture seule, volume
-  `/data` (disques et image), `cap_drop: ALL`, `no-new-privileges`,
-  limites CPU, mémoire et pids. Allumé par équipe (`[modules] runner`,
-  éteint par défaut : il coûte du CPU et de la RAM au serveur).
-- **Ensuite** : les `scripts/` des tâches planifiées (un `script:` dans
-  l'en-tête : lancé dans la VM serveur sans modèle, la sortie dans le fil).
-- **Fait (2026-12-12)**, testé : `tests/vm-runner.mjs` (18/18, une vraie VM
-  sous Bun : démarrage, fichiers gardés après un arrêt et un redémarrage du
-  runner, tâche de fond, adresse privée refusée, `vm_get`, arrêt au repos,
-  clé exigée sur `/vm/runner` et le WISP), puis la stack locale (image,
-  racine en lecture seule, réseau : l'agent seul joignable, ni mcp-git ni
-  Postgres ni Internet ; une tâche planifiée du vrai modèle a lancé
-  `vm_exec` : Alpine aarch64 démarrée en 1,9 s). Allumé par équipe :
-  `[modules] runner = true` (page superadmin « VM serveur »), éteint
-  partout pour l'instant. Reste : les `scripts/`.
+**Implementation (2026-12-12, branch `wip/vm-runner`).** Checked first:
+unkernel 0.3 boots the browser image (`alpine-dev.erofs`) under Node 24
+in 0.9 s, on a file disk per member (created from the embedded template,
+4 GiB sparse, 2 MiB actually used at first); files persist from one boot
+to the next once `sync` is done.
+- **Who uses what**: a `scheduled` or `background` task uses the server
+  VM, always (not the tab even if open: two disks at random would be
+  incomprehensible); a conversation (`chat`) keeps its tab's VM, as
+  today (D3: no server VM for interactive use); a sub-agent has no code
+  workspace (M9).
+- **`vm-runner` service** (`runner/runner.mjs`, Bun 1.3 alpine image +
+  unkernel + `ops.js` shared with the browser frame): one WebSocket to
+  the agent (`/vm/runner`, key `RUNNER_KEY` separate from
+  `INTERNAL_KEY`: a compromised runner cannot forge mcp-git tokens),
+  multiplexed by login; one VM per member started on the first call,
+  stopped after `RUNNER_IDLE_S` without a call (600; not while a
+  background command is running, `RUNNER_MAX_S` at most),
+  `RUNNER_MAX_VMS` at the same time (2); `sync` every 2 s and on stop.
+  The VM image: downloaded from the agent at startup
+  (`/vm/alpine-dev.erofs`, the same as the browsers), kept in the volume.
+- **Network**: the agent's WISP (`/vm/wisp/`, the same egress policy; the
+  runner's key in a header), nothing else: the container reaches only the
+  agent.
+- **Container**: non-root user, read-only root, volume `/data` (disks and
+  image), `cap_drop: ALL`, `no-new-privileges`, CPU, memory and pids
+  limits. Turned on per team (`[modules] runner`, off by default: it
+  costs the server CPU and RAM).
+- **Next**: the `scripts/` of scheduled tasks (a `script:` in the header:
+  run in the server VM without a model, the output in the thread).
+- **Done (2026-12-12)**, tested: `tests/vm-runner.mjs` (18/18, a real VM
+  under Bun: boot, files kept after a stop and a runner restart,
+  background task, private address refused, `vm_get`, idle stop, key
+  required on `/vm/runner` and the WISP), then the local stack (image,
+  read-only root, network: only the agent reachable, neither mcp-git nor
+  Postgres nor the Internet; a scheduled task with the real model ran
+  `vm_exec`: Alpine aarch64 booted in 1.9 s). Turned on per team:
+  `[modules] runner = true` (superadmin page « VM serveur » (Server VM)),
+  off everywhere for now. Left: the `scripts/`.
 
-## 6b. VM du navigateur ou VM serveur, au choix (décidé le 2026-12-19)
+## 6b. Browser VM or server VM, as you choose (decided on 2026-12-19)
 
-Revient sur D3 pour les équipes qui le veulent : une conversation peut
-utiliser la VM serveur au lieu de celle du navigateur, et changer à
-volonté.
+Revisits D3 for the teams that want it: a conversation can use the server
+VM instead of the browser's, and switch at will.
 
-- **Option du superadmin** : `[modules] runner_chat = true` (page
-  superadmin « VM serveur dans les conversations », `wgd team <id> set
-  --module runner_chat=on`). Exige `runner` (et `code`). Éteinte par
-  défaut : c'est le CPU et la RAM du serveur pour de l'interactif. wgd-cp
-  la passe à l'agent (`AGENT_VM_SERVER_CHAT=on`).
-- **Qui choisit** : chaque membre a une machine par défaut pour ses
-  conversations (« Navigateur » sauf choix contraire,
-  `wgd_agent.member_prefs.vm_host`) ; chaque conversation peut la changer
-  (`wgd_agent.threads.vm_host`, vide : le défaut du membre), par le
-  sélecteur du tiroir Terminal, à tout moment. Tâches planifiées et de
-  fond : toujours le serveur, comme avant. Sans l'option : toujours le
-  navigateur, les deux réglages sont ignorés.
-- **Disques séparés**, rien n'est copié : chaque machine garde ses
-  fichiers, on passe de l'une à l'autre par git (et `vm_put`/`vm_get`).
-  Après un changement, le premier appel `vm_*` de la conversation commence
-  par une note au modèle (« cette conversation est passée sur la machine
-  serveur : autres fichiers… »).
-- **Terminal** : le tiroir montre la machine de la conversation. Serveur :
-  une page de cadre à part (`/vm/server.html`, le même xterm) reliée à
-  `/vm/server/console` (WebSocket, membre connecté, même origine) ;
-  l'agent relaie vers le runner sur sa WebSocket (`pty_open`, `pty_in`,
-  `pty_resize`, `pty_close` ; `pty_out` en retour, base64). Un shell par
-  membre sur sa machine serveur, gardé quand on ferme le tiroir ; les 64
-  derniers Kio d'écran sont rejoués à la réouverture. Onglet « Fichiers » :
-  les mêmes opérations, par `POST /api/v1/vm/server/op` (lecture, liste,
-  écriture, état git seulement). « Réglages » : la taille du serveur est
-  fixe (affichée) ; « Réinitialiser » efface le disque serveur.
-- **Arrêt au repos** : une console ouverte où l'on tape compte comme une
-  activité ; `RUNNER_MAX_S` ne s'applique qu'aux machines sans console.
-  `RUNNER_MAX_VMS` (2 par défaut) reste le plafond : au-delà, le tiroir et
-  l'outil le disent clairement. Depuis #50 (2026-12-20) : la console du
-  tiroir le dit en français (quand une machine se libère, `RUNNER_IDLE_S`
-  après son dernier usage, et « Navigateur » en repli),
-  `POST /api/v1/vm/server/op` répond 429 `{error (français), code: "full"}`
-  (plus 502), et `GET /api/v1/vm/server` l'annonce avant d'essayer
-  (`machine.full`, `machine.max_vms`). L'outil garde le texte anglais pour
-  le modèle.
-- **Fait (2026-12-19, branche `feat/vm-switch`)**, testé :
-  `tests/vm-runner.mjs` 55/55 (une vraie VM sous Bun : conversation sur
-  le serveur, note au modèle une seule fois après un changement, défaut du
-  membre, refus pour une tâche planifiée ou une conversation inconnue,
-  « Fichiers » par `/vm/server/op`, console : frappe, taille, écran rejoué,
-  nouveau shell, refus d'une autre origine ; puis le tiroir dans Chromium
-  avec `XTERM_DIR`), `cargo test` (agent 112, wgd 28), `tests/agent.mjs`
+- **Superadmin option**: `[modules] runner_chat = true` (superadmin page
+  « VM serveur dans les conversations » (Server VM in conversations),
+  `wgd team <id> set --module runner_chat=on`). Requires `runner` (and
+  `code`). Off by default: it is server CPU and RAM for interactive use.
+  wgd-cp passes it to the agent (`AGENT_VM_SERVER_CHAT=on`).
+- **Who chooses**: each member has a default machine for their
+  conversations (« Navigateur » (Browser) unless chosen otherwise,
+  `wgd_agent.member_prefs.vm_host`); each conversation can change it
+  (`wgd_agent.threads.vm_host`, empty: the member's default), through the
+  selector in the Terminal drawer, at any time. Scheduled and background
+  tasks: always the server, as before. Without the option: always the
+  browser, both settings are ignored.
+- **Separate disks**, nothing is copied: each machine keeps its files,
+  you move from one to the other through git (and `vm_put`/`vm_get`).
+  After a switch, the conversation's first `vm_*` call starts with a note
+  to the model ("this conversation has moved to the server machine:
+  different files…").
+- **Terminal**: the drawer shows the conversation's machine. Server: a
+  separate frame page (`/vm/server.html`, the same xterm) connected to
+  `/vm/server/console` (WebSocket, signed-in member, same origin); the
+  agent relays to the runner over its WebSocket (`pty_open`, `pty_in`,
+  `pty_resize`, `pty_close`; `pty_out` back, base64). One shell per
+  member on their server machine, kept when the drawer is closed; the
+  last 64 KiB of screen are replayed on reopening. « Fichiers » (Files)
+  tab: the same operations, through `POST /api/v1/vm/server/op` (read,
+  list, write, git status only). « Réglages » (Settings): the server size
+  is fixed (shown); « Réinitialiser » (Reset) erases the server disk.
+- **Idle stop**: an open console where someone types counts as activity;
+  `RUNNER_MAX_S` applies only to machines without a console.
+  `RUNNER_MAX_VMS` (2 by default) stays the cap: beyond it, the drawer and
+  the tool say so clearly. Since #50 (2026-12-20): the drawer's console
+  says it in French (when a machine frees up, `RUNNER_IDLE_S` after its
+  last use, and « Navigateur » as a fallback),
+  `POST /api/v1/vm/server/op` answers 429 `{error (French), code: "full"}`
+  (no longer 502), and `GET /api/v1/vm/server` announces it before trying
+  (`machine.full`, `machine.max_vms`). The tool keeps the English text for
+  the model.
+- **Done (2026-12-19, branch `feat/vm-switch`)**, tested:
+  `tests/vm-runner.mjs` 55/55 (a real VM under Bun: conversation on the
+  server, note to the model only once after a switch, member default,
+  refusal for a scheduled task or an unknown conversation, « Fichiers »
+  through `/vm/server/op`, console: typing, size, replayed screen, new
+  shell, refusal from another origin; then the drawer in Chromium with
+  `XTERM_DIR`), `cargo test` (agent 112, wgd 28), `tests/agent.mjs`
   858/858.
-- **Commandes de fond sur le serveur (2026-12-19, docs/BACKLOG.md 17)** :
-  un `vm_exec_background` sur la machine serveur continue page fermée,
-  sa durée limite raccourcie à l'âge maximal de la machine ; sa fin
-  notifiée ; son état, sa sortie et sa conservation (14 jours) dans
-  « Machine serveur » (`agent/src/vm/jobs.rs`).
+- **Background commands on the server (2026-12-19, docs/BACKLOG.md 17)**:
+  a `vm_exec_background` on the server machine keeps going with the page
+  closed, its time limit shortened to the machine's maximum age; its end
+  is notified; its status, output and retention (14 days) are in
+  « Machine serveur » (Server machine) (`agent/src/vm/jobs.rs`).
 
-## 7. Ordre et dépendances
+## 7. Order and dependencies
 
-1. **Lot 1** (runs durables, état, prévenir, UI Tâches) : utile tout de
-   suite, prérequis de tout le reste.
-2. **Lot 2** (sous-agents).
-3. **Lot 3** (planificateur, définitions en mémoire, UI config) : peut
-   démarrer sans VM serveur (tâches d'agent sans `vm_*`).
-4. **Lot 4** (VM runner) : le plus coûteux et le plus sensible.
+1. **Lot 1** (durable runs, status, notifying, Tasks UI): useful right
+   away, prerequisite for everything else.
+2. **Lot 2** (sub-agents).
+3. **Lot 3** (scheduler, definitions in memory, config UI): can start
+   without the server VM (agent tasks without `vm_*`).
+4. **Lot 4** (VM runner): the most expensive and the most sensitive.
 
-Dépendances avec le travail en cours : « envoyer maintenant » et le
-panneau latéral (ergonomie du chat), `vm_exec_background`, `vm_put`,
-`vm_get` (VM), OpenTelemetry (lot 3 d'AGENT.md : une trace par tâche).
+Dependencies on work in progress: "send now" and the side panel (chat
+ergonomics), `vm_exec_background`, `vm_put`, `vm_get` (VM),
+OpenTelemetry (lot 3 of AGENT.md: one trace per task).
 
-## 8. Décisions (prises le 2026-12-10)
+## 8. Decisions (made on 2026-12-10)
 
-| | Question | Choix |
+| | Question | Choice |
 |---|---|---|
-| D1 | prévenir hors de l'interface | in-app d'abord ; puis Web Push (PWA, déjà un manifest) ; mail via mcp-mail en option par tâche |
-| D2 | un gate dans une tâche sans personne | toujours attendre et prévenir ; plus tard, une liste d'actions pré-approuvées par tâche planifiée (écrite par une admin) |
-| D3 | VM des tâches de fond | VM serveur à part, disque à part, échange par git et vm_put/get ; pas de VM serveur pour l'interactif (coût) ; **revu le 2026-12-19 (§6b)** : au choix par conversation si le superadmin donne `runner_chat` à l'équipe |
-| D4 | limites | 2 runs de fond en même temps par équipe, 5 sous-agents par run, tours max par tâche, réglables par équipe ; **pas de plafond en prix par tâche pour l'instant** (seul le crédit de l'équipe arrête) |
-| D5 | où vivent les tâches planifiées | en mémoire git (`tasks/*.md`), pas en base : historique, revue, l'agent peut les écrire |
-| D6 | qui crée une tâche d'équipe | les admins (gate, comme la mémoire d'équipe) ; un membre propose, une admin accepte |
+| D1 | notifying outside the interface | in-app first; then Web Push (PWA, already a manifest); mail via mcp-mail as an option per task |
+| D2 | a gate in a task with nobody there | always wait and notify; later, a list of pre-approved actions per scheduled task (written by an admin) |
+| D3 | VM for background tasks | separate server VM, separate disk, exchange through git and vm_put/get; no server VM for interactive use (cost); **revisited on 2026-12-19 (§6b)**: chosen per conversation if the superadmin gives `runner_chat` to the team |
+| D4 | limits | 2 background runs at the same time per team, 5 sub-agents per run, max turns per task, adjustable per team; **no price cap per task for now** (only the team's credit stops it) |
+| D5 | where scheduled tasks live | in git memory (`tasks/*.md`), not in the database: history, review, the agent can write them |
+| D6 | who creates a team task | admins (gate, like team memory); a member proposes, an admin accepts |

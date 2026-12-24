@@ -106,7 +106,7 @@ fn status(url: &str) -> u16 {
 }
 
 /// `url` answers with one of `want` within `secs` (a container starting).
-fn wait_status(url: &str, secs: u64, want: impl Fn(u16) -> bool) -> Result<u16> {
+pub(crate) fn wait_status(url: &str, secs: u64, want: impl Fn(u16) -> bool) -> Result<u16> {
     let end = Instant::now() + Duration::from_secs(secs);
     loop {
         let c = status(url);
@@ -233,6 +233,24 @@ fn refs_text(refs: &[crate::images::Ref]) -> String {
     refs.iter().map(|r| r.reference.as_str()).collect::<Vec<_>>().join(" ")
 }
 
+/// Step 2b ([docs] enabled): the documentation site, built and shipped
+/// unless docs/ and docs-site/ are as at the last release (cp/src/docs.rs).
+fn docs(ctx: &Ctx, inp: &Inputs) -> Result<(String, String)> {
+    let st = crate::images::sources_hash(ctx, &["docs", "docs-site"])?;
+    let path = format!("{}/.data/release-docs.stamp", ctx.cfg.deploy.cp_root.trim_end_matches('/'));
+    let same = !inp.eager && read_stamp(ctx, &path)? == st;
+    if inp.dry_run {
+        return Ok((if same { "unchanged: would skip" } else { "would build and publish" }.into(), crate::docs::url(ctx)));
+    }
+    if same {
+        let code = wait_status(&crate::docs::url(ctx), 30, |c| c == 200).context("the documentation site")?;
+        return Ok(("unchanged, skipped".into(), format!("{} {code}", crate::docs::url(ctx))));
+    }
+    let done = crate::docs::publish(ctx, false)?;
+    write_stamp(ctx, &path, &st)?;
+    Ok(("published".into(), done))
+}
+
 /// Step 2: wgd-auth up (unless as at the last release), and answering.
 fn auth(ctx: &Ctx, inp: &Inputs, teams: &[String]) -> Result<(String, String)> {
     let base = ctx.auth_url();
@@ -325,6 +343,9 @@ pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool, eager: bool) -> Resul
             dry_run,
         };
         rep.step("wgd-auth", || auth(ctx, &inp, &there))?;
+        if ctx.cfg.docs.enabled {
+            rep.step("docs", || docs(ctx, &inp))?;
+        }
         let refs = refs_text(&crate::images::refs(ctx, &inp.platform, crate::images::CUSTOMER)?);
         for id in &ids {
             rep.step(id, || team(ctx, id, &inp, &refs))?;
@@ -335,6 +356,7 @@ pub fn release(ctx: &Ctx, teams: &[String], dry_run: bool, eager: bool) -> Resul
     if r.is_err() {
         let left: Vec<&str> = std::iter::once("wgd-cp")
             .chain(std::iter::once("wgd-auth"))
+            .chain(ctx.cfg.docs.enabled.then_some("docs"))
             .chain(ids.iter().map(|s| s.as_str()))
             .filter(|n| !rep.0.iter().any(|s| s.name == *n))
             .collect();

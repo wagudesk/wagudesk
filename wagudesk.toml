@@ -28,6 +28,8 @@ model = "@preset/wagudesk-deepseek"
 [llm.openrouter]
 management_key_gopass = "westixy/openrouter/management-api-key"
 monthly_usd = 10
+# Extra credit at most per request (superadmins: free, up to this at a time).
+max_credit_usd = 50
 
 [llm.openrouter.preset]
 slug = "wagudesk-deepseek"
@@ -45,8 +47,6 @@ reasoning = true
 # set here; no invoice): llm_add_credit with `pack`. Superadmins add
 # credit without paying. Prices: OpenRouter's USD credit + its 5.5 % fee,
 # the exchange rate, Stripe's fees, and a margin.
-# Superadmins: up to max_credit_usd at a time, free.
-max_credit_usd = 50
 
 [[llm.openrouter.packs]]
 name = "10"
@@ -174,3 +174,8 @@ keep_monthly = 12
 time = "03:30"
 # More age recipients for every archive (e.g. an offline recovery key).
 recipients = []
+
+# The documentation site at docs.<domain>: built here from docs/ and
+# docs-site/, shipped by `wgd docs` and `wgd release`.
+[docs]
+enabled = true

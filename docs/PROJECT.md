@@ -1275,6 +1275,7 @@ develop`); binary `target/release/wgd`. Finds the repo root from the cwd
 | `dns-token <id>` | the DNS provider's API token (stdin) into gopass `<prefix>/<id>/dns/<provider>`; applied by `up` / `deploy` |
 | `team-secret <id> set\|remove <mail <account>\|dns\|compta\|telegram\|mqtt> [--remote] [--by]` | the same secrets (and the Dolibarr key, the Telegram bot's token: gopass `<id>/telegram-bot-token`, given only with `[modules] telegram`; the MQTT broker's password: `<id>/mqtt-password`, only with `[modules] mqtt`), write only, as the team page sets them (docs/CONTROL-PLANE.md §9): kept, then with `--remote` secrets.env rewritten and only the service that uses it recreated (mcp-mail, mcp-dns, mcp-compta, agent); the value as it was if that fails; recorded in the team's history |
 | `otel [--check]` | telemetry: writes wagudesk's part of the server's OpenTelemetry collector config (below), validates it with the collector's own, adds it to `OTELCOL_OPTIONS`, restarts the collector; `--check` validates only (run by `deploy` when `[otel] enabled`) |
+| `docs [--dry-run]` | the documentation site (`[docs] enabled`): `docs-site/` built here (`npm ci`, `npm run build`; it reads `docs/`), `dist/` rsynced to `<dir>/docs/site/`, `docs.<domain>` added to the edge, checked (200); `--dry-run` builds only (cp/src/docs.rs; also a step of `release`) |
 | `stripe-setup` | payments for extra AI credit: Stripe event destination (API v2, thin events, Checkout Sessions) to `https://auth.<domain>/stripe/events`, its signing secret into gopass `wagudesk/stripe-webhook` (once; then `auth up --remote`) |
 | `backup install` | backups on the server (below): timer, S3 keys and each deployed team's public key in `/etc/wagudesk-backup`, tools image; checks the bucket (run by `deploy` when `[backup] enabled`) |
 | `backup run [<id>] [--remote]` | back up now (every team, or `<id>`): on the server as the timer does, else the local stacks |
@@ -1434,7 +1435,7 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
 
 | Path | What |
 |---|---|
-| `customer.toml` | `[customer]` id, name, `sso_domain` (one domain or a list; information only); `[[users]]` email, name, role (`admin`/`member`), login; `[modules]` code/runner/runner_chat/site/mail/compta/dns/browser/procedures/telegram/voice/routines/api/mqtt/trajectories/shot; `[browser] sites` (the interactive browser's allowed sites, §4) |
+| `customer.toml` | the team: members, modules, accounts; every key in [operations/configuration.md](operations/configuration.md#customertoml) |
 | `sites/<name>/` | Hugo sites (`main`); content model in `sites/README.md` |
 | `dolibarr/` | module settings (stub); mail and DNS: `customer.toml` `[[mail.accounts]]` (§11e), `[dns]` (§11f) |
 | `skills/` | customer-specific skills (`<name>/SKILL.md`) |
@@ -1494,51 +1495,51 @@ Template `template/workspace/`, one repo per customer (`ws-<id>`):
   (Inceptron cannot fetch image URLs). Test: `tests/image-read.sh
   <customer>`.
 
-### Photos du site (issues GitHub #29 et #2, 2026-12-19)
+### Site photos (GitHub issues #29 and #2, 2026-12-19)
 
-- `photo_upload` (`photos.rs`, `repo::add_image`) : met dans le site une
-  photo jointe dans le chat. Arguments : `proposal`, `attachment` (le
-  chemin `/workspace/attachments/<thread>/<file>` donné au modèle), `name`
-  facultatif (sinon le nom de la pièce jointe). L'image est copiée dans la
-  proposition sous `static/images/<nom>.<ext>` du site de la proposition
-  (`-2`, `-3`… si le nom est pris), en un commit (base64 vers mcp-git,
-  `content_base64` de `/internal/commit`), vérifié comme les autres (le
-  site doit construire) ; l'outil renvoie le chemin à mettre dans les pages
-  (`/images/<nom>.<ext>`, pour `image`/`images` d'une fiche ou un texte).
-  Images seulement, reconnues **à leur contenu** (JPEG, PNG, WebP, GIF,
-  AVIF ; HEIC refusé avec le conseil d'envoyer en JPEG), 5 Mo au plus (la
-  limite des médias du site). Rien n'est en ligne avant la publication
-  habituelle (aperçu, `proposal_publish` confirmé par une admin).
-- Qui peut joindre quoi : mcp-site lit tout le volume `attach` (il ne
-  connaît pas les fils) ; c'est donc **wgd-agent** qui vérifie, juste avant
-  l'appel (`tools.rs` `decorate`, `files.rs` `photo_check`), que la pièce
-  jointe est celle d'un fil que le membre peut ouvrir (le sien, ou partagé
-  avec lui : `files::resolve`, comme `vm_put`) ; sinon l'appel n'est pas
-  fait et le modèle reçoit une erreur. Un client MCP hors de l'agent
-  (`wgd connect-mcp`) n'a pas cette vérification : il lui faut le chemin
-  exact, dont le dossier du fil est un UUID aléatoire (comme `image_read`).
-- `image_read` lit aussi une photo du site par son chemin `static/images/…`
-  ou `/images/…` (en ligne ou dans une `proposal`) et, pour #2, une image
-  publique du web par son adresse `http(s)://…` : téléchargée par mcp-site,
-  adresses publiques seulement (les plages refusées de `http_fetch` :
-  privées, loopback, link-local, internes ; chaque redirection vérifiée à
-  nouveau, les adresses vérifiées utilisées pour la connexion, pas de
-  proxy, port 25 refusé), 10 Mo au plus, une image à son contenu
-  (`Content-Type` image et signature) ; une page web, une autre forme
-  d'adresse (`ftp:`, `data:`) ou un fichier absent donnent une erreur qui
-  rappelle ce que l'outil sait lire. `IMAGE_FETCH_ALLOW_PRIVATE=1` : les
-  adresses privées aussi (tests seulement). Contrairement à `http_fetch`,
-  les adresses publiques du serveur lui-même ne sont pas refusées (le site
-  et l'aperçu sont publics de toute façon).
-- Tests : `tests/site-tools.sh` (photos : copie, nom pris, nom choisi,
-  refus : pas une image, HEIC, trop lourde, chemin, `..`, proposition
-  inconnue ; aperçu ; `image_read` d'une photo du site et d'une adresse web,
-  redirection, page web, trop lourde, 404, autre schéma ; faux modèle de
-  vision et faux serveur web en node), `tests/agent.mjs` (bloc #29 : la
-  vérification de l'agent), tests Rust de `photos.rs`.
-- Hors MVP : réduire automatiquement une photo trop lourde (au-dessus de
-  5 Mo, l'assistant demande une version réduite) ; remplacer une image
-  existante (un nouveau nom est choisi) ; une police jointe dans le chat.
+- `photo_upload` (`photos.rs`, `repo::add_image`): puts a photo attached
+  in the chat into the site. Arguments: `proposal`, `attachment` (the
+  path `/workspace/attachments/<thread>/<file>` given to the model), `name`
+  optional (otherwise the attachment's name). The image is copied into the
+  proposal under `static/images/<name>.<ext>` of the proposal's site
+  (`-2`, `-3`… if the name is taken), in one commit (base64 to mcp-git,
+  `content_base64` of `/internal/commit`), checked like the others (the
+  site must build); the tool returns the path to put in the pages
+  (`/images/<name>.<ext>`, for `image`/`images` of a card or a text).
+  Images only, recognised **by their content** (JPEG, PNG, WebP, GIF,
+  AVIF; HEIC refused with the advice to send JPEG), 5 MB at most (the
+  site's media limit). Nothing is online before the usual publication
+  (preview, `proposal_publish` confirmed by an admin).
+- Who can attach what: mcp-site reads the whole `attach` volume (it does
+  not know threads); so **wgd-agent** checks, just before
+  the call (`tools.rs` `decorate`, `files.rs` `photo_check`), that the
+  attachment belongs to a thread the member can open (their own, or shared
+  with them: `files::resolve`, like `vm_put`); otherwise the call is not
+  made and the model gets an error. An MCP client outside the agent
+  (`wgd connect-mcp`) does not have this check: it needs the exact
+  path, whose thread folder is a random UUID (like `image_read`).
+- `image_read` also reads a site photo by its path `static/images/…`
+  or `/images/…` (live or in a `proposal`) and, for #2, a public image
+  from the web by its address `http(s)://…`: downloaded by mcp-site,
+  public addresses only (the ranges refused by `http_fetch`:
+  private, loopback, link-local, internal; each redirect checked
+  again, the checked addresses used for the connection, no
+  proxy, port 25 refused), 10 MB at most, an image by its content
+  (`Content-Type` image and signature); a web page, another kind
+  of address (`ftp:`, `data:`) or a missing file give an error that
+  recalls what the tool can read. `IMAGE_FETCH_ALLOW_PRIVATE=1`: private
+  addresses too (tests only). Unlike `http_fetch`,
+  the server's own public addresses are not refused (the site
+  and the preview are public anyway).
+- Tests: `tests/site-tools.sh` (photos: copy, name taken, name chosen,
+  refusals: not an image, HEIC, too large, path, `..`, unknown
+  proposal; preview; `image_read` of a site photo and of a web address,
+  redirect, web page, too large, 404, other scheme; fake vision
+  model and fake web server in node), `tests/agent.mjs` (block #29: the
+  agent's check), Rust tests of `photos.rs`.
+- Outside the MVP: automatically shrink a photo that is too large (above
+  5 MB, the assistant asks for a smaller version); replace an existing
+  image (a new name is chosen); a font attached in the chat.
 
 ### Site editor (`mcp/site/src/repo.rs`)
 
@@ -2685,23 +2686,23 @@ Known issues:
 | 2026-12-10 | `wgd release`: one command for a release (wgd-cp installed and restarted only when its binary, config or unit changed, never during a task; `auth up`; the deployed teams one at a time), each step checked (wgd-cp `/health`, wgd-auth `/login` and `/health/cp` through wgd-cp's authenticated `/v1/ping`, containers running, agent `ready`, site and chat without 5xx), stopping at the first failure, with a timed summary | user: a deploy took a dozen manual commands |
 | 2026-12-10 | The team's own GitHub through wagudesk's GitHub App (D6): installed on their org, the installation taken only if the user who came back from GitHub sees it (OAuth during installation); their repositories in mcp-git over HTTPS with one installation token (chosen repositories, Contents: write, 1 h, renewed every 50 min by wgd-cp in a file), no deploy keys | user choice (App rather than a token pasted by the team: not tied to a person, no long-lived secret, minimal rights) |
 | 2026-12-09 | The site goes into the code workspace and back by archives (`vm_import_site`, `vm_export_tar` -> `load_from_vm`), mcp-site and mcp-vm talking directly with an internal key | user choice; the VM cannot clone the private workspace repo; changes still land in a proposal with the site editor's checks. **Replaced the same day by mcp-git (below)** |
-| 2026-12-09 | Split: `mcp-git` (generic: the workspace and any repository of the org) holds the code, its tools, branches and rules, git over HTTP for the VM; `mcp-site` keeps proposals, previews, publication and is the workspace's check | user choice ("tout ce qui est relatif à la gestion de code va dans mcp-git", any repository); one place for git and GitHub; the VM works with plain git instead of archives |
+| 2026-12-09 | Split: `mcp-git` (generic: the workspace and any repository of the org) holds the code, its tools, branches and rules, git over HTTP for the VM; `mcp-site` keeps proposals, previews, publication and is the workspace's check | user choice ("everything about code management goes into mcp-git", any repository); one place for git and GitHub; the VM works with plain git instead of archives |
 | 2026-12-09 | A commit that breaks the site's build is refused, not saved and reported | the check runs before the branch moves (tools and pushes alike) |
 | 2026-12-09 | Mail: a separate MCP server `mcp-mail`, generic IMAP/SMTP (Infomaniak, Gmail presets), shared and personal mailboxes; read, drafts, and send only after an explicit yes, bound to the exact message by a code | user choice (read + drafts + validated send; both kinds of mailbox; as gaston, but generic) |
 | 2026-12-09 | DNS: our own MCP server `mcp-dns` (Infomaniak API) rather than a community Infomaniak MCP; only the customer's zones, wagudesk's domain always protected, writes for admins after a yes bound by a code | user choice (no official Infomaniak MCP; community ones need a broad token and expose far more than DNS) |
 | 2026-12-09 | The VM reaches mcp-git as `git.internal`, served by mcp-vm's WISP relay (TCP pipe), with an 8 h token per user and repository in the clone's config | no hole in the egress policy; no GitHub credentials in the VM; the token is the user's own rights, short-lived |
-| 2026-12-10 | Code workspace kept in the user's browser (OPFS disk per login, base image in Cache Storage), reset by a button; nothing on the server | user choice ("survivent un reload … sans stocker le contenu sur le serveur") |
+| 2026-12-10 | Code workspace kept in the user's browser (OPFS disk per login, base image in Cache Storage), reset by a button; nothing on the server | user choice ("survive a reload … without storing the content on the server") |
 | 2026-12-10 | Sign-in: a central wgd-auth (OpenID Connect: Infomaniak first, Google second) at auth.<domain>, gateways ask it on every request (forward_auth); a one-time ticket hands off to a host-only cookie per chat; basic auth only for local stacks | user choice (basic auth "fonctionne deux minutes"; central service, one OAuth app per provider; base of the self-service and superadmin pages); no shared cookie on sibling hosts running customers' scripts |
 | 2026-12-10 | Telemetry through the server's existing OpenTelemetry collector: wgd adds an overlay config file (logs from journald named per compose service, Caddy metrics of each gateway on an internal :2020) rather than its own collector or Loki/Prometheus | user choice (the collector already exports to Grafana Cloud); the operator's config untouched; nothing new published |
 | 2026-12-10 | LLM credit and model from the chat: a central wgd-llm holds OpenRouter's management key (never in a team's stack); each stack's mcp-llm asks it with a per-team key from the team's network; extra credit kept until used (limit = monthly + extra left, settled each month); one preset per team; a curated model list in wagudesk.toml | user choices (admins after an explicit yes; credit kept until used; curated list); the management key can make and change every key |
-| 2026-12-10 | Backups: one archive per team per day, encrypted with age for the team's existing workspace key (public keys only on the server), to Infomaniak Object Storage (S3 on Ceph), by a systemd timer; restore decrypts on the operator's machine | user choice ("encrypter par organisation et mettre ça sur un s3 infomaniak"); a server or bucket leak reveals nothing; tools in an image, nothing installed on the host |
+| 2026-12-10 | Backups: one archive per team per day, encrypted with age for the team's existing workspace key (public keys only on the server), to Infomaniak Object Storage (S3 on Ceph), by a systemd timer; restore decrypts on the operator's machine | user choice ("encrypt per organisation and put it on an Infomaniak S3"); a server or bucket leak reveals nothing; tools in an image, nothing installed on the host |
 | 2026-12-10 | Extra AI credit is paid with Stripe (superadmins free): fixed packs in CHF with a margin, no invoice, live keys; Stripe API v2 where it exists (customer accounts, event destination with thin events), Checkout Sessions v1 for the payment; the session read back from Stripe before crediting, pending ones re-checked | user choices (packs, CHF + margin, no invoice, live); v2 has no payment API; an event is only a pointer, a lost one still credits |
 | 2026-12-10 | Superadmin page in wgd-auth (sessions and superadmins already there), LLM actions through a separate admin API of wgd-llm (own key, wgd-auth's address only) rather than giving wgd-auth the management key | roadmap step 1 (user); the management key stays in one place |
 | 2026-12-10 | Team page in wgd-auth for team admins: buy packs (Stripe Checkout through wgd-llm, back to the page), model, purchases, members read only; BYOK and member changes wait for the server control plane | roadmap step 2 (user); a team's OpenRouter key lives in its stack env, written by `wgd` from the laptop: switching to the team's own key needs the stack restarted with it |
-| 2026-12-10 | Replace IronClaw with our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user ("ironclaw a peu de chance d'être maintenu"); the rest of wagudesk is Rust and axum already |
+| 2026-12-10 | Replace IronClaw with our own agent server in Rust, inspired by goose's stack (rmcp, agent-client-protocol, axum, opentelemetry) | user ("ironclaw is unlikely to be maintained"); the rest of wagudesk is Rust and axum already |
 | 2026-12-10 | The code workspace moves into wgd-agent (`agent/src/vm/`): still MCP (`/mcp/vm` on loopback, the member's bearer), no separate mcp-vm process; its bridge, WISP and frame under the new page (`/v2/vm/`); IronClaw's WebUI loses its Terminal | user choice: one server fewer, the workspace a first-class part of the agent and its page |
 | 2026-12-10 | IronClaw replaced by wgd-agent: the chat at the root of `chat-<id>` (`/v2/` 308 there), the gateway only signs in and passes the login with the stack's key (no IronClaw tokens, gateway keys, boot script or theme injection); persona from `stack/persona/` as `AGENT.md`; agent memory in mcp-git (workspace + `user-<login>`); the public `mcp-<id>.<domain>` route removed, MCP servers reachable only inside the stack. Postgres database and role keep the name `ironclaw` | IronClaw unlikely to be maintained; the private-IP MCP restriction was IronClaw's alone; renaming the database means a new volume and new dumps |
-| 2026-12-10 | Images built on the operator's machine, content-tagged (hash of their sources and the platform), shipped with `docker save \| zstd \| ssh docker load` only when the server lacks the tag; `--remote-build` kept as a fallback | user ("docker build une fois local"); the small server took minutes per build; no registry to run or secure, unchanged images never resent |
+| 2026-12-10 | Images built on the operator's machine, content-tagged (hash of their sources and the platform), shipped with `docker save \| zstd \| ssh docker load` only when the server lacks the tag; `--remote-build` kept as a fallback | user ("docker build once, locally"); the small server took minutes per build; no registry to run or secure, unchanged images never resent |
 | 2026-12-10 | Code workspace: files handed to the user (`vm_get`) kept in Postgres with their thread, downloaded by its owner only (always as an attachment); the call's thread found through the tool call id (`Source::decorate` + oi-kit's `_meta`); background jobs in the VM (`vm_exec_background`, `vm_job`); machine size per user in the browser's localStorage; a CodeMirror 6 editor beside the terminal rather than VS Code | access control by a join, deleted with the thread, backed up; the size depends on the device; code-server cannot run usefully in an emulated in-browser VM nor be reached from the page, VS Code web needs its own host page and a bridge filesystem |
 | 2026-12-10 | "Envoyer maintenant" = steering (oi-kit `SteerOperation`: the message joins at the next step boundary, same run), not cancel + resend | cancelling cuts a tool call in flight and loses the text being written; a step is short, and Stop stays for "stop now" |
 | 2026-12-10 | Chat files: uploaded raw to the thread, then named by the message; kept in the `attach` volume beside image_read's images, path `/workspace/attachments/<thread>/<id>` for the model and the tools | no base64 in the JSON body (20 MB files), one place for every chat attachment, the same path for image_read and the coming vm_put/vm_get |
@@ -2716,7 +2717,7 @@ Known issues:
 | 2026-12-13 | Connectors page for the team's admins only: `GET /api/v1/connectors` is 403 for members and their sidebar has no « Connecteurs »; their assistant still uses the active connectors | user decision (2026-12-13): which third parties read what is an admin's concern; members do not need the catalogue to benefit from it |
 | 2026-12-13 | The agent's GitHub token for pull requests written and renewed by wgd-cp from wagudesk's GitHub App (`customers/<id>/agent/github.token`, a second installation token next to mcp-git's: same repositories, Pull requests write, Checks, Commit statuses and Metadata read, no Contents), only when the installation was granted those permissions; otherwise no file (the feature stays off) and wgd-cp says which are missing; the agent looks at the file on each use, so it turns on and off without a restart | user decision (2026-12-13); a token missing permissions would only get 403s, a missing file already means « off » in the agent; least privilege: mcp-git's token cannot open pull requests and the agent's cannot push |
 | 2026-12-19 | Interactive browser (backlog 12): a browser without JavaScript inside wgd-agent (its own cookie jar, the egress policy of `http_fetch`, the allowed sites of customer.toml `[browser] sites`), not a headless Chromium: no new service nor process, a few hundred KiB per session, each team's cookies in its own wgd-agent; the person signs in herself in the chat page (confirmed, journaled, never seen by the model), the assistant never sends a form. Module `browser`, off by default | default choice, to confirm by the user: the simplest and safest that fits the server (3.8 GiB, shared by every team); a shared Chromium (512 MiB to 1 GiB, one session at a time) is the next step if a pilot portal needs JavaScript (docs/BACKLOG.md 12) |
-| 2026-12-19 | Telegram (backlog 07): the agent reads its bot by long polling (outgoing only) rather than a webhook: the gateway signs every request in through wgd-auth and the edge serves one name per team, so a webhook would need a public route around the sign-in; polling needs nothing opened and works on a local stack too. Linked only by a one-time code made on the page; answers as a link by default (the text on the member's choice); a gate is confirmed in wagudesk only; notifications as a push (title and state) | user choice of Telegram as the pilot; the safest defaults where the fiche leaves it open (« choix par défaut, à confirmer », docs/BACKLOG.md 07) |
+| 2026-12-19 | Telegram (backlog 07): the agent reads its bot by long polling (outgoing only) rather than a webhook: the gateway signs every request in through wgd-auth and the edge serves one name per team, so a webhook would need a public route around the sign-in; polling needs nothing opened and works on a local stack too. Linked only by a one-time code made on the page; answers as a link by default (the text on the member's choice); a gate is confirmed in wagudesk only; notifications as a push (title and state) | user choice of Telegram as the pilot; the safest defaults where the fiche leaves it open ("default choice, to be confirmed", docs/BACKLOG.md 07) |
 | 2026-12-19 | Dictation (backlog 20): transcribed by an audio model through the team's own LLM key (OpenRouter, `google/gemini-3.5-flash-lite` by default, on the team's credit), not the browser's speech recognition; the page sends one 16 kHz mono WAV, the text only fills the input field, the audio is kept nowhere; module `voice` off by default | default choice, to confirm: the browser's recognition is free but sends the voice to Google (Chrome) or Apple without the team's say, works live only (no file), not in Firefox; a Flash-Lite minute costs well under a cent and stays on the provider the team already uses |
 | 2026-12-19 | Routines (backlog 18): in the agent, not a new service; the steps made with the stack's MCP client of the reminders (dunning.rs `Mcp`), as the person; read tools only (an allow-list in the code, checked when a file is read), so the gate's yes is asked once on `routine_run` before any step when a step would ask, and the journal sees each call as the model's; a stop is an error with no file; a team may write its own in `assistant/routines.toml`; off by default per team. The pause for a decision is fiche 06's (procedures), not a routine's | default choices to confirm (2026-12-19): the smallest path that keeps the existing gate, journal and rights; nothing that writes until the read-only routines are tried |
 | 2026-12-19 | Personal API tokens (backlog 19, GitHub #21): checked by the agent behind the gateway (Caddy only routes a `wgdp_` bearer on `/api/v1/*` past the sign-in, with the stack's key), not by wgd-auth; hashed (SHA-256) in the agent's database, shown once, 30 days by default and 90 at most, an allow-list of routes (her conversations: send, follow, answer a confirmation, stop, tasks) through the page's own handlers; nothing an admin page offers, even to an admin; made and revoked in the journal; module `api` off by default (defaults to confirm) | the agent already holds the members, the rights and the journal, and a check there cannot be skipped by another route; an allow-list keeps a leaked token from reaching what was never meant for scripts; the page's handlers keep « what she may do » in one place |

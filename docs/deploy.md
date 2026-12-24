@@ -128,6 +128,9 @@ wgd --debug eager-release             # everything, changed or not (wgd-cp reins
 2. **wgd-auth**: `auth up --remote`, then `https://auth.<domain>/login`
    answers 200 and `/health/cp` too (wgd-auth reaches wgd-cp: address,
    `allow_from`, key).
+   With `[docs] enabled`: **the documentation site**, built here from
+   `docs/` and `docs-site/` and shipped (`wgd docs`), unless both are as
+   at the last release; then `https://docs.<domain>/` answers 200.
 3. **The teams** deployed on the server (or `--teams`), one at a time:
    `deploy <id>` (images built and shipped by the first, found by the
    next), then the containers run, the agent logged `ready`, the site and
@@ -275,7 +278,7 @@ Notes:
 
 - The server's stack has its own database: conversations do not move
   between a local stack and the server.
-- Check the tools with the chat: "appelle l'outil whoami du serveur Site".
+- Check the tools with the chat: "call the whoami tool of the Site server".
 - The first `deploy` with wgd-agent removes the old `ironclaw` and `mcp-vm`
   containers (`--remove-orphans`) and the `mcp-<id>` route from the edge.
   Done on quizz-vps on 2026-12-10 (wagulu, lagouttedor); checked the same

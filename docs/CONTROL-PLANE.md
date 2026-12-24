@@ -1,486 +1,476 @@
-# Étape 3 : le control plane sur le serveur
+# Step 3: the control plane on the server (design)
 
-État au 2026-12-10 : **D1 à D6 décidées** (les recommandations, §8).
-**Phases 1 et 2 codées, testées et installées sur quizz-vps** (§10).
-Sur main : phases 3 (secrets de l'équipe) et 4 (équipes depuis la page
-superadmin) codées et testées ici (`tests/cp.mjs`), pas installées ; le
-GitHub de l'équipe au §11, la suite au §12.
+Status as of 2026-12-10: **D1 to D6 decided** (the recommendations, §8).
+**Phases 1 and 2 coded, tested and installed on quizz-vps** (§10).
+On main: phases 3 (team secrets) and 4 (teams from the superadmin page)
+coded and tested here (`tests/cp.mjs`), not installed; the team's GitHub
+in §11, what comes next in §12.
 
-## 1. Pourquoi
+## 1. Why
 
-Aujourd'hui, toute action qui change une équipe passe par `wgd` sur le
-laptop de l'opérateur, parce que lui seul a :
+Today, every action that changes a team goes through `wgd` on the
+operator's laptop, because only the laptop has:
 
-- les **secrets** (gopass `wagudesk/…`) : clés OpenRouter des équipes,
-  mots de passe de la passerelle, bearers MCP des membres, mots de passe mail,
-  jeton DNS, clés age des workspaces, PAT GitHub de l'org ;
-- le **droit d'agir** sur le serveur : `ssh quizz-vps` (groupe docker),
-  `rsync`, rechargement du Caddy de l'hôte ;
-- le **PAT GitHub** qui crée les dépôts `ws-<id>` et enregistre les clés
-  de déploiement.
+- the **secrets** (gopass `wagudesk/…`): the teams' OpenRouter keys,
+  gateway passwords, members' MCP bearers, mail passwords, DNS token,
+  workspace age keys, the org's GitHub PAT;
+- the **right to act** on the server: `ssh quizz-vps` (docker group),
+  `rsync`, reloading the host's Caddy;
+- the **GitHub PAT** that creates the `ws-<id>` repos and registers the
+  deploy keys.
 
-Les pages web (wgd-auth) ne peuvent donc rien faire de ce qui touche à
-la stack d'une équipe. Ce qui est bloqué :
+So the web pages (wgd-auth) cannot do anything that touches a team's
+stack. What is blocked:
 
-| Besoin (TODO) | Pourquoi c'est bloqué |
+| Need (TODO) | Why it is blocked |
 |---|---|
-| BYOK (clé OpenRouter de l'équipe) | la clé est dans `secrets.env` de la stack, écrit par `wgd deploy` ; il faut le réécrire et redémarrer l'agent (et mcp-site, mcp-llm, qui l'ont aussi) |
-| Membres : ajouter, retirer, changer le rôle | `wgd sync-users` et `connect-mcp` : `users.caddy`, fichier de wgd-auth, `members.json` de l'agent, bearers MCP dans gopass, `users.json` des serveurs MCP |
-| Secrets de l'équipe en libre-service (mail, DNS, hébergement) | dans gopass et dans `secrets.sops.yaml` (clé age sur le laptop) |
-| Ajouter un site | nouveau dossier Hugo dans le workspace, nom d'hôte, route du Caddy de l'hôte |
-| GitHub perso (projets perso) | dépôts et clés de déploiement créés avec le PAT de l'org |
-| Créer, modifier, supprimer une équipe (superadmin) | `new-customer` + `deploy` + `connect-mcp`, tout sur le laptop |
+| BYOK (the team's OpenRouter key) | the key is in the stack's `secrets.env`, written by `wgd deploy`; it must be rewritten and the agent restarted (and mcp-site, mcp-llm, which also have it) |
+| Members: add, remove, change role | `wgd sync-users` and `connect-mcp`: `users.caddy`, wgd-auth's file, the agent's `members.json`, MCP bearers in gopass, the MCP servers' `users.json` |
+| Self-service team secrets (mail, DNS, hosting) | in gopass and in `secrets.sops.yaml` (age key on the laptop) |
+| Add a site | new Hugo folder in the workspace, host name, route in the host's Caddy |
+| Personal GitHub (personal projects) | repos and deploy keys created with the org's PAT |
+| Create, edit, delete a team (superadmin) | `new-customer` + `deploy` + `connect-mcp`, all on the laptop |
 
-## 2. Le principe
+## 2. The principle
 
-Un service **`wgd-cp`** tourne sur le serveur. Il fait ce que `wgd` fait
-aujourd'hui depuis le laptop, avec ses propres secrets. Le laptop
-devient un client.
+A **`wgd-cp`** service runs on the server. It does what `wgd` does today
+from the laptop, with its own secrets. The laptop becomes a client.
 
 ```
- navigateur ──> wgd-auth (/admin, /team/<id>)
-                  │  qui ? (session signée)        ┌──────────────┐
-                  └── API wgd-cp (clé + adresse) ─>│   wgd-cp     │── docker compose (stacks)
-                                                   │ (serveur)    │── Caddy de l'hôte
- laptop: wgd ── ssh quizz-vps wgd … ──────────────>│              │── GitHub (dépôts, clés)
-                                                   │  coffre de   │── wgd-llm (config)
-                                                   │  secrets     │── wgd-agent (membres)
+ browser ────> wgd-auth (/admin, /team/<id>)
+                  │  who? (signed session)         ┌──────────────┐
+                  └── wgd-cp API (key + address) ─>│   wgd-cp     │── docker compose (stacks)
+                                                   │ (server)     │── host's Caddy
+ laptop: wgd ── ssh quizz-vps wgd … ──────────────>│              │── GitHub (repos, keys)
+                                                   │  secrets     │── wgd-llm (config)
+                                                   │  vault       │── wgd-agent (members)
                                                    └──────────────┘
 ```
 
-- **Même code.** `wgd-cp` est le binaire `wgd` lui-même, en mode
-  `wgd serve`. Les commandes actuelles (`deploy`, `sync-users`,
-  `connect-mcp`…) deviennent des fonctions appelées soit par la CLI, soit
-  par l'API. Pas de deuxième implémentation.
-- **Les fichiers de config restent dans git.** `customer.toml` est déjà
-  dans le dépôt `ws-<id>`. `wgd-cp` le modifie par un commit (auteur :
-  la personne qui a agi), ce qui donne l'historique et le retour en
-  arrière pour rien. **Décision D4.**
-- **Les secrets vont dans un coffre sur le serveur** (§4), plus dans
-  gopass. gopass devient une copie de secours, exportée à la demande.
+- **Same code.** `wgd-cp` is the `wgd` binary itself, in `wgd serve`
+  mode. The current commands (`deploy`, `sync-users`, `connect-mcp`…)
+  become functions called either by the CLI or by the API. No second
+  implementation.
+- **Config files stay in git.** `customer.toml` is already in the
+  `ws-<id>` repo. `wgd-cp` changes it with a commit (author: the person
+  who acted), which gives history and rollback for free. **Decision D4.**
+- **Secrets go into a vault on the server** (§4), no longer in gopass.
+  gopass becomes a backup copy, exported on demand.
 
-## 3. Où et comment tourne wgd-cp
+## 3. Where and how wgd-cp runs
 
-**Décision D1 : sur l'hôte (recommandé) ou dans un conteneur.**
+**Decision D1: on the host (recommended) or in a container.**
 
-- **Recommandé : un service systemd sur l'hôte**, utilisateur `wgd`
-  (groupe docker), avec un seul droit sudo : recharger Caddy. Il a déjà
-  tout ce que `wgd deploy` utilise par SSH : docker compose, le Caddy de
-  l'hôte, `/opt/wagudesk`. Durcissement systemd (`ProtectSystem=strict`,
+- **Recommended: a systemd service on the host**, user `wgd` (docker
+  group), with a single sudo right: reload Caddy. It already has
+  everything `wgd deploy` uses over SSH: docker compose, the host's
+  Caddy, `/opt/wagudesk`. systemd hardening (`ProtectSystem=strict`,
   `ReadWritePaths=/opt/wagudesk /var/lib/wgd`, `NoNewPrivileges`…).
-- Autre option : un conteneur avec le socket docker. Mêmes droits réels
-  (le socket docker vaut root), plus de plomberie pour Caddy et rsync.
-  Rien à y gagner.
+- Other option: a container with the docker socket. Same real rights (the
+  docker socket is as good as root), more plumbing for Caddy and rsync.
+  Nothing to gain.
 
-**API.** HTTP sur `172.30.250.1:8100` (la passerelle du réseau
-`wagudesk-auth`), joignable seulement depuis wgd-auth. Même schéma que
-l'API d'admin de wgd-llm : clé `X-Wgd-Cp-Key` (gopass
-`wagudesk/auth/cp-key`) **et** adresse source 172.30.250.10. Rien de
-public. Le pare-feu de l'hôte refuse 8100 sur les autres interfaces.
+**API.** HTTP on `172.30.250.1:8100` (the gateway of the `wagudesk-auth`
+network), reachable only from wgd-auth. Same scheme as wgd-llm's admin
+API: key `X-Wgd-Cp-Key` (gopass `wagudesk/auth/cp-key`) **and** source
+address 172.30.250.10. Nothing public. The host firewall refuses 8100 on
+other interfaces.
 
-**Qui décide.** wgd-auth dit seulement *qui* agit (l'e-mail de la
-session). **wgd-cp vérifie lui-même** le droit : il tient la liste des
-équipes, des membres et des rôles (c'est lui qui écrit le fichier des
-utilisateurs de wgd-auth). Une requête est donc
-`{acteur, équipe, action, paramètres}`. Si wgd-auth était compromis, il ne
-pourrait agir qu'au nom d'un e-mail réel, dans les droits de cet e-mail.
+**Who decides.** wgd-auth only says *who* acts (the session's e-mail).
+**wgd-cp checks the right itself**: it holds the list of teams, members
+and roles (it is the one that writes wgd-auth's user file). A request is
+therefore `{actor, team, action, parameters}`. If wgd-auth were
+compromised, it could only act on behalf of a real e-mail, within that
+e-mail's rights.
 
-**Le laptop.** `wgd <commande>` lance `ssh quizz-vps wgd <commande>` :
-l'authentification reste la clé SSH, il n'y a pas de nouveau point
-d'entrée. Les commandes purement locales (`up`, `down`, `status` des
-stacks locales) restent locales. **Décision D5.**
+**The laptop.** `wgd <command>` runs `ssh quizz-vps wgd <command>`:
+authentication stays the SSH key, there is no new entry point. Purely
+local commands (`up`, `down`, `status` of local stacks) stay local.
+**Decision D5.**
 
-**Les tâches longues.** Un déploiement prend une à trois minutes. L'API
-répond tout de suite avec un numéro de tâche. La tâche tourne en
-arrière-plan, une à la fois par équipe, avec ses lignes de log gardées.
-La page affiche l'état et le redemande toutes les 2 s jusqu'à la fin.
+**Long tasks.** A deployment takes one to three minutes. The API answers
+right away with a task number. The task runs in the background, one at a
+time per team, with its log lines kept. The page shows the status and
+asks again every 2 s until the end.
 
-## 4. Les secrets
+## 4. Secrets
 
-**Décision D2 : un coffre en fichiers age (recommandé) ou OpenBao.**
+**Decision D2: a vault of age files (recommended) or OpenBao.**
 
-Recommandé : `/var/lib/wgd/secrets/`, un fichier par secret, chiffré avec
-age pour deux destinataires :
+Recommended: `/var/lib/wgd/secrets/`, one file per secret, encrypted
+with age for two recipients:
 
-1. la **clé du serveur**, dans un credential systemd
-   (`LoadCredentialEncrypted=`, lié au TPM s'il y en a un, sinon à
-   `/var/lib/systemd/credential.secret`) ;
-2. la **clé de l'opérateur** (sa clé age personnelle), pour pouvoir tout
-   relire et exporter depuis le laptop sans le serveur.
+1. the **server key**, in a systemd credential
+   (`LoadCredentialEncrypted=`, bound to the TPM if there is one,
+   otherwise to `/var/lib/systemd/credential.secret`);
+2. the **operator key** (their personal age key), to be able to read and
+   export everything from the laptop without the server.
 
-Les chemins reprennent ceux de gopass (`<id>/openrouter/key`,
-`<id>/mail/<compte>`…), donc la migration est une copie. Une commande
-`wgd secrets export` refait le gopass du laptop.
+The paths reuse gopass's (`<id>/openrouter/key`, `<id>/mail/<account>`…),
+so migration is a copy. A `wgd secrets export` command rebuilds the
+laptop's gopass.
 
-OpenBao (fork libre de Vault) apporterait des droits fins et des baux,
-mais c'est un service de plus à faire tourner, déverrouiller et
-sauvegarder, pour un seul client (wgd-cp). Pas maintenant.
+OpenBao (free fork of Vault) would bring fine-grained rights and leases,
+but it is one more service to run, unseal and back up, for a single
+client (wgd-cp). Not now.
 
-Ce que ça change honnêtement : le serveur a **déjà** en clair ce qu'il
-faut pour faire tourner les stacks (`customer.env`, `secrets.env`, la clé
-de gestion OpenRouter dans wgd-llm, la clé Stripe). Les nouveautés sur le
-serveur sont :
+What this honestly changes: the server **already** has in clear text
+what it needs to run the stacks (`customer.env`, `secrets.env`, the
+OpenRouter management key in wgd-llm, the Stripe key). What is new on
+the server:
 
-- **le PAT GitHub de l'org.** Il faut le remplacer par une **GitHub App**
-  (jetons d'une heure, droits par dépôt, révocable sans toucher au
-  reste). **Décision D6** ;
-- **les clés age privées des équipes.** Voir D3, c'est le point
-  délicat.
+- **the org's GitHub PAT.** It must be replaced by a **GitHub App**
+  (one-hour tokens, per-repo rights, revocable without touching the
+  rest). **Decision D6**;
+- **the teams' private age keys.** See D3, this is the delicate point.
 
-**Décision D3 : les sauvegardes.** Aujourd'hui une sauvegarde est
-chiffrée pour la clé age du workspace de l'équipe, **que seul le laptop
-a**. C'est ce qui rend les sauvegardes illisibles pour le serveur et le
-bucket. Or cette même clé ouvre `secrets.sops.yaml`, que le libre-service
-devra modifier depuis le serveur.
+**Decision D3: backups.** Today a backup is encrypted for the team
+workspace's age key, **which only the laptop has**. This is what makes
+backups unreadable for the server and the bucket. But that same key
+opens `secrets.sops.yaml`, which self-service will have to change from
+the server.
 
-- **Recommandé : séparer les deux usages.** Chaque équipe reçoit une
-  nouvelle **clé de sauvegarde**, dont la partie privée reste hors du
-  serveur (gopass de l'opérateur, plus une copie hors ligne). La clé
-  actuelle du workspace reste pour sops, et le serveur la détient. Les
-  sauvegardes restent illisibles depuis le serveur.
-- Autre option : le serveur garde aussi la clé de sauvegarde. C'est plus
-  simple, mais une fuite du serveur ouvre alors aussi les sauvegardes.
+- **Recommended: separate the two uses.** Each team gets a new **backup
+  key**, whose private part stays off the server (the operator's gopass,
+  plus an offline copy). The current workspace key stays for sops, and
+  the server holds it. Backups stay unreadable from the server.
+- Other option: the server also keeps the backup key. It is simpler, but
+  a server leak then also opens the backups.
 
-## 5. Ce que l'API permet (et à qui)
+## 5. What the API allows (and to whom)
 
-| Action | Qui | Ce que fait wgd-cp |
+| Action | Who | What wgd-cp does |
 |---|---|---|
-| Voir l'équipe | admin d'équipe, superadmin | lecture (déjà fait côté LLM) |
-| Ajouter ou retirer un membre, changer un rôle | admin d'équipe, superadmin | commit dans `customer.toml`, puis `sync-users` et `connect-mcp` pour ce membre, puis le fichier de wgd-auth |
-| Mot de passe de la passerelle | le membre lui-même | `set-password` + `sync-users` |
-| BYOK : poser ou retirer sa clé OpenRouter | admin d'équipe | vérifie la clé (un appel à OpenRouter), la range dans le coffre, réécrit `secrets.env`, redémarre l'agent ; dit à wgd-llm « BYOK » (plus de gestion de limite, pastille de crédit cachée, packs non proposés) |
-| Secrets de l'équipe (mail, DNS, compta ; hébergement plus tard) | admin d'équipe | **écriture seule** : un secret n'est jamais réaffiché, seulement remplacé ou supprimé ; ensuite redémarrage du service concerné (§9, phase 3) |
-| Ajouter un site | admin d'équipe, dans la limite de l'équipe | dossier Hugo dans le workspace (commit), nom d'hôte `<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build |
-| GitHub de l'équipe | admin d'équipe | l'App GitHub de wagudesk installée sur l'org (ou le compte) de l'équipe ; ses dépôts choisis deviennent des `[[git.repos]]` (`owner`), joints par mcp-git en HTTPS avec un jeton d'installation (`cp/src/gh_app.rs`) |
-| Créer une équipe | superadmin | `new-customer` + `deploy` + `sync-users` + `connect-mcp`, en une tâche |
-| Modifier une équipe (nom, modules, forfait) | superadmin | commit dans `customer.toml` + redéploiement |
-| Supprimer une équipe | superadmin, en tapant l'identifiant pour confirmer | sauvegarde d'abord, puis arrêt, retrait du Caddy de l'hôte, des clés (OpenRouter, wgd-llm, GitHub) ; le dépôt est **archivé**, pas supprimé ; les données sont gardées 30 jours puis effacées |
+| View the team | team admin, superadmin | read (already done on the LLM side) |
+| Add or remove a member, change a role | team admin, superadmin | commit in `customer.toml`, then `sync-users` and `connect-mcp` for that member, then wgd-auth's file |
+| Gateway password | the member themselves | `set-password` + `sync-users` |
+| BYOK: set or remove one's OpenRouter key | team admin | checks the key (one call to OpenRouter), stores it in the vault, rewrites `secrets.env`, restarts the agent; tells wgd-llm "BYOK" (no more limit management, credit badge hidden, packs not offered) |
+| Team secrets (mail, DNS, accounting; hosting later) | team admin | **write only**: a secret is never shown again, only replaced or deleted; then restart of the service concerned (§9, phase 3) |
+| Add a site | team admin, within the team's limit | Hugo folder in the workspace (commit), host name `<site>-<id>.<domain>`, route in the host's Caddy, first build |
+| The team's GitHub | team admin | wagudesk's GitHub App installed on the team's org (or account); its chosen repos become `[[git.repos]]` (`owner`), reached by mcp-git over HTTPS with an installation token (`cp/src/gh_app.rs`) |
+| Create a team | superadmin | `new-customer` + `deploy` + `sync-users` + `connect-mcp`, in one task |
+| Edit a team (name, modules, plan) | superadmin | commit in `customer.toml` + redeploy |
+| Delete a team | superadmin, typing the identifier to confirm | backup first, then stop, removal from the host's Caddy, of the keys (OpenRouter, wgd-llm, GitHub); the repo is **archived**, not deleted; data is kept 30 days then erased |
 
-Chaque action écrit une ligne d'audit (journald, donc Grafana) et une
-entrée dans l'historique de l'équipe, affiché sur les pages.
+Each action writes an audit line (journald, so Grafana) and an entry in
+the team's history, shown on the pages.
 
-## 6. Ordre de construction
+## 6. Build order
 
-Chaque phase est livrable et testable seule.
+Each phase can be delivered and tested on its own.
 
-1. **Fondations.**
-   - `wgd serve`, le coffre, `wgd secrets migrate` (gopass vers le
-     serveur, par ssh stdin) et `wgd secrets export` ;
-   - les commandes du laptop passent par `ssh quizz-vps wgd …` ;
-   - aucune page ne change.
+1. **Foundations.**
+   - `wgd serve`, the vault, `wgd secrets migrate` (gopass to the
+     server, over ssh stdin) and `wgd secrets export`;
+   - the laptop's commands go through `ssh quizz-vps wgd …`;
+   - no page changes.
 
-   *Test : un déploiement complet lancé depuis le serveur donne la même
-   stack qu'avant.*
-2. **Membres et BYOK** : sur la page d'équipe et la page superadmin.
-3. **Secrets de l'équipe en libre-service**, avec la séparation de la
-   clé de sauvegarde (D3). *Fait sans toucher sops : les secrets lus par
-   la stack sont dans le coffre (§9, phase 3) ; D3 reste à faire avant de
-   mettre les sauvegardes en ligne.*
-4. **Équipes depuis la page superadmin** : créer, modifier, supprimer.
-5. **Ajouter un site**, avec une limite par équipe (gratuit pour
-   l'instant).
-6. **GitHub de l'équipe**, via la GitHub App (D6) : codé et testé en local (2026-12-10), l'App reste à créer (§11).
+   *Test: a full deployment started from the server gives the same stack
+   as before.*
+2. **Members and BYOK**: on the team page and the superadmin page.
+3. **Self-service team secrets**, with the backup key separation (D3).
+   *Done without touching sops: the secrets read by the stack are in the
+   vault (§9, phase 3); D3 is still to do before putting backups
+   online.*
+4. **Teams from the superadmin page**: create, edit, delete.
+5. **Add a site**, with a limit per team (free for now).
+6. **The team's GitHub**, via the GitHub App (D6): coded and tested locally (2026-12-10), the App is still to be created (§11).
 
-La phase 1 est la plus grosse : sortir la logique de `wgd` des
-`println!` et des appels gopass directs, pour qu'elle tourne pareil en
-CLI et en service.
+Phase 1 is the biggest: get `wgd`'s logic out of `println!` and direct
+gopass calls, so that it runs the same as a CLI and as a service.
 
-## 7. Risques
+## 7. Risks
 
-- **Le serveur devient le point sensible.** Aujourd'hui, prendre le
-  serveur ne donne ni le PAT GitHub ni les clés age. Après, si. C'est
-  atténué par la GitHub App (D6), la clé de sauvegarde hors serveur (D3)
-  et le chiffrement du coffre (D2), mais le risque reste réel. C'est le
-  prix du libre-service.
-- **Un seul serveur.** Si quizz-vps tombe, le libre-service tombe aussi
-  (comme les stacks). La copie gopass (`secrets export`) permet de
-  repartir d'un autre serveur avec `wgd` sur le laptop.
-- **Écritures concurrentes** : le laptop et la page sur la même équipe.
-  Une tâche à la fois par équipe (verrou dans wgd-cp), et les commits
-  dans `customer.toml` échouent proprement si le dépôt a bougé.
+- **The server becomes the sensitive point.** Today, taking the server
+  gives neither the GitHub PAT nor the age keys. Afterwards, it does.
+  This is mitigated by the GitHub App (D6), the backup key off the server
+  (D3) and the vault encryption (D2), but the risk is real. It is the
+  price of self-service.
+- **A single server.** If quizz-vps goes down, self-service goes down too
+  (like the stacks). The gopass copy (`secrets export`) makes it possible
+  to start again from another server with `wgd` on the laptop.
+- **Concurrent writes**: the laptop and the page on the same team. One
+  task at a time per team (lock in wgd-cp), and commits in
+  `customer.toml` fail cleanly if the repo has moved.
 
-## 8. Décisions (prises le 2026-12-10)
+## 8. Decisions (made on 2026-12-10)
 
-| | Question | Décision |
+| | Question | Decision |
 |---|---|---|
-| D1 | wgd-cp sur l'hôte ou en conteneur | hôte, service systemd durci |
-| D2 | coffre de secrets | fichiers age (clé serveur + clé opérateur) |
-| D3 | sauvegardes | nouvelle clé de sauvegarde par équipe, privée hors serveur |
-| D4 | où vit la config des équipes | `customer.toml` dans `ws-<id>`, modifié par commit |
-| D5 | le laptop | client via `ssh quizz-vps wgd …` |
-| D6 | GitHub sur le serveur | GitHub App plutôt que le PAT de l'org |
+| D1 | wgd-cp on the host or in a container | host, hardened systemd service |
+| D2 | secrets vault | age files (server key + operator key) |
+| D3 | backups | new backup key per team, private part off the server |
+| D4 | where team config lives | `customer.toml` in `ws-<id>`, changed by commit |
+| D5 | the laptop | client via `ssh quizz-vps wgd …` |
+| D6 | GitHub on the server | GitHub App rather than the org's PAT |
 
-## 9. Ce qui est codé
+## 9. What is coded
 
-- **Secrets** (`cp/src/secrets.rs`) : gopass sur le laptop, coffre age sur le
-  serveur (`[server] vault`), mêmes chemins. Chaque fichier est chiffré pour
-  la clé du serveur et la clé de l'opérateur (`.recipients`).
-  `wgd secrets init|migrate|export` (et `import`/`dump`, appelées par ssh).
-- **Mode serveur** (`[server] local = true`) : ce que `wgd` fait par SSH
-  s'exécute sur place (`sh -c`, rsync local) ; aucune image n'est construite
-  là (`deploy --images …`, sinon vérifiées présentes).
-- **Laptop client** (`[deploy] cp = true`, opt-in) : `sync-users`,
+- **Secrets** (`cp/src/secrets.rs`): gopass on the laptop, age vault on
+  the server (`[server] vault`), same paths. Each file is encrypted for
+  the server key and the operator key (`.recipients`).
+  `wgd secrets init|migrate|export` (and `import`/`dump`, called over ssh).
+- **Server mode** (`[server] local = true`): what `wgd` does over SSH runs
+  in place (`sh -c`, local rsync); no image is built there
+  (`deploy --images …`, otherwise checked to be present).
+- **Laptop client** (`[deploy] cp = true`, opt-in): `sync-users`,
   `connect-mcp`, `persona` (`--remote`), `member`, `byok`, `set-password`,
-  `mail-password`, `dns-token`, `llm`, `site` passent par
-  `ssh <ssh> wgd …`. `deploy` construit et envoie les images ici, rsync
-  `stack/` vers `cp_root`, puis lance le déploiement là-bas.
-- **Membres et BYOK** (`cp/src/team.rs`) : `wgd member <id> add|remove|role`
-  (n'importe quelle adresse : `sso_domain` n'est plus qu'une
-  information ; commit dans `customer.toml`, auteur = qui agit, puis sync-users +
-  connect-mcp ; le bearer MCP d'un membre retiré est supprimé, et sa
-  mémoire perso `repos/users/<login>.git` déplacée dans
-  `repos/users/.departed/<login>-<date>.git`, effacée après 30 jours par
-  mcp-git, ses fils par l'agent : docs/MEMORY.md lots 5 et 6),
-  `wgd byok <id> set|remove` (clé vérifiée chez OpenRouter, `secrets.env` et
-  le modèle réécrits, agent/mcp-site/mcp-llm recréés, retour en arrière si
-  l'application échoue). `wgd byok <id> set-endpoint` (stdin : la clé, puis
-  `url:` et `model:`) : un point d'accès OpenAI-compatible de l'équipe
-  (coffre `<id>/llm/endpoint`, vérifié avant d'être gardé : clé, modèle,
-  appel d'outil, lecture d'image, voir [SELF-HOSTING.md](SELF-HOSTING.md)) ;
-  l'agent et la lecture d'images l'utilisent, wgd-llm traite l'équipe comme
-  BYOK (pas de crédit wagudesk), l'agent ne compte pas de coût
-  (`LLM_OWN=1`) ; `remove` revient au défaut. En prod pour wagulu
-  depuis le 2026-12-11 (mammouth.ai, `claude-fable-5.1`). `wgd member <id> github <email> [login]` et
-  `add --github` : le compte GitHub du membre (`github = "<login>"` dans
-  `customer.toml`). `cp/src/gh_sync.rs` invite ce compte comme
-  collaborateur (écriture) du dépôt `ws-<id>` avec le PAT de l'org, et
-  retire l'accès quand le membre part ou que le compte change. Seuls les
-  comptes que wgd a invités lui-même sont retirés (`managed` dans le
-  `github.json` de l'équipe). Un compte qui avait déjà accès (propriétaire
-  de l'org, ajout à la main) n'y entre jamais, même si un membre le nomme :
-  GitHub répond 204 au lieu de 201, et wgd ne l'invite pas (corrigé le
-  2026-12-10 : avant, tout compte nommé était marqué comme géré, donc
-  retirable). Les `github.json` écrits avant gardent la liste d'alors :
-  `managed: ["westixy"]` sur wagulu, sans effet car un propriétaire n'est
-  pas un collaborateur direct. L'état (invité, accès) est relu chez
-  GitHub toutes les 5 min au plus. Un compte inconnu de GitHub est refusé
-  tout de suite (422). Historique : `.data/customers/<id>/history.jsonl`
-  et une ligne `audit {…}` sur stderr.
-- **API** (`wgd serve`, `cp/src/serve.rs`) : clé + adresse source, droits
-  revérifiés, une tâche à la fois par équipe (409), log de la tâche.
-- **GitHub de l'équipe** (`cp/src/gh_app.rs`) : §11.
-- **Pages** (`ui/auth`, l'API de wgd-auth `api.rs`, `CP_URL`/`CP_KEY`) :
-  membres modifiables (avec leur compte GitHub et son état) et clé de
-  l'équipe sur la page d'équipe et la page
-  superadmin, bandeau de tâche redemandé toutes les 2 s.
-- **wgd-llm** : une équipe `byok` n'a ni limite, ni crédit, ni packs, ni
-  preset ; le chat cache la jauge.
+  `mail-password`, `dns-token`, `llm`, `site` go through
+  `ssh <ssh> wgd …`. `deploy` builds and sends the images from here,
+  rsyncs `stack/` to `cp_root`, then starts the deployment there.
+- **Members and BYOK** (`cp/src/team.rs`): `wgd member <id> add|remove|role`
+  (any address: `sso_domain` is now only informational; commit in
+  `customer.toml`, author = who acts, then sync-users + connect-mcp; a
+  removed member's MCP bearer is deleted, and their personal memory
+  `repos/users/<login>.git` moved to
+  `repos/users/.departed/<login>-<date>.git`, erased after 30 days by
+  mcp-git, their threads by the agent: docs/MEMORY.md lots 5 and 6),
+  `wgd byok <id> set|remove` (key checked with OpenRouter, `secrets.env`
+  and the model rewritten, agent/mcp-site/mcp-llm recreated, rollback if
+  applying fails). `wgd byok <id> set-endpoint` (stdin: the key, then
+  `url:` and `model:`): an OpenAI-compatible endpoint of the team (vault
+  `<id>/llm/endpoint`, checked before being kept: key, model, tool call,
+  image reading, see [SELF-HOSTING.md](SELF-HOSTING.md)); the agent and
+  image reading use it, wgd-llm treats the team as BYOK (no wagudesk
+  credit), the agent counts no cost (`LLM_OWN=1`); `remove` goes back to
+  the default. In prod for wagulu since 2026-12-11 (mammouth.ai,
+  `claude-fable-5.1`). `wgd member <id> github <email> [login]` and
+  `add --github`: the member's GitHub account (`github = "<login>"` in
+  `customer.toml`). `cp/src/gh_sync.rs` invites that account as a
+  collaborator (write) on the `ws-<id>` repo with the org's PAT, and
+  removes access when the member leaves or the account changes. Only the
+  accounts wgd invited itself are removed (`managed` in the team's
+  `github.json`). An account that already had access (org owner, added
+  by hand) never goes in, even if a member names it: GitHub answers 204
+  instead of 201, and wgd does not invite it (fixed on 2026-12-10:
+  before, every named account was marked as managed, so removable). The
+  `github.json` files written before keep the list from then:
+  `managed: ["westixy"]` on wagulu, with no effect since an owner is not a
+  direct collaborator. The status (invited, access) is re-read from
+  GitHub every 5 min at most. An account unknown to GitHub is refused
+  right away (422). History: `.data/customers/<id>/history.jsonl` and an
+  `audit {…}` line on stderr.
+- **API** (`wgd serve`, `cp/src/serve.rs`): key + source address, rights
+  re-checked, one task at a time per team (409), task log.
+- **The team's GitHub** (`cp/src/gh_app.rs`): §11.
+- **Pages** (`ui/auth`, wgd-auth's API `api.rs`, `CP_URL`/`CP_KEY`):
+  editable members (with their GitHub account and its status) and the
+  team's key on the team page and the superadmin page, task banner
+  re-requested every 2 s.
+- **wgd-llm**: a `byok` team has no limit, no credit, no packs, no
+  preset; the chat hides the gauge.
 
-### Phase 3 : secrets de l'équipe (codée, testée ici)
+### Phase 3: team secrets (coded, tested here)
 
-- **Ce qui est réellement lu.** Les secrets que la stack utilise ne sont
-  pas dans `secrets.sops.yaml` (créé par `new-customer`, jamais relu par
-  aucun code) mais dans le coffre, aux chemins de gopass :
-  `<id>/mail/<compte>`, `<id>/dns/<fournisseur>`, `<id>/dolibarr-api-key`.
-  Le libre-service écrit donc là, comme `wgd mail-password` et
-  `wgd dns-token`. **sops n'est pas touché**, le serveur n'a pas besoin de
-  la clé age du workspace pour ça : D3 n'est pas un prérequis de cette
-  phase (voir la remarque plus bas).
-- `wgd team-secret <id> set|remove <mail <compte>|dns|compta>` (valeur sur
-  stdin, une ligne, 4096 caractères au plus, espaces gardés) : rangé dans
-  le coffre, puis `secrets.env` réécrit et **seul** le service concerné
-  recréé (`mcp-mail`, `mcp-dns`, `mcp-compta`) ; si ça échoue, la valeur
-  d'avant est remise. Historique `secret.set` / `secret.remove` (quel
-  secret, par qui, jamais la valeur).
-- Les emplacements viennent de `customer.toml` : une ligne par boîte
-  `[[mail.accounts]]`, DNS si le module est actif (ou des zones listées),
-  compta de même. Le libre-service ne crée ni boîte ni zone : il remplit
-  les secrets de ce que l'opérateur a configuré.
-- API : `POST /v1/teams/<id>/secrets {by, kind, account, value}` et
-  `/secrets/remove` (admin d'équipe ou superadmin) ; `GET` donne pour chaque
-  emplacement `set: true|false`, jamais la valeur. Page d'équipe et page
-  superadmin : panneau « Secrets de l'équipe » (renseigner, remplacer,
-  supprimer). wgd-auth ne journalise pas la valeur.
-- **Pas fait : « hébergement ».** `secrets.example.yaml` prévoit
-  `site.deploy` (SFTP/FTP/rsync vers un hébergement externe), mais rien ne
-  le lit : il n'y a pas de déploiement vers un hébergement externe. À
-  ajouter quand cette fonction existera (même mécanisme, un emplacement de
-  plus).
-- **Questions ouvertes (non bloquantes).** (1) Une boîte personnelle
-  (`owner`) : son propriétaire devrait-il pouvoir poser son propre mot de
-  passe sans être admin ? Aujourd'hui, seuls les admins (comme écrit au
-  §5). (2) Vérifier la valeur avant de la garder (connexion IMAP, appel à
-  l'API DNS), comme pour BYOK ? Pas fait : une valeur fausse se voit à
-  l'usage (l'outil répond « non connecté »).
-- **Remarque sécurité (D3), voir aussi la phase 4.** `wgd secrets migrate` copie tout
-  `<prefix>/` dans le coffre, donc aussi `<id>/age`, la clé qui chiffre les
-  sauvegardes. Le serveur peut donc déjà lire les sauvegardes, ce que D3
-  voulait éviter. Les sauvegardes ne sont pas encore en ligne : à régler
-  avant (nouvelle clé de sauvegarde par équipe, hors coffre, et
-  `migrate` qui l'exclut), indépendamment du libre-service.
+- **What is actually read.** The secrets the stack uses are not in
+  `secrets.sops.yaml` (created by `new-customer`, never read by any code)
+  but in the vault, at the gopass paths: `<id>/mail/<account>`,
+  `<id>/dns/<provider>`, `<id>/dolibarr-api-key`. Self-service therefore
+  writes there, like `wgd mail-password` and `wgd dns-token`. **sops is
+  not touched**, the server does not need the workspace's age key for
+  this: D3 is not a prerequisite for this phase (see the remark below).
+- `wgd team-secret <id> set|remove <mail <account>|dns|compta>` (value on
+  stdin, one line, 4096 characters at most, spaces kept): stored in the
+  vault, then `secrets.env` rewritten and **only** the service concerned
+  recreated (`mcp-mail`, `mcp-dns`, `mcp-compta`); if that fails, the
+  previous value is put back. History `secret.set` / `secret.remove`
+  (which secret, by whom, never the value).
+- The slots come from `customer.toml`: one line per `[[mail.accounts]]`
+  mailbox, DNS if the module is on (or zones listed), accounting the
+  same. Self-service creates neither mailbox nor zone: it fills the
+  secrets of what the operator configured.
+- API: `POST /v1/teams/<id>/secrets {by, kind, account, value}` and
+  `/secrets/remove` (team admin or superadmin); `GET` gives
+  `set: true|false` for each slot, never the value. Team page and
+  superadmin page: « Secrets de l'équipe » (Team secrets) panel (fill in,
+  replace, delete). wgd-auth does not log the value.
+- **Not done: "hosting".** `secrets.example.yaml` plans `site.deploy`
+  (SFTP/FTP/rsync to external hosting), but nothing reads it: there is no
+  deployment to external hosting. To add when that feature exists (same
+  mechanism, one more slot).
+- **Open questions (non-blocking).** (1) A personal mailbox (`owner`):
+  should its owner be able to set their own password without being an
+  admin? Today, only admins (as written in §5). (2) Check the value
+  before keeping it (IMAP connection, DNS API call), as for BYOK? Not
+  done: a wrong value shows up in use (the tool answers "not connected").
+- **Security remark (D3), see also phase 4.** `wgd secrets migrate`
+  copies all of `<prefix>/` into the vault, so also `<id>/age`, the key
+  that encrypts backups. The server can therefore already read the
+  backups, which D3 wanted to avoid. Backups are not online yet: to fix
+  before (new backup key per team, outside the vault, and `migrate`
+  excluding it), independently of self-service.
 
-### Phase 4 : équipes depuis la page superadmin (créer, modifier : codé, testé ici ; supprimer : §12.1)
+### Phase 4: teams from the superadmin page (create, edit: coded, tested here; delete: §12.1)
 
-- **Créer** : `wgd team <id> create --name … --domain … [--admin <e-mail>
-  --admin-name <nom>] [--memory files|cards]` = `new-customer` (le premier admin écrit dans
-  `customer.toml` avant le premier push, commit au nom du superadmin),
-  puis avec `--remote` : `deploy`, `sync-users`, `connect-mcp`, en une
-  tâche. API `POST /v1/teams {by, id, name, domain, admin_email,
-  admin_name}` (superadmins), vérifiée d'abord (identifiant, équipe déjà
-  là, nom, domaine, adresse du premier admin) ; une seule création à la
-  fois (chacune prend le premier numéro libre, 1 à 249 : réseau
-  172.30.<n>.0/24 et port base+n ; jamais celui d'une équipe encore là, ni
-  le 250 de wgd-auth ; `new-customer` du laptop passe aussi par le serveur,
-  qui numérote). Page superadmin :
-  bouton « Nouvelle équipe », la tâche suivie (`GET /api/admin?task=`)
-  jusqu'à la nouvelle équipe affichée.
-- **Images** : wgd-cp ne construit jamais. Il déploie avec les images que
-  l'équipe tourne déjà (son `customer.env` sur le serveur) ou, pour une
-  nouvelle équipe, celles de l'équipe déployée en dernier. Une version
-  plus récente arrive au prochain `wgd deploy` lancé depuis le laptop.
-- **Sur le serveur** : la clé age de l'équipe est faite par wgd (plus
-  besoin d'`age-keygen`) ; sans `sops`, `secrets.sops.yaml` est sauté
-  (rien ne le lit). Les clés de la nouvelle équipe sont dans le coffre ; le
-  laptop les a après `wgd secrets export`, et son état local avec
-  `wgd restore <id>` s'il en a besoin.
-- **Modifier** : `wgd team <id> set [--name] [--module code|runner|mail|compta|dns=on|off]… [--memory cards|files]
-  [--monthly-usd <n>|default]` : commit dans `customer.toml`, puis
-  redéploiement avec les mêmes images. « Forfait » = l'allocation IA
-  mensuelle `[llm] monthly_usd` (de plus de 0 à 1000 $ ; vide = celle de
-  `wagudesk.toml`). API `POST /v1/teams/<id>/settings` (superadmins), page
-  superadmin : panneau « Réglages de l'équipe ». La mémoire en fiches
-  (`[agent] memory`, `--memory`, API `{"memory": "cards"|"files"}`, pas encore
-  de bouton dans la page) : docs/PROJECT.md §11b « Memory as cards » (le
-  passage et le retour, équipe par équipe). Les boîtes mail et zones
-  DNS restent réglées par l'opérateur dans `customer.toml`.
-- **Échec en route** : si la création échoue après `new-customer` (dépôt
-  et état faits), la recréer est refusée (l'équipe existe) ; on finit par
-  un « Réglages » (qui redéploie) ou `wgd deploy <id>` depuis le laptop.
-- Historique `team.create`, `team.settings` ; `GET /v1/teams/<id>` donne
-  aussi `modules`, `monthly_usd`, `superadmin`.
-- **Pas codé : supprimer.** La conception laisse des choix ouverts
-  (§12.1).
+- **Create**: `wgd team <id> create --name … --domain … [--admin <e-mail>
+  --admin-name <name>] [--memory files|cards]` = `new-customer` (the
+  first admin written in `customer.toml` before the first push, commit on
+  behalf of the superadmin), then with `--remote`: `deploy`,
+  `sync-users`, `connect-mcp`, in one task. API `POST /v1/teams {by, id,
+  name, domain, admin_email, admin_name}` (superadmins), checked first
+  (identifier, team already there, name, domain, first admin's address);
+  only one creation at a time (each takes the first free number, 1 to
+  249: network 172.30.<n>.0/24 and port base+n; never that of a team
+  still there, nor wgd-auth's 250; the laptop's `new-customer` also goes
+  through the server, which does the numbering). Superadmin page:
+  « Nouvelle équipe » (New team) button, the task followed
+  (`GET /api/admin?task=`) until the new team is shown.
+- **Images**: wgd-cp never builds. It deploys with the images the team
+  already runs (its `customer.env` on the server) or, for a new team,
+  those of the team deployed last. A newer version arrives at the next
+  `wgd deploy` started from the laptop.
+- **On the server**: the team's age key is made by wgd (no more need for
+  `age-keygen`); without `sops`, `secrets.sops.yaml` is skipped (nothing
+  reads it). The new team's keys are in the vault; the laptop has them
+  after `wgd secrets export`, and its local state with `wgd restore <id>`
+  if it needs it.
+- **Edit**: `wgd team <id> set [--name] [--module code|runner|mail|compta|dns=on|off]… [--memory cards|files]
+  [--monthly-usd <n>|default]`: commit in `customer.toml`, then redeploy
+  with the same images. "Plan" = the monthly AI allowance
+  `[llm] monthly_usd` (more than 0 up to $1000; empty = the one in
+  `wagudesk.toml`). API `POST /v1/teams/<id>/settings` (superadmins),
+  superadmin page: « Réglages de l'équipe » (Team settings) panel. Memory
+  as cards (`[agent] memory`, `--memory`, API
+  `{"memory": "cards"|"files"}`, no button in the page yet):
+  docs/PROJECT.md §11b "Memory as cards" (switching over and back, team
+  by team). Mailboxes and DNS zones stay set by the operator in
+  `customer.toml`.
+- **Failure midway**: if creation fails after `new-customer` (repo and
+  state made), creating it again is refused (the team exists); you finish
+  with a « Réglages » (which redeploys) or `wgd deploy <id>` from the
+  laptop.
+- History `team.create`, `team.settings`; `GET /v1/teams/<id>` also gives
+  `modules`, `monthly_usd`, `superadmin`.
+- **Not coded: delete.** The design leaves choices open (§12.1).
 
-## 10. Installation sur quizz-vps (à faire ensemble)
+## 10. Installation on quizz-vps (to do together)
 
-Choix faits à l'installation (2026-12-10) : wgd-cp tourne sous
-l'utilisateur SSH (`debian`), le même que les commandes passées par SSH
-(un seul propriétaire pour `/opt/wagudesk` ; le groupe docker vaut root de
-toute façon) ; la clé du coffre est un fichier 0400 de cet utilisateur,
-`/etc/wagudesk/vault-key` (`[server] identity`), lu pareil par le service
-et par SSH (un credential systemd ne serait pas lisible par SSH). Pas de
-règle de pare-feu : `172.30.250.1:8100` n'est joignable que de l'hôte et
-des conteneurs, et wgd-cp ne répond qu'à `172.30.250.10` avec sa clé.
+Choices made at installation (2026-12-10): wgd-cp runs as the SSH user
+(`debian`), the same as the commands sent over SSH (a single owner for
+`/opt/wagudesk`; the docker group is as good as root anyway); the vault
+key is a 0400 file of that user, `/etc/wagudesk/vault-key`
+(`[server] identity`), read the same way by the service and over SSH (a
+systemd credential would not be readable over SSH). No firewall rule:
+`172.30.250.1:8100` is reachable only from the host and the containers,
+and wgd-cp answers only `172.30.250.10` with its key.
 
-Chaque étape, depuis le laptop, avec accord :
+Each step, from the laptop, with agreement:
 
-0. `wgd server install show` : le `wagudesk.toml` du serveur et l'unité
-   systemd, sans rien toucher.
-1. `wgd server install binary` : wgd statique (musl, `build/Dockerfile --target host-wgd`)
-   dans `/usr/local/lib/wagudesk/wgd`, l'enveloppe `/usr/local/bin/wgd`
+0. `wgd server install show`: the server's `wagudesk.toml` and the
+   systemd unit, without touching anything.
+1. `wgd server install binary`: static wgd (musl, `build/Dockerfile --target host-wgd`)
+   in `/usr/local/lib/wagudesk/wgd`, the wrapper `/usr/local/bin/wgd`
    (`--root /opt/wagudesk/cp`), `/etc/wagudesk` (0700).
-2. `wgd server install config` : `wagudesk.toml` du serveur (`[deploy] cp`
-   retiré, `[server] local, vault, identity, listen, allow_from`) et
-   `stack/` dans `/opt/wagudesk/cp`.
-3. Une clé age de l'opérateur (gopass `wagudesk/operator/age`), puis
-   `ssh quizz-vps wgd secrets init --operator <age1…>` (crée la clé du
-   serveur), puis `wgd secrets migrate` (gopass → coffre, `.data/customers`
-   → `cp_root`).
-4. `wgd server install service` : l'unité `wgd-cp` (durcie, User = SSH),
-   activée, `/health` vérifié.
-5. `[deploy] cp = true` dans le `wagudesk.toml` du laptop, puis
-   `wgd auth up --remote` : il rapatrie d'abord les secrets du serveur
-   (dont `auth/cp-key`, créée par wgd-cp) et les workspaces, puis donne
-   `CP_URL`/`CP_KEY` à wgd-auth.
-6. Vérifier : un membre de test ajouté puis retiré depuis la page d'équipe,
-   un `wgd deploy <id>` passé par wgd-cp.
+2. `wgd server install config`: the server's `wagudesk.toml`
+   (`[deploy] cp` removed, `[server] local, vault, identity, listen,
+   allow_from`) and `stack/` in `/opt/wagudesk/cp`.
+3. An operator age key (gopass `wagudesk/operator/age`), then
+   `ssh quizz-vps wgd secrets init --operator <age1…>` (creates the
+   server key), then `wgd secrets migrate` (gopass → vault,
+   `.data/customers` → `cp_root`).
+4. `wgd server install service`: the `wgd-cp` unit (hardened,
+   User = SSH), enabled, `/health` checked.
+5. `[deploy] cp = true` in the laptop's `wagudesk.toml`, then
+   `wgd auth up --remote`: it first brings back the server's secrets
+   (including `auth/cp-key`, created by wgd-cp) and the workspaces, then
+   gives `CP_URL`/`CP_KEY` to wgd-auth.
+6. Check: a test member added then removed from the team page, a
+   `wgd deploy <id>` going through wgd-cp.
 
-Ensuite, à chaque mise à jour : `wgd --debug release` (`docs/deploy.md`,
-`cp/src/release.rs`) fait les étapes 1, 2 et 4 si le binaire, la config
-ou l'unité ont changé, puis 5, puis redéploie les équipes une à une, avec
-leurs vérifications. `wgd server install binary` redémarre aussi wgd-cp
-s'il tourne.
+Then, on each update: `wgd --debug release` (`docs/deploy.md`,
+`cp/src/release.rs`) does steps 1, 2 and 4 if the binary, the config or
+the unit changed, then 5, then redeploys the teams one by one, with
+their checks. `wgd server install binary` also restarts wgd-cp if it is
+running.
 
-Retour arrière : `[deploy] cp = false` sur le laptop (gopass reste à jour
-par `wgd secrets export`), `systemctl disable --now wgd-cp`.
+Rollback: `[deploy] cp = false` on the laptop (gopass stays up to date
+through `wgd secrets export`), `systemctl disable --now wgd-cp`.
 
-## 11. Le GitHub de l'équipe (l'App wagudesk)
+## 11. The team's GitHub (the wagudesk App)
 
-Codé et testé en local le 2026-12-10 (`cp/src/gh_app.rs`, `tests/cp.mjs`
-avec un faux GitHub, `tests/git-mcp.mjs` pour le HTTPS à jeton).
+Coded and tested locally on 2026-12-10 (`cp/src/gh_app.rs`,
+`tests/cp.mjs` with a fake GitHub, `tests/git-mcp.mjs` for token HTTPS).
 
-- **Connexion** : sur la page d'équipe, « Connecter GitHub » mène à
-  `github.com/apps/<slug>/installations/new?state=…` (état signé par
-  wgd-auth : l'équipe, qui, 30 min). L'admin installe l'App sur son org ou
-  son compte et choisit les dépôts qu'elle voit. GitHub revient sur
-  `https://auth.<domaine>/github/callback` avec l'installation et un code
-  OAuth de l'utilisateur. wgd-auth vérifie l'état (même personne
-  connectée, toujours admin), wgd-cp échange le code et ne prend
-  l'installation que si cet utilisateur la voit (`GET /user/installations`) :
-  un numéro d'installation seul ne prouve rien. `customer.toml` reçoit
-  `[github] installation, account` (commit, auteur = qui agit).
-- **Dépôts** : la page liste ce que l'App voit ; l'admin en ajoute un
-  (nom pour l'assistant, description, écriture admins ou tous, branches
-  protégées en plus de la principale), qui devient un `[[git.repos]]` avec
-  `owner = <account>`. mcp-git le joint en HTTPS avec **un jeton
-  d'installation** limité aux dépôts ajoutés (Contents: write, 1 h) dans
-  `customers/<id>/git/github.token`, renouvelé sur place toutes les 50 min
-  par `wgd serve` (`wgd github <id> token` à la main). Pas de clé de
-  déploiement, aucun droit d'administration chez eux.
-- **Pull requests de l'assistant** (2026-12-13, BACKLOG 13,
-  `agent/src/github.rs`) : un **second jeton d'installation**, pour
-  l'agent, dans `customers/<id>/agent/github.token` (son AGENT_DIR, 0600
-  comme `members.json`), limité aux mêmes dépôts et aux seules
-  permissions **Pull requests : write, Checks : read, Commit statuses :
-  read, Metadata : read** (pas Contents : l'agent ne pousse jamais),
-  renouvelé avec celui de mcp-git (toutes les 50 min, au déploiement, à
-  chaque changement, `wgd github <id> token`). wgd-cp lit d'abord les
-  permissions accordées à l'installation (`GET /app/installations/<n>`) :
-  s'il en manque une, **pas de jeton** (le fichier est supprimé), un
-  message clair sur stderr de wgd-cp (« no pull requests: the GitHub App's
-  installation N lacks pull_requests: write, … »), dans la sortie de
-  `wgd github <id> token` et dans le champ `pr` de la page d'équipe
-  (`on`, `off`, `missing: …`). Choix : ne pas activer la fonction plutôt
-  que donner un jeton qui ne recevrait que des 403 ; sans fichier,
-  l'agent n'a ni les outils ni la page « Pull requests ». L'agent regarde
-  le fichier à chaque usage : écrit après son démarrage, la fonction
-  s'allume sans redémarrage ; supprimé, elle s'éteint. Équipes sans l'App
-  (clés de déploiement) : jamais de jeton.
-- **Déconnexion** : leurs dépôts sortent de `customer.toml`, les jetons
-  disparaissent, l'installation est supprimée. Leurs dépôts ne sont jamais
-  touchés.
-- **CLI** : `wgd github <id> connect <installation> | disconnect | repos |
-  add <nom> [--repo --description --branch --writers --protected] |
-  remove <nom> | token`.
+- **Connecting**: on the team page, « Connecter GitHub » (Connect GitHub)
+  leads to `github.com/apps/<slug>/installations/new?state=…` (state
+  signed by wgd-auth: the team, who, 30 min). The admin installs the App
+  on their org or account and chooses the repos it sees. GitHub comes
+  back to `https://auth.<domain>/github/callback` with the installation
+  and an OAuth code for the user. wgd-auth checks the state (same person
+  signed in, still admin), wgd-cp exchanges the code and takes the
+  installation only if that user sees it (`GET /user/installations`): an
+  installation number alone proves nothing. `customer.toml` gets
+  `[github] installation, account` (commit, author = who acts).
+- **Repos**: the page lists what the App sees; the admin adds one (name
+  for the assistant, description, write for admins or everyone,
+  protected branches in addition to the main one), which becomes a
+  `[[git.repos]]` with `owner = <account>`. mcp-git reaches it over HTTPS
+  with **an installation token** limited to the added repos (Contents:
+  write, 1 h) in `customers/<id>/git/github.token`, renewed in place
+  every 50 min by `wgd serve` (`wgd github <id> token` by hand). No
+  deploy key, no admin rights on their side.
+- **The assistant's pull requests** (2026-12-13, BACKLOG 13,
+  `agent/src/github.rs`): a **second installation token**, for the agent,
+  in `customers/<id>/agent/github.token` (its AGENT_DIR, 0600 like
+  `members.json`), limited to the same repos and to the permissions
+  **Pull requests: write, Checks: read, Commit statuses: read,
+  Metadata: read** only (not Contents: the agent never pushes), renewed
+  with mcp-git's (every 50 min, on deploy, on every change,
+  `wgd github <id> token`). wgd-cp first reads the permissions granted
+  to the installation (`GET /app/installations/<n>`): if one is missing,
+  **no token** (the file is deleted), a clear message on wgd-cp's stderr
+  ("no pull requests: the GitHub App's installation N lacks
+  pull_requests: write, …"), in the output of `wgd github <id> token` and
+  in the `pr` field of the team page (`on`, `off`, `missing: …`).
+  Choice: do not turn the feature on rather than give a token that would
+  only get 403s; without the file, the agent has neither the tools nor
+  the « Pull requests » page. The agent looks at the file on each use:
+  written after it started, the feature turns on without a restart;
+  deleted, it turns off. Teams without the App (deploy keys): never a
+  token.
+- **Disconnecting**: their repos leave `customer.toml`, the tokens
+  disappear, the installation is deleted. Their repos are never touched.
+- **CLI**: `wgd github <id> connect <installation> | disconnect | repos |
+  add <name> [--repo --description --branch --writers --protected] |
+  remove <name> | token`.
 
-**À faire une fois (Esteban)** : créer l'App dans l'org wagudesk
-(Settings → Developer settings → GitHub Apps → New) :
+**To do once (Esteban)**: create the App in the wagudesk org
+(Settings → Developer settings → GitHub Apps → New):
 
-- nom (donne le slug), page d'accueil `https://desk.wagu.lu` ;
-- *Callback URL* et *Setup URL* : `https://auth.desk.wagu.lu/github/callback` ;
-  cocher *Request user authorization (OAuth) during installation* et
-  *Redirect on update* ;
-- webhook désactivé ;
-- permissions de dépôt : **Contents : Read and write**, Metadata : Read,
-  et pour les pull requests de l'assistant (BACKLOG 13) **Pull requests :
-  Read and write**, **Commit statuses : Read-only**, et si l'App le
-  propose *Checks : Read-only* (facultatif depuis le 2026-12-19 : sans lui,
-  la carte montre les statuts de commit seulement) ; rien d'autre ;
-- *Any account* peut l'installer.
+- name (gives the slug), home page `https://desk.wagu.lu`;
+- *Callback URL* and *Setup URL*: `https://auth.desk.wagu.lu/github/callback`;
+  tick *Request user authorization (OAuth) during installation* and
+  *Redirect on update*;
+- webhook disabled;
+- repository permissions: **Contents: Read and write**, Metadata: Read,
+  and for the assistant's pull requests (BACKLOG 13) **Pull requests:
+  Read and write**, **Commit statuses: Read-only**, and if the App offers
+  it *Checks: Read-only* (optional since 2026-12-19: without it, the card
+  shows commit statuses only); nothing else;
+- *Any account* can install it.
 
-**À faire pour les pull requests (2026-12-13), App déjà créée** :
+**To do for pull requests (2026-12-13), App already created**:
 
-1. github.com → l'org wagudesk → Settings → Developer settings → GitHub
-   Apps → l'App → *Permissions & events* → *Repository permissions* :
+1. github.com → the wagudesk org → Settings → Developer settings → GitHub
+   Apps → the App → *Permissions & events* → *Repository permissions*:
    *Pull requests* → **Read and write**, *Commit statuses* →
-   **Read-only** (Metadata reste Read-only), *Checks* → Read-only si
-   proposé (facultatif) ; *Save
-   changes*.
-2. GitHub demande alors à **chaque installation** d'accepter les
-   nouvelles permissions : l'admin de l'org ou du compte de l'équipe va
-   dans Settings → GitHub Apps (ou Integrations → Applications) → l'App →
-   *Configure* → bandeau « … is requesting updated permissions » →
-   **Review request** → **Accept new permissions**. Tant que ce n'est pas
-   fait, wgd-cp n'écrit pas le jeton de l'agent et le dit (`wgd github
-   <id> token`, champ `pr` de la page d'équipe).
-3. Rien à redémarrer : au prochain renouvellement (50 min au plus, ou
-   `wgd github <id> token --remote` tout de suite), le fichier apparaît et
-   l'agent de l'équipe propose les pull requests ; une admin autorise
-   ensuite les dépôts sur la page « Pull requests ».
+   **Read-only** (Metadata stays Read-only), *Checks* → Read-only if
+   offered (optional); *Save changes*.
+2. GitHub then asks **each installation** to accept the new permissions:
+   the admin of the team's org or account goes to Settings → GitHub Apps
+   (or Integrations → Applications) → the App → *Configure* → banner
+   "… is requesting updated permissions" → **Review request** →
+   **Accept new permissions**. Until that is done, wgd-cp does not write
+   the agent's token and says so (`wgd github <id> token`, `pr` field of
+   the team page).
+3. Nothing to restart: at the next renewal (50 min at most, or
+   `wgd github <id> token --remote` right away), the file appears and the
+   team's agent offers pull requests; an admin then allows the repos on
+   the « Pull requests » page.
 
-Puis : générer une clé privée (PEM) et un client secret, les ranger dans
+Then: generate a private key (PEM) and a client secret, store them in
 gopass (`wagudesk/github-app/key`, `wagudesk/github-app/client-secret`)
-et dans `wagudesk.toml` :
+and in `wagudesk.toml`:
 
 ```toml
 [github.app]
@@ -491,240 +481,238 @@ key_gopass = "wagudesk/github-app/key"
 client_secret_gopass = "wagudesk/github-app/client-secret"
 ```
 
-Ensuite `wgd secrets migrate`, puis `wgd --debug release` (wgd-cp avec sa
-config, wgd-auth, les équipes : l'image mcp-git sait le HTTPS à jeton).
+Then `wgd secrets migrate`, then `wgd --debug release` (wgd-cp with its
+config, wgd-auth, the teams: the mcp-git image knows token HTTPS).
 
-## 12. À concevoir : ce qui reste ouvert (2026-12-10, branche `wip/self-service`)
+## 12. To design: what is still open (2026-12-10, branch `wip/self-service`)
 
-Pour chaque point : les options, la recommandation, les questions à
-trancher. Rien de ceci n'est codé.
+For each point: the options, the recommendation, the questions to
+settle. None of this is coded.
 
-### Décisions d'Esteban (2026-12-10)
+### Esteban's decisions (2026-12-10)
 
-Elles priment sur les recommandations plus bas. **(?)** = mon interprétation,
-à confirmer.
+They take precedence over the recommendations below. **(?)** = my
+interpretation, to be confirmed.
 
-- **Secrets, boîte perso** : un membre peut poser le mot de passe de sa
-  propre boîte sans être admin. C'est à lui de savoir s'il l'a déclarée
-  comme boîte d'équipe ou boîte perso.
-- **Supprimer une équipe (§12.1)** :
-  - le crédit acheté et non consommé **reste**, il n'est jamais retiré
-    (pas de remboursement, pas d'effacement de la ligne) ;
-  - la purge à 30 jours passera par le **système de tâches planifiées**
-    prévu (docs/BACKGROUND.md, lot 3), plus tard ;
-  - un **admin peut fermer sa propre équipe**, avec au moins une **double
-    validation** ;
-  - pas de page « fermé » : un **404** suffit.
-- **Ajouter un site (§12.2)** :
-  - **3 sites par équipe** par défaut, limite changeable par le superadmin ;
-  - **DNS joker** `*.<domaine>` : oui, pour aider Caddy et Let's Encrypt
-    (chaque nom pointe déjà sur l'hôte, certificat obtenu à la demande) ;
-  - contenu de départ : **un template basique**.
-- **Accès invité (§12.4)** :
-  - **1 site par invité, remis à zéro chaque jour** (?) : limite le
-    phishing sous notre domaine ;
-  - crédit : **0,10 $ au départ, puis 0,05 $ par mois** (?) ;
-  - devenir client = **prendre un abonnement**, pas encore défini ; idée
-    du plus petit : **17 CHF par mois avec 11 $ de crédit IA** (?) ;
-  - **adresses jetables connues refusées** (liste de domaines) ;
-  - **pas de pages légales** (conditions d'utilisation, confidentialité)
-    aujourd'hui : à écrire avant d'ouvrir l'accès invité.
+- **Secrets, personal mailbox**: a member can set the password of their
+  own mailbox without being an admin. It is up to them to know whether
+  they declared it as a team mailbox or a personal one.
+- **Delete a team (§12.1)**:
+  - credit bought and not used **stays**, it is never taken away (no
+    refund, no erasing of the line);
+  - the 30-day purge will go through the planned **scheduled task
+    system** (docs/BACKGROUND.md, lot 3), later;
+  - an **admin can close their own team**, with at least a **double
+    confirmation**;
+  - no "closed" page: a **404** is enough.
+- **Add a site (§12.2)**:
+  - **3 sites per team** by default, a limit the superadmin can change;
+  - **wildcard DNS** `*.<domain>`: yes, to help Caddy and Let's Encrypt
+    (each name already points to the host, certificate obtained on
+    demand);
+  - starting content: **a basic template**.
+- **Guest access (§12.4)**:
+  - **1 site per guest, reset every day** (?): limits phishing under our
+    domain;
+  - credit: **$0.10 at the start, then $0.05 per month** (?);
+  - becoming a customer = **taking a subscription**, not defined yet;
+    idea for the smallest: **17 CHF per month with $11 of AI credit** (?);
+  - **known disposable addresses refused** (list of domains);
+  - **no legal pages** (terms of use, privacy) today: to write before
+    opening guest access.
 
-Suite (2026-12-10, soir) :
+Follow-up (2026-12-10, evening):
 
-- **Retirer un site** : un admin d'équipe, depuis la page d'équipe, avec
-  double confirmation ; l'hôte sort du Caddy, `sites/<nom>` est supprimé
-  par un commit (récupérable dans l'historique). `main` ne se retire pas.
-- **Domaine propre** : plus tard ; d'abord le multi-site sur
-  `<site>-<id>.<domaine>`.
-- **Invités** : option A, une stack par invité, plafonnée : **25 équipes
-  invitées** au plus, **5 $ de budget invité par mois** au total (refus
-  au-delà), stack **arrêtée après 14 jours** sans connexion, **supprimée
-  après 60**. Site invité : aperçus seulement, `noindex`.
+- **Remove a site**: a team admin, from the team page, with double
+  confirmation; the host leaves Caddy, `sites/<name>` is deleted by a
+  commit (recoverable in the history). `main` cannot be removed.
+- **Own domain**: later; first multi-site on `<site>-<id>.<domain>`.
+- **Guests**: option A, one stack per guest, capped: **25 guest teams**
+  at most, **$5 of guest budget per month** in total (refused beyond
+  that), stack **stopped after 14 days** without a sign-in, **deleted
+  after 60**. Guest site: previews only, `noindex`.
 
-Encore ouvert : vérifier une valeur de secret avant de l'enregistrer
-(IMAP, API DNS) ; l'archive finale d'une équipe supprimée (recommandé :
-chiffrée pour la seule clé de l'opérateur) ; effacer aussi ses
-sauvegardes S3 ; retirer un site ; domaine propre pour un site ; budget
-invité total par mois ; délais d'inactivité d'une équipe invitée (arrêt,
-suppression).
+Still open: check a secret value before saving it (IMAP, DNS API); the
+final archive of a deleted team (recommended: encrypted for the operator
+key only); also erase its S3 backups; remove a site; own domain for a
+site; total guest budget per month; inactivity delays for a guest team
+(stop, deletion).
 
-### 12.1 Supprimer une équipe (superadmin)
+### 12.1 Delete a team (superadmin)
 
-Le §5 dit : sauvegarde d'abord, arrêt, retrait du Caddy de l'hôte et des
-clés (OpenRouter, wgd-llm, GitHub), dépôt archivé, données gardées 30 jours
-puis effacées. Ce qui manque pour le coder :
+§5 says: backup first, stop, removal from the host's Caddy and of the
+keys (OpenRouter, wgd-llm, GitHub), repo archived, data kept 30 days then
+erased. What is missing to code it:
 
-1. **« Sauvegarde d'abord » alors que les sauvegardes ne sont pas en
-   ligne.** Options : (a) refuser la suppression tant que `[backup]
-   enabled` est faux ; (b) une archive finale sur le serveur, faite comme
-   une sauvegarde (pg_dump, volumes, `customers/<id>/`) mais chiffrée pour
-   la **seule clé de l'opérateur** (le serveur ne peut pas la relire),
-   gardée 30 jours ; (c) supprimer sans archive. **Recommandé : (b)**, et
-   en plus l'envoi S3 quand les sauvegardes seront en ligne.
-2. **Qui efface au bout de 30 jours ?** Rien ne tourne périodiquement dans
-   wgd-cp. Options : un timer systemd quotidien `wgd team purge-expired`
-   (comme celui des sauvegardes) ; ou une commande manuelle. **Recommandé :
-   le timer**, avec une ligne d'audit par purge.
-3. **Annuler pendant les 30 jours ?** Recommandé : oui, `wgd team <id>
-   undelete` (superadmin), puisque rien n'est encore effacé (volumes
-   gardés, `compose down` sans `-v`, état déplacé dans
+1. **"Backup first" while backups are not online.** Options: (a) refuse
+   deletion as long as `[backup] enabled` is false; (b) a final archive
+   on the server, made like a backup (pg_dump, volumes,
+   `customers/<id>/`) but encrypted for the **operator key only** (the
+   server cannot read it back), kept 30 days; (c) delete without an
+   archive. **Recommended: (b)**, plus the S3 upload once backups are
+   online.
+2. **Who erases after 30 days?** Nothing runs periodically in wgd-cp.
+   Options: a daily systemd timer `wgd team purge-expired` (like the
+   backup one); or a manual command. **Recommended: the timer**, with an
+   audit line per purge.
+3. **Undo during the 30 days?** Recommended: yes, `wgd team <id>
+   undelete` (superadmin), since nothing is erased yet (volumes kept,
+   `compose down` without `-v`, state moved to
    `.data/customers/.deleted/<id>-<date>/`).
-4. **L'argent.** Le crédit acheté (packs Stripe) non consommé : perdu,
-   remboursé, ou bloquant la suppression ? La clé OpenRouter gérée :
-   désactivée tout de suite (plus aucune dépense), supprimée à la purge.
-   L'historique des achats dans wgd-llm : gardé (comptabilité), l'équipe
-   marquée fermée. **À trancher : le crédit restant.**
-5. **Les données personnelles.** Les conversations (Postgres), les
-   fichiers, les sauvegardes S3 déjà faites (rétention jusqu'à
-   `keep_monthly` mois) : effacer aussi le préfixe S3 de l'équipe à la
-   purge ? **Recommandé : oui** (droit à l'effacement), à confirmer.
-6. **Réseau et port.** `new-customer` prend le réseau `n` = nombre
-   d'équipes : après une suppression, la création suivante reprendrait le
-   réseau d'une équipe encore là. **Prérequis technique** : prendre le
-   premier `n` libre (lu dans les `customer.env`). Pas une question, à
-   coder avant la suppression.
-7. **L'identifiant.** Le dépôt `ws-<id>` archivé existe toujours : un
-   nouvel `<id>` identique échouerait. Options : identifiant pris pour
-   toujours ; ou dépôt renommé `ws-<id>-deleted-<date>` à la purge.
-   **Recommandé : renommé à la purge**, identifiant libre ensuite.
-8. **Qui peut supprimer.** Le §5 dit superadmin seulement. Un admin
-   d'équipe peut-il fermer sa propre équipe (utile pour les équipes
-   invitées, §12.4) ? **À trancher.**
-9. **Ce que voient les visiteurs.** Le site et le chat disparaissent du
-   Caddy de l'hôte tout de suite (erreur TLS/404), ou une page « espace
-   fermé » pendant 30 jours ? Recommandé : la page « fermé ».
+4. **Money.** Credit bought (Stripe packs) and not used: lost, refunded,
+   or blocking deletion? The managed OpenRouter key: disabled right away
+   (no more spending), deleted at purge. The purchase history in
+   wgd-llm: kept (accounting), the team marked closed. **To settle: the
+   remaining credit.**
+5. **Personal data.** Conversations (Postgres), files, S3 backups
+   already made (retention up to `keep_monthly` months): also erase the
+   team's S3 prefix at purge? **Recommended: yes** (right to erasure), to
+   confirm.
+6. **Network and port.** `new-customer` takes network `n` = number of
+   teams: after a deletion, the next creation would reuse the network of
+   a team still there. **Technical prerequisite**: take the first free
+   `n` (read from the `customer.env` files). Not a question, to code
+   before deletion.
+7. **The identifier.** The archived `ws-<id>` repo still exists: a new
+   identical `<id>` would fail. Options: identifier taken forever; or
+   repo renamed `ws-<id>-deleted-<date>` at purge. **Recommended: renamed
+   at purge**, identifier free afterwards.
+8. **Who can delete.** §5 says superadmin only. Can a team admin close
+   their own team (useful for guest teams, §12.4)? **To settle.**
+9. **What visitors see.** The site and the chat disappear from the
+   host's Caddy right away (TLS error/404), or a "space closed" page for
+   30 days? Recommended: the "closed" page.
 
-Ordre proposé une fois tranché : allocation du réseau (6), archive finale
-(1b), `team <id> delete` (arrêt, edge, clés, dépôt archivé, état déplacé),
-`undelete`, timer de purge, page superadmin (taper l'identifiant).
+Proposed order once settled: network allocation (6), final archive
+(1b), `team <id> delete` (stop, edge, keys, repo archived, state moved),
+`undelete`, purge timer, superadmin page (type the identifier).
 
-### 12.2 Ajouter un site (admin d'équipe, limite par équipe)
+### 12.2 Add a site (team admin, limit per team)
 
-**Codé (2026-12-11), pas encore installé** : option A ci-dessous.
-`mcp-site` multi-site (une proposition = un site, `site` dans les outils,
-`www/live` pour main et `www/live-<nom>` pour les autres, la vérification
-construit les sites touchés, garde une proposition sur son site, refuse un
-nouveau site hors de main) ; `mcp-git` envoie à la vérification les
-dossiers de `check_path` (`sites`) sur main (`known`) ; `cp/src/sites.rs` :
-`wgd site <id> add <nom> [--title] | remove <nom> | list` (modèle de base
-`cp/site-basic` dans le binaire, commit sur main, `mcp-git sync` +
-`mcp-site build-live`, bloc Caddy `<nom>-<id>.<domaine>`), limite
-`[sites] max` (3 par défaut, main compris, 1 à 20, page superadmin),
-un hôte `<nom>-<id>` qui serait une équipe (ou l'inverse) refusé ; carte
-« Sites » de la page d'équipe (retrait : confirmer puis taper le nom). Le
-DNS joker `*.desk.wagu.lu` existe déjà. Tests : `tests/site-tools.sh`
-100/100, `tests/cp.mjs` 159/159.
+**Coded (2026-12-11), not installed yet**: option A below. Multi-site
+`mcp-site` (one proposal = one site, `site` in the tools, `www/live` for
+main and `www/live-<name>` for the others, the check builds the sites
+touched, keeps a proposal on its site, refuses a new site outside main);
+`mcp-git` sends the `check_path` folders (`sites`) on main (`known`) to
+the check; `cp/src/sites.rs`: `wgd site <id> add <name> [--title] |
+remove <name> | list` (base template `cp/site-basic` in the binary,
+commit on main, `mcp-git sync` + `mcp-site build-live`, Caddy block
+`<name>-<id>.<domain>`), limit `[sites] max` (3 by default, main
+included, 1 to 20, superadmin page), a host `<name>-<id>` that would be
+a team (or the reverse) refused; « Sites » card on the team page
+(removal: confirm then type the name). The wildcard DNS
+`*.desk.wagu.lu` already exists. Tests: `tests/site-tools.sh` 100/100,
+`tests/cp.mjs` 159/159.
 
-Ce qui suit est la conception d'origine.
+What follows is the original design.
 
-Le §5 dit : dossier Hugo dans le workspace (commit), hôte
-`<site>-<id>.<domaine>`, route du Caddy de l'hôte, premier build. **Ce qu'il
-ne dit pas, et qui fait l'essentiel du travail** : tout le reste suppose un
-seul site. `mcp-site` a `sites/main` en dur (`repo.rs`, `SITE`), comme ses
-propositions (`wagu/<id>`), ses aperçus (`www/preview/<jeton>`), sa mise en
-ligne (`www/live/current`), la vérification de `mcp-git`
-(`check_path = sites/main`), les descriptions des outils et la persona.
+§5 says: Hugo folder in the workspace (commit), host
+`<site>-<id>.<domain>`, route in the host's Caddy, first build. **What
+it does not say, and which is most of the work**: everything else
+assumes a single site. `mcp-site` has `sites/main` hard-coded
+(`repo.rs`, `SITE`), as do its proposals (`wagu/<id>`), its previews
+(`www/preview/<token>`), its publishing (`www/live/current`), `mcp-git`'s
+check (`check_path = sites/main`), the tool descriptions and the
+persona.
 
-Options :
+Options:
 
-- **A. Plusieurs sites dans le workspace** (`sites/<nom>/`, ce que dit le
-  §5) : chaque outil de `mcp-site` prend un `site` (défaut `main`),
-  `www/<nom>/live|preview`, une branche de proposition par site
-  (`wagu/<nom>/<id>`), `mcp-git` vérifie le dossier touché, le Caddy de
-  l'hôte a un bloc (et un bloc d'aperçu) par site, la persona liste les
-  sites. **Recommandé** : un seul dépôt, un seul conteneur, les droits
-  existants.
-- B. Un dépôt et un `mcp-site` par site : isolation plus forte, mais un
-  conteneur de plus par site sur un petit serveur.
-- C. Un site « statique » sans l'assistant (dossier servi tel quel) : peu
-  utile, l'intérêt de wagudesk est que l'assistant édite le site.
+- **A. Several sites in the workspace** (`sites/<name>/`, what §5 says):
+  each `mcp-site` tool takes a `site` (default `main`),
+  `www/<name>/live|preview`, one proposal branch per site
+  (`wagu/<name>/<id>`), `mcp-git` checks the folder touched, the host's
+  Caddy has one block (and one preview block) per site, the persona
+  lists the sites. **Recommended**: one repo, one container, the
+  existing rights.
+- B. One repo and one `mcp-site` per site: stronger isolation, but one
+  more container per site on a small server.
+- C. A "static" site without the assistant (folder served as is): not
+  very useful, the point of wagudesk is that the assistant edits the
+  site.
 
-Questions à trancher :
+Questions to settle:
 
-1. **La limite** : combien de sites par équipe par défaut (en plus de
-   `main`) ? Où la ranger (`customer.toml [sites] max`, réglable dans
-   « Réglages » par un superadmin) ? « Gratuit pour l'instant » : la
-   garder modifiable pour un futur prix.
-2. **Les noms** : `[a-z0-9-]`, et réservés `chat`, `preview`, `auth`,
-   `www`, `main` ; l'hôte `<site>-<id>.<domaine>` doit avoir un DNS : y
-   a-t-il un enregistrement joker `*.<domaine>` (sinon un enregistrement
-   par site, via l'API DNS d'Infomaniak) ?
-3. **Le contenu de départ** : un squelette Hugo (lequel ? une copie du
-   thème de `main` ?) ou vide.
-4. **Retirer un site** : pas prévu au §5. Dossier supprimé par un commit
-   et hôte retiré ? Par qui ?
-5. **Domaine propre** (`www.client.ch` vers un site) : plus tard, ou en
-   même temps ? (certificat, preuve de propriété du domaine.)
+1. **The limit**: how many sites per team by default (in addition to
+   `main`)? Where to store it (`customer.toml [sites] max`, adjustable in
+   « Réglages » by a superadmin)? "Free for now": keep it adjustable for
+   a future price.
+2. **Names**: `[a-z0-9-]`, and reserved `chat`, `preview`, `auth`,
+   `www`, `main`; the host `<site>-<id>.<domain>` must have DNS: is there
+   a wildcard record `*.<domain>` (otherwise one record per site, via
+   Infomaniak's DNS API)?
+3. **Starting content**: a Hugo skeleton (which one? a copy of `main`'s
+   theme?) or empty.
+4. **Remove a site**: not planned in §5. Folder deleted by a commit and
+   host removed? By whom?
+5. **Own domain** (`www.client.ch` to a site): later, or at the same
+   time? (certificate, proof of domain ownership.)
 
-Ordre une fois tranché : `mcp-site` multi-site (le gros morceau, avec ses
-tests), `mcp-git` et la persona, puis `wgd site-add` + API + page.
+Order once settled: multi-site `mcp-site` (the big piece, with its
+tests), `mcp-git` and the persona, then `wgd site-add` + API + page.
 
-### 12.3 Le GitHub de l'équipe
+### 12.3 The team's GitHub
 
-Fait entre-temps sur main (2026-12-10) : l'App wagudesk, §11. La
-conception qui était ici (clé de déploiement d'abord, App ensuite) n'a plus
-lieu d'être.
+Done in the meantime on main (2026-12-10): the wagudesk App, §11. The
+design that was here (deploy key first, App later) is no longer
+relevant.
 
-### 12.4 Accès invité (nouveau)
+### 12.4 Guest access (new)
 
-Demande : une personne connectée par un des SSO (Infomaniak, Google)
-obtient une organisation liée à son compte, avec **0,10 $ de crédit** sur
-sa première organisation.
+Request: a person signed in through one of the SSOs (Infomaniak, Google)
+gets an organisation linked to their account, with **$0.10 of credit**
+on their first organisation.
 
-Ce qui existe : n'importe quelle adresse vérifiée par le fournisseur peut
-déjà se connecter à wgd-auth (`email_verified` exigé) ; elle ne voit
-simplement aucune équipe. La création d'équipe (phase 4) sait tout faire,
-le crédit offert aussi (`/v1/admin/credit` de wgd-llm).
+What exists: any address verified by the provider can already sign in
+to wgd-auth (`email_verified` required); it simply sees no team. Team
+creation (phase 4) can do everything, the free credit too (wgd-llm's
+`/v1/admin/credit`).
 
-Parcours proposé : page d'accueil sans équipe → « Essayer wagudesk » →
-acceptation des conditions → `POST /api/guest` → wgd-cp crée l'équipe
-(`team create` avec la personne comme admin, `[customer] guest = true`,
-identifiant tiré de l'adresse + suffixe aléatoire, ex. `g-ana-7f3k`),
-allocation mensuelle 0, 0,10 $ offerts une fois → la page suit la tâche,
-puis ouvre le chat.
+Proposed flow: home page with no team → « Essayer wagudesk » (Try
+wagudesk) → accepting the terms → `POST /api/guest` → wgd-cp creates the
+team (`team create` with the person as admin, `[customer] guest = true`,
+identifier taken from the address + random suffix, e.g. `g-ana-7f3k`),
+monthly allowance 0, $0.10 given once → the page follows the task, then
+opens the chat.
 
-Options sur le coût, le vrai sujet (une équipe = une stack complète :
-Postgres, agent, six MCP, passerelle ; et 254 réseaux au plus) :
+Options on cost, the real issue (one team = a full stack: Postgres,
+agent, six MCPs, gateway; and 254 networks at most):
 
-- **A. Une stack par invité** (le code d'aujourd'hui) avec des plafonds :
-  N équipes invitées au plus sur le serveur, arrêt des stacks inactives
-  depuis X jours, suppression après Y jours (dépend de §12.1).
-  **Recommandé pour commencer**, N petit.
-- B. Une stack « invités » partagée, chaque invité un membre : bien moins
-  cher, mais pas « son » organisation (pas de site, de membres, de
-  réglages à lui).
-- C. Stacks à la demande (démarrées à la première connexion, arrêtées au
-  repos) : le bon modèle à terme, plus de code (réveil par la passerelle).
+- **A. One stack per guest** (today's code) with caps: N guest teams at
+  most on the server, stopping stacks inactive for X days, deletion after
+  Y days (depends on §12.1). **Recommended to start**, N small.
+- B. A shared "guests" stack, each guest a member: much cheaper, but not
+  "their" organisation (no site, members or settings of their own).
+- C. On-demand stacks (started at the first sign-in, stopped when idle):
+  the right model in the long run, more code (wake-up through the
+  gateway).
 
-Risques et garde-fous proposés :
+Proposed risks and safeguards:
 
-- **Abus du crédit** : un compte Google se crée en une minute, donc
-  0,10 $ × autant de comptes. Garde-fous : une seule équipe invitée par
-  adresse (« première orga » = la première jamais créée, même supprimée),
-  plafond global (équipes invitées par jour, budget invité par mois),
-  modèle bon marché imposé, pas de BYOK… ou si ? Limite par IP sur
-  `/api/guest`.
-- **Abus de l'hébergement** : un site invité publié sur
-  `<id>.<domaine-wagudesk>` peut servir du phishing sous notre domaine.
-  Recommandé : pas de mise en ligne pour une équipe invitée (aperçus
-  seulement, `noindex`), ou mise en ligne après validation.
-- **Ressources** : modules `mail`, `dns`, `compta` éteints ; espace de
-  code (la VM tourne dans le navigateur : peu de coût serveur) ; un dépôt
-  `ws-<id>` par invité dans l'org GitHub.
-- **Données** : conditions et confidentialité acceptées et horodatées ;
-  durée de vie d'une équipe invitée inactive (suppression : §12.1).
+- **Credit abuse**: a Google account is created in a minute, so $0.10 ×
+  as many accounts. Safeguards: a single guest team per address ("first
+  org" = the first ever created, even deleted), global cap (guest teams
+  per day, guest budget per month), cheap model imposed, no BYOK… or
+  should there be? Per-IP limit on `/api/guest`.
+- **Hosting abuse**: a guest site published on
+  `<id>.<wagudesk-domain>` can serve phishing under our domain.
+  Recommended: no publishing for a guest team (previews only,
+  `noindex`), or publishing after approval.
+- **Resources**: `mail`, `dns`, `compta` modules off; code workspace (the
+  VM runs in the browser: little server cost); one `ws-<id>` repo per
+  guest in the GitHub org.
+- **Data**: terms and privacy accepted and timestamped; lifetime of an
+  inactive guest team (deletion: §12.1).
 
-Questions à trancher :
+Questions to settle:
 
-1. Les 0,10 $ : une fois (crédit en plus) ou par mois ? « Première orga » :
-   d'autres organisations ensuite, payantes ?
-2. Combien d'équipes invitées au plus, et quel budget invité par mois ?
-3. Mise en ligne du site pour un invité : interdite, ou sur validation ?
-4. Durée de vie : arrêt après combien de jours sans connexion, suppression
-   après combien ?
-5. Passage invité → client : acheter un pack suffit (packs proposés aux
-   invités ?), et qui peut ajouter des membres à une équipe invitée ?
-6. Fournisseurs acceptés : Infomaniak et Google seulement (pas le mot de
-   passe) ? Domaines refusés (adresses jetables) ?
-7. Les conditions d'utilisation et la page de confidentialité existent-elles ?
+1. The $0.10: once (extra credit) or per month? "First org": other
+   organisations afterwards, paid?
+2. How many guest teams at most, and what guest budget per month?
+3. Publishing the site for a guest: forbidden, or after approval?
+4. Lifetime: stop after how many days without a sign-in, delete after
+   how many?
+5. Guest → customer: is buying a pack enough (packs offered to guests?),
+   and who can add members to a guest team?
+6. Accepted providers: Infomaniak and Google only (not password)?
+   Refused domains (disposable addresses)?
+7. Do the terms of use and the privacy page exist?

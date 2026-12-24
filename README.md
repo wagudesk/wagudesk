@@ -30,12 +30,13 @@ article to my shop", live preview, publish after a yes).
 | `stack/` | per-customer stack: `compose.yml`, `gateway/`, `persona/`, `brand/`, `pki/`, `backup/`; shared services `auth/` (sign-in), `llm/` (credit), `edge*/` |
 | `template/workspace/` | the customer workspace repo template (private repos `ws-<customer>` in the GitHub org `wagudesk`) |
 | `tests/` | end-to-end tests (see docs/PROJECT.md §13) |
-| `docs/` | project documentation |
+| `docs/` | the documentation (single source) |
+| `docs-site/` | the documentation site (Astro Starlight): reads `docs/`, display only |
 
 ## Documentation
 
-- [docs/PROJECT.md](docs/PROJECT.md): the whole project (architecture,
-  stack, auth, secrets, `wgd`, tests, runbooks, status).
-- [docs/deploy.md](docs/deploy.md): deploy / continue on another machine.
-- [docs/AGENT.md](docs/AGENT.md): design of wgd-agent (replacing IronClaw).
-- [TODO.md](TODO.md): what's next.
+All documentation is in [docs/](docs/README.md), written once as plain
+Markdown: the user guide, operations, developers, and the technical
+reference ([docs/PROJECT.md](docs/PROJECT.md)). The same files are published
+as a site at https://docs.desk.wagu.lu by `wgd docs` (source of the site:
+`docs-site/`, display only).

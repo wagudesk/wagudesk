@@ -36,7 +36,7 @@ pub(crate) fn ssh(ctx: &Ctx, script: &str) -> Cmd {
     Cmd::new("ssh").args(["-o", "BatchMode=yes", &ctx.cfg.deploy.ssh, script])
 }
 
-fn rsync(ctx: &Ctx, src: &str, dest_rel: &str, extra: &[&str]) -> Result<()> {
+pub(crate) fn rsync(ctx: &Ctx, src: &str, dest_rel: &str, extra: &[&str]) -> Result<()> {
     if ctx.cfg.server.local {
         let dest = format!("{}/{dest_rel}", ctx.cfg.deploy.dir);
         return run(Cmd::new("rsync").args(["-a", "--delete"]).args(extra.iter().copied()).arg(src).arg(dest));
@@ -557,6 +557,7 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
         }
     }
     s.push_str(&crate::auth::edge_block(ctx));
+    s.push_str(&crate::docs::edge_block(ctx));
     Ok(s)
 }
 

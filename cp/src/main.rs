@@ -19,6 +19,7 @@ mod gh_sync;
 mod images;
 mod llm;
 mod dns;
+mod docs;
 mod endpoint_check;
 mod mail;
 mod otel;
@@ -170,6 +171,14 @@ enum Command {
     /// Payments for extra AI credit: Stripe's event destination (API v2)
     /// to wgd-llm, its signing secret into gopass (cp/src/llm.rs).
     StripeSetup,
+    /// The documentation site at docs.<domain>: built here from docs/ and
+    /// docs-site/, shipped, added to the edge (cp/src/docs.rs; also a step
+    /// of release).
+    Docs {
+        /// Build only.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Telemetry: wagudesk's part of the server's OpenTelemetry collector
     /// (cp/src/otel.rs; also run by deploy).
     Otel {
@@ -568,6 +577,8 @@ pub struct Config {
     pub otel: otel::OtelCfg,
     #[serde(default)]
     pub backup: backup::BackupCfg,
+    #[serde(default)]
+    pub docs: docs::DocsCfg,
     #[serde(default)]
     pub server: ServerCfg,
 }
@@ -1406,6 +1417,7 @@ fn main() -> Result<()> {
         Command::Auth { cmd: AuthCommand::Up { remote } } => auth::up(&ctx, remote),
         Command::Otel { check } => otel::push(&ctx, check),
         Command::StripeSetup => llm::stripe_setup(&ctx),
+        Command::Docs { dry_run } => docs::publish(&ctx, dry_run).map(|s| println!("docs: {s}")),
         Command::Backup { cmd } => match cmd {
             BackupCommand::Install => backup::install(&ctx),
             BackupCommand::Run { id, remote } => backup::run_now(&ctx, id.as_deref(), remote),
