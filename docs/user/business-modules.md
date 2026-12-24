@@ -64,12 +64,12 @@ uncertain and never retried on its own.
 
 ```mermaid
 flowchart TD
-  S1{"1. Still overdue?"} -->|"no, paid"| Stop["Stops"]
-  S1 -->|yes| S2["2. Prepares the mail<br/>with exact figures"]
-  S2 --> S3{"3. Your confirmation"}
+  S1{"Step 1: Still overdue?"} -->|"no, paid"| Stop["Stops"]
+  S1 -->|yes| S2["Step 2: Prepares the mail<br/>with exact figures"]
+  S2 --> S3{"Step 3: Your confirmation"}
   S3 -->|"« Modifier le message »"| S3
   S3 -->|refused| N["Not sent"]
-  S3 -->|yes| S4{"4. Reads the<br/>invoice again"}
+  S3 -->|yes| S4{"Step 4: Reads the<br/>invoice again"}
   S4 -->|"paid meanwhile"| Stop
   S4 -->|"still due"| Send["Sends, records<br/>in the journal"]
   Send -->|"no sure answer"| U["Reported uncertain,<br/>never retried"]
