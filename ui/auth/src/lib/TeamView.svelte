@@ -8,6 +8,9 @@
   import Alert from './Alert.svelte'
   import Manage from './Manage.svelte'
   import Settings from './Settings.svelte'
+  import TeamOps from './TeamOps.svelte'
+  import TeamBackups from './TeamBackups.svelte'
+  import TeamDanger from './TeamDanger.svelte'
   import { usd, chf, when, month, initial, level } from './fmt.js'
 
   let { team, mode, act, busy = false } = $props()
@@ -123,6 +126,8 @@
   {#if team.cp}
     <!-- The superadmin's settings first: below, the history may be long. -->
     {#if mode === 'super'}<Settings {team} cp={team.cp} {act} {busy} />{/if}
+    {#if mode === 'super'}<TeamOps {team} cp={team.cp} {act} {busy} />{/if}
+    {#if mode === 'super'}<TeamBackups {team} cp={team.cp} {act} {busy} />{/if}
     <Manage cp={team.cp} {act} {busy} install={team.github_install} team={team.id} />
   {:else}
     <section class="panel full">
@@ -167,4 +172,5 @@
       </table></div>
     {/if}
   </section>
+  {#if mode === 'super' && team.cp}<TeamDanger {team} cp={team.cp} {act} {busy} />{/if}
 </div>

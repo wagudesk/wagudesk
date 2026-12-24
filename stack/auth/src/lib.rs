@@ -30,6 +30,7 @@
 //! and CP_KEY (wgd-cp's API: members and BYOK on both pages).
 
 mod api;
+mod api_ops;
 mod oidc;
 mod revoked;
 mod token;
@@ -256,6 +257,7 @@ pub async fn main() -> Result<()> {
         .route("/github/callback", get(api::github_callback))
         .route("/api/admin", get(api::admin))
         .route("/api/admin/{action}", post(api::admin_act))
+        .route("/api/ops/{id}/{what}", get(api_ops::get))
         .route("/health", get(|| async { "ok" }))
         .route("/health/cp", get(api::health_cp))
         .route("/verify", get(verify))

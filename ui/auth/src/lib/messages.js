@@ -1,6 +1,8 @@
 // The messages of the API's error codes (api.rs) and of the tasks.
+import { OPS_ACTIONS, opsError } from './opsMessages.js'
 
 export function errorText(code, domains = '', max = 50) {
+  if (opsError(code)) return opsError(code)
   switch (code) {
     case 'busy': return "Un autre changement de l'équipe est en cours : attendez qu'il se termine."
     case 'denied': return "Ce changement est réservé aux administrateurs de l'équipe."
@@ -64,6 +66,7 @@ export const ACTIONS = {
   'secret.remove': "Secret de l'équipe supprimé",
   'site.add': 'Nouveau site',
   'site.remove': "Retrait d'un site",
+  ...OPS_ACTIONS,
 }
 export const actionLabel = (a) => ACTIONS[a] ?? a ?? ''
 

@@ -41,11 +41,11 @@ const GITBASE = p('gh')
 
 // ---------- fake OpenRouter ----------
 const GOOD = 'sk-or-v1-' + 'a'.repeat(40), BAD = 'sk-or-v1-' + 'b'.repeat(40), MK = 'mk-' + randomBytes(6).toString('hex')
-const orCalls = [], ghCalls = [], appCalls = [], ciCalls = []
+const orCalls = [], ghCalls = [], appCalls = [], ciCalls = [], orPatches = []
 const ci = { reg: new Set(), rem: new Set(), issued: [], runners: [], next: 0 } // the fake GitHub Actions' state
 const APP_KEYS = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } })
 const app = { n: 0, tokens: new Map(), perms: { contents: 'write', metadata: 'read' } } // perms: what installation 77 was granted
-const gh = { collabs: new Set(["org-bot"]), invites: new Map(), next: 0 }
+const gh = { collabs: new Set(["org-bot"]), invites: new Map(), next: 0, archived: new Set() }
 const accept = (login) => { for (const [id, l] of gh.invites) if (l === login) { gh.invites.delete(id); gh.collabs.add(l) } }
 const or = http.createServer((req, res) => {
   let body = ''
@@ -130,7 +130,13 @@ const or = http.createServer((req, res) => {
     if (m) {
       const [, repo, rest = ''] = m
       const bare = join(GITBASE, 'wagudesk', `${repo}.git`)
-      if (req.method === 'GET' && rest === '') return existsSync(bare) || repo === 'ws-acme' ? send(200, { name: repo }) : send(404, { message: 'Not Found' })
+      if (req.method === 'GET' && rest === '') return existsSync(bare) || repo === 'ws-acme' ? send(200, { name: repo, archived: gh.archived.has(repo) }) : send(404, { message: 'Not Found' })
+      // A team deleted (cp/src/team_ops.rs): its repo archived, never deleted; its deploy keys removed.
+      if (req.method === 'PATCH' && rest === '') { if (JSON.parse(body || '{}').archived === true) { gh.archived.add(repo); ghCalls.push(`archive ${repo}`) } return send(200, { name: repo }) }
+      if (req.method === 'DELETE' && rest === '') { ghCalls.push(`DELETE repo ${repo}`); return send(204, {}) }
+      if (req.method === 'GET' && rest === '/keys') return send(200, [{ id: 5, title: `wagudesk mcp-git (${repo.replace(/^ws-/, '')})` }, { id: 6, title: 'added by hand' }])
+      const km = rest.match(/^\/keys\/(\d+)$/)
+      if (req.method === 'DELETE' && km) { ghCalls.push(`unkey ${repo} ${km[1]}`); return send(204, {}) }
       if (req.method === 'POST' && repo === 'workspace-template' && rest === '/generate') {
         const name = JSON.parse(body || '{}').name
         const nb = join(GITBASE, 'wagudesk', `${name}.git`), seed = p(`seed-${name}`)
@@ -145,6 +151,11 @@ const or = http.createServer((req, res) => {
       return req.headers.authorization === `Bearer ${GOOD}` ? send(200, { data: { label: 'sk-or-v1-aaa...aaa', limit: null, usage: 0 } }) : send(401, { error: { message: 'No auth credentials found' } })
     }
     if (req.method === 'POST' && req.url === '/keys' && req.headers.authorization === `Bearer ${MK}`) return send(200, { key: 'sk-or-v1-managed', data: { hash: 'h-managed' } })
+    // A managed key read (the team's state) or disabled (a team deleted).
+    if (req.url === '/keys/h-managed' && req.headers.authorization === `Bearer ${MK}`) {
+      if (req.method === 'PATCH') orPatches.push(body)
+      return send(200, { data: { name: 'wagudesk acme', limit: 10, limit_reset: 'monthly', limit_remaining: 7.5, usage_monthly: 2.5, usage: 12, disabled: false } })
+    }
     send(404, { error: { message: 'not here' } })
   })
 }).listen(0, '127.0.0.1')
@@ -212,6 +223,9 @@ local = true
 vault = "${VAULT}"
 listen = "127.0.0.1:${cpPort}"
 allow_from = "127.0.0.1"
+
+[backup]
+bucket = "bkt"
 `))
 
 // Stand-ins.
@@ -232,7 +246,14 @@ case "$1" in
 esac`)
 shim('docker', `echo "$*" >> "${p('docker.log')}"; [ "$1" = version ] && echo linux/amd64;
 # docker build --output type=local,dest=<dir> (wgd for the server): a stand-in binary there.
-if [ "$1" = build ]; then for a in "$@"; do case "$a" in type=local,dest=*) d=$(echo "$a" | sed 's/^type=local,dest=//'); mkdir -p "$d"; echo fake-wgd > "$d/wgd";; esac; done; fi; [ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
+if [ "$1" = build ]; then for a in "$@"; do case "$a" in type=local,dest=*) d=$(echo "$a" | sed 's/^type=local,dest=//'); mkdir -p "$d"; echo fake-wgd > "$d/wgd";; esac; done; fi
+# The backups' tools image (cp/src/backup.rs): a listing, an archive downloaded, "decrypted" as is.
+case "$*" in *"wagudesk-backup list "*) cat "${p('backups.txt')}" 2>/dev/null;; *"wagudesk-backup get "*) cat "${p('backup.tar')}"; exit 0;; *"--entrypoint sh wagudesk-backup"*) cat; exit 0;; esac
+# A team's containers (its state on the superadmin page).
+if [ "$1" = ps ]; then case "$*" in *wagudesk-acme*) printf 'agent\\trunning\\tUp 2 hours\\twagudesk/agent:abc\\npostgres\\trunning\\tUp 2 hours\\tpgvector/pgvector:pg17\\n';; esac; fi
+[ -f "${p('slow')}" ] && sleep 1.5; [ -f "${p('fail')}" ] && exit 1; exit 0`)
+// sudo on the server (the backup scripts as root): logged; restore.sh's stdin (the plain archive) kept.
+shim('sudo', `echo "$*" >> "${p('sudo.log')}"; case "$*" in *restore.sh*) cat > "${p('restored.tar')}";; esac; [ -f "${p('sudofail')}" ] && { echo "backup.sh: S3 unreachable" >&2; exit 1; }; exit 0`)
 writeFileSync(join(p('srvbin'), 'wgd'), `#!/bin/sh\nexec "${WGD}" --root "${SERVER}" "$@"\n`); chmodSync(join(p('srvbin'), 'wgd'), 0o755)
 const PATHV = `${SHIMS}:${process.env.PATH}`
 const env = { ...process.env, PATH: PATHV, WGD_OPENROUTER_API: OR, WGD_GITHUB_API: OR, WGD_GITHUB_WEB: OR, WGD_GITHUB_GIT: GITBASE, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -1021,6 +1042,123 @@ printf '{"agentId": 1, "agentName": "%s", "gitHubUrl": "%s"}' "$n" "$u" > .runne
     r = await wgdCi(['status'])
     check(r.ok && /unit: inactive/.test(r.out) && /configured: no/.test(r.out) && /wagudesk-server: not registered/.test(r.out), 'ci status after remove: nothing', r.out)
   }
+
+  // ---------- a team's operations, state, backups, deletion (superadmins; cp/src/team_ops.rs) ----------
+  server(['secrets', 'import'], JSON.stringify({ 'wagudesk/backup/s3': 'x\naccess_key: AK\nsecret_key: SK\n' }))
+  writeFileSync(p('backups.txt'), '20261222T033000Z.tar.zst.age 1048576\n20261223T033000Z.tar.zst.age 2097152\n')
+  mkdirSync(p('plain'))
+  writeFileSync(p('plain/MANIFEST'), 'customer=acme\ncreated=20261223T033000Z\n')
+  for (const f of ['postgres.dump', 'home.tar', 'files.tar']) writeFileSync(p('plain', f), f)
+  sh(`tar -C "${p('plain')}" -cf "${p('backup.tar')}" MANIFEST postgres.dump home.tar files.tar`)
+  const opsTask = async (n) => waitTask(n, BOSS_E)
+  r = await api('GET', '/v1/teams/acme/state?by=ana@acme.test')
+  check(r.status === 403, `state: a team admin (not superadmin): 403 (${r.status})`)
+  r = await api('GET', '/v1/teams/acme/state?by=boss@wagudesk.example')
+  const st = r.v
+  check(r.status === 200 && st.deployed === true && st.deployed_at > 0 && st.containers.length === 2 && st.containers[0].service === 'agent' && st.containers[0].state === 'running' && st.health === 'ready' && st.images.agent === 'wagudesk/agent:abc',
+    'state: containers (docker ps of wagudesk-acme), the agent ready, deployed (when), its images', JSON.stringify(st))
+  check(st.ai?.kind === 'managed' && st.ai.key?.limit === 10 && st.ai.key.used_month === 2.5 && st.ai.key.remaining === 7.5 && !JSON.stringify(st).includes('sk-or-v1-managed') && orPatches.length === 0,
+    'state: the AI key as `wgd llm` reports it (limit, used, left), read only, never the key', JSON.stringify(st.ai))
+  r = await api('POST', '/v1/teams/acme/ops/deploy', { by: 'ana@acme.test' })
+  check(r.status === 403, `operations: a team admin may not (${r.status})`)
+  r = await api('POST', '/v1/teams/acme/ops/nope', { by: BOSS_E })
+  check(r.status === 422 && /operation/.test(r.v.error), 'operations: an unknown one, 422')
+  const before = readFileSync(p('docker.log'), 'utf8').length
+  const opsDone = {}
+  for (const op of ['sync-users', 'connect-mcp', 'persona', 'sites', 'pull', 'deploy']) {
+    r = await api('POST', `/v1/teams/acme/ops/${op}`, { by: BOSS_E })
+    task = await opsTask(r.v?.task)
+    opsDone[op] = r.status === 202 && task.state === 'done' && task.action === `op.${op}` ? 'ok' : JSON.stringify(task).slice(-400)
+  }
+  const opsLog = readFileSync(p('docker.log'), 'utf8').slice(before)
+  check(Object.values(opsDone).every((v) => v === 'ok'), 'operations: each a task, done (sync-users, connect-mcp, persona, sites, pull, deploy)', JSON.stringify(opsDone))
+  check(/mcp-site build-live/.test(opsLog) && /-p wagudesk-acme .*up -d/.test(opsLog) && existsSync(join(DIR, 'customers/acme/persona/AGENT.md')), 'operations: the sites rebuilt (mcp-site build-live), the stack up again, the persona on the server', opsLog.slice(-600))
+  r = await api('GET', '/v1/teams/acme?by=boss@wagudesk.example')
+  check(['op.deploy', 'op.pull', 'op.sites'].every((a) => r.v.history.some((h) => h.action === a && h.by === BOSS_E && h.ok)), "operations: in the team's history, by the superadmin", JSON.stringify(r.v.history.slice(0, 7)))
+  writeFileSync(p('slow'), '')
+  r = await api('POST', '/v1/teams/acme/ops/sync-users', { by: BOSS_E })
+  const slowTask = r.v?.task
+  const busyBackup = await api('POST', '/v1/teams/acme/backups/run', { by: BOSS_E })
+  const busyRestore = await api('POST', '/v1/teams/acme/backups/restore', { by: BOSS_E, backup: 'latest', confirm: 'acme' })
+  const busyDelete = await api('POST', '/v1/teams/acme/delete', { by: BOSS_E, confirm: 'acme' })
+  rmSync(p('slow'))
+  await opsTask(slowTask)
+  check(busyBackup.status === 409 && busyRestore.status === 409 && busyDelete.status === 409, `while a task runs: backup, restore, delete refused (409: ${busyBackup.status} ${busyRestore.status} ${busyDelete.status})`)
+  // Backups: list, now, restore.
+  r = await api('GET', '/v1/teams/acme/backups?by=boss@wagudesk.example')
+  check(r.status === 200 && r.v.backups.length === 2 && r.v.backups[0].name === '20261223T033000Z.tar.zst.age' && r.v.backups[0].when === '2026-12-23 03:30:00 UTC' && r.v.backups[0].size === '2.0 MiB', 'backups: the list, newest first (time, size)', JSON.stringify(r.v))
+  r = await api('GET', '/v1/teams/acme/backups?by=ana@acme.test')
+  check(r.status === 403, 'backups: a team admin may not list them')
+  r = await api('POST', '/v1/teams/acme/backups/run', { by: BOSS_E })
+  task = await opsTask(r.v?.task)
+  check(r.status === 202 && task.state === 'done' && task.action === 'backup.run' && /backup\.sh acme/.test(readFileSync(p('sudo.log'), 'utf8')), 'backup now: a task, backup.sh of that team on the server', JSON.stringify(task).slice(-300))
+  r = await api('POST', '/v1/teams/acme/backups/restore', { by: BOSS_E, backup: 'latest', confirm: 'acm' })
+  check(r.status === 422 && /confirmation/.test(r.v.error) && !existsSync(p('restored.tar')), 'restore: the id mistyped, refused, nothing done', JSON.stringify(r.v))
+  r = await api('POST', '/v1/teams/acme/backups/restore', { by: BOSS_E, backup: '../x', confirm: 'acme' })
+  check(r.status === 422 && /backup/.test(r.v.error), 'restore: an invalid backup name, 422')
+  r = await api('POST', '/v1/teams/acme/backups/restore', { by: 'ana@acme.test', backup: 'latest', confirm: 'acme' })
+  check(r.status === 403, 'restore: a team admin may not')
+  r = await api('POST', '/v1/teams/acme/backups/restore', { by: BOSS_E, backup: 'latest', confirm: 'acme' })
+  task = await opsTask(r.v?.task)
+  const restored = existsSync(p('restored.tar')) ? sh(`tar -tf "${p('restored.tar')}"`) : ''
+  check(task.state === 'done' && task.action === 'backup.restore' && /MANIFEST/.test(restored) && /files\.tar/.test(restored) && /restore\.sh acme/.test(readFileSync(p('sudo.log'), 'utf8')) && task.log.some((l) => /backup 20261223T033000Z/.test(l)),
+    'restore: the latest backup, decrypted with the team\'s key, put in place by restore.sh (which stops the team meanwhile)', JSON.stringify(task).slice(-600))
+  // Delete (§12.1): beta.
+  r = await api('POST', '/v1/teams/beta/delete', { by: 'bob@beta.test', confirm: 'beta' })
+  check(r.status === 403, `delete: the team's own admin may not (superadmins only) (${r.status})`)
+  r = await api('POST', '/v1/teams/beta/delete', { by: BOSS_E, confirm: 'Beta' })
+  check(r.status === 422 && /confirmation/.test(r.v.error), 'delete: the id mistyped, refused')
+  const tr = tryRun(() => server(['team', 'beta', 'delete', '--confirm', 'acme', '--remote']))
+  check(!tr.ok && /type the team's id \(beta\)/.test(tr.out) && existsSync(join(SERVER, '.data/customers/beta/ws/customer.toml')), 'delete from the CLI: the id mistyped, refused before anything', tr.out)
+  writeFileSync(p('sudofail'), '')
+  r = await api('POST', '/v1/teams/beta/delete', { by: BOSS_E, confirm: 'beta' })
+  task = await opsTask(r.v?.task)
+  rmSync(p('sudofail'))
+  check(task.state === 'failed' && /backup before deleting failed: nothing deleted/.test(task.error) && existsSync(join(SERVER, '.data/customers/beta/deployed')) && !ghCalls.includes('archive ws-beta') && !orPatches.length, 'delete: the backup first fails: nothing else done', JSON.stringify(task).slice(-500))
+  const dlogBefore = readFileSync(p('docker.log'), 'utf8').length
+  r = await api('POST', '/v1/teams/beta/delete', { by: BOSS_E, confirm: 'beta' })
+  task = await opsTask(r.v?.task)
+  const dl = readFileSync(p('docker.log'), 'utf8').slice(dlogBefore)
+  const order = ['1/6 backup', '2/6 stack stopped', '3/6 out of the edge', '4/6 keys revoked', '5/6 repository archived', '6/6 data kept'].map((s) => task.log?.findIndex((l) => l.startsWith(s)))
+  check(task.state === 'done' && task.action === 'team.delete' && order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), 'delete: a task, done, in order: backup, stop, edge, keys, archive, data', JSON.stringify(task).slice(-1200))
+  check(/backup\.sh beta/.test(readFileSync(p('sudo.log'), 'utf8')) && /-p wagudesk-beta .*down/.test(dl) && !/down -v/.test(dl), 'delete: backed up, then its stack down (volumes kept)', dl.slice(-400))
+  const edgeAfter = readFileSync(join(DIR, "edge/Caddyfile"), "utf8")
+  const usersAfter = JSON.parse(readFileSync(join(DIR, 'auth/users.json'), 'utf8'))
+  check(!/chat-beta\./.test(edgeAfter) && /chat-acme\./.test(edgeAfter) && !usersAfter.customers.beta && usersAfter.customers.acme, 'delete: out of the edge (rendered on the server) and of wgd-auth; acme kept', edgeAfter.slice(0, 200))
+  check(orPatches.some((b) => JSON.parse(b).disabled === true) && ghCalls.includes('unkey ws-beta 5') && !ghCalls.includes('unkey ws-beta 6') && !existsSync(join(VAULT, 'wagudesk/beta/deploy-key.age')),
+    'delete: its OpenRouter key disabled, its deploy key removed from GitHub (only ours), out of the vault', JSON.stringify({ orPatches, gh: ghCalls.filter((c) => /beta/.test(c)) }))
+  check(ghCalls.includes('archive ws-beta') && !ghCalls.some((c) => c.startsWith('DELETE repo')) && existsSync(join(GITBASE, 'wagudesk/ws-beta.git')), 'delete: the repository archived on GitHub, never deleted')
+  const kept = join(SERVER, `.data/customers/.deleted/beta-${today}`)
+  const mark = existsSync(join(kept, 'deleted.json')) ? JSON.parse(readFileSync(join(kept, 'deleted.json'), 'utf8')) : {}
+  const lastHist = existsSync(join(kept, 'history.jsonl')) ? JSON.parse(readFileSync(join(kept, 'history.jsonl'), 'utf8').trim().split('\n').at(-1)) : {}
+  check(!existsSync(join(SERVER, '.data/customers/beta')) && existsSync(join(kept, 'ws/customer.toml')) && mark.by === BOSS_E && mark.purge_after - mark.at === 30 * 86400 && !existsSync(join(DIR, 'customers/beta')) && existsSync(join(DIR, `customers/.deleted/beta-${today}`)),
+    "delete: its state moved to customers/.deleted/beta-<date>/ (wgd-cp's and the stack's), kept 30 days", JSON.stringify(mark))
+  check(lastHist.action === 'team.delete' && lastHist.by === BOSS_E && lastHist.ok === true && /"action":"team.delete"[^\n]*"ok":true/.test(serveErr), 'delete: in its history (kept with its data) and the audit', JSON.stringify(lastHist))
+  r = await api('GET', '/v1/teams/beta?by=boss@wagudesk.example')
+  check(r.status === 404, `delete: the team is gone (404: ${r.status})`)
+  r = await api('GET', '/v1/teams/acme/state?by=boss@wagudesk.example')
+  check(r.status === 200 && r.v.deployed === true, 'delete: the other teams untouched')
+  // The same from the superadmin page (wgd-auth, api_ops.rs).
+  let sa = await getJ('/api/ops/acme/state', BOSS)
+  check(sa.status === 200 && sa.v.containers?.length === 2 && sa.v.ai?.kind === 'managed', 'page: the state through wgd-auth (superadmin)', JSON.stringify(sa))
+  sa = await getJ('/api/ops/acme/state', ANA)
+  check(sa.status === 403 && sa.v?.error === 'superadmin', `page: the state, not for a team admin (${sa.status})`)
+  sa = await getJ('/api/ops/acme/backups', BOSS)
+  check(sa.status === 200 && sa.v.backups?.length === 2, 'page: the backups through wgd-auth')
+  res = await act('/api/team/acme/ops/run/persona', ANA, t, {})
+  check(res.status === 403 && res.v?.error === 'superadmin', `page: an operation, not for a team admin (${res.status})`, JSON.stringify(res))
+  ad = (await getJ('/api/admin?team=acme', BOSS)).v
+  res = await act('/api/team/acme/ops/delete', BOSS, ad.team.token, { confirm: 'nope' })
+  check(res.status === 422 && res.v?.error === 'confirm' && existsSync(join(SERVER, '.data/customers/acme/ws/customer.toml')), 'page: delete with the id mistyped: its code, nothing done', JSON.stringify(res))
+  res = await act('/api/team/acme/ops/restore', BOSS, ad.team.token, { backup: 'latest', confirm: 'acme' })
+  task = await opsTask(res.v?.task)
+  check(res.status === 202 && task.state === 'done' && task.action === 'backup.restore' && task.by === BOSS_E, 'page: a restore, a task followed to its end', JSON.stringify(task).slice(-300))
+  res = await act('/api/team/acme/ops/run/persona', BOSS, ad.team.token, {})
+  task = await opsTask(res.v?.task)
+  ad = (await getJ('/api/admin?team=acme', BOSS)).v
+  check(res.status === 202 && task.state === 'done' && ad.team.cp.task?.action === 'op.persona', 'page: an operation (persona), a task the page follows (its last task)', JSON.stringify(ad.team.cp.task).slice(-300))
+  res = await act('/api/team/acme/ops/run/nope', BOSS, ad.team.token, {})
+  check(res.status === 422 && res.v?.error === 'op', 'page: an unknown operation, its code')
 
   // ---------- wgd release (dry run: only what can be done here) ----------
   // The operator's machine is the repository (stack/ and wagudesk.toml hashed: what a step is deployed from).

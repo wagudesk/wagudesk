@@ -45,6 +45,37 @@ const api = http.createServer((req, res) => {
 await new Promise((r) => api.listen(0, '127.0.0.1', r))
 const apiUrl = `http://127.0.0.1:${api.address().port}`
 
+// ---------- fake wgd-cp: a team's operations, state, backups, delete (cp/src/serve_ops.rs) ----------
+const CP_KEY = randomBytes(32).toString('hex')
+const cpCalls = []
+let cpTask = 0
+const cpSrv = http.createServer((req, res) => {
+  let body = ''
+  req.on('data', (d) => { body += d })
+  req.on('end', () => {
+    const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
+    if (req.headers['x-wgd-cp-key'] !== CP_KEY) return send(401, { error: 'bad key' })
+    const u = new URL(req.url, 'http://x')
+    const m = u.pathname.match(/^\/v1\/teams\/([^/]+)(\/.*)?$/)
+    if (!m) return send(404, { error: 'not found' })
+    const [, id, rest = ''] = m
+    cpCalls.push(`${req.method} ${u.pathname}${u.search} ${body}`)
+    if (req.method === 'GET' && rest === '') return send(200, { team: id, name: id, members: [], history: [], task: null, secrets: [], modules: {}, sites: [], github: { repo: `wagudesk/ws-${id}` }, github_app: { on: false }, superadmin: true })
+    if (req.method === 'GET' && rest === '/state') return send(200, { team: id, deployed: true, deployed_at: 1766800000, health: 'ready', images: { agent: 'wagudesk/agent:abc' },
+      containers: [{ service: 'agent', state: 'running', status: 'Up 2 hours', image: 'wagudesk/agent:abc' }, { service: 'postgres', state: 'exited', status: 'Exited (0)', image: 'pgvector/pgvector:pg17' }],
+      ai: { kind: 'managed', key: { name: `wagudesk ${id}`, limit: 10, remaining: 7.5, used_month: 2.5, used_total: 12, disabled: false } } })
+    if (req.method === 'GET' && rest === '/backups') return send(200, { backups: [{ name: '20261223T033000Z.tar.zst.age', when: '2026-12-23 03:30:00 UTC', bytes: 2097152, size: '2.0 MiB' }] })
+    const b = JSON.parse(body || '{}')
+    if (req.method === 'POST' && /^\/(ops\/[a-z-]+|backups\/run|backups\/restore|delete)$/.test(rest)) {
+      if ((rest === '/delete' || rest === '/backups/restore') && b.confirm !== id) return send(422, { error: `confirmation: type the team's id (${id}) to go on` })
+      return send(202, { task: ++cpTask })
+    }
+    send(404, { error: 'not found' })
+  })
+})
+await new Promise((r) => cpSrv.listen(0, '127.0.0.1', r))
+const cpUrl = `http://127.0.0.1:${cpSrv.address().port}`
+
 // ---------- wgd-llm ----------
 const dir = mkdtempSync(join(tmpdir(), 'wgd-admin-'))
 const ADMIN_KEY = randomBytes(32).toString('hex')
@@ -85,7 +116,7 @@ const auth = spawn(process.env.WGD_AUTH_BIN ?? 'target/debug/wgd-auth', [], {
   env: {
     ...process.env, AUTH_LISTEN: `127.0.0.1:${authPort}`, AUTH_PUBLIC_URL: AUTH, AUTH_KEY: AUTH_KEY.toString('hex'),
     AUTH_PROVIDERS: Buffer.from(JSON.stringify([{ id: 'test', name: 'Test', issuer: 'http://127.0.0.1:9', client_id: 'x', client_secret: 'y' }])).toString('base64'),
-    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, RUST_LOG: 'warn',
+    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, CP_URL: cpUrl, CP_KEY: CP_KEY, RUST_LOG: 'warn',
   },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
@@ -171,6 +202,78 @@ try {
   d = await fetch(`http://127.0.0.1:${llmPort}/v1/admin/credit`, { method: 'POST', headers: { 'x-wgd-admin-key': ADMIN_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ team: 'nope', usd: 5, by: 'x' }) })
   check(d.status === 404, `unknown team: 404 (${d.status})`)
 
+  // A team's operations, state, backups, delete (api_ops.rs → wgd-cp), superadmins only.
+  const BOSS_E = 'boss@wagudesk.example'
+  let n0 = cpCalls.length
+  j = await getJ('/api/ops/atelier/state', BOSS)
+  check(j.status === 200 && j.v.containers?.length === 2 && j.v.ai?.key?.remaining === 7.5 && cpCalls.at(-1).startsWith(`GET /v1/teams/atelier/state?by=${encodeURIComponent(BOSS_E)}`), 'ops: the state from wgd-cp (by the superadmin)', JSON.stringify([j, cpCalls.at(-1)]))
+  j = await getJ('/api/ops/atelier/backups', BOSS)
+  check(j.status === 200 && j.v.backups?.[0]?.size === '2.0 MiB', 'ops: the backups from wgd-cp')
+  n0 = cpCalls.length
+  j = await getJ('/api/ops/atelier/state', ANA)
+  const anaTeam = (await getJ('/api/team/atelier', ANA)).v
+  const anaCalls = cpCalls.length
+  let o = await act('/api/team/atelier/ops/run/deploy', ANA, anaTeam.token, {})
+  const o2 = await act('/api/team/atelier/ops/delete', ANA, anaTeam.token, { confirm: 'atelier' })
+  check(j.status === 403 && j.v?.error === 'superadmin' && o.status === 403 && o.v?.error === 'superadmin' && o2.status === 403 && cpCalls.length === anaCalls && !cpCalls.slice(n0).some((c) => /state|ops|delete/.test(c)),
+    "ops: a team's own admin (not superadmin): refused, wgd-cp never asked", JSON.stringify([j, o, o2, cpCalls.slice(n0)]))
+  j = await getJ('/api/ops/nope/state', BOSS)
+  check(j.status === 404, 'ops: an unknown team, 404')
+  d = (await getJ('/api/admin?team=atelier', BOSS)).v
+  const tt = d.team.token
+  o = await act('/api/team/atelier/ops/run/deploy', BOSS, tt, {})
+  check(o.status === 202 && o.v.task > 0 && cpCalls.at(-1) === `POST /v1/teams/atelier/ops/deploy {"by":"${BOSS_E}"}`, 'ops: « Redéployer », a task of wgd-cp', JSON.stringify([o, cpCalls.at(-1)]))
+  o = await act('/api/team/atelier/ops/backup', BOSS, tt, {})
+  check(o.status === 202 && cpCalls.at(-1).startsWith('POST /v1/teams/atelier/backups/run'), 'ops: « Sauvegarder maintenant »')
+  o = await act('/api/team/atelier/ops/restore', BOSS, tt, { backup: '20261223T033000Z.tar.zst.age', confirm: 'atelier' })
+  check(o.status === 202 && JSON.parse(cpCalls.at(-1).split(' ').slice(2).join(' ')).backup === '20261223T033000Z.tar.zst.age', 'ops: a restore, the backup and the typed id passed', cpCalls.at(-1))
+  o = await act('/api/team/atelier/ops/delete', BOSS, tt, { confirm: 'atelie' })
+  check(o.status === 422 && o.v?.error === 'confirm', 'ops: delete, the id mistyped: "confirm"', JSON.stringify(o))
+  o = await act('/api/team/atelier/ops/delete', BOSS, d.token, { confirm: 'atelier' })
+  check(o.status === 403 && o.v?.error === 'expired', "ops: the admin token is not the team's: refused")
+  o = await act('/api/team/atelier/ops/zap', BOSS, tt, {})
+  check(o.status === 404, 'ops: an unknown action, 404')
+
+  // The sections on the page (a browser): « Opérations », « Sauvegardes », « Zone dangereuse ».
+  if (process.env.CHROMIUM && process.env.PUPPETEER) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    for (const width of [1280, 390]) {
+      const page = await (await browser.createBrowserContext()).newPage()
+      page.on('dialog', (dl) => dl.accept())
+      await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
+      await page.setCookie({ name: 'wgd_sso', value: BOSS.slice('wgd_sso='.length), url: AUTH })
+      await page.goto(AUTH + '/admin?team=atelier', { waitUntil: 'networkidle0' })
+      const seen = await page.evaluate(() => ({
+        ops: document.querySelector('#operations')?.textContent ?? '', bk: document.querySelector('#sauvegardes')?.textContent ?? '', danger: document.querySelector('#danger')?.textContent ?? '',
+        wide: document.documentElement.scrollWidth,
+      }))
+      check(/Redéployer/.test(seen.ops) && /Reconstruire les sites/.test(seen.ops) && /1 \/ 2/.test(seen.ops) && /7\.50 \$ restants/.test(seen.ops) && /répond/.test(seen.ops) && /2026-12-23 03:30:00 UTC/.test(seen.bk) && /Zone dangereuse/.test(seen.danger) && seen.wide <= width,
+        `page (${width} px): the sections (state, AI key, buttons, backups, danger zone), nothing wider than the screen`, JSON.stringify(seen).slice(0, 900))
+      if (width === 390) {
+        const click = (sel, t) => page.evaluate((s, x) => { const b = [...document.querySelectorAll(`${s} button`)].find((e) => e.textContent.trim() === x); b?.click(); return !!b }, sel, t)
+        await click('#danger', "Supprimer l'équipe…")
+        await sleep(200)
+        const off = await page.$eval('#danger form button[type=submit]', (b) => b.disabled)
+        await page.type('#danger input[name=confirm]', 'atelier')
+        const on = await page.$eval('#danger form button[type=submit]', (b) => !b.disabled)
+        const n1 = cpCalls.length
+        await page.click('#danger form button[type=submit]')
+        await sleep(600)
+        check(off && on && cpCalls.slice(n1).some((c) => c.startsWith('POST /v1/teams/atelier/delete') && c.includes('"confirm":"atelier"')), 'page: delete waits for the id typed, then asks wgd-cp (after a last confirmation)', JSON.stringify([off, on, cpCalls.slice(n1)]))
+        await click('#sauvegardes', 'Restaurer')
+        await sleep(200)
+        const roff = await page.$eval('#sauvegardes form button[type=submit]', (b) => b.disabled)
+        const n2 = cpCalls.length
+        await click('#operations', 'Redéployer')
+        await sleep(600)
+        check(roff && cpCalls.slice(n2).some((c) => c.startsWith('POST /v1/teams/atelier/ops/deploy')), 'page: restore waits for the id typed; « Redéployer » (confirmed) starts the task', JSON.stringify([roff, cpCalls.slice(n2)]))
+        if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'admin-ops-phone.png'), fullPage: true })
+      }
+    }
+    await browser.close()
+  }
+
   // Screenshots (light, dark, phone) to look at.
   if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
@@ -189,7 +292,7 @@ try {
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {
-  auth.kill(); llm.kill(); api.close()
+  auth.kill(); llm.kill(); api.close(); cpSrv.close()
 }
 log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)
