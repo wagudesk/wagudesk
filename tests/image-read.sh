@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # mcp-site image_read end to end, without a stack: a chat attachment laid
-# out as wgd-agent keeps it (ATTACH_ROOT/tenants/wgd/users/<login>/
+# out as wgd-agent keeps it (ATTACH_ROOT/users/<login>/
 # attachments/<thread>/<file>, agent/src/api.rs attach), read by its path as
 # the assistant sees it (/workspace/attachments/<thread>/<file>) and sent to the real vision model with a
 # customer's key (wagudesk.toml [llm]; costs a fraction of a cent).
@@ -19,7 +19,7 @@ trap 'kill $pid 2>/dev/null || true; rm -rf "$t"' EXIT
 
 code=$((RANDOM % 9000 + 1000))
 thread=$(cat /proc/sys/kernel/random/uuid)
-dir="$t/ws/tenants/wgd/users/aline/attachments/$thread"
+dir="$t/ws/users/aline/attachments/$thread"
 mkdir -p "$dir" "$t/etc"
 docker run --rm -v "$dir:/out" alpine:3.20 sh -c \
   "apk add --no-cache imagemagick font-dejavu >/dev/null && magick -size 640x240 xc:white -font DejaVu-Sans-Bold -pointsize 56 -fill black -gravity center -annotate +0+0 'TICKET $code' /out/1-ticket.png && chown $(id -u):$(id -g) /out/1-ticket.png"

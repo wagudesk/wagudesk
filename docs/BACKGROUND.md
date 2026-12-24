@@ -348,7 +348,7 @@ VM instead of the browser's, and switch at will.
 
 Dependencies on work in progress: "send now" and the side panel (chat
 ergonomics), `vm_exec_background`, `vm_put`, `vm_get` (VM),
-OpenTelemetry (lot 3 of AGENT.md: one trace per task).
+OpenTelemetry (the agent's lot 3, TODO.md: one trace per task).
 
 ## 8. Decisions (made on 2026-12-10)
 

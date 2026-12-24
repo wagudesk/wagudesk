@@ -1,4 +1,4 @@
-//! wgd-agent: one team's agent server and its chat page (docs/AGENT.md).
+//! wgd-agent: one team's agent server and its chat page (docs/PROJECT.md §4, Agent container).
 //! The gateway signs people in and tells us who speaks (X-Wgd-User, with
 //! the stack's X-Wgd-Gateway-Key); threads and messages live in the stack's
 //! Postgres (schema wgd_agent); each run is an oi-kit state machine whose
@@ -311,6 +311,10 @@ pub async fn main() -> Result<()> {
         browser: browser::Browser::from_env(&listen),
         telegram: telegram::Telegram::from_env(),
     });
+    // The attach volume's older layout, moved before anything is served.
+    if let Some(dir) = &app.attach_dir {
+        files::migrate_layout(dir);
+    }
     // The connectors on: from the database only (no remote reached here).
     connectors::load(&app).await;
     connectors::spawn(app.clone());

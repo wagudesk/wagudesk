@@ -77,7 +77,7 @@ if (blocks.length) {
         {
           label: 'Design notes',
           collapsed: true,
-          items: ['agent', 'agent-spec', 'memory', 'background', 'control-plane'],
+          items: ['memory', 'background', 'control-plane'],
         },
       ],
     }),

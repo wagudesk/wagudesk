@@ -117,11 +117,11 @@ Premier lot recommandé : 01 + 02, puis 03 à l'essai, puis le pilote 04 ; 06 si
 
 - [x] #29 + #2. Photos du site (2026-12-19, branche `feat/issue-29-photos`, pas encore en prod) : `photo_upload` met une photo jointe dans le chat dans une proposition (`static/images/`, chemin pour la page renvoyé ; images seulement, 5 Mo ; l'agent vérifie que le membre peut ouvrir le fil de la pièce jointe) ; `image_read` lit aussi `static/…` et une image publique du web (adresses publiques seulement, 10 Mo). docs/PROJECT.md §11 « Photos du site ». Hors MVP : réduire une photo trop lourde
 
-## Side quest : remplacer IronClaw
+## Side quest : notre propre agent (wgd-agent)
 
-IronClaw a peu de chances d'être maintenu : on le réimplémente à notre façon, en Rust, en s'inspirant de la pile de goose (rmcp, agent-client-protocol, axum, tokio, reqwest, schemars, opentelemetry).
+En Rust, en s'inspirant de la pile de goose (rmcp, agent-client-protocol, axum, tokio, reqwest, schemars, opentelemetry).
 
-- [x] Inventaire et conception (docs/AGENT.md)
+- [x] Inventaire et conception (docs/PROJECT.md §4 « Agent container »)
 - [x] Lot 1 : le tuyau (fils, SSE, persona, Postgres) — 33/33
 - [x] Lot 2 : outils MCP avec le bearer du membre, gate persisté, images — 68/68, essayé en local sur wagulu
 - [x] Interface `ui/` sur `/api/v1` (fils, flux, outils, gates, images ; markdown repris de chat-ui)
@@ -129,10 +129,11 @@ IronClaw a peu de chances d'être maintenu : on le réimplémente à notre faço
 - [x] mcp-vm intégré à wgd-agent (`agent/src/vm/`, toujours en MCP, plus de conteneur)
 - [x] Retester sur la nouvelle page : fichiers gardés après rechargement, règles de push git — automatisé ce qui peut l'être : tests/agent.mjs (outils, git.internal par WISP), tests/vm-ops.mjs (ce que la VM exécute) ; les règles de push : tests/git-mcp.mjs
 - [x] Vérifié dans un vrai navigateur (Chromium sans tête, tests/workspace-browser.sh, 30/30) : fichiers gardés après rechargement et « Réinitialiser », réglages appliqués au démarrage, l'éditeur, un vrai `git push` depuis la VM (`wagu/<id>` accepté, `main`, nouvelle branche et site cassé refusés) ; corrigé : un deuxième onglet se croyait sur le disque gardé (unkernel 0.3 ne lève plus DiskInUseError)
-- [x] Côte à côte sous `/v2/` (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
-- [x] Déployer wgd-agent en prod (wagulu, 2026-12-10 ; route publique `mcp-<id>` retirée, images IronClaw supprimées du serveur)
+- [x] Côte à côte avec l'ancien agent (même hôte, même connexion) : `wgd` écrit members/tools, Dockerfile, service compose, passerelle ; essayé en local
+- [x] Déployer wgd-agent en prod (wagulu, 2026-12-10 ; route publique `mcp-<id>` retirée, images de l'ancien agent supprimées du serveur)
 - [x] Persona sans « tu confirmes ? » en double : le gate de l'interface est la seule confirmation (persona, descriptions et réponses des outils, écritures compta ajoutées au gate)
-- [x] Bascule : `/` passe à l'agent, IronClaw retiré du repo (`/v2/…` redirige en 308)
-- [x] Route publique `mcp-<id>.<domaine>` retirée (n'existait que pour IronClaw) : les MCP ne sont joignables que dans la stack
+- [x] Bascule : `/` passe à l'agent, l'ancien agent retiré du repo
+- [x] Route publique `mcp-<id>.<domaine>` retirée : les MCP ne sont joignables que dans la stack
 - [ ] Lot 3 : OpenTelemetry, pièces jointes
-- [x] Migration des équipes (wagulu, lagouttedor : 2026-12-10 ; les conversations IronClaw ne sont pas reprises dans le nouveau chat)
+- [x] Migration des équipes (wagulu, lagouttedor : 2026-12-10 ; les conversations de l'ancien agent ne sont pas reprises dans le nouveau chat)
+- [ ] Nettoyage des traces de l'ancien agent (2026-12-24) : base et rôle Postgres renommés `wagudesk` au prochain `wgd deploy` (`stack/pg-rename.sh`), pièces jointes sous `users/<login>/` (déplacées par l'agent au démarrage), plus de redirection `/v2/`, `wgd cleanup-legacy` ; reste : déployer chaque équipe, puis `wgd cleanup-legacy <id> --remote --apply`

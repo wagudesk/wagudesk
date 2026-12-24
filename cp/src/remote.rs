@@ -174,6 +174,7 @@ fn deploy_dry_run(ctx: &Ctx, id: &str) -> Result<()> {
     for (k, v) in images::env(&refs) {
         println!("    {k}={v}");
     }
+    println!("  bash {}/app/stack/pg-rename.sh {id} {} (an older Postgres volume renamed)", ctx.cfg.deploy.dir, remote_cdir(ctx, id));
     println!("  {}", compose_remote(ctx, id, UP_SHIPPED));
     images::prune(ctx, &refs, true)?;
     t.finish();
@@ -339,6 +340,9 @@ pub fn deploy(ctx: &Ctx, id: &str, remote_build: bool, dry_run: bool, images: Op
         // before the agent starts on it.
         crate::llm::central_push(ctx, Some(id)).context("wgd-llm not running? `wgd auth up --remote` first")?;
     }
+    // A Postgres volume from before 2026-12-24: renamed before the agent
+    // starts with the new URL (legacy.rs).
+    crate::legacy::pg_rename_remote(ctx, id, &rc)?;
     // No local edge on the server (127.0.0.1:<port>): the public edge serves.
     run(ssh(ctx, &compose_remote(ctx, id, if remote_build { UP_BUILD } else { UP_SHIPPED })))?;
     // The gateway's Caddyfile is a single-file bind mount: rsync replaces the

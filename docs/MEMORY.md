@@ -315,7 +315,7 @@ Without redesigning BACKGROUND.md:
   there); a scheduled run therefore has its episodic memory without writing anything in
   git. What deserves to be kept beyond that ("supplier X never answers
   on Mondays") goes into a note, like the rest.
-- **OpenTelemetry** (lot 3 of AGENT.md): one span per memory read/write
+- **OpenTelemetry** (the agent's lot 3, TODO.md): one span per memory read/write
   (scope, path, size, commit), without the content.
 
 ## 7. How a human inspects and corrects it

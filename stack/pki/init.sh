@@ -2,7 +2,7 @@
 # Once per customer stack: a private CA and server certs for the services
 # reached over TLS:
 #   postgres  (DB; the agent connects with sslmode=require)
-#   mcp-site  (from IronClaw's time; kept: a new name means a new volume)
+#   mcp-site  (still issued: changing the list means a new volume)
 # Files: /pki/<name>.crt|.key, ca.crt, bundle.pem (system roots + CA).
 # The CA key is deleted once the certs are signed; adding a service means a
 # new pki volume (all certs reissued).

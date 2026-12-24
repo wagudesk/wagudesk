@@ -71,7 +71,7 @@ for _ in $(seq 50); do [ -s "$t/fake.port" ] && break; sleep 0.1; done
 fport=$(cat "$t/fake.port")
 # Chat attachments as wgd-agent keeps them (files.rs): dana's thread.
 TH=$(cat /proc/sys/kernel/random/uuid)
-AT="$t/attach/tenants/wgd/users/dana/attachments/$TH"
+AT="$t/attach/users/dana/attachments/$TH"
 mkdir -p "$AT"
 { printf '\xff\xd8\xff\xe0'; head -c 3000 /dev/urandom; } >"$AT/1a2b3c4d-Bague_Louise.jpg"
 { printf '\x89PNG\r\n\x1a\n'; head -c 500 /dev/urandom; } >"$AT/5e6f7a8b-capture.png"

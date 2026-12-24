@@ -9,11 +9,9 @@ the Internet over https with Let's Encrypt certificates (Caddy's ACME
 challenges: the names must resolve to the server and 80/443 must reach
 the edge).
 
-The MCP servers no longer need it: wgd-agent calls them inside the stack
-(`http://mcp-<name>:8000/mcp`, a bearer per user). The public
-`mcp-<id>.desk.wagu.lu` route and its hairpin existed only because
-IronClaw refused MCP servers on private IPs (hard-coded SSRF protection,
-PROJECT.md §12); removed with IronClaw on 2026-12-10.
+The MCP servers do not need it: wgd-agent calls them inside the stack
+(`http://mcp-<name>:8000/mcp`, a bearer per user); they have no public
+route.
 
 ## Layout
 
@@ -296,12 +294,11 @@ Notes:
 - The server's stack has its own database: conversations do not move
   between a local stack and the server.
 - Check the tools with the chat: "call the whoami tool of the Site server".
-- The first `deploy` with wgd-agent removes the old `ironclaw` and `mcp-vm`
-  containers (`--remove-orphans`) and the `mcp-<id>` route from the edge.
-  Done on quizz-vps on 2026-12-10 (wagulu, lagouttedor); checked the same
-  day: no `ironclaw` or `mcp-vm` container or image left, no `mcp-` route
-  in `/opt/wagudesk/edge/Caddyfile`.
-- Tested on quizz-vps (2026-12-08, with IronClaw): `deploy`, `sync-users
+- `deploy` removes containers of services no longer in the stack
+  (`--remove-orphans`), and renames a Postgres volume made before
+  2026-12-24 (PROJECT.md §8 « The Postgres rename »; a dump is left in
+  `customers/<id>/pg-rename-<time>.dump`).
+- Tested on quizz-vps (2026-12-08, with the previous agent): `deploy`, `sync-users
   --remote`, `connect-mcp --remote`, the host Caddy edge, the site.
   Memory then: the stack used ~260 MiB; the first build peaked with ~760 MiB
   still available. Since [deploy] cp the server never builds (images are

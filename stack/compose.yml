@@ -36,11 +36,11 @@ services:
     depends_on:
       pki: { condition: service_completed_successfully }
     environment:
-      POSTGRES_DB: ironclaw
-      POSTGRES_USER: ironclaw
+      POSTGRES_DB: wagudesk
+      POSTGRES_USER: wagudesk
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in customer.env}
-    # TLS only (the agent connects with sslmode=require). The database and
-    # role keep their first name (`ironclaw`, from before wgd-agent).
+    # TLS only (the agent connects with sslmode=require). Volumes from before
+    # 2026-12-24 are renamed by `wgd deploy` (stack/pg-rename.sh).
     command: >-
       postgres -c ssl=on
       -c ssl_cert_file=/pki/postgres.crt
@@ -49,7 +49,7 @@ services:
       - pg:/var/lib/postgresql/data
       - pki:/pki:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ironclaw"]
+      test: ["CMD-SHELL", "pg_isready -U wagudesk"]
       interval: 5s
       retries: 20
 
@@ -210,7 +210,7 @@ services:
       default:
         ipv4_address: ${LLM_MCP_IP:?LLM_MCP_IP (set by wgd)}
 
-  # The team's own agent server (wgd-agent, docs/AGENT.md) and its chat
+  # The team's own agent server (wgd-agent, docs/PROJECT.md §4) and its chat
   # page, at the root of the chat (the gateway routes and signs people in).
   # Tables in the stack's Postgres (schema wgd_agent). The MCP servers
   # directly on this network with each member's bearer (AGENT_DIR:
@@ -230,7 +230,7 @@ services:
     env_file: ${LLM_KEYS_ENV:-/dev/null}
     environment:
       RUST_LOG: info,wgd_agent=info
-      DATABASE_URL: postgres://ironclaw:${POSTGRES_PASSWORD}@postgres:5432/ironclaw?sslmode=require
+      DATABASE_URL: postgres://wagudesk:${POSTGRES_PASSWORD}@postgres:5432/wagudesk?sslmode=require
       AGENT_GATEWAY_KEY: ${AGENT_GATEWAY_KEY:?set by wgd}
       AGENT_MEMBERS: /etc/wgd-agent/members.json
       AGENT_TOOLS: /etc/wgd-agent/tools.json

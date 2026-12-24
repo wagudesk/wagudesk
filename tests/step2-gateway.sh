@@ -5,7 +5,7 @@
 #   $L1/$P1 = an admin's login/password, $L2/$P2 = a member's (env).
 # Checks: no/wrong credentials refused, the chat page is served, each login
 # is its own member with its role, a forged X-Wgd-User changes nothing,
-# thread isolation, /v2/ redirects, one chat turn with the real model.
+# thread isolation, one chat turn with the real model.
 set -eu
 apk add --no-cache curl jq >/dev/null
 G="${G:-http://gateway}"
@@ -32,7 +32,6 @@ req "$L1:wrong" GET "$U/me" >/dev/null; [ "$(st)" = 401 ] && ok "wrong password:
 req "$A" GET "$G/" | grep -qi '<html' && [ "$(st)" = 200 ] && ok "chat page served to $L1" || ko "chat page: $(st)"
 req - GET "$G/brand/site.webmanifest" | jq -e .name >/dev/null && ok "app manifest served, public (browsers fetch it without credentials)" || ko "manifest: $(st)"
 req - GET "$G/api/v1/me" >/dev/null; [ "$(st)" = 401 ] && ok "but not the rest" || ko "anonymous API: $(st)"
-req "$A" GET "$G/v2/threads" >/dev/null; [ "$(st)" = 308 ] && ok "/v2/… redirects (308)" || ko "/v2/: $(st)"
 
 echo "== identities and roles"
 ma=$(req "$A" GET "$U/me"); [ "$(st)" = 200 ] || ko "$L1 me: $(st)"

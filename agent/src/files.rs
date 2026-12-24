@@ -3,7 +3,7 @@
 //! the `attach` volume (AGENT_ATTACH_DIR), next to the images kept for
 //! image_read:
 //!
-//!   <AGENT_ATTACH_DIR>/tenants/wgd/users/<owner>/attachments/<thread>/<id>
+//!   <AGENT_ATTACH_DIR>/users/<owner>/attachments/<thread>/<id>
 //!
 //! One directory per thread, its owner's: a shared thread's participant
 //! (docs/BACKLOG.md 09, `write`) attaches files there too, each recorded
@@ -17,6 +17,8 @@
 //! Whatever lands in the thread's directory (a tool's output too) is listed
 //! in the page's side panel and served back to its owner and to its
 //! invitees while it is shared (to read: download only).
+//! Volumes from before 2026-12-24 kept the users under `tenants/wgd/users/`:
+//! `migrate_layout` moves them at start-up.
 
 use crate::App;
 use axum::{
@@ -57,7 +59,66 @@ fn err(code: StatusCode, msg: &str) -> Response {
 pub fn thread_dir(app: &App, login: &str, thread: Uuid) -> Option<PathBuf> {
     let root = app.attach_dir.as_ref()?;
     let fit = !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c)) && !login.starts_with('.');
-    fit.then(|| root.join("tenants/wgd/users").join(login).join("attachments").join(thread.to_string()))
+    fit.then(|| root.join("users").join(login).join("attachments").join(thread.to_string()))
+}
+
+/// The attach volume's older layout (`<root>/tenants/wgd/users/<login>/…`,
+/// the previous agent's) moved to `<root>/users/<login>/…`: entry by entry,
+/// never over an existing file (a clash stays where it was, logged), then
+/// the emptied `tenants` tree removed. Idempotent: nothing to do once moved.
+/// Returns the entries moved.
+pub fn migrate_layout(root: &std::path::Path) -> usize {
+    let old = root.join("tenants").join("wgd").join("users");
+    if !old.is_dir() {
+        return 0;
+    }
+    let moved = merge_into(&old, &root.join("users"));
+    for d in [old.clone(), root.join("tenants/wgd"), root.join("tenants")] {
+        remove_empty(&d);
+    }
+    if root.join("tenants").exists() {
+        tracing::warn!(left = %root.join("tenants").display(), moved, "attachments: older layout moved to users/, some entries left (a name clash, or not a user's)");
+    } else {
+        tracing::info!(moved, "attachments: older layout tenants/wgd/users/ moved to users/");
+    }
+    moved
+}
+
+/// Move `from`'s entries into `to` (created): a name free there is renamed
+/// over, a directory on both sides is merged, a file on both sides stays.
+fn merge_into(from: &std::path::Path, to: &std::path::Path) -> usize {
+    if let Err(e) = std::fs::create_dir_all(to) {
+        tracing::error!(dir = %to.display(), "attachments migration: {e}");
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(from) else { return 0 };
+    let mut moved = 0;
+    for e in entries.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if std::fs::symlink_metadata(&dst).is_err() {
+            match std::fs::rename(&src, &dst) {
+                Ok(()) => moved += 1,
+                Err(err) => tracing::error!(from = %src.display(), "attachments migration: {err}"),
+            }
+        } else if src.is_dir() && dst.is_dir() && !src.is_symlink() {
+            moved += merge_into(&src, &dst);
+        } else {
+            tracing::warn!(from = %src.display(), to = %dst.display(), "attachments migration: already there, left in place");
+        }
+    }
+    moved
+}
+
+/// `dir` and its subdirectories, removed when they hold nothing.
+fn remove_empty(dir: &std::path::Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                remove_empty(&e.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// The path the model sees for a file of the thread.
@@ -431,5 +492,31 @@ mod tests {
         assert_eq!(mime_of("X.PDF"), "application/pdf");
         assert_eq!(size_fr(1536), "2 Ko");
         assert_eq!(size_fr(3 << 20), "3,0 Mo");
+    }
+
+    #[test]
+    fn older_layout_moved() {
+        let root = std::env::temp_dir().join(format!("files-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old = root.join("tenants/wgd/users");
+        std::fs::create_dir_all(old.join("ana/attachments/t1")).unwrap();
+        std::fs::create_dir_all(old.join("bob/attachments/t2")).unwrap();
+        std::fs::write(old.join("ana/attachments/t1/a.png"), b"a").unwrap();
+        std::fs::write(old.join("bob/attachments/t2/b.png"), b"b").unwrap();
+        // ana already has files in the new layout: merged, a clash left.
+        std::fs::create_dir_all(root.join("users/ana/attachments/t3")).unwrap();
+        std::fs::write(root.join("users/ana/attachments/t3/c.png"), b"c").unwrap();
+        std::fs::create_dir_all(old.join("ana/attachments/t3")).unwrap();
+        std::fs::write(old.join("ana/attachments/t3/c.png"), b"old").unwrap();
+        assert_eq!(migrate_layout(&root), 2); // ana/attachments/t1, bob
+        assert_eq!(std::fs::read(root.join("users/ana/attachments/t1/a.png")).unwrap(), b"a");
+        assert_eq!(std::fs::read(root.join("users/bob/attachments/t2/b.png")).unwrap(), b"b");
+        assert_eq!(std::fs::read(root.join("users/ana/attachments/t3/c.png")).unwrap(), b"c");
+        assert!(old.join("ana/attachments/t3/c.png").is_file(), "a clash stays");
+        std::fs::remove_file(old.join("ana/attachments/t3/c.png")).unwrap();
+        assert_eq!(migrate_layout(&root), 0);
+        assert!(!root.join("tenants").exists(), "empty tree removed");
+        assert_eq!(migrate_layout(&root), 0, "idempotent");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
