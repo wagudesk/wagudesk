@@ -1786,7 +1786,7 @@ fn main() -> Result<()> {
 fn needs_server(cmd: &Command) -> bool {
     match cmd {
         Command::SyncUsers { remote, .. } | Command::ConnectMcp { remote, .. } | Command::Persona { remote, .. } => *remote,
-        Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } | Command::TeamConfig { remote, .. } => *remote,
+        Command::Member { remote, .. } | Command::Byok { remote, .. } | Command::Github { remote, .. } | Command::Secret { remote, .. } | Command::Team { remote, .. } | Command::TeamConfig { remote, .. } | Command::Ai { remote, .. } => *remote,
         Command::Site { cmd: None, .. } => true,
         Command::Site { cmd: Some(SiteCommand::List), .. } => false,
         Command::Site { remote, .. } => *remote,
