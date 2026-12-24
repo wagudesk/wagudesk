@@ -200,6 +200,10 @@ pub fn commit_customer(ctx: &Ctx, id: &str, by: &str, subject: &str, edit: impl 
     run(with_auth(ctx, id, git(ctx, id).args(["pull", "-q", "--ff-only"]))?).context("the workspace (git pull)")?;
     let text = fs::read_to_string(&file)?;
     let new = edit(&text)?;
+    // Nothing to commit (a provider's key replaced, its settings the same).
+    if new == text {
+        return Ok(text);
+    }
     fs::write(&file, &new)?;
     let msg = format!("{subject}\n\nBy {by}, through wgd.");
     let author = format!("{by} <{}>", if by.contains('@') { by } else { "wgd@localhost" });
@@ -358,6 +362,9 @@ pub struct Settings {
     /// name of [[llm.openrouter.models]], docs/BACKLOG.md 14); Some(None):
     /// none (the default).
     pub llm_fallback: Option<Option<String>>,
+    /// customer.toml [llm] byok: the team may use its own AI providers
+    /// (team_llm.rs); off removes the line (the default).
+    pub byok: Option<bool>,
 }
 
 impl Settings {
@@ -386,6 +393,9 @@ impl Settings {
             Some(Some(f)) => v.push(format!("fallback model {f}")),
             Some(None) => v.push("fallback model: none".into()),
             None => {}
+        }
+        if let Some(b) = self.byok {
+            v.push(format!("own AI providers {}", if b { "allowed" } else { "not allowed" }));
         }
         v.join(", ")
     }
@@ -487,6 +497,22 @@ pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
         Some(None) => {
             if let Some(t) = doc.get_mut("llm").and_then(|l| l.as_table_like_mut()) {
                 t.remove("fallback");
+            }
+        }
+        None => {}
+    }
+    // [llm] byok: true, or the line removed (not allowed, the default; the
+    // team's providers stay, unused).
+    match s.byok {
+        Some(true) => {
+            if doc.get("llm").is_none() {
+                doc["llm"] = toml_edit::table();
+            }
+            doc["llm"]["byok"] = toml_edit::value(true);
+        }
+        Some(false) => {
+            if let Some(t) = doc.get_mut("llm").and_then(|l| l.as_table_like_mut()) {
+                t.remove("byok");
             }
         }
         None => {}
@@ -1005,7 +1031,7 @@ site = true
 
     #[test]
     fn settings() {
-        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)), sites_max: Some(Some(5)), memory: None, llm_fallback: None };
+        let s = Settings { name: Some("Acme SA".into()), modules: vec![("mail".into(), true), ("dns".into(), true)], monthly_usd: Some(Some(15.0)), sites_max: Some(Some(5)), memory: None, llm_fallback: None, byok: None };
         let out = edit_settings(CT, &s).unwrap();
         assert!(out.contains("name = \"Bob\" # Bob from sales") && out.starts_with("# The team\n"));
         let cf: crate::CustomerFile = toml::from_str(&out).unwrap();
@@ -1024,6 +1050,11 @@ site = true
         assert!(!files.contains("memory ="));
         assert_eq!(toml::from_str::<crate::CustomerFile>(&files).unwrap().agent.memory, crate::MemoryMode::Files);
         assert!(edit_settings(CT, &Settings { memory: Some(crate::MemoryMode::Files), ..Default::default() }).unwrap_err().to_string().contains("nothing changes"));
+        // [llm] byok: true written, off = the line removed (not allowed, the default).
+        let on = edit_settings(CT, &Settings { byok: Some(true), ..Default::default() }).unwrap();
+        assert!(on.contains("byok = true") && toml::from_str::<crate::CustomerFile>(&on).unwrap().llm.byok, "{on}");
+        let off = edit_settings(&on, &Settings { byok: Some(false), ..Default::default() }).unwrap();
+        assert!(!off.contains("byok") && !toml::from_str::<crate::CustomerFile>(&off).unwrap().llm.byok);
         // A value that is neither, or an unknown key: customer.toml refused.
         assert!(toml::from_str::<crate::CustomerFile>(&format!("{CT}\n[agent]\nmemory = \"fiches\"\n")).is_err());
         assert!(toml::from_str::<crate::CustomerFile>(&format!("{CT}\n[agent]\nmemroy = \"cards\"\n")).is_err());
