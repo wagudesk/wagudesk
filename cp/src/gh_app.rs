@@ -24,6 +24,10 @@
 //!   says which permissions are missing (stderr, `wgd github <id> token`,
 //!   the team page's `pr` field) rather than handing out a token that
 //!   would only get 403s. Teams without the App (deploy keys): no file.
+//!   A team that develops (customer.toml `[agent] develop = true`,
+//!   docs/developers/self-development.md): DEVELOP_PERMISSIONS on top
+//!   (Contents: write for the merge from the chat, Actions: write for the
+//!   release workflow), required and reported missing the same way.
 //! - Disconnect: their repositories out of customer.toml, the tokens gone,
 //!   the installation deleted. Their repositories are never touched.
 //!
@@ -51,23 +55,42 @@ pub const PR_PERMISSIONS: &[(&str, &str)] = &[("pull_requests", "write"), ("stat
 /// Asked for too when the installation has it: the check runs (GitHub
 /// Actions) beside the statuses. Without it, the statuses only.
 pub const PR_OPTIONAL: &[(&str, &str)] = &[("checks", "read")];
+/// Needed on top for a team that develops (customer.toml `[agent] develop
+/// = true`, docs/developers/self-development.md): the merge from the chat
+/// (Contents: write; the agent still never pushes) and the release
+/// workflow started from the chat (Actions: write). Never asked for
+/// another team.
+pub const DEVELOP_PERMISSIONS: &[(&str, &str)] = &[("contents", "write"), ("actions", "write")];
 
-/// Those of PR_PERMISSIONS the installation was not granted (`granted`:
-/// its `permissions`, e.g. {"contents": "write", "metadata": "read"}),
-/// as "pull_requests: write".
-pub fn missing_pr_permissions(granted: &Value) -> Vec<String> {
+/// What the agent's token needs: PR_PERMISSIONS, and DEVELOP_PERMISSIONS
+/// for a team that develops.
+pub fn agent_permissions(develop: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    PR_PERMISSIONS.iter().chain(DEVELOP_PERMISSIONS.iter().filter(move |_| develop))
+}
+
+/// Those the agent's token needs (`agent_permissions`) the installation
+/// was not granted (`granted`: its `permissions`, e.g. {"contents":
+/// "write", "metadata": "read"}), as "pull_requests: write".
+pub fn missing_pr_permissions(granted: &Value, develop: bool) -> Vec<String> {
     let rank = |l: &str| match l {
         "read" => 1,
         "write" => 2,
         "admin" => 3,
         _ => 0,
     };
-    PR_PERMISSIONS
-        .iter()
+    agent_permissions(develop)
         .filter(|(name, need)| rank(granted.get(*name).and_then(Value::as_str).unwrap_or("")) < rank(need))
         .map(|(name, need)| format!("{name}: {need}"))
         .collect()
 }
+/// The permissions the agent's token asks for: `agent_permissions` (with
+/// DEVELOP_PERMISSIONS for a team that develops) and those of PR_OPTIONAL
+/// the installation has (`granted`).
+pub fn pr_token_permissions(granted: &Value, develop: bool) -> serde_json::Map<String, Value> {
+    let has = |name: &str| granted.get(name).and_then(Value::as_str).is_some_and(|l| matches!(l, "read" | "write" | "admin"));
+    agent_permissions(develop).chain(PR_OPTIONAL.iter().filter(|(k, _)| has(k))).map(|(k, v)| (k.to_string(), json!(v))).collect()
+}
+
 /// How often `wgd serve` renews the tokens (they last an hour).
 pub const RENEW_SECS: u64 = 50 * 60;
 
@@ -123,13 +146,9 @@ impl App {
         Ok(v.get("permissions").cloned().unwrap_or_else(|| json!({})))
     }
 
-    /// The agent's token: `repos` only, PR_PERMISSIONS (and those of
-    /// PR_OPTIONAL the installation has, `granted`) only, 1 h.
-    pub fn pr_token(&self, installation: u64, repos: &[String], granted: &Value) -> Result<String> {
-        let has = |name: &str| granted.get(name).and_then(Value::as_str).is_some_and(|l| matches!(l, "read" | "write" | "admin"));
-        let perms: serde_json::Map<String, Value> =
-            PR_PERMISSIONS.iter().chain(PR_OPTIONAL.iter().filter(|(k, _)| has(k))).map(|(k, v)| (k.to_string(), json!(v))).collect();
-        let body = json!({ "repositories": repos, "permissions": perms });
+    /// The agent's token: `repos` only, `pr_token_permissions`, 1 h.
+    pub fn pr_token(&self, installation: u64, repos: &[String], granted: &Value, develop: bool) -> Result<String> {
+        let body = json!({ "repositories": repos, "permissions": pr_token_permissions(granted, develop) });
         let v = self.as_app()?.expect("POST", &format!("/app/installations/{installation}/access_tokens"), Some(body), &[201])?;
         v.get("token").and_then(Value::as_str).map(str::to_string).context("GitHub: no token")
     }
@@ -372,14 +391,15 @@ fn renew_inner(ctx: &Ctx, id: &str) -> Result<bool> {
             false
         }
     };
-    renew_agent(ctx, id, cf.github.installation.filter(|_| !repos.is_empty()), &repos)?;
+    renew_agent(ctx, id, cf.github.installation.filter(|_| !repos.is_empty()), &repos, cf.agent.develop)?;
     Ok(git)
 }
 
 /// The agent's token for draft pull requests (customers/<id>/agent/
-/// github.token): written when the installation has PR_PERMISSIONS,
-/// removed otherwise (the agent then has no pull requests at all).
-fn renew_agent(ctx: &Ctx, id: &str, installation: Option<u64>, repos: &[String]) -> Result<()> {
+/// github.token): written when the installation has PR_PERMISSIONS (and
+/// DEVELOP_PERMISSIONS for a team that develops), removed otherwise (the
+/// agent then has no pull requests at all).
+fn renew_agent(ctx: &Ctx, id: &str, installation: Option<u64>, repos: &[String], develop: bool) -> Result<()> {
     let rel = format!("customers/{id}/agent/{AGENT_TOKEN_FILE}");
     let state = ctx.cdir(id).join(PR_STATE_FILE);
     let Some(n) = installation else {
@@ -389,7 +409,7 @@ fn renew_agent(ctx: &Ctx, id: &str, installation: Option<u64>, repos: &[String])
     };
     let app = App::of(ctx)?;
     let granted = app.granted(n)?;
-    let missing = missing_pr_permissions(&granted);
+    let missing = missing_pr_permissions(&granted, develop);
     if !missing.is_empty() {
         remote::remove(ctx, &rel)?;
         let _ = std::fs::write(&state, format!("missing: {}\n", missing.join(", ")));
@@ -399,7 +419,7 @@ fn renew_agent(ctx: &Ctx, id: &str, installation: Option<u64>, repos: &[String])
         );
         return Ok(());
     }
-    let tok = app.pr_token(n, repos, &granted)?;
+    let tok = app.pr_token(n, repos, &granted, develop)?;
     remote::ensure_dir(ctx, &format!("customers/{id}/agent"))?;
     remote::put_private(ctx, &rel, &format!("{tok}\n"))?;
     let _ = std::fs::write(&state, "on\n");
@@ -524,13 +544,35 @@ mod tests {
     #[test]
     fn pr_permissions() {
         // The mcp-git App as it was: contents only.
-        assert_eq!(missing_pr_permissions(&json!({ "contents": "write", "metadata": "read" })), ["pull_requests: write", "statuses: read"]);
+        assert_eq!(missing_pr_permissions(&json!({ "contents": "write", "metadata": "read" }), false), ["pull_requests: write", "statuses: read"]);
         // Read is not enough for pull requests; admin or write is.
-        assert_eq!(missing_pr_permissions(&json!({ "pull_requests": "read", "checks": "write", "statuses": "read", "metadata": "read" })), ["pull_requests: write"]);
+        assert_eq!(missing_pr_permissions(&json!({ "pull_requests": "read", "checks": "write", "statuses": "read", "metadata": "read" }), false), ["pull_requests: write"]);
         // Checks is optional: statuses only without it.
-        assert!(missing_pr_permissions(&json!({ "pull_requests": "write", "statuses": "read", "metadata": "read" })).is_empty());
-        assert!(missing_pr_permissions(&json!({ "pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write" })).is_empty());
-        assert_eq!(missing_pr_permissions(&json!({})).len(), 3);
+        assert!(missing_pr_permissions(&json!({ "pull_requests": "write", "statuses": "read", "metadata": "read" }), false).is_empty());
+        assert!(missing_pr_permissions(&json!({ "pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write" }), false).is_empty());
+        assert_eq!(missing_pr_permissions(&json!({}), false).len(), 3);
+    }
+
+    #[test]
+    fn develop_permissions() {
+        let pr = json!({ "pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read" });
+        // A team that does not develop: unchanged, never Contents nor Actions.
+        assert!(missing_pr_permissions(&pr, false).is_empty());
+        let p = pr_token_permissions(&pr, false);
+        assert!(!p.contains_key("contents") && !p.contains_key("actions"), "{p:?}");
+        assert_eq!(p.get("checks"), Some(&json!("read")));
+        // A team that develops: Contents and Actions write required, reported missing.
+        assert_eq!(missing_pr_permissions(&pr, true), ["contents: write", "actions: write"]);
+        let read = json!({ "pull_requests": "write", "statuses": "read", "metadata": "read", "contents": "read", "actions": "write" });
+        assert_eq!(missing_pr_permissions(&read, true), ["contents: write"]);
+        let all = json!({ "pull_requests": "write", "statuses": "read", "metadata": "read", "contents": "write", "actions": "write" });
+        assert!(missing_pr_permissions(&all, true).is_empty());
+        // ... and asked for in the token.
+        let p = pr_token_permissions(&all, true);
+        assert_eq!((p.get("contents"), p.get("actions"), p.get("pull_requests")), (Some(&json!("write")), Some(&json!("write")), Some(&json!("write"))));
+        assert!(!p.contains_key("checks"));
+        // The installation's Contents for mcp-git does not leak into a non-developing team's agent token.
+        assert!(!pr_token_permissions(&all, false).contains_key("contents"));
     }
 
     const CT: &str = "[customer]\nid = \"acme\"\nname = \"Acme\"\n\n[[git.repos]]\nname = \"tools\"\n";

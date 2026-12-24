@@ -774,6 +774,13 @@ pub struct AgentSettings {
     /// a member may import a third-party SKILL.md, reviewed first).
     #[serde(default)]
     pub skills: SkillsMode,
+    /// The team's assistant works on wagudesk itself (docs/developers/
+    /// self-development.md): the merge from the chat (AGENT_DEVELOP=on),
+    /// and the agent's GitHub token asks for Contents and Actions write
+    /// (gh_app.rs DEVELOP_PERMISSIONS). Off by default; set by the operator
+    /// only (no switch on the team page).
+    #[serde(default)]
+    pub develop: bool,
 }
 /// customer.toml [agent] skills.
 #[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
