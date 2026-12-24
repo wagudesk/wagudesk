@@ -86,7 +86,7 @@ credit, as today):
 |---|---|---|
 | `AGENT_LLM_PROVIDERS` | customer.env | JSON list, no key: `[{"id": "mistral", "kind": "mistral", "url": "https://api.mistral.ai/v1", "region": null, "api_version": null}]` (`url` always filled, from the preset when not set) |
 | `AGENT_LLM_USAGE` | customer.env | JSON: `{"chat": "mistral:mistral-large-latest", "images": "…", "dictation": "", "tasks": ["…"], "fallback": "…"}` |
-| `LLM_KEY_<ID>` | secrets.env (0600) | one per provider; `<ID>` = the provider id upper-cased, every character outside `A-Z0-9` replaced by `_` |
+| `LLM_KEY_<ID>` | llm-keys.env (0600, beside secrets.env; the agent's `env_file`, `LLM_KEYS_ENV` in customer.env) | one per provider; `<ID>` = the provider id upper-cased, every character outside `A-Z0-9` replaced by `_`; empty for a server without a key. A file of its own: compose cannot list variables whose names it does not know, and the agent must not get secrets.env's other secrets |
 | `VISION_PROVIDER` | customer.env, for mcp-site | JSON of the images usage's provider plus `model` (empty: `VISION_MODEL` as today); its key as `VISION_API_KEY` in secrets.env |
 
 Kinds and their protocol: `openrouter`, `openai`, `mistral`, `infomaniak`,
@@ -118,6 +118,61 @@ OpenAI (header `api-key`, resource URL, `api_version`).
    and the sidebar's « IA » show the chat provider.
 3. **The pages**: the team page's « Modèles IA » section (above), the
    superadmin's « BYOK autorisé » toggle, all in French, at 390 px too.
+
+### Lot 1: done (2026-12-24)
+
+`cp/src/team_llm.rs` (configuration, checks' state, env, `wgd ai <id> …`),
+`cp/src/providers.rs` (the presets), `cp/src/endpoint_check.rs` (the
+checks per protocol: models listed, tool call, image, audio as a short
+silent WAV in `input_audio`), routes in `cp/src/serve.rs`
+(`/v1/teams/<id>/ai/…`), `wgd team <id> set --byok on|off`. The last
+checks of each provider and `<provider>:<model>` are kept in
+`.data/customers/<id>/llm-checks.json` (no secret); a check already passed
+is not run again when usages are saved, and a provider's checks are
+forgotten when its key or URL changes. Tests: `tests/cp.mjs`. Left: none
+for this lot (Lot 2 consumes the contract).
+
+### Lot 3: done (2026-12-24)
+
+`ui/auth/src/lib/TeamAi.svelte` (in `Manage.svelte` when allowed),
+the toggle in `Settings.svelte`, wgd-auth's proxy routes
+(`POST /api/team/<id>/ai/{providers,providers/remove,test,usage,wagudesk}`,
+`GET /api/team/<id>/ai/models?provider=`). Tests: `tests/team-page.mjs`,
+`tests/admin-page.mjs` (a fake wgd-cp, `tests/fake-cp.mjs`). Left: none.
+
+### Default choices, to confirm
+
+- **The older paths stay as they were** (`wgd byok <id> set`: an
+  OpenRouter key; `set-endpoint`: one endpoint): they do not write the new
+  configuration. The team's providers in use win over them; when not in
+  use (no `[llm] byok`, no chat usage), they apply as before.
+- **The older « Votre propre clé OpenRouter » form** stays on the team page
+  for teams without « BYOK autorisé » (unchanged behaviour); with it, the
+  « Modèles IA » section takes its place. To remove later if wanted.
+- **« Revenir au crédit wagudesk »** removes `[llm.usage]`; providers and
+  keys stay. Taking « BYOK autorisé » away keeps `[llm.usage]` but it is
+  unused (redeployed at once on wagudesk's credit).
+- **Any kind may override its URL** (`url`), with the same rule
+  (https, or http to a private address): an EU endpoint, a proxy.
+- **A key is optional only for `openai-compatible`** (a local server);
+  the slot then carries `LLM_API_KEY=none`.
+- **Capabilities at save**: chat, tasks and fallback need a tool call;
+  images needs the red image read (refused otherwise, not just a warning);
+  dictation needs audio accepted (silence proves the format, not the
+  hearing; Anthropic: no audio). The page also warns when no images or no
+  dictation model is set.
+- **Provider ids**: `[a-z0-9-]`, 1 to 32, not `endpoint` (the older
+  endpoint's vault entry): no two ids give the same `LLM_KEY_<ID>`. At most
+  12 providers and 12 task models.
+- **Before Lot 2**, the LLM slot points at the chat provider (`LLM_BASE_URL`,
+  `LLM_MODEL`, `LLM_OWN=1`; `VISION_MODEL` the images model when on the same
+  provider, else `none`; `VOICE_MODEL` the dictation model when on the same
+  provider), so the current agent works with an OpenAI-compatible chat
+  provider.
+- **Azure's model list** comes from its v1 API (`/openai/v1/models`);
+  Bedrock's may not exist: without a list, the key is checked at the first
+  model test and the model name is typed (the page offers the list when
+  there is one, free text always).
 
 ## Safety
 
