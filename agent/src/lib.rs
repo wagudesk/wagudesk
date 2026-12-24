@@ -65,6 +65,7 @@ mod tokens;
 mod tools;
 mod memory;
 mod memory_api;
+mod merge;
 mod models;
 mod mqtt;
 mod notify;

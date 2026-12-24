@@ -91,7 +91,7 @@ fn remote_cdir(ctx: &Ctx, id: &str) -> String {
     format!("{}/customers/{id}", ctx.cfg.deploy.dir)
 }
 
-fn compose_remote(ctx: &Ctx, id: &str, args: &str) -> String {
+pub(crate) fn compose_remote(ctx: &Ctx, id: &str, args: &str) -> String {
     let d = &ctx.cfg.deploy.dir;
     format!(
         "cd '{d}/app' && docker compose -p wagudesk-{id} -f stack/compose.yml \

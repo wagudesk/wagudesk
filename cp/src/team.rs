@@ -527,7 +527,7 @@ pub fn edit_settings(text: &str, s: &Settings) -> Result<String> {
 /// The images wgd deploys with on the server (it never builds them): the
 /// team's own, else those of the team deployed last. None elsewhere (the
 /// operator's machine builds them).
-fn server_images(ctx: &Ctx, id: &str) -> Result<Option<String>> {
+pub(crate) fn server_images(ctx: &Ctx, id: &str) -> Result<Option<String>> {
     if ctx.cfg.server.local {
         return remote::images_in_use(ctx, id).map(Some);
     }
