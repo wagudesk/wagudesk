@@ -171,6 +171,11 @@ enum Command {
     /// Payments for extra AI credit: Stripe's event destination (API v2)
     /// to wgd-llm, its signing secret into gopass (cp/src/llm.rs).
     StripeSetup,
+    /// The public edge (Caddyfile of every deployed team, auth, docs) written
+    /// and reloaded; on the operator's machine with wgd-cp, done by the
+    /// server's wgd (cp/src/remote.rs push_edge).
+    #[command(hide = true)]
+    Edge,
     /// The documentation site at docs.<domain>: built here from docs/ and
     /// docs-site/, shipped, added to the edge (cp/src/docs.rs; also a step
     /// of release).
@@ -1417,6 +1422,7 @@ fn main() -> Result<()> {
         Command::Auth { cmd: AuthCommand::Up { remote } } => auth::up(&ctx, remote),
         Command::Otel { check } => otel::push(&ctx, check),
         Command::StripeSetup => llm::stripe_setup(&ctx),
+        Command::Edge => remote::push_edge(&ctx),
         Command::Docs { dry_run } => docs::publish(&ctx, dry_run).map(|s| println!("docs: {s}")),
         Command::Backup { cmd } => match cmd {
             BackupCommand::Install => backup::install(&ctx),

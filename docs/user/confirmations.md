@@ -23,6 +23,26 @@ A confirmation waits as long as needed, also across a server restart. If
 the run was for someone else (in a shared conversation), only that person
 can answer it.
 
+```mermaid
+sequenceDiagram
+  actor P as You
+  participant A as Assistant
+  participant S as Tool server
+  participant J as Journal
+  A->>P: card: the tool and exactly what will happen
+  Note over A: the run waits, also across a restart
+  alt « Autoriser »
+    P->>A: yes
+    A->>S: the call, with your rights
+    S-->>A: result
+    A->>J: « Exécuté », « Échoué » or « Résultat inconnu »
+  else « Refuser », or you write a message
+    P->>A: no
+    A->>J: « Refusé »
+    Note over A: nothing is done, the assistant is told
+  end
+```
+
 ## After an imported skill was read
 
 If the assistant read a skill imported from outside wagudesk during a

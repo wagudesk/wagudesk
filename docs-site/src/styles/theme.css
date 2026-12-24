@@ -26,3 +26,20 @@
   --sl-color-gray-7: #eff2f6;
   --sl-color-black: #ffffff;
 }
+
+/* Diagrams (```mermaid) and images in the docs */
+pre.mermaid {
+  background: transparent;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  overflow-x: auto;
+  text-align: center;
+}
+pre.mermaid svg { max-width: 100%; height: auto; }
+.sl-markdown-content img {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.08);
+}
+.sl-markdown-content p > em:only-child { display: block; text-align: center; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }

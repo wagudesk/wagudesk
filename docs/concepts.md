@@ -33,6 +33,15 @@ company's credentials (the mailbox password, the DNS token, the
 accounting key) and check who is asking. The assistant only ever acts
 with the rights of the person it is working for.
 
+```mermaid
+flowchart LR
+  P["People<br/>(admins, members)"] -->|chat| A["The team's assistant"]
+  A -->|"tool calls, with<br/>the person's rights"| S["Tool servers (MCP)<br/>hold the keys"]
+  S --> X["Outside services<br/>mail, DNS, accounting"]
+  S -->|"pages, memory:<br/>commits"| W[("Workspace<br/>(git)")]
+  W -.->|"memory, read<br/>at each answer"| A
+```
+
 ## Confirmations
 
 Anything that publishes, sends, spends or changes something outside

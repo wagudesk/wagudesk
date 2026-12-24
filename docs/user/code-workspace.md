@@ -18,6 +18,15 @@ option your superadmin turns on. The two disks are separate: nothing is
 copied between them. Move work between them with git, or by attaching
 and downloading files.
 
+```mermaid
+flowchart LR
+  Conv["Your conversations"] --> B["Browser machine<br/>disk in this browser"]
+  Conv -.->|"if the option is on"| S["Server machine<br/>disk on the server"]
+  T["Scheduled and<br/>background tasks"] --> S
+  B <-->|"push / pull"| G[("Git repository")]
+  S <-->|"push / pull"| G
+```
+
 ## The « Terminal » drawer
 
 - Opens under the conversation, which stays visible above. Drag its top

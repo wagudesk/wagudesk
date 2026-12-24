@@ -562,6 +562,14 @@ fn render_edge(ctx: &Ctx) -> Result<String> {
 }
 
 pub(crate) fn push_edge(ctx: &Ctx) -> Result<()> {
+    // With wgd-cp, the server knows every team (some are made there, from
+    // the superadmin page, and never exist on this machine): the edge is
+    // rendered there, by the server's own wgd, never from this machine's
+    // list (2026-12-24: `wgd docs` from the laptop dropped the qa team's
+    // hosts from the edge).
+    if !ctx.cfg.server.local && ctx.cfg.deploy.cp {
+        return run(ssh(ctx, "wgd edge"));
+    }
     let d = &ctx.cfg.deploy.dir;
     put_private(ctx, "edge/Caddyfile", &render_edge(ctx)?)?;
     let host = &ctx.cfg.deploy.host_caddy;

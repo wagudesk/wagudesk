@@ -20,6 +20,17 @@ kind, and two actions: « Oublier » (undo it) and « Voir dans Mémoire ».
   the change becomes a **proposal** that an admin accepts or rejects; for
   an **admin**, it is saved directly.
 
+```mermaid
+flowchart TD
+  T["« Retiens que… »"] --> W{"Whose memory?"}
+  W -->|yours| Y["Saved at once"]
+  W -->|"the team's"| C{"Your confirmation"}
+  C -->|"you are an admin"| S["Saved in the<br/>team's memory"]
+  C -->|"you are a member"| P["Proposal<br/>(« Propositions »)"]
+  P -->|"an admin accepts"| S
+  P -->|"an admin rejects"| X["Not saved"]
+```
+
 In a conversation shared with you, a « Retenu » card from someone else's
 run says « Dans la mémoire de X, pas la vôtre » and has no actions.
 

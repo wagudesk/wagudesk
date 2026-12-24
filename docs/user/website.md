@@ -21,6 +21,17 @@ sites). You change it by asking the assistant.
 A proposal you no longer want is discarded by its author or an admin.
 Several proposals can be open at once.
 
+```mermaid
+flowchart LR
+  R["Ask<br/>(anyone)"] --> P["Proposal<br/>(draft, checked)"]
+  P --> V["« Aperçu »<br/>(preview)"]
+  V -->|"more changes"| P
+  V --> C{"Publish<br/>confirmation"}
+  C -->|"an admin:<br/>« Autoriser »"| L["Live on<br/>the site"]
+  C -->|"refused"| P
+  P -.->|"discarded by its<br/>author or an admin"| D["Gone"]
+```
+
 ## What it can change
 
 - **Content**: pages, the home page's sections, collections and pieces

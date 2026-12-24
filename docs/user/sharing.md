@@ -20,6 +20,17 @@ who wrote it.
 Its confirmations wait for her, and only she can answer them. The owner
 can stop any run.
 
+```mermaid
+flowchart LR
+  O["Owner writes"] --> RO["Run with the owner's<br/>rights and memory"]
+  Pa["Participant writes"] --> RP["Run with her rights,<br/>her memory and the team's"]
+  Re["Reader"] -.->|"follows live,<br/>cannot write"| C["The conversation"]
+  RO --> C
+  RP --> C
+  RO -.->|"confirmations"| O
+  RP -.->|"confirmations"| Pa
+```
+
 **Follow-up** (« Suivi »): give the follow-up to yourself or to an
 invitee; that person is told when a run someone else asked for ends.
 

@@ -42,3 +42,20 @@ opened.
 - One browser session per person and conversation, kept in memory only:
   closed after 30 minutes without action, 4 hours after it opened, on
   « Fermer la session et l'effacer », or at a server restart.
+
+```mermaid
+sequenceDiagram
+  participant A as Assistant
+  participant B as Browser session
+  actor P as You
+  participant W as Site
+  A->>B: opens pages, follows links
+  A->>P: hands control over, with a reason<br/>(or you « Prendre la main »)
+  Note over A: waits while you have control
+  P->>B: signs in, fills the form
+  B->>P: « Envoyer ce formulaire à … ? »
+  P->>W: you confirm: the form is sent
+  Note over P,W: what you typed is never shown to the assistant
+  P->>A: « Rendre la main à l'assistant »
+  A->>B: goes on
+```

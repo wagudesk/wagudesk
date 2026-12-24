@@ -25,11 +25,26 @@ export default defineConfig({
           // ```mermaid blocks (plugins/md-links.mjs) drawn in the browser.
           tag: 'script',
           attrs: { type: 'module' },
-          content: `if (document.querySelector('pre.mermaid')) {
+          content: `const blocks = [...document.querySelectorAll('pre.mermaid')]
+if (blocks.length) {
   const { default: mermaid } = await import('/vendor/mermaid/mermaid.esm.min.mjs')
-  const dark = document.documentElement.dataset.theme !== 'light'
-  mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default' })
-  await mermaid.run({ querySelector: 'pre.mermaid' })
+  for (const b of blocks) b.dataset.src = b.textContent
+  // Nord, as the chat page; redrawn when the reader switches the theme.
+  const draw = async () => {
+    const dark = document.documentElement.dataset.theme !== 'light'
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: 'base',
+      fontFamily: 'inherit',
+      themeVariables: dark
+        ? { background: '#2e3440', primaryColor: '#3b4252', primaryTextColor: '#eceff4', primaryBorderColor: '#81a1c1', lineColor: '#88c0d0', secondaryColor: '#434c5e', tertiaryColor: '#2e3440', noteBkgColor: '#4c566a', noteTextColor: '#eceff4', actorBkg: '#3b4252', actorTextColor: '#eceff4', signalColor: '#d8dee9', signalTextColor: '#d8dee9', labelBoxBkgColor: '#434c5e' }
+        : { background: '#ffffff', primaryColor: '#e5ecf4', primaryTextColor: '#2e3440', primaryBorderColor: '#5e81ac', lineColor: '#4c6f99', secondaryColor: '#eef1f6', tertiaryColor: '#ffffff', noteBkgColor: '#fbf3dd', noteTextColor: '#2e3440', actorBkg: '#e5ecf4', actorTextColor: '#2e3440', signalColor: '#3b4252', signalTextColor: '#3b4252', labelBoxBkgColor: '#eef1f6' },
+    })
+    for (const b of blocks) { b.removeAttribute('data-processed'); b.textContent = b.dataset.src }
+    await mermaid.run({ nodes: blocks })
+  }
+  await draw()
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 }`,
         },
       ],

@@ -15,6 +15,32 @@ run keeps going if you close the page: come back later, or follow it in
 By default at most two background tasks of the team run at once; others
 wait their turn (« En file »).
 
+A task goes through these states (as « Tâches » names them):
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued: background, limit reached
+  [*] --> running
+  queued --> running: a place frees up
+  running --> waiting: an action needs a yes
+  waiting --> running: answered
+  running --> done
+  running --> failed: error, credit used up
+  running --> cancelled: stopped
+  running --> interrupted: server restart
+  interrupted --> running: resumed once
+  done --> [*]
+  failed --> [*]
+  cancelled --> [*]
+  queued: « En file »
+  running: « En cours »
+  waiting: « À confirmer »
+  done: « Finie »
+  failed: « Échec »
+  cancelled: « Annulée »
+  interrupted: « Interrompue »
+```
+
 ## « Activité »
 
 The page, from the sidebar, has five tabs:
@@ -48,6 +74,16 @@ you « Lancer maintenant », pause or resume, edit the instructions, see
 past runs (« Passages »), and [share](sharing.md) it. A scheduled run
 works with its owner's rights and memory; its confirmations wait for the
 owner. A minute missed while the server was down is not caught up.
+
+```mermaid
+flowchart LR
+  W["Its schedule<br/>or « at » date"] --> R["A run as the owner<br/>(rights and memory)"]
+  N["« Lancer maintenant »"] --> R
+  R --> Q{"Needs<br/>a yes?"}
+  Q -->|yes| O["Waits for<br/>the owner"]
+  O --> E
+  Q -->|no| E["Ends: notification,<br/>listed in « Passages »"]
+```
 
 With the devices module, a task can also start on a **device message**
 (MQTT) instead of a time: see [business modules](business-modules.md#devices-mqtt).

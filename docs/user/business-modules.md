@@ -62,6 +62,19 @@ Its card shows each step at the top of its own conversation. Paid in
 the meantime: it stops. A send without a sure answer is reported as
 uncertain and never retried on its own.
 
+```mermaid
+flowchart TD
+  S1{"1. Still overdue?"} -->|"no, paid"| Stop["Stops"]
+  S1 -->|yes| S2["2. Prepares the mail<br/>with exact figures"]
+  S2 --> S3{"3. Your confirmation"}
+  S3 -->|"« Modifier le message »"| S3
+  S3 -->|refused| N["Not sent"]
+  S3 -->|yes| S4{"4. Reads the<br/>invoice again"}
+  S4 -->|"paid meanwhile"| Stop
+  S4 -->|"still due"| Send["Sends, records<br/>in the journal"]
+  Send -->|"no sure answer"| U["Reported uncertain,<br/>never retried"]
+```
+
 ## Routines
 
 A routine is a fixed series of **read** steps the assistant runs in one

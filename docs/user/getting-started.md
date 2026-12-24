@@ -26,6 +26,19 @@ If the page says « Pas d'accès », the account you used is not a member of
 that team: check the address with your admin, or use « Utiliser un autre
 compte ».
 
+```mermaid
+flowchart LR
+  C["Open the team's chat"] --> S["Sign-in page"]
+  C -->|"already signed in"| M
+  S --> I["Infomaniak or Google<br/>(registered, verified address)"]
+  S --> L["« Identifiant et<br/>mot de passe »"]
+  I --> M{"Member of<br/>this team?"}
+  L --> M
+  M -->|yes| OK["The team's chat"]
+  M -->|no| NO["« Pas d'accès »"]
+  NO -->|"« Utiliser un<br/>autre compte »"| S
+```
+
 Signed in once, you stay signed in: the sign-in lasts 30 days, the chat's
 session 14 days. Being removed from a team ends your access at once.
 

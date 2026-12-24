@@ -17,6 +17,15 @@ until extra credit is added.
 **Extra credit** is kept until used (it does not expire at the end of the
 month): the month's spending beyond the monthly credit comes off it.
 
+```mermaid
+flowchart TD
+  U["A model is used<br/>(answer, task, dictation, image)"] --> M{"Monthly credit<br/>left?"}
+  M -->|yes| UM["Comes off the<br/>monthly credit"]
+  M -->|no| E{"Extra credit<br/>left?"}
+  E -->|yes| UE["Comes off the extra credit"]
+  E -->|no| X["No answer until the 1st<br/>or extra credit is added"]
+```
+
 - **Admins** buy packs on the team page (« Acheter du crédit », paid by
   card through Stripe), or ask the assistant (it shows the pack and
   waits for confirmation).
