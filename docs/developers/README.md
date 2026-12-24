@@ -24,6 +24,8 @@ flowchart LR
 
 ## Pages here
 
+- [Developing wagudesk from wagudesk](self-development.md): the wagulu
+  assistant as a developer (CI runner, merge and release from the chat).
 - [Contributing](contributing.md): set up, build, test, conventions,
   where to write documentation.
 

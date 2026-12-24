@@ -66,6 +66,7 @@ if (blocks.length) {
           items: [
             { label: 'Overview', slug: 'developers' },
             'developers/contributing',
+            'developers/self-development',
             'project',
             { label: 'How wagudesk works', slug: 'map-wagudesk' },
           ],
