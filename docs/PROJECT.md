@@ -223,7 +223,12 @@ before the switch; the code is the reference).
   `LLM_API_KEY`, `LLM_VISION` (1: the model sees images), `LLM_OWN` (1:
   the team's own endpoint, `wgd byok set-endpoint`: no cost counted, tokens
   only; `GET /api/v1/me` gives `llm: {host, own}`, the chat shows « IA »
-  and the host in the sidebar; [SELF-HOSTING.md](SELF-HOSTING.md)).
+  and the host in the sidebar; [SELF-HOSTING.md](SELF-HOSTING.md)). A
+  team on its own providers (`AGENT_LLM_PROVIDERS`, `AGENT_LLM_USAGE`,
+  `LLM_KEY_<ID>`; `agent/src/providers.rs`): one client per provider, the
+  usages routed (chat, tasks list, fallback, dictation, images), no cost
+  counted, `me.llm` adds `team`, `provider`, `kind`, `model`
+  ([developers/llm-providers.md](developers/llm-providers.md)).
 - **Identity**: the gateway only. It sends `X-Wgd-User` (the login) and
   `X-Wgd-Gateway-Key` (`AGENT_GATEWAY_KEY`, ≥ 32 chars, gopass
   `<id>/agent-gateway-key`, made once by wgd). Members (login, email,

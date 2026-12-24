@@ -76,8 +76,15 @@
   const where = $derived.by(() => {
     const l = app.me?.llm
     if (!l?.host) return null
-    const name = l.host === 'openrouter.ai' ? 'OpenRouter' : l.host
     const sent = 'Vos messages, vos pièces jointes et les résultats des outils sont envoyés à'
+    // The team's own providers (configured on the team page): the chat's
+    // provider and model.
+    if (l.team) {
+      const kinds = { openrouter: 'OpenRouter', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', mistral: 'Mistral', infomaniak: 'Infomaniak', groq: 'Groq', mammouth: 'mammouth.ai', azure: 'Azure OpenAI', bedrock: 'AWS Bedrock' }
+      const name = kinds[l.kind] ?? l.host
+      return { text: `${name} · ${l.model}`, title: `${sent} ${name} (${l.host}), le fournisseur configuré par l'équipe, modèle ${l.model}. Pas de crédit wagudesk : le fournisseur facture l'équipe directement.` }
+    }
+    const name = l.host === 'openrouter.ai' ? 'OpenRouter' : l.host
     return l.own
       ? { text: `${name} (modèle de l'équipe)`, title: `${sent} ${name}, le modèle choisi par l'équipe, et à lui seul : s'il ne répond pas, rien ne part ailleurs.` }
       : { text: name, title: `${sent} ${name}, qui les transmet au fournisseur du modèle choisi pour l'équipe.` }

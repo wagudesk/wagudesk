@@ -40,6 +40,22 @@ const s = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       return res.end(JSON.stringify({ choices: [{ message: { content: `VU ${mime} ${Buffer.from(data, 'base64').length}` } }] }))
     }
+    // A team's own images provider (VISION_PROVIDER): OpenAI-compatible
+    // (Bearer team-oai-key) and Anthropic Messages (x-api-key team-anth-key);
+    // a wrong key is echoed back in the error, as some providers do.
+    if (req.method === 'POST' && req.url === '/oai/v1/chat/completions') {
+      if (req.headers.authorization !== 'Bearer team-oai-key') { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: `bad key ${req.headers.authorization}` } })) }
+      const b = JSON.parse(body), url = b.messages[1].content[1].image_url.url
+      const [, mime, data] = /^data:([^;]+);base64,(.*)$/.exec(url)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ choices: [{ message: { content: `VUO ${b.model} ${mime} ${Buffer.from(data, 'base64').length}` } }] }))
+    }
+    if (req.method === 'POST' && req.url === '/anth/v1/messages') {
+      if (req.headers['x-api-key'] !== 'team-anth-key' || req.headers['anthropic-version'] !== '2023-06-01') { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: `invalid x-api-key ${req.headers['x-api-key']}` } })) }
+      const b = JSON.parse(body), img = b.messages[0].content.find((c) => c.type === 'image')
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'text', text: `VUA ${b.model} ${img.source.media_type} ${Buffer.from(img.source.data, 'base64').length}` }] }))
+    }
     if (req.url === '/img.png') { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png) }
     if (req.url === '/moved') { res.writeHead(302, { Location: '/img.png' }); return res.end() }
     if (req.url === '/page.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<img src="/img.png">') }
@@ -312,6 +328,31 @@ r=$(call member image_read "$(jq -nc --arg u "http://127.0.0.1:$fport/big.jpg" '
 r=$(call member image_read "$(jq -nc --arg u "http://127.0.0.1:$fport/none.jpg" '{path:$u}')"); check "image_read: HTTP 404 said" "$r" '.isError and (.text | test("HTTP 404"))'
 r=$(call member image_read '{"path":"ftp://example.com/x.jpg"}'); check "image_read: other schemes refused" "$r" '.isError and (.text | test("nothing else"))'
 call member proposal_discard "$(jq -nc --arg p "$PH" '{proposal:$p}')" >/dev/null
+
+# ---- image_read through the team's own images provider (VISION_PROVIDER,
+# docs/developers/llm-providers.md): never the LLM_* endpoint, the key
+# masked in an error.
+vread() { # $1 VISION_PROVIDER, $2 VISION_API_KEY -> image_read of an attachment
+  local vp=$((port + 5)) vpid r
+  LISTEN=127.0.0.1:$vp MCP_USERS_FILE=$t/etc/users.json WORK_DIR=$t/work WWW_DIR=$t/www GIT_URL=http://127.0.0.1:$gport INTERNAL_KEY=$KEY \
+    HUGO_LOCK=$here/mcp/site/hugo-lock.toml SITE_URL=https://site.test/ PREVIEW_URL=https://preview.test/ RUST_LOG=warn \
+    ATTACH_ROOT=$t/attach LLM_API_KEY=test-key LLM_BASE_URL=http://127.0.0.1:$fport/v1 VISION_MODEL=fake VISION_PROVIDER="$1" VISION_API_KEY="$2" \
+    "$bin" >"$t/vision.log" 2>&1 &
+  vpid=$!
+  for _ in $(seq 50); do curl -sf "http://127.0.0.1:$vp/health" >/dev/null && break; sleep 0.1; done
+  local s; s=$(session "http://127.0.0.1:$vp/mcp" "$M")
+  r=$(rpc "http://127.0.0.1:$vp/mcp" "$M" "$s" image_read "$(jq -nc --arg a "$(att 5e6f7a8b-capture.png)" '{path:$a}')")
+  kill $vpid 2>/dev/null; wait $vpid 2>/dev/null
+  echo "$r"
+}
+PNGLEN=$(stat -c %s "$AT/5e6f7a8b-capture.png")
+r=$(vread "{\"id\":\"mistral\",\"kind\":\"openai-compatible\",\"url\":\"http://127.0.0.1:$fport/oai/v1\",\"model\":\"pixtral-x\"}" team-oai-key)
+check "image_read: the team's OpenAI-compatible images provider (its model, its key, a data URL)" "$r" "(.isError | not) and (.text == \"VUO pixtral-x image/png $PNGLEN\")"
+r=$(vread "{\"id\":\"claude\",\"kind\":\"anthropic\",\"url\":\"http://127.0.0.1:$fport/anth/v1\",\"model\":\"claude-eye\"}" team-anth-key)
+check "image_read: the team's Anthropic images provider (Messages, a base64 image block)" "$r" "(.isError | not) and (.text == \"VUA claude-eye image/png $PNGLEN\")"
+r=$(vread "{\"id\":\"claude\",\"kind\":\"anthropic\",\"url\":\"http://127.0.0.1:$fport/anth\",\"model\":\"claude-eye\"}" team-wrong-key)
+check "image_read: a refused key said, the key masked (answer and log)" "$r" '.isError and (.text | test("refused \\(401\\)")) and (.text | test("team-wrong-key") | not)'
+check "  not in mcp-site's log either" "{}" "$(grep -q team-wrong-key "$t/vision.log" && echo false || echo true)"
 
 # ---- several sites
 r=$(call admin site_overview '{}'); check "overview lists the sites" "$r" '(.text | test("boutique: https://boutique-site.test/")) and (.text | test("main: https://site.test/"))'
