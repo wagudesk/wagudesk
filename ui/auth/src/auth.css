@@ -263,3 +263,5 @@ td.caps { white-space: nowrap; }
   form.usages .acts .link { display: inline-block; margin: 0 12px 0 0; }
   .tiles { grid-template-columns: 1fr 1fr; }
 }
+form.usages .more-link { border: 0; background: none; padding: 2px 0; font: 600 13px var(--sans); color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+form.usages .more-link:hover { color: var(--text); }

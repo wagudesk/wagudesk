@@ -4,6 +4,7 @@
   // server, its key checked then never shown again), and for each usage a
   // provider and a model picked from the provider's own list (fetched by the
   // server with the stored key), with what the model can do.
+  import { untrack } from 'svelte'
   import { get } from './api.js'
   import { errorText, failure } from './messages.js'
   import { when } from './fmt.js'
@@ -80,8 +81,12 @@
   const server = $derived(JSON.stringify(ai.usage ?? null))
   $effect(() => {
     const u = JSON.parse(server) ?? {}
-    form = { chat: split(u.chat), images: split(u.images), dictation: split(u.dictation), fallback: split(u.fallback), tasks: (u.tasks ?? []).map(split) }
-    for (const x of [form.chat, form.images, form.dictation, form.fallback, ...form.tasks]) if (x.p) load(x.p)
+    const f = { chat: split(u.chat), images: split(u.images), dictation: split(u.dictation), fallback: split(u.fallback), tasks: (u.tasks ?? []).map(split) }
+    form = f
+    // The models of the providers in use, without making this effect depend
+    // on them (nor on the form it writes).
+    const used = [f.chat, f.images, f.dictation, f.fallback, ...f.tasks].map((x) => x.p).filter(Boolean)
+    untrack(() => used.forEach((p) => load(p)))
   })
   const ref = (x) => (x.p && x.m.trim() ? `${x.p}:${x.m.trim()}` : '')
   function choose(x, p) {
@@ -211,7 +216,7 @@
                 </tr>
                 {#if warn(need, c)}<tr class="sub"><td></td><td colspan="4"><p class="hint warn">{warn(need, c)}</p></td></tr>{/if}
               {:else}
-                <tr class="sub"><td></td><td colspan="4"><button class="link" type="button" onclick={() => form.tasks.push({ p: form.chat.p, m: '' })}>Ajouter un modèle pour les tâches</button></td></tr>
+                <tr class:sub={i > 0}><td class="who">{#if i === 0}{label}<span>{what}</span>{/if}</td><td colspan="4"><button class="link more-link" type="button" onclick={() => form.tasks.push({ p: form.chat.p, m: '' })}>Ajouter un modèle pour les tâches</button></td></tr>
               {/if}
             {/each}
           {/each}

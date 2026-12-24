@@ -11,6 +11,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startFakeCp } from './fake-cp.mjs'
 
 const t0 = Date.now()
 const log = (...a) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s`, ...a)
@@ -67,6 +68,9 @@ const llm = spawn(process.env.WGD_LLM_BIN ?? 'target/debug/wgd-llm', [], {
   stdio: ['ignore', 'inherit', 'inherit'],
 })
 
+// ---------- a fake wgd-cp: the teams' settings (tests/fake-cp.mjs) ----------
+const cp = await startFakeCp({ teams: { atelier: { admins: ['ana@atelier.example'], allowed: false }, bistrot: { admins: ['zoe@bistrot.example'], allowed: false } }, superadmins: ['boss@wagudesk.example'] })
+
 // ---------- wgd-auth ----------
 const AUTH_KEY = randomBytes(32)
 writeFileSync(join(dir, 'users.json'), JSON.stringify({
@@ -85,7 +89,7 @@ const auth = spawn(process.env.WGD_AUTH_BIN ?? 'target/debug/wgd-auth', [], {
   env: {
     ...process.env, AUTH_LISTEN: `127.0.0.1:${authPort}`, AUTH_PUBLIC_URL: AUTH, AUTH_KEY: AUTH_KEY.toString('hex'),
     AUTH_PROVIDERS: Buffer.from(JSON.stringify([{ id: 'test', name: 'Test', issuer: 'http://127.0.0.1:9', client_id: 'x', client_secret: 'y' }])).toString('base64'),
-    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, RUST_LOG: 'warn',
+    AUTH_UI_DIR: 'ui/auth/build', AUTH_USERS_FILE: join(dir, 'users.json'), LLM_URL: `http://127.0.0.1:${llmPort}`, LLM_ADMIN_KEY: ADMIN_KEY, CP_URL: cp.url, CP_KEY: cp.key, RUST_LOG: 'warn',
   },
   stdio: ['ignore', 'inherit', 'inherit'],
 })
@@ -171,6 +175,41 @@ try {
   d = await fetch(`http://127.0.0.1:${llmPort}/v1/admin/credit`, { method: 'POST', headers: { 'x-wgd-admin-key': ADMIN_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ team: 'nope', usd: 5, by: 'x' }) })
   check(d.status === 404, `unknown team: 404 (${d.status})`)
 
+  // « BYOK autorisé » (customer.toml [llm] byok) in « Réglages de l'équipe », through wgd-cp (tests/fake-cp.mjs).
+  d = (await getJ('/api/admin?team=atelier', BOSS)).v
+  check(d.team?.cp?.ai?.allowed === false && d.team.cp.superadmin === true, 'byok: the team\'s setting from wgd-cp (not allowed)', JSON.stringify(d.team?.cp?.ai).slice(0, 200))
+  j = await act('/api/admin/settings', ANA, d.token, { team: 'atelier', byok: true })
+  check(j.status === 403 && !cp.calls.some((c) => c.path === '/v1/teams/atelier/settings'), 'byok: a team admin may not turn it on')
+  j = await act('/api/admin/settings', BOSS, d.token, { team: 'atelier', byok: true })
+  const sb = cp.calls.filter((c) => c.path === '/v1/teams/atelier/settings').at(-1)?.body ?? {}
+  check(j.status === 202 && sb.byok === true && sb.by === 'boss@wagudesk.example' && cp.ai('atelier').allowed === true, 'byok: turned on by the superadmin, passed to wgd-cp', JSON.stringify(sb))
+  j = await act('/api/admin/settings', BOSS, d.token, { team: 'atelier', byok: false })
+  check(j.status === 202 && cp.calls.filter((c) => c.path === '/v1/teams/atelier/settings').at(-1)?.body?.byok === false && cp.ai('atelier').allowed === false, 'byok: turned off again')
+  if (process.env.CHROMIUM && process.env.PUPPETEER) {
+    const { default: puppeteer } = await import(process.env.PUPPETEER)
+    const browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
+    try {
+      const page = await (await browser.createBrowserContext()).newPage()
+      page.on('dialog', (dl) => dl.accept())
+      page.on('pageerror', (e) => check(false, 'browser: no error in the page', e.message))
+      await page.setViewport({ width: 390, height: 900, deviceScaleFactor: 1 })
+      await page.setCookie({ name: 'wgd_sso', value: BOSS.slice('wgd_sso='.length), url: AUTH })
+      await page.goto(AUTH + '/admin?team=atelier', { waitUntil: 'networkidle0' })
+      const label = await page.$eval('#reglages input[name=byok]', (x) => x.closest('label').textContent).catch(() => '')
+      check(/BYOK autorisé/.test(label) && !(await page.$eval('#reglages input[name=byok]', (x) => x.checked)), 'browser: « BYOK autorisé » in the team\'s settings, unchecked', label)
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'browser 390: no horizontal scroll')
+      const n0 = cp.calls.length
+      await page.click('#reglages input[name=byok]')
+      await page.click('#reglages form.settings > button[type=submit]')
+      for (let i = 0; i < 50 && !cp.calls.slice(n0).some((c) => c.path === '/v1/teams/atelier/settings'); i++) await sleep(100)
+      const s = cp.calls.slice(n0).find((c) => c.path === '/v1/teams/atelier/settings')?.body ?? {}
+      check(s.byok === true && !('name' in s) && !('modules' in s), 'browser: the box checked and saved: only byok sent', JSON.stringify(s))
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'admin-byok-phone.png'), fullPage: true })
+    } finally {
+      await browser.close()
+    }
+  }
+
   // Screenshots (light, dark, phone) to look at.
   if (process.env.CHROMIUM && process.env.PUPPETEER && process.env.SHOTS) {
     const { default: puppeteer } = await import(process.env.PUPPETEER)
@@ -189,7 +228,7 @@ try {
 } catch (e) {
   check(false, 'exception', e.stack)
 } finally {
-  auth.kill(); llm.kill(); api.close()
+  auth.kill(); llm.kill(); api.close(); cp.close()
 }
 log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)
