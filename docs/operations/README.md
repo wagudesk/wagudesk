@@ -5,6 +5,31 @@ day, most team changes are made from the web pages (superadmin page,
 team pages) through **wgd-cp** on the server; the operator's machine
 runs **`wgd`** for releases, first installs and repairs.
 
+```mermaid
+flowchart LR
+  subgraph OP["Operator's machine"]
+    wgd["wgd + gopass + Docker (builds images)"]
+  end
+  subgraph SRV["Server"]
+    edge["Edge (host Caddy, 80/443)"]
+    cp["wgd-cp (systemd, vault)"]
+    central["wgd-auth + wgd-llm (one per server)"]
+    stacks["One stack per team: gateway, agent, Postgres, MCP servers"]
+  end
+  wgd -- "ssh: images, stack/, wgd commands" --> cp
+  edge --> central
+  edge --> stacks
+  central -- "page actions" --> cp
+  cp -- "docker compose, edge" --> stacks
+  stacks -- "model calls" --> OR(["OpenRouter"])
+  central -. "payments" .-> ST(["Stripe"])
+  stacks -. "repositories" .-> GH(["GitHub"])
+  SRV -. "nightly, encrypted" .-> S3(["S3 backups"])
+```
+
+*Who talks to whom. Details: [technical reference §2](../PROJECT.md#2-architecture)
+and [Control plane design](../CONTROL-PLANE.md).*
+
 ## Pages here
 
 - [Configuration](configuration.md): `wagudesk.toml` (the control plane)

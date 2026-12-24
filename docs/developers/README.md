@@ -6,6 +6,22 @@ servers), two SvelteKit apps (the chat page, the sign-in pages), the
 per-team stack (Docker Compose, Caddy), the workspace template and the
 tests.
 
+What each part of the repository becomes:
+
+```mermaid
+flowchart LR
+  CP["cp/"] --> WGD["wgd (operator) = wgd-cp (wgd serve, server)"]
+  SH["stack/shards.toml"] -- "wgd images gen" --> DF["build/Dockerfile, stack/images.yml"]
+  DF --> IA["image agent: agent/ + ui/ + stack/skills/ + VM"]
+  DF --> IM["image mcp: mcp/site, git, compta, mail, dns, llm"]
+  DF --> IC["image central: stack/auth/ + ui/auth/, stack/llm/"]
+  RN["runner/"] --> IR["image vm-runner"]
+  LS["lib/secrets/"] -. "used by" .-> IA & IM
+  TPL["template/workspace/"] -- "wgd publish-template" --> GHT(["GitHub workspace-template → ws-ID"])
+  DOC["docs/ + docs-site/"] -- "wgd docs" --> DS(["docs.domain"])
+  TS["tests/"] -. "run against stacks" .-> IA
+```
+
 ## Pages here
 
 - [Contributing](contributing.md): set up, build, test, conventions,

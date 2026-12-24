@@ -13,6 +13,20 @@ A change to `wagudesk.toml` reaches a team at its next deploy (or
 when an admin or the superadmin acts on a page; by hand, commit and run
 `wgd deploy <team>`.
 
+```mermaid
+flowchart LR
+  WT["wagudesk.toml (wagudesk repo)"] --> W["wgd (operator) / wgd-cp (server copy, + [server])"]
+  P["Team page, superadmin page"] -- "commit, author = who acted" --> CT
+  H["By hand: edit + commit"] --> CT["customer.toml (ws-team repo)"]
+  CT --> W
+  S["Secrets: gopass / server vault"] --> W
+  W -- "deploy renders" --> F["customer.env, secrets.env, members.json, users.json, persona"]
+  F --> ST["The team's stack (containers re-read or recreated)"]
+```
+
+*Neither file holds a secret: wgd reads secrets from gopass or the vault
+when it renders the stack's files.*
+
 ## `wagudesk.toml`
 
 | Section | Keys | What |

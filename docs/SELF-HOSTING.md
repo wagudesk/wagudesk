@@ -83,6 +83,21 @@ printf '%s\n' '<key>' 'url: http://10.8.0.5:11434/v1' 'model: qwen3:14b' \
 Before saving anything, `wgd` checks
 (`cp/src/endpoint_check.rs`):
 
+```mermaid
+flowchart TD
+  S["wgd byok ID set-endpoint (key, url, model on stdin)"] --> M{"GET /models: answers, key accepted, model listed?"}
+  M -- no --> R["refused: nothing saved (reason, list of models)"]
+  M -- yes --> T{"test tool ping: called?"}
+  T -- no --> R
+  T -- yes --> I{"small red image: says red?"}
+  I -- yes --> V1["vision: yes"]
+  I -- no --> V0["vision: none (images go nowhere)"]
+  V1 --> K["vault ID/llm/endpoint"]
+  V0 --> K
+  K --> A["customer.env: LLM_BASE_URL, LLM_MODEL, VISION_MODEL, LLM_OWN=1; agent, mcp-site, mcp-llm recreated"]
+  A -. "applying fails" .-> B["old setting back"]
+```
+
 1. `GET /models`: the endpoint answers and accepts the key; if it lists
    its models, the chosen model must be among them (otherwise: the list is offered).
 2. A call with a test tool (`ping`): the model must call it.

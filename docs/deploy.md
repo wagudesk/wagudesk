@@ -120,6 +120,23 @@ wgd --debug release --teams wagulu    # wgd-cp, wgd-auth, then only these teams
 wgd --debug eager-release             # everything, changed or not (wgd-cp reinstalled and restarted too)
 ```
 
+```mermaid
+flowchart TD
+  B["Build here: wgd for the server, the stack's images"] --> C{"wgd-cp: binary, config or unit changed?"}
+  C -- yes --> C1["install, restart, /health"] --> A
+  C -- no --> A
+  A["wgd-auth: auth up --remote, /login and /health/cp answer"] --> D["docs site (if [docs] enabled and changed)"]
+  D --> T["each team, one at a time: deploy (ship missing image tags), ready, site and chat answer"]
+  T --> S["summary: changed, checked, times"]
+  C1 -. "a check fails" .-> X["stop: later steps not run"]
+  A -. "a check fails" .-> X
+  T -. "a check fails" .-> X
+```
+
+*A step whose stamp is unchanged is skipped, but its checks still run.
+The server never builds: images are built here and only missing tags
+are sent.*
+
 1. **wgd-cp**: wgd built here for the server; when the binary, the
    server's `wagudesk.toml` or the systemd unit differ from the server's,
    they are installed and wgd-cp restarted (refused while it runs a task:

@@ -98,6 +98,27 @@ DNS.
 One **stack per customer** (its own network, database, agent, MCP
 servers, bearers). The MCP servers are reachable only inside the stack.
 
+The same, as a diagram of the public names and the shared services
+(two teams shown):
+
+```mermaid
+flowchart LR
+  I(["Internet"]) --> E["Public edge (host Caddy)"]
+  E -- "ID.domain, preview-ID" --> W["www/live, www/preview (static files)"]
+  E -- "auth.domain" --> AU["wgd-auth .250"]
+  E -- "auth.domain/stripe/events" --> LL["wgd-llm .251"]
+  E -- "chat-ID.domain" --> G1
+  E -- "chat-ID2.domain" --> G2
+  subgraph S1["stack wagudesk-ID"]
+    G1["gateway .10"] --> A1["agent"] --> M1["MCP servers"]
+  end
+  subgraph S2["stack wagudesk-ID2"]
+    G2["gateway .10"] --> A2["agent"] --> M2["MCP servers"]
+  end
+  G1 & G2 -. "forward_auth /verify" .-> AU
+  M1 & M2 -. "mcp-llm: credit, model" .-> LL
+```
+
 ## 3. Repository layout
 
 | Path | What |
@@ -166,6 +187,23 @@ read-only as its seed), gateway dir (`/etc/caddy/customer`), MCP users dir
 (`MCP_DIR` -> `/etc/wgd`), the agent's files (`AGENT_DIR` ->
 `/etc/wgd-agent`) and persona (`PERSONA_DIR` -> `/etc/wgd/persona`).
 Directories, not files, are mounted where wgd replaces files atomically.
+
+```mermaid
+flowchart LR
+  ED["edge (local) / public edge"] --> GW["gateway .10"]
+  GW -- "X-Wgd-User + gateway key" --> AG["agent :3000"]
+  AG --> PG[("postgres (TLS)")]
+  AG -- "member's bearer" --> MS["mcp-site .11, mcp-compta .14, mcp-git .15, mcp-mail .16, mcp-dns .17, mcp-llm .18"]
+  VR["vm-runner (module runner)"] -- "WebSocket /vm/runner" --> AG
+  PKI["pki (one-shot)"] -. "certs, volume pki" .-> PG
+  PKI -. "certs" .-> MS
+  AG --- AT[("volume attach")]
+  AT -. "read-only (mcp-site)" .- MS
+  MS --- RP[("bind: repos, MCP users dir")]
+```
+
+*Network `172.30.<n>.0/24`; the agent, Postgres and vm-runner by name
+only. Of this stack, the edge reaches only the gateway.*
 
 ### Agent container (`agent/`)
 
@@ -1092,6 +1130,28 @@ picker). The user is read from `userinfo` with the access token; only an
 session: values are HMAC-signed (`<prefix>/auth/key`), each with its kind;
 the only state is the list of signed-out cookies (below).
 
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant G as Gateway (chat-ID)
+  participant A as wgd-auth (auth.domain)
+  participant P as Provider (Infomaniak, Google)
+  B->>G: GET chat page, no wgd_session
+  G->>A: forward_auth /verify
+  A-->>B: 302 /login?rd=chat URL
+  B->>P: sign in (code + PKCE)
+  P-->>A: /callback/p: verified email
+  A-->>B: wgd_sso cookie (auth.domain only), then /go
+  A->>A: /go: is this email on the team?
+  A-->>B: 302 chat-ID/__wgd/auth/callback?ticket (60 s, once)
+  B->>G: ticket
+  G-->>B: wgd_session (chat host only)
+  B->>G: every later request
+  G->>A: /verify: cookie valid, email still on the team?
+  A-->>G: X-Wgd-User: login
+  G->>G: to agent:3000 with X-Wgd-User + gateway key
+```
+
 - **Flow**: chat page without a session -> the gateway's `forward_auth`
   asks wgd-auth `/verify` -> 302 to `auth.<domain>/login?rd=<chat URL>`
   (script requests: 401) -> provider -> `/callback/<p>` sets `wgd_sso`
@@ -1228,6 +1288,24 @@ Rules: secrets go to children by environment or stdin, never argv, never
 printed. **`gopass cat` with a non-terminal stdin WRITES stdin into the
 secret**: every gopass read uses stdin `/dev/null` (`util::Cmd::null_stdin`). Multi-line secrets are read
 with `gopass cat` (`gopass show -o` returns the first line only).
+
+### Where each secret goes
+
+```mermaid
+flowchart LR
+  GP["gopass (operator machine)"] -- "wgd secrets migrate, stdin over ssh" --> V["server vault (age, wgd-cp)"]
+  TP["Team page « Secrets de l'équipe »"] -- "wgd-auth → wgd-cp" --> V
+  V -- "deploy, team-secret" --> SE["secrets.env, members.json (0600)"]
+  V -- "connect-mcp" --> UJ["mcp/users.json: SHA-256 of bearers"]
+  SE -- "mail, DNS, Dolibarr" --> MCP["the MCP server concerned"]
+  SE -- "LLM key, bearers" --> AG["wgd-agent"]
+  UJ --> MCP
+  AG -- "member's bearer" --> MCP
+```
+
+*The agent holds each member's MCP bearer, never a customer credential;
+the MCP servers store only the bearers' SHA-256. Paths and rules:
+above, and [CONTROL-PLANE.md §4](CONTROL-PLANE.md#4-secrets).*
 
 ### Files
 
@@ -1409,6 +1487,20 @@ an offline recovery key of the operator).
     `backup <id>: ok <object> <size> in <s>s, <n> kept, <m> pruned`, or
     `backup <id>: FAILED (<step>)` at priority err. One team's failure
     does not stop the others, and the unit fails.
+```mermaid
+flowchart LR
+  T["wagudesk-backup.timer (daily)"] --> R["backup.sh, per team"]
+  R --> D["pg_dump + attach volume + customers/ID/"]
+  D --> Z["tar → zstd → age (team's public key + recipients)"]
+  Z -- "rclone rcat, then checked" --> S3[("S3 bucket")]
+  S3 --> PR["prune: daily, weekly, monthly"]
+  S3 -- "wgd backup restore" --> OP["operator's machine: decrypt with gopass key"]
+  OP -- "--apply --remote: plain archive over SSH" --> RS["restore.sh on the server"]
+```
+
+*The private key never goes to the server: it decrypts on the operator's
+machine.*
+
 - **Restore** (`wgd backup restore <id> <latest|name|start of a name>`):
   - Download and decryption happen on the operator's machine. The key
     comes from gopass (or `--identity <file>`) and goes into a 0700 temp
@@ -2088,6 +2180,24 @@ code = false`.
     (`_meta` `agent-tool-call-request-id`); the vm server looks it up, for
     the bearer's login only. A direct call on `/mcp/vm` (even with a
     made-up id) has no thread: `vm_get` refuses it.
+- **Which machine runs a `vm_*` call** (browser or server, docs/BACKGROUND.md §6, §6b):
+
+  ```mermaid
+  flowchart TD
+    C["vm_* call"] --> K{"task kind?"}
+    K -- "scheduled, background" --> SV
+    K -- chat --> O{"runner_chat on?"}
+    O -- no --> BR
+    O -- yes --> H{"conversation's machine (or member's default)"}
+    H -- "« Navigateur »" --> BR["bridge /vm/bridge → member's tab → VM in the browser (OPFS disk)"]
+    H -- server --> SV["/vm/runner → vm-runner → VM on the server (file disk)"]
+    BR --> W["agent's WISP /vm/wisp/"]
+    SV --> W
+    W -- "public addresses" --> NET(["Internet"])
+    W -- "git.internal:80" --> GIT["mcp-git"]
+    W -. "private ranges, port 25, own names" .-x X["refused"]
+  ```
+
 - **Background jobs**: `vm_exec_background(description, command, outpath?,
   timeout_s=300 (≤ 3600), filter?, cwd?)` starts `setsid timeout bash -c`
   with every fd redirected (returns at once), state in
@@ -2404,6 +2514,26 @@ The team's LLM is an OpenRouter key per team (`wgd llm`, §8). Two pieces:
   wgd-llm's env file; without them wgd-llm sells nothing (503, said so).
   The operator keeps OpenRouter's balance funded: a key's limit only
   allows spending from wagudesk's prepaid OpenRouter credit.
+
+  Buying a pack from the chat, end to end:
+
+  ```mermaid
+  sequenceDiagram
+    participant AD as Admin (chat)
+    participant M as mcp-llm
+    participant L as wgd-llm
+    participant S as Stripe
+    participant O as OpenRouter
+    AD->>M: llm_add_credit (pack), then the confirmed second call
+    M->>L: POST /v1/checkout {pack} (team's service key)
+    L->>S: Checkout Session (CHF, one hour)
+    L-->>AD: payment link (session kept as pending)
+    AD->>S: pays
+    S->>L: thin event via auth.domain/stripe/events
+    L->>S: read the session back: paid, exact amount?
+    L->>O: key limit = monthly amount + extra left (management key)
+    Note over AD,O: the agent's next turns use the team's key and preset @preset/wagudesk-team-ID
+  ```
 - **Superadmin page** (`auth.<domain>/admin`, `ui/auth`, data from `GET /api/admin`): a panel
   on the left lists the teams (credit left, a coloured dot when low or out)
   and totals (used this month, credit left, Stripe sales, members); one team
