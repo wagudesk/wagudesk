@@ -31,7 +31,7 @@ use uuid::Uuid;
 /// The built-in tools only a parent has (a sub-agent starts none, and
 /// suggests no skill: its parent sees the whole task; merges no pull
 /// request: merge.rs).
-pub const PARENT_ONLY: &[&str] = &["task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "procedure_start", "github_pr_merge"];
+pub const PARENT_ONLY: &[&str] = &["task_start", "task_status", "task_wait", "task_cancel", "skill_suggest", "procedure_start", "github_pr_merge", "wagudesk_release"];
 
 /// What a sub-agent gives back per answer, and in all for one call.
 const ANSWER_MAX: usize = 8_000;

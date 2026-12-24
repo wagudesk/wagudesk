@@ -32,6 +32,7 @@ const TOOLS = {
   llm_usage: 'Crédit IA', llm_models: 'Modèles', llm_use_model: 'Changement de modèle', llm_add_credit: 'Achat de crédit',
   list_tools: 'Liste des outils', task_history: 'Tâches passées', conversation_search: 'Recherche dans les conversations', http_fetch: 'Lecture web', improvement_note: 'Idée d\'amélioration',
   skill_suggest: 'Suggestion de skill',
+  wagudesk_release: 'Mise en production de wagudesk', wagudesk_release_status: 'Suivi de la mise en production',
   github_pr_open: 'Ouverture d\'une pull request', github_pr_status: 'Suivi d\'une pull request', github_pr_merge: 'Merge d\'une pull request',
   browser_open: 'Navigation', browser_handover: 'Main donnée à la personne', browser_close: 'Fermeture du navigateur',
   procedure_start: 'Procédure de relance',
@@ -138,6 +139,21 @@ export function procedureId(call, result) {
   if (!/^(?:agent__)?procedure_start$/.test(call?.name ?? '') || !result?.ok) return null
   return /^Procedure started: ([0-9a-f-]{36})\./.exec(result.text || '')?.[1] ?? null
 }
+
+/** A release of wagudesk (agent/src/release_tool.rs): wagudesk_release
+ *  started (`Release started: …`) or wagudesk_release_status that found a
+ *  run (`Release of <short> (commit <sha>)…`): {commit}; else null (refused,
+ *  no run yet: a tool line). */
+export function releaseOf(call, result) {
+  if (!/^(?:agent__)?wagudesk_release(_status)?$/.test(call?.name ?? '') || !result?.ok) return null
+  const text = result.text || ''
+  if (!/^Release (started:|of )/.test(text)) return null
+  const commit = /\(commit ([0-9a-f]{40})\)/.exec(text)?.[1] ?? (typeof call.args?.commit === 'string' && /^[0-9a-f]{40}$/.test(call.args.commit) ? call.args.commit : null)
+  return commit ? { commit } : null
+}
+
+/** Whether a call releases wagudesk (its gate shows the server's preview). */
+export const opensRelease = (name) => /^(?:agent__)?wagudesk_release$/.test(name ?? '')
 
 /** Whether a call opens a pull request (its gate shows a preview). */
 export const opensPr = (name) => /^(?:agent__)?github_pr_open$/.test(name ?? '')

@@ -158,6 +158,66 @@ Default choices, to confirm:
 - The assistant follows the run (`github_pr_status`-like card: steps and
   result) and reports.
 
+**Done (2026-12-24)**: tools `wagudesk_release` / `wagudesk_release_status`
+(agent `release_tool.rs`, the gate's preview `ReleasePreview.svelte`, the
+card `ReleaseRun.svelte`), `.github/workflows/release.yml`, `wgd release
+--server` and its helper (`cp/src/release.rs`, `wgd server install
+release`); tests in `tests/agent.mjs` (L4) and `tests/cp.mjs`. Reference:
+docs/PROJECT.md (« wagudesk released from the chat », and the wgd command
+`release --server`). Left: the operator's steps below, and the first real
+release on the server.
+
+How the release on the server is protected: the runner runs the CI of
+every branch, including the branches the assistant pushes, so its user
+must not be able to release by itself. It may run one command as wgd-cp's
+user, the root-owned helper `/usr/local/lib/wagudesk/wgd-release <commit>
+<run id>`, which runs the wgd **already installed** for wgd-cp (never a
+binary the runner built). That wgd asks GitHub, with the server's own
+token, whether the run is the workflow `release.yml` in progress on
+`main` for that commit, fetches `main` itself and refuses a commit that
+is not on it. A job of another workflow calling the helper is refused.
+
+Default choices, to confirm:
+
+- The release workflow does not build wgd: the release runs the wgd
+  installed on the server (above). A new release logic is used from the
+  release after the one that installs it. The very first time, the
+  operator runs `wgd release` from their machine (it installs a wgd that
+  knows `--server`), then `wgd server install release`.
+- The commit in production is the newest **successful** run of
+  `release.yml` (its run name `release <sha>`). A release from the
+  operator's machine is not seen there: the preview then says
+  « inconnu ».
+- The preview names the steps (wgd-cp, wgd-auth, the docs, each team
+  deployed on the server) but not the teams by name: the agent cannot see
+  the server's list. The job's summary on GitHub lists them.
+- The docs step runs only if the server has `npm`, else it says so (the
+  operator runs `wgd docs`).
+- The release tools are listed only for a superadmin (not shown to other
+  members), and `wagudesk_release` is never a sub-agent's.
+- The workflow's own check runs (job `release`) are left out of a
+  commit's checks, so a failed release does not block the next one.
+- Builds of a server release happen in the server's Docker daemon, which
+  the runner's systemd caps do not cover (only the processes of the job
+  are capped). To watch on the first releases.
+
+What the operator does once (none of it is done by the code):
+
+1. `[release] runner_user = "<the runner's Unix user>"` (default
+   `gh-runner`, the user `wgd ci install` makes) and, if needed, `repo = "owner/name"` (default
+   `<[github] org>/wagudesk`) in the operator's `wagudesk.toml`; `wgd
+   server install config` (the server's copy), then `wgd release` (a wgd
+   with `--server` on the server), then `wgd server install release`
+   (the helper, and `/etc/sudoers.d/wgd-release`, checked by `visudo`).
+2. The server's GitHub token (`[github] token_gopass`, in the server's
+   vault) gets **Actions: read** and **Contents: read** on the wagudesk
+   repository (it checks the run and fetches `main`).
+3. On GitHub, the repository variable `WGD_CP_USER` = wgd-cp's Unix user
+   (the SSH user), used by `release.yml` for `sudo -u`.
+4. The wagudesk GitHub App's permission **Actions: read and write** for
+   the agent's token (Lot 3 adds it in `cp/src/gh_app.rs` for teams with
+   `[agent] develop`), accepted by the organisation.
+
 ## Safety
 
 - Nothing reaches `main` or production without a person's explicit yes

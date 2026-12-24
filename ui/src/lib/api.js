@@ -65,6 +65,9 @@ export const api = {
   github: () => call('GET', '/github'),
   githubAllow: (name, on) => call(on ? 'PUT' : 'DELETE', `/github/repos/${encodeURIComponent(name)}`),
   githubPr: (repo, branch) => call('GET', `/github/pr?${new URLSearchParams({ repo, branch })}`),
+  // wagudesk put in production (agent/src/release_tool.rs): the gate's preview, the run's card.
+  releasePreview: (commit) => call('GET', `/release/preview?${new URLSearchParams({ commit })}`),
+  releaseRun: (commit) => call('GET', `/release/run?${new URLSearchParams({ commit })}`),
   // The gate's preview of a merge (agent/src/merge.rs): what GitHub says now.
   githubMerge: (repo, number) => call('GET', `/github/merge?${new URLSearchParams({ repo, number: String(number) })}`),
   // Trajectories for the evaluation of models (agent/src/trajectory.rs, docs/BACKLOG.md 24):

@@ -171,7 +171,7 @@ pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
     let tool = short(name).to_string();
     // A mail draft: nothing is sent and nothing asks, but it lands in a
     // mailbox, maybe one the team shares (journaled since 2026-12-12).
-    if !["mail_draft", "github_pr_open", "github_pr_merge"].contains(&tool.as_str()) && !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
+    if !["mail_draft", "github_pr_open", "github_pr_merge", "wagudesk_release"].contains(&tool.as_str()) && !DEFAULT_ASK.iter().chain([&WEB_RULE]).any(|r| asks(r, name, args)) {
         return None;
     }
     let a = args;
@@ -258,6 +258,11 @@ pub fn entry(name: &str, args: Option<&Map<String, Value>>) -> Option<Entry> {
             }
             ("github", "Ouverture d'une pull request", t, s("branch"))
         }
+        // wagudesk itself (release_tool.rs): the commit put in production.
+        "wagudesk_release" => {
+            let c = or("commit", "?");
+            ("github", "Mise en production", format!("wagudesk, commit {}", c.chars().take(7).collect::<String>()), s("commit"))
+        }
         "github_pr_merge" => {
             let sha: String = or("sha", "?").chars().take(12).collect();
             ("github", "Merge d'une pull request", format!("dépôt {}, pull request #{} · commit {sha}", or("repo", "?"), or("number", "?")), s("number").map(|n| format!("#{n}")))
@@ -288,6 +293,8 @@ fn success_prefixes(tool: &str) -> Option<&'static [&'static str]> {
         "llm_use_model" | "llm_add_credit" => &["Done:", "Payment page"],
         // Opened now, or the one already open (said in the first line).
         "github_pr_open" => &["Pull request #"],
+        // The workflow started (its run follows on the card).
+        "wagudesk_release" => &["Release started:"],
         "github_pr_merge" => &["Merged pull request #"],
         // Any answer: the request was made (its HTTP status is in it).
         "http_fetch" => return None,
@@ -853,6 +860,11 @@ mod tests {
         assert_eq!((s, d.as_str()), ("executed", "Pull request #7 (draft, opened now): https://github.com/o/r/pull/7 — Repository outils (o/r): wagu/x → main"));
         assert_eq!(outcome("github_pr_open", Ok((true, "`main` is the base branch of `outils`"))).0, "failed");
         assert!(super::KINDS.contains(&"github"));
+        let r = entry("agent__wagudesk_release", Some(&a(json!({"commit": "0123456789abcdef0123456789abcdef01234567"})))).unwrap();
+        assert_eq!((r.kind, r.action.as_str(), r.target.as_str()), ("github", "Mise en production", "wagudesk, commit 0123456"));
+        assert!(entry("agent__wagudesk_release_status", None).is_none());
+        assert_eq!(outcome("wagudesk_release", Ok((false, "Release started: commit 0123456 (« x », A) on main\nRelease of 0123456"))).0, "executed");
+        assert_eq!(outcome("wagudesk_release", Ok((true, "not released: this commit is not on `main`"))).0, "failed");
         // Lot 3 of self-development: a merge, always journaled.
         let m = entry("agent__github_pr_merge", Some(&a(json!({"repo": "outils", "number": 4, "sha": "0123456789abcdef0123456789abcdef01234567"})))).unwrap();
         assert_eq!((m.kind, m.action.as_str(), m.target.as_str(), m.reference.as_deref()), ("github", "Merge d'une pull request", "dépôt outils, pull request #4 · commit 0123456789ab", Some("#4")));

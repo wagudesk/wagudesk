@@ -13,6 +13,10 @@
 //!   (the same user as the commands over SSH: the files under /opt/wagudesk
 //!   keep one owner).
 //!
+//! - `release`: the CI runner's release on the server (cp/src/release.rs):
+//!   /usr/local/lib/wagudesk/wgd-release and one sudoers line letting the
+//!   runner's user (`[release] runner_user`) run it as the SSH user.
+//!
 //! Between them, by hand: `ssh <server> wgd secrets init --operator age1…`
 //! (the server's key into /etc/wagudesk/vault-key) and `wgd secrets migrate`.
 //!
@@ -244,10 +248,12 @@ pub fn install(ctx: &Ctx, step: &str) -> Result<()> {
         "binary" => binary(ctx),
         "config" => config(ctx),
         "service" => service(ctx),
+        // The CI runner's release (cp/src/release.rs): its helper and sudoers line.
+        "release" => crate::release::install_helper(ctx, &ssh_user(ctx)?),
         "show" => {
             print!("# {}/wagudesk.toml\n{}\n# /etc/systemd/system/{UNIT}.service (User: the SSH user)\n{}", ctx.cfg.deploy.cp_root, server_toml(ctx)?, unit("<ssh user>"));
             Ok(())
         }
-        _ => bail!("step: show, binary, config or service"),
+        _ => bail!("step: show, binary, config, service or release"),
     }
 }
