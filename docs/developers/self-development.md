@@ -118,9 +118,8 @@ organisation accepts them (Lot 1), then sets `develop = true` in
 wagulu's `customer.toml`.
 
 Default choices, to confirm:
-- Who may merge: an **admin of the team** (as asked for this lot), not
-  only a wagudesk superadmin as the Decisions table says; to tighten to
-  superadmins, `merge.rs` `tool_merge` would check `app.superadmins`.
+- Who may merge: an admin of the team who is also a wagudesk superadmin
+  (`merge.rs` `tool_merge`), as the Decisions table says.
 - `sha` is a third argument of the tool (the full head commit from
   `github_pr_status`), so that the person approves that exact commit.
 - Only merges into the repository's default branch, from a branch of

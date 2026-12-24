@@ -4318,7 +4318,7 @@ tools = ["search"]
   check((await call('GET', '/api/v1/me')).json?.develop === false && (await call('GET', '/api/v1/github/merge?repo=outils&number=1')).status === 409, 'L3: a team that does not develop: develop false, no merge preview')
   writeFileSync(join(dir, 'g13-token'), `${g13Token}\n`)
   agent.kill(); await sleep(400)
-  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_GITHUB_TOKEN_FILE: join(dir, 'g13-token'), AGENT_GITHUB_API: `http://127.0.0.1:${g13Gh.address().port}`, AGENT_DEVELOP: 'on' })
+  await startAgent({ GIT_URL: `http://127.0.0.1:${git.address().port}`, INTERNAL_KEY: GKEY, AGENT_MAX_SUBS: '3', AGENT_GITHUB_TOKEN_FILE: join(dir, 'g13-token'), AGENT_GITHUB_API: `http://127.0.0.1:${g13Gh.address().port}`, AGENT_DEVELOP: 'on', AGENT_SUPERADMINS: 'boss@x.example, Max@Atelier.example, ana@atelier.example' })
   check((await call('GET', '/api/v1/me')).json?.develop === true, 'L3: AGENT_DEVELOP=on: /me says develop')
   await call('PUT', '/api/v1/github/repos/outils', 'ana')
   const l3Pr = g13Pulls[0], l3Sha = l3Pr.head.sha

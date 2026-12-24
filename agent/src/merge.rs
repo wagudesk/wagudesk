@@ -12,7 +12,8 @@
 //!   head commit), never the model's words; `sha` is part of the call the
 //!   person approves: the merge happens only if the head is still that
 //!   commit.
-//! - Refused unless: the member is an admin of the team; the repository is
+//! - Refused unless: the member is an admin of the team and a wagudesk
+//!   superadmin; the repository is
 //!   authorised for pull requests (github.rs); the pull request is open,
 //!   into the repository's default branch, from a branch of the same
 //!   repository (not a fork), not from a protected branch; its head is
@@ -271,10 +272,12 @@ pub async fn tool_merge(app: &App, who: &crate::Member, repo: &str, number: u64,
         return Err(fail(no("merging pull requests is not turned on for this team", "la fusion de pull requests n'est pas activée pour cette équipe")));
     }
     let g = active(app).ok_or_else(off)?;
-    if !is_admin(who) {
+    // A wagudesk superadmin who is also an admin of the team (design:
+    // docs/developers/self-development.md, the merge and the release).
+    if !is_admin(who) || !app.superadmins.iter().any(|e| e.eq_ignore_ascii_case(&who.email)) {
         return Err(fail(no(
-            format!("{} is not an admin of the team: merging a pull request is an admin's act; not merged", who.login),
-            "seul·e une admin de l'équipe peut fusionner une pull request : rien n'a été fusionné",
+            format!("{} is not a wagudesk superadmin admin of this team: merging a pull request is a superadmin's act; not merged", who.login),
+            "seul·e une superadmin de wagudesk (admin de l'équipe) peut fusionner une pull request : rien n'a été fusionné",
         )));
     }
     let sha = sha.trim();

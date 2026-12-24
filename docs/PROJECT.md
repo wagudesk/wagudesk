@@ -422,8 +422,8 @@ before the switch; the code is the reference).
   (`MergePreview.svelte`, `GET /api/v1/github/merge?repo&number`:
   repository, title, `head → base`, files, commits, checks, the exact
   head commit, why it would be refused, the named `sha` compared with
-  GitHub's head). Refused, after the yes too, unless: the member is an
-  admin of the team; the repository is authorised for pull requests; the
+  GitHub's head). Refused, after the yes too, unless: the member is an admin of the team
+  and a wagudesk superadmin; the repository is authorised for pull requests; the
   pull request is open, into the default branch, from a branch of the
   same repository that is not protected; its head is still `sha`; every
   check run and commit status passed (none failing or pending; none at
