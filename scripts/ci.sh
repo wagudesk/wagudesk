@@ -140,7 +140,7 @@ run_suite() {
       nixsh nixpkgs#nodejs nixpkgs#openssl -c timeout 300 node tests/shot.mjs ;;
     agent) { need_build && need_ui && need_puppeteer; } || return 1
       WGD_AGENT_BIN=target/debug/wgd-agent AGENT_UI_DIR=ui/build SHOTS=$LOGS/shots \
-        nixsh nixpkgs#nodejs nixpkgs#postgresql -c node tests/agent.mjs ;;
+        nixsh nixpkgs#nodejs nixpkgs#postgresql nixpkgs#jq nixpkgs#curl -c node tests/agent.mjs ;;
   esac
 }
 
