@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# The runner's unit is capped at 2 GiB and 2 CPUs, but cargo sees the
+# machine's 4 cores: 4 rustc at once went past the cap (wgd-agent's rustc
+# OOM-killed, 2026-12-25). Two at a time, as many as the CPU quota.
+env:
+  CARGO_BUILD_JOBS: 2
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
