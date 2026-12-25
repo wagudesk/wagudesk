@@ -19,9 +19,9 @@ use anyhow::{Context, Result};
 use std::fs;
 
 /// customer.env keys only the previous agent read (its secrets' master key,
-/// its WebUI token): dropped from the portable part (`stack-env`, the
+/// its WebUI token, its container address): dropped from the portable part (`stack-env`, the
 /// server's customer.env written by deploy).
-pub const ENV_KEYS: [&str; 2] = ["IRONCLAW_MASTER_KEY", "IRONCLAW_WEBUI_TOKEN"];
+pub const ENV_KEYS: [&str; 3] = ["IRONCLAW_MASTER_KEY", "IRONCLAW_WEBUI_TOKEN", "IRONCLAW_IP"];
 
 /// Whether a customer.env line is one of ENV_KEYS.
 pub fn is_legacy_line(line: &str) -> bool {
