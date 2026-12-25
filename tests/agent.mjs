@@ -5853,7 +5853,7 @@ tools = ["search"]
       await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
       await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: scheme }])
       await page.goto(BASE + path, { waitUntil: 'domcontentloaded' })
-      await sleep(1500) // the page keeps a stream open: never idle
+      await sleep(Number(process.env.OPEN_PAUSE_MS || 1500)) // the page keeps a stream open: never idle (the CI runner: longer, scripts/ci.sh)
       return page
     }
     const shot = (page, name) => snap(page, join(process.env.SHOTS, `${name}.png`))
@@ -6125,6 +6125,7 @@ tools = ["search"]
     await shot(s08Phone, 'search-phone')
     // Backlog 18 (#20): a routine's card opens on its report, with the CSV to download; a stop reads as an error.
     const i20p = await open('ana', 1280, `/t/${i20Th}`)
+    await i20p.waitForFunction(() => [...document.querySelectorAll('.tool .label')].filter((l) => l.textContent === 'Routine').length >= 2, { timeout: 10000 }).catch(() => {})
     const i20Ui = await i20p.evaluate(() => [...document.querySelectorAll('.tool')].map((t) => ({ state: t.dataset.state, label: t.querySelector('.label')?.textContent, pre: t.querySelector('.detail pre')?.textContent ?? null, dl: t.querySelector('a.dl')?.textContent.trim() ?? null })).filter((t) => t.label === 'Routine'))
     check(i20Ui.some((t) => t.state === 'ok' && /2026-11-20 \| 2 \| 1500\.10 \| 700\.20/.test(t.pre || '') && /Télécharger factures-echues-par-echeance\.csv/.test(t.dl || '')) && i20Ui.some((t) => t.state === 'error' && /arrêtée à l'étape 1/.test(t.pre || '') && !t.dl),
       'browser: a routine\'s card open on its report and its CSV; a stopped one an error, no file', i20Ui.map((t) => ({ ...t, pre: t.pre?.slice(0, 120) })))
