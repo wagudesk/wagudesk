@@ -6005,6 +6005,8 @@ tools = ["search"]
     await shot(tphone, 'tasks-scheduled-phone')
     // 2C: a task's thread that ended opens on its report (the run folded); 9C: the panel lists the run's steps.
     const rp = await open('ana', 1280, `/t/${TBUSY}`)
+    // A slower machine (the CI runner) is still loading the thread after open's pause.
+    await rp.waitForFunction(() => /Compte rendu/.test(document.body.innerText), { timeout: 10000 }).catch(() => {})
     body = await rp.evaluate(() => document.body.innerText)
     check(/Compte rendu/.test(body) && /Relevé sans publier/.test(body) && /1 action · 1 en échec/.test(body) && !(await rp.$('.tool')), 'browser: a scheduled run that ended opens on its report (final answer, actions), the run folded', body.slice(0, 700))
     await shot(rp, 'report')
@@ -6077,6 +6079,7 @@ tools = ["search"]
     check(await click(tf, 'Conversations') && (await ended()).includes('Compare A et B') && !before.includes('Compare A et B'), 'browser: « Tâches » shows the tasks by default, the conversations on demand', [before.slice(0, 8), (await ended()).slice(0, 8)])
     // Notifications: the sub-agents of a conversation in one line, unfolded on demand; a notice when one arrives elsewhere.
     const ng = await open('ana', 1280, '/activite?vue=notifications')
+    await ng.waitForSelector('.group .ghead', { timeout: 10000 }).catch(() => {})
     const g = await ng.evaluate(() => document.querySelector('.group .ghead')?.innerText ?? '')
     check(/sous-agents · Compare A et B/.test(g), 'browser: /notifications groups a conversation\'s sub-agents', g)
     await ng.click('.group .ghead')
